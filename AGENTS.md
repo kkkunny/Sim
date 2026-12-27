@@ -1,68 +1,71 @@
 # AGENTS.md
 
-Sim is a compiler (written in Go) for the "Sim" language. It compiles `.sim`
-source to C, then to a native binary via `clang` (or `gcc` as fallback).
+Sim is a compiler (written in Go) for the "Sim" language. It lowers `.sim`
+source through an HIR to LLVM IR with `github.com/kkkunny/go-llvm`, emits a
+native object file, and links a native executable. It does not generate C.
 
-## Running / building (do NOT use `make`)
+## Toolchain
 
-The `Makefile` `build`, `run`, and `test` targets are stale: they reference a
-`cmd/` package, a `runtime/build` dir, and a `tests/` dir that do not exist, and
-there is no `run` target. The README's `make run TEST_FILE=...` does not work.
+- Go 1.27+ (required by go-llvm).
+- LLVM 23 with development headers (cgo bindings).
+- `clang`, `cc`, or `gcc` on `PATH` is used only as the final linker driver for
+  the emitted object file.
 
-The real entrypoint is the repo-root `package main`, split across build-tagged
-files (`lex.go`, `parse.go`, `analyze.go`, `codegen.go`, `compile.go`,
-`debug.go`). Run a stage with:
+## Running / building
+
+The entrypoint is the repo-root `package main`, split across build-tagged files
+(`lex.go`, `parse.go`, `analyze.go`, `codegen.go`, `compile.go`, `debug.go`).
+Run a stage with:
 
 ```
 go run -tags <stage> . <file.sim>
 ```
 
-- `lex` / `parse` / `analyze` / `codegen` — print tokens / AST / HIR / generated C
-- `compile` — codegen to C, compile with clang, emit `main.out` in the **current
-  working directory** (not next to the source; `config.WorkPath = os.Getwd()`)
-- `debug` — compiles and runs `examples/main.sim`
+- `lex` / `parse` / `analyze` / `codegen` — print tokens / AST / HIR / LLVM IR.
+- `compile` — lower to LLVM, emit an object file, link `main.out` in the current
+  working directory (not next to the source).
+- `debug` — compile and run `examples/main.sim` (or the given file) from a
+  temporary directory.
 
-After `compile`, run the result with `./main.out` (from the repo root).
+After `compile`, run the result with `./main.out`.
 
-Requires `clang` (or `gcc`) on `PATH`. The README's "llvm==18" dependency is
-outdated — output is C compiled with `clang -std=c11`, not LLVM IR.
+The implemented language subset is section 1.1 of `todo.md` only. There are no
+packages, imports, variables, types, expressions, or runtime library yet.
 
 ## Specs & TODO
 
-- `docs/` — the final Sim language specification (start at
-  `docs/README.md`, which indexes lexical, grammar, types, ownership,
-  compile-time, traits, errors, guarantees, stdlib, ABI/backend, examples).
+- `docs/` — the final Sim language specification (start at `docs/README.md`).
   Treat these docs as the source of truth for language design.
-- `todo.md` — the language feature TODO list derived from `docs/`, ordered by
-  dependency from basic to advanced; each `- [ ]` is an independently
-  verifiable feature.
+- `todo.md` — feature TODO ordered by dependency; each `- [ ]` is an
+  independently verifiable feature.
 
 ## Architecture
 
-- `compiler/` — the pipeline: `reader` → `lex`/`token` → `parse`/`ast` →
-  `analyze`/`hir` → `codegen`/`cir` → `compile` (C emission + clang link).
-  Package dependencies are ordered via a DAG (`compiler/compile/compiler.go`).
-- `std/` — Sim standard library source (`buildin` is auto-imported; `c` exposes
-  C bindings). `std/buildin` is auto-imported by every package.
-- `include/` — C runtime (`buildin.h` / `buildin.c`) linked into every program.
-- `examples/main.sim` — the canonical smoke-test program.
+`reader` → `lex`/`token` → `parse`/`ast` → `analyze`/`hir` → `codegen` →
+`compile`.
+
+- `compiler/reader` owns source bytes, UTF-8 offsets, and line/column lookup.
+- `compiler/report` collects source-spanned diagnostics; compiler library
+  layers return errors/diagnostics instead of exiting.
+- `compiler/lex` only recognizes `fn` as a keyword; unimplemented constructs
+  remain identifiers. It emits newline tokens and skips nested block comments.
+- `compiler/parse` separates statements/declarations with newline or `;`;
+  newlines in grouping parentheses are ignored by the parser context, not by a
+  global lexer filter.
+- `compiler/analyze` checks the package-level function table and requires
+  exactly one `main`.
+- `compiler/codegen` lowers HIR into a caller-owned go-llvm context/module and
+  verifies the module. Sim functions receive internal hex-encoded symbols; a
+  native `main(i32, ptr, ptr) -> i32` wrapper returns 0.
+- `compiler/compile` owns target-machine, LLVM context/module, and object
+  lifetime. `TargetMachine.ApplyTo` must run before IR generation, and final
+  linking invokes only the system linker driver on the emitted object.
+- `examples/main.sim` — minimal smoke-test program (`fn main() {}`).
 
 ## Conventions / gotchas
 
-- `.sim_cache/` dirs are generated build artifacts created under each package
-  dir during `compile`; they are gitignored. Don't commit them.
-- No Go unit tests exist (`*_test.go` absent). Verification is done by
-  compiling/running `.sim` example files, not `go test`.
-- Module is Go 1.25 and depends on `github.com/kkkunny/stl`; the `stlerror.Must*`
-  helpers panic on error, so failures surface as panics.
-
-## Feedback on `github.com/kkkunny/*` libraries
-
-If during development you find any problem, awkward API, suggestion, or feedback
-about any library under `github.com/kkkunny/*`, report it to the user:
-
-- **Blocking issues** — report immediately.
-- **Non-blocking but causing significant workarounds ("going the long way")** —
-  report immediately.
-- **Everything else** — surface it to the user once the current task is
-  finished.
+- Go tests live beside compiler packages: `go test ./compiler/...`.
+- Diagnostics are deterministic and must carry a source range; do not add
+  unimplemented keywords or punctuation ahead of the TODO item that needs them.
+- LLVM API misuse may panic inside go-llvm; expected user errors must be caught
+  before backend generation. Always close module before context.

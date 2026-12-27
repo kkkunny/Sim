@@ -1,0 +1,185 @@
+package lex
+
+import (
+	"unicode/utf8"
+
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+)
+
+type Lexer struct {
+	src      *reader.Source
+	reporter *report.Reporter
+	pos      int
+
+	invalidAt       int
+	invalidReturned bool
+}
+
+func New(src *reader.Source, reporter *report.Reporter) *Lexer {
+	l := &Lexer{src: src, reporter: reporter, invalidAt: -1}
+	if offset := src.FirstInvalidUTF8(); offset >= 0 {
+		l.invalidAt = offset
+		reporter.Error(src.Position(offset, offset+1), report.InvalidUTF8, "source file is not valid UTF-8")
+	}
+	return l
+}
+
+func (l *Lexer) Scan() token.Token {
+	if l.invalidAt >= 0 {
+		if !l.invalidReturned {
+			l.invalidReturned = true
+			pos := l.src.Position(l.invalidAt, l.invalidAt+1)
+			return token.Token{Kind: token.Illegal, Pos: pos}
+		}
+		return l.eof()
+	}
+
+	data := l.src.Bytes()
+	for {
+		if l.pos >= len(data) {
+			return l.eof()
+		}
+
+		switch data[l.pos] {
+		case ' ', '\t', '\r':
+			l.pos++
+			continue
+		case '\n':
+			start := l.pos
+			l.pos++
+			return l.makeToken(token.Newline, start, l.pos)
+		case '/':
+			if l.pos+1 < len(data) {
+				switch data[l.pos+1] {
+				case '/':
+					l.scanLineComment()
+					continue
+				case '*':
+					if !l.scanBlockComment() {
+						return token.Token{Kind: token.Illegal, Pos: l.src.Position(l.pos, l.pos)}
+					}
+					continue
+				}
+			}
+			return l.illegalCharacter()
+		}
+
+		c := data[l.pos]
+		if isIdentStart(c) {
+			return l.scanIdent()
+		}
+		switch c {
+		case ';':
+			return l.single(token.Semicolon)
+		case '(':
+			return l.single(token.LParen)
+		case ')':
+			return l.single(token.RParen)
+		case '{':
+			return l.single(token.LBrace)
+		case '}':
+			return l.single(token.RBrace)
+		}
+		return l.illegalCharacter()
+	}
+}
+
+func (l *Lexer) eof() token.Token {
+	pos := l.src.Position(l.pos, l.pos)
+	if l.pos >= l.src.Len() {
+		pos = l.src.Position(l.src.Len(), l.src.Len())
+	}
+	return token.Token{Kind: token.Eof, Pos: pos}
+}
+
+func (l *Lexer) makeToken(kind token.Kind, begin, end int) token.Token {
+	return token.Token{
+		Kind: kind,
+		Text: string(l.src.Bytes()[begin:end]),
+		Pos:  l.src.Position(begin, end),
+	}
+}
+
+func (l *Lexer) single(kind token.Kind) token.Token {
+	start := l.pos
+	l.pos++
+	return l.makeToken(kind, start, l.pos)
+}
+
+func (l *Lexer) scanIdent() token.Token {
+	data := l.src.Bytes()
+	start := l.pos
+	l.pos++
+	for l.pos < len(data) && isIdentContinue(data[l.pos]) {
+		l.pos++
+	}
+	text := string(data[start:l.pos])
+	return token.Token{
+		Kind: token.LookupIdent(text),
+		Text: text,
+		Pos:  l.src.Position(start, l.pos),
+	}
+}
+
+func (l *Lexer) illegalCharacter() token.Token {
+	start := l.pos
+	data := l.src.Bytes()
+	_, size := utf8.DecodeRune(data[start:])
+	if size <= 0 {
+		size = 1
+	}
+	l.pos += size
+	pos := l.src.Position(start, l.pos)
+	l.reporter.Error(pos, report.InvalidCharacter, "unexpected character %q", string(data[start:l.pos]))
+	return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
+}
+
+func (l *Lexer) scanLineComment() {
+	data := l.src.Bytes()
+	l.pos += 2
+	for l.pos < len(data) && data[l.pos] != '\n' {
+		l.pos++
+	}
+}
+
+// scanBlockComment 扫描可嵌套块注释。失败时已报告未闭合错误。
+func (l *Lexer) scanBlockComment() bool {
+	data := l.src.Bytes()
+	start := l.pos
+	depth := 1
+	l.pos += 2
+	for l.pos < len(data) {
+		if l.pos+1 < len(data) {
+			switch {
+			case data[l.pos] == '/' && data[l.pos+1] == '*':
+				depth++
+				l.pos += 2
+				continue
+			case data[l.pos] == '*' && data[l.pos+1] == '/':
+				depth--
+				l.pos += 2
+				if depth == 0 {
+					return true
+				}
+				continue
+			}
+		}
+		_, size := utf8.DecodeRune(data[l.pos:])
+		l.pos += size
+	}
+
+	open := l.src.Position(start, start+2)
+	l.reporter.Error(open, report.UnterminatedBlockComment, "unterminated block comment")
+	l.pos = start
+	return false
+}
+
+func isIdentStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isIdentContinue(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
