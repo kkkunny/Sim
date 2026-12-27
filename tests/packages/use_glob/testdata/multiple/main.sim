@@ -1,0 +1,9 @@
+use a::one as .
+use b::two as .
+
+fn main() {
+    let x: i32 = one() + two()
+    let ok: bool = x == 3
+    ok; x;
+    {}
+}

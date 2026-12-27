@@ -24,6 +24,7 @@ const (
 	For
 	Type
 	Pub
+	Use
 	As
 	Break
 	Continue
@@ -102,6 +103,8 @@ func (k Kind) String() string {
 		return "'type'"
 	case Pub:
 		return "'pub'"
+	case Use:
+		return "'use'"
 	case As:
 		return "'as'"
 	case Break:

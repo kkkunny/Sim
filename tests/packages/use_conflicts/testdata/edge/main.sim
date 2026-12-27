@@ -1,0 +1,9 @@
+use a::b as .
+use c::d as other
+
+fn main() {
+    let x: i32 = shared() + other::value()
+    let ok: bool = x == 5
+    ok; x;
+    {}
+}

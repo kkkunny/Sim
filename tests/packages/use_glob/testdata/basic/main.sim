@@ -1,0 +1,8 @@
+use lib::api as .
+
+fn main() {
+    let x: Num = add(2, 3)
+    let ok: bool = x == 5 && CONST == 7
+    ok; x;
+    {}
+}

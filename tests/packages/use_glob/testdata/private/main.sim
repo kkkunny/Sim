@@ -1,0 +1,6 @@
+use lib::api as .
+
+fn main() {
+    ⟦secret⟧()
+    {}
+}

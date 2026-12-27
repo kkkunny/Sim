@@ -34,6 +34,7 @@ type Analyzer struct {
 	imports         map[string]*packageExports
 	globConsts      map[string]*hir.Const
 	globTypes       map[string]types.Type
+	globFunctions   map[string]*hir.Function
 	constMode       bool
 	currentFunction *hir.Function
 	loops           []*loopInfo
@@ -41,13 +42,14 @@ type Analyzer struct {
 
 func New(reporter *report.Reporter) *Analyzer {
 	return &Analyzer{
-		reporter:    reporter,
-		functions:   make(map[string]*hir.Function),
-		consts:      make(map[string]*constSymbol),
-		typeSymbols: make(map[string]*typeSymbol),
-		imports:     make(map[string]*packageExports),
-		globConsts:  make(map[string]*hir.Const),
-		globTypes:   make(map[string]types.Type),
+		reporter:      reporter,
+		functions:     make(map[string]*hir.Function),
+		consts:        make(map[string]*constSymbol),
+		typeSymbols:   make(map[string]*typeSymbol),
+		imports:       make(map[string]*packageExports),
+		globConsts:    make(map[string]*hir.Const),
+		globTypes:     make(map[string]types.Type),
+		globFunctions: make(map[string]*hir.Function),
 	}
 }
 
@@ -131,6 +133,13 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.typeSymbols[name] = sym
 			a.typeOrder = append(a.typeOrder, sym)
 			pkg.Types = append(pkg.Types, hirDecl)
+		}
+	}
+
+	// 处理 use 导入。
+	for _, fileDecl := range file.Decls {
+		if use, ok := fileDecl.(*ast.UseDecl); ok {
+			a.processUse(use, defined)
 		}
 	}
 
@@ -1376,9 +1385,11 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
 	}
 	fn, ok := a.functions[expr.Callee.Text]
 	if !ok {
-		a.reporter.Error(expr.Callee.Pos, report.UnknownIdentifier,
-			"unknown function %q", expr.Callee.Text)
-		return nil, nil
+		if fn, ok = a.globFunctions[expr.Callee.Text]; !ok {
+			a.reporter.Error(expr.Callee.Pos, report.UnknownIdentifier,
+				"unknown function %q", expr.Callee.Text)
+			return nil, nil
+		}
 	}
 	return a.analyzeCallTarget(expr, fn, expr.Callee.Text)
 }

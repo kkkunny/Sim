@@ -1,0 +1,6 @@
+use a::b as .
+use c::d as ⟦same⟧
+
+fn main() {
+    {}
+}

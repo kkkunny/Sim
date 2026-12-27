@@ -70,6 +70,8 @@ func (p *Parser) Parse() *ast.File {
 			decl = p.parseConst()
 		case token.Type:
 			decl = p.parseTypeDecl()
+		case token.Use:
+			decl = p.parseUse()
 		default:
 			p.unexpected("a top-level declaration")
 		}
@@ -82,6 +84,8 @@ func (p *Parser) Parse() *ast.File {
 		case *ast.ConstDecl:
 			d.Pub = pub
 		case *ast.TypeDecl:
+			d.Pub = pub
+		case *ast.UseDecl:
 			d.Pub = pub
 		}
 		file.Decls = append(file.Decls, decl)
@@ -338,6 +342,45 @@ func (p *Parser) parseReturn() *ast.ReturnStmt {
 		}
 	}
 	return &ast.ReturnStmt{Return: ret, Value: value}
+}
+
+func (p *Parser) parseUse() *ast.UseDecl {
+	useTok := p.expect(token.Use, "'use'")
+	first := p.expect(token.Ident, "package path segment")
+	if p.failed {
+		return nil
+	}
+	path := p.parsePathTail(first)
+	if p.failed {
+		return nil
+	}
+	var asTok, aliasTok token.Token
+	glob := false
+	if p.current.Kind == token.As {
+		asTok = p.current
+		p.advance()
+		switch p.current.Kind {
+		case token.Ident:
+			aliasTok = p.current
+			p.advance()
+		case token.Dot:
+			aliasTok = p.current
+			glob = true
+			p.advance()
+		default:
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected alias identifier or '.', found %s", p.current)
+			p.failed = true
+			return nil
+		}
+	}
+	return &ast.UseDecl{
+		Use:   useTok,
+		Path:  path,
+		As:    asTok,
+		Alias: aliasTok,
+		Glob:  glob,
+	}
 }
 
 func (p *Parser) parseTypeDecl() *ast.TypeDecl {

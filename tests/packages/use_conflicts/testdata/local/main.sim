@@ -1,0 +1,8 @@
+fn dup() {
+}
+
+use a::b as ⟦dup⟧
+
+fn main() {
+    {}
+}

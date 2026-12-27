@@ -1,0 +1,6 @@
+pub type Num = i32
+pub const BASE: i32 = 1
+
+pub fn twice(x: Num) -> Num {
+    x + x
+}

@@ -1,0 +1,8 @@
+⟦use lib::api as .⟧
+
+fn local() {
+}
+
+fn main() {
+    {}
+}

@@ -1,0 +1,4 @@
+// 测试内容：use 别名与本地顶层声明同名时报别名冲突
+// 期望：编译错误 import-conflict，位置覆盖别名
+//@ project testdata/local
+//@ error import-conflict

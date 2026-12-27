@@ -1,0 +1,8 @@
+use a::b as helper
+
+fn main() {
+    let x: i32 = helper::add(4, 5)
+    let ok: bool = x == 9 && helper::CONST == 2
+    ok; x;
+    {}
+}

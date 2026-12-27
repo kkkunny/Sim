@@ -32,6 +32,8 @@ func LookupIdent(s string) Kind {
 		return Type
 	case "pub":
 		return Pub
+	case "use":
+		return Use
 	case "as":
 		return As
 	case "break":

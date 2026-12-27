@@ -1,0 +1,4 @@
+// 测试内容：glob 导入的公开名字与本地顶层声明冲突时报错
+// 期望：编译错误 import-conflict，位置覆盖整个 use 声明
+//@ project testdata/conflict
+//@ error import-conflict

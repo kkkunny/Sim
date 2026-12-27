@@ -41,6 +41,25 @@ func Print(w io.Writer, file *File) {
 				b.WriteString(" = ")
 				printExpr(&b, d.Value)
 			}
+		case *UseDecl:
+			if d.Pub {
+				b.WriteString("pub ")
+			}
+			b.WriteString("use ")
+			for i, seg := range d.Path {
+				if i > 0 {
+					b.WriteString("::")
+				}
+				b.WriteString(seg.Text)
+			}
+			if d.As.Kind == token.As {
+				b.WriteString(" as ")
+				if d.Glob {
+					b.WriteByte('.')
+				} else {
+					b.WriteString(d.Alias.Text)
+				}
+			}
 		case *TypeDecl:
 			if d.Assign.Kind == 0 {
 				fmt.Fprintf(&b, "type %s %s", d.Name.Text, typeString(d.Underlying))

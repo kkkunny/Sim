@@ -1,0 +1,4 @@
+// 测试内容：use a::b as c 以显式别名 c 导入包
+// 期望：编译并运行成功
+//@ project testdata/basic
+//@ run

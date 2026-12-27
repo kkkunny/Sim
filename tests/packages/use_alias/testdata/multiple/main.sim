@@ -1,0 +1,9 @@
+use org::math as m1
+use org::math as m2
+
+fn main() {
+    let x: m1::Num = m1::twice(m2::BASE)
+    let ok: bool = x == 2
+    ok; x;
+    {}
+}

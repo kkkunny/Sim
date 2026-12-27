@@ -1,0 +1,4 @@
+// 测试内容：多个 glob 导入的公开名字不冲突时可同时使用
+// 期望：编译并运行成功
+//@ project testdata/multiple
+//@ run

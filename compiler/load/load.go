@@ -268,6 +268,13 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 			}
 		case *ast.TypeDecl:
 			walkType(d.Underlying)
+		case *ast.UseDecl:
+			parts := make([]string, len(d.Path))
+			for i, seg := range d.Path {
+				parts[i] = seg.Text
+			}
+			pos := reader.Mix(d.Path[0].Pos, d.Path[len(d.Path)-1].Pos)
+			refs = append(refs, pathRef{pkgPath: strings.Join(parts, "/"), pos: pos})
 		}
 	}
 	return refs

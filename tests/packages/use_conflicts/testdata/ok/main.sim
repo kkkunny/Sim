@@ -1,0 +1,10 @@
+use a::b as first
+use c::d as second
+use e::f as .
+
+fn main() {
+    let x: i32 = first::one() + second::two() + three()
+    let ok: bool = x == 6
+    ok; x;
+    {}
+}

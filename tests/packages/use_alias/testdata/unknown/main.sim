@@ -1,0 +1,5 @@
+use ⟦missing::pkg⟧ as m
+
+fn main() {
+    {}
+}

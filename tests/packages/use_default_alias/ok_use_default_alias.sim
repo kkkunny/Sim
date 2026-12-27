@@ -1,0 +1,4 @@
+// 测试内容：use a::b 默认以最后一段 b 作为包别名并以 b::name 访问
+// 期望：编译并运行成功
+//@ project testdata/basic
+//@ run

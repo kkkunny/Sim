@@ -1,0 +1,4 @@
+// 测试内容：两个 use 声明显式使用同一别名时报别名冲突
+// 期望：编译错误 import-conflict，位置覆盖第二个别名
+//@ project testdata/dup
+//@ error import-conflict

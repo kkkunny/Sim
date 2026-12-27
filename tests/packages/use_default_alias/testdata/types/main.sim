@@ -1,0 +1,9 @@
+use org::math
+use tool
+
+fn main() {
+    let x: math::Num = math::twice(tool::ONE)
+    let ok: bool = x == 2 && math::BASE == 1
+    ok; x;
+    {}
+}

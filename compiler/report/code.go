@@ -21,6 +21,7 @@ const (
 	UnknownPath              Code = "unknown-path"
 	DependencyCycle          Code = "dependency-cycle"
 	PrivateItem              Code = "private-item"
+	ImportConflict           Code = "import-conflict"
 	DuplicateParameter       Code = "duplicate-parameter"
 	MissingMain              Code = "missing-main"
 	InvalidMainSignature     Code = "invalid-main-signature"

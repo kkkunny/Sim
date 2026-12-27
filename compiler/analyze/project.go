@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/ast"
@@ -124,4 +125,98 @@ func tokenTexts(segments []token.Token) []string {
 		result[i] = seg.Text
 	}
 	return result
+}
+
+type exportedItem struct {
+	name string
+	kind int // 0 func, 1 const, 2 type
+	fn   *hir.Function
+	c    *hir.Const
+	typ  types.Type
+}
+
+func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
+	parts := make([]string, len(use.Path))
+	for i, seg := range use.Path {
+		parts[i] = seg.Text
+	}
+	pkgPath := strings.Join(parts, "/")
+	exp, ok := a.projectPackages[pkgPath]
+	if !ok {
+		a.reporter.Error(pathPosition(use.Path), report.UnknownPath,
+			"unknown package path %q", strings.Join(parts, "::"))
+		return
+	}
+	if use.Glob {
+		var items []exportedItem
+		for name, fn := range exp.Functions {
+			if fn.Pub {
+				items = append(items, exportedItem{name: name, kind: 0, fn: fn})
+			}
+		}
+		for name, c := range exp.Consts {
+			if c.Pub {
+				items = append(items, exportedItem{name: name, kind: 1, c: c})
+			}
+		}
+		for name, t := range exp.Types {
+			if t.Pub {
+				items = append(items, exportedItem{name: name, kind: 2, typ: t.Type})
+			}
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+		for _, item := range items {
+			conflict := localNames[item.name]
+			if !conflict {
+				_, conflict = a.imports[item.name]
+			}
+			if !conflict {
+				_, conflict = a.globConsts[item.name]
+			}
+			if !conflict {
+				_, conflict = a.globFunctions[item.name]
+			}
+			if !conflict {
+				_, conflict = a.globTypes[item.name]
+			}
+			if conflict {
+				a.reporter.Error(use.Position(), report.ImportConflict,
+					"imported name %q conflicts with an existing name", item.name)
+				continue
+			}
+			switch item.kind {
+			case 0:
+				a.globFunctions[item.name] = item.fn
+			case 1:
+				a.globConsts[item.name] = item.c
+			case 2:
+				a.globTypes[item.name] = item.typ
+			}
+		}
+		return
+	}
+	aliasTok := use.Path[len(use.Path)-1]
+	if use.As.Kind == token.As {
+		aliasTok = use.Alias
+	}
+	alias := aliasTok.Text
+	conflict := localNames[alias]
+	if !conflict {
+		_, conflict = a.imports[alias]
+	}
+	if !conflict {
+		_, conflict = a.globConsts[alias]
+	}
+	if !conflict {
+		_, conflict = a.globFunctions[alias]
+	}
+	if !conflict {
+		_, conflict = a.globTypes[alias]
+	}
+	if conflict {
+		a.reporter.Error(aliasTok.Pos, report.ImportConflict,
+			"import alias %q conflicts with an existing name", alias)
+		return
+	}
+	a.imports[alias] = exp
 }

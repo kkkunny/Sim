@@ -1,0 +1,4 @@
+// 测试内容：带别名的 use 指向不存在包路径时报未知路径错误
+// 期望：编译错误 unknown-path，位置覆盖包路径部分
+//@ project testdata/unknown
+//@ error unknown-path

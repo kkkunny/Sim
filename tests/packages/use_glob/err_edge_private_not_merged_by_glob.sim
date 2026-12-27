@@ -1,0 +1,4 @@
+// 测试内容：glob 导入不会并入目标包的非 pub 私有声明
+// 期望：编译错误 unknown-identifier，位置覆盖未导入的函数名
+//@ project testdata/private
+//@ error unknown-identifier

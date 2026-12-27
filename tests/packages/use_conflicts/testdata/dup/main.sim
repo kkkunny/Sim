@@ -1,0 +1,6 @@
+use a::b as alias
+use c::d as ⟦alias⟧
+
+fn main() {
+    {}
+}

@@ -1,0 +1,4 @@
+// 测试内容：use 别名与 glob 导入的公开名字冲突时报错
+// 期望：编译错误 import-conflict，位置覆盖别名
+//@ project testdata/glob_conflict
+//@ error import-conflict

@@ -72,6 +72,36 @@ func (d *ConstDecl) Position() reader.Position {
 	return reader.Mix(d.Const.Pos, end)
 }
 
+type UseDecl struct {
+	Pub   bool
+	Use   token.Token
+	Path  []token.Token
+	As    token.Token
+	Alias token.Token
+	Glob  bool
+}
+
+func (*UseDecl) declNode() {}
+
+func (d *UseDecl) DeclName() token.Token {
+	if !d.Glob && d.Alias.Text != "" {
+		return d.Alias
+	}
+	return d.Path[len(d.Path)-1]
+}
+
+func (d *UseDecl) Position() reader.Position {
+	end := d.Path[len(d.Path)-1].Pos
+	if d.As.Kind == token.As {
+		if d.Glob {
+			end = d.Alias.Pos
+		} else {
+			end = d.Alias.Pos
+		}
+	}
+	return reader.Mix(d.Use.Pos, end)
+}
+
 type TypeDecl struct {
 	Pub        bool
 	Type       token.Token

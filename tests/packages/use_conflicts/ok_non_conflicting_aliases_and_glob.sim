@@ -1,0 +1,4 @@
+// 测试内容：不同 use 别名/glob 引入名字互不冲突时正常解析
+// 期望：编译并运行成功
+//@ project testdata/ok
+//@ run
