@@ -278,7 +278,7 @@ func (p *Parser) parseLet() *ast.LetStmt {
 
 // parseExpr 解析赋值表达式；赋值右结合。
 func (p *Parser) parseExpr() ast.Expr {
-	left := p.parseAdd()
+	left := p.parseEq()
 	if p.failed {
 		return nil
 	}
@@ -292,6 +292,69 @@ func (p *Parser) parseExpr() ast.Expr {
 		return nil
 	}
 	return &ast.AssignExpr{Target: left, Op: op, Value: right}
+}
+
+func isComparisonKind(kind token.Kind) bool {
+	switch kind {
+	case token.Eq, token.Ne, token.Lt, token.Le, token.Gt, token.Ge:
+		return true
+	default:
+		return false
+	}
+}
+
+func isUngroupedComparison(expr ast.Expr) bool {
+	bin, ok := expr.(*ast.BinaryExpr)
+	return ok && isComparisonKind(bin.Op.Kind)
+}
+
+// parseEq 解析相等比较（== !=），低于关系比较且不允许未分组的比较链。
+func (p *Parser) parseEq() ast.Expr {
+	left := p.parseRel()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.Eq || p.current.Kind == token.Ne {
+		op := p.current
+		p.advance()
+		right := p.parseRel()
+		if p.failed {
+			return nil
+		}
+		if isUngroupedComparison(left) || isUngroupedComparison(right) {
+			p.reporter.Error(op.Pos, report.ChainedComparison,
+				"comparison operators cannot be chained without grouping")
+			p.failed = true
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseRel 解析大小关系比较（< <= > >=），低于加减且不允许未分组的比较链。
+func (p *Parser) parseRel() ast.Expr {
+	left := p.parseAdd()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.Lt || p.current.Kind == token.Le ||
+		p.current.Kind == token.Gt || p.current.Kind == token.Ge {
+		op := p.current
+		p.advance()
+		right := p.parseAdd()
+		if p.failed {
+			return nil
+		}
+		if isUngroupedComparison(left) || isUngroupedComparison(right) {
+			p.reporter.Error(op.Pos, report.ChainedComparison,
+				"comparison operators cannot be chained without grouping")
+			p.failed = true
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
 }
 
 // parseAdd 解析加减表达式；左结合，优先级低于乘除余。

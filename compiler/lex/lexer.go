@@ -81,6 +81,11 @@ func (l *Lexer) Scan() token.Token {
 		case ',':
 			return l.single(token.Comma)
 		case '=':
+			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.Eq, start, l.pos)
+			}
 			return l.single(token.Assign)
 		case '+':
 			return l.single(token.Plus)
@@ -96,7 +101,26 @@ func (l *Lexer) Scan() token.Token {
 		case '%':
 			return l.single(token.Percent)
 		case '!':
+			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.Ne, start, l.pos)
+			}
 			return l.single(token.Bang)
+		case '<':
+			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.Le, start, l.pos)
+			}
+			return l.single(token.Lt)
+		case '>':
+			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.Ge, start, l.pos)
+			}
+			return l.single(token.Gt)
 		case '(':
 			return l.single(token.LParen)
 		case ')':

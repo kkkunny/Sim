@@ -22,6 +22,7 @@ const (
 	ArgumentCount            Code = "argument-count"
 	ReturnTypeMismatch       Code = "return-type-mismatch"
 	UnitNotReturnType        Code = "unit-not-return-type"
+	ChainedComparison        Code = "chained-comparison"
 	DuplicateLocal           Code = "duplicate-local"
 	UnusedLocal              Code = "unused-local"
 	InvalidAssignmentTarget  Code = "invalid-assignment-target"

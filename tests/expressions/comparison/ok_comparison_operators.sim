@@ -1,0 +1,21 @@
+// 测试内容：比较运算符 == != < <= > >= 对整数与布尔产生 bool 结果
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: i8 = 3
+    let b: i8 = 5
+    let u: u16 = 10
+    let v: u16 = 2
+    let eq: bool = a == b
+    let ne: bool = a != b
+    let lt: bool = a < b
+    let le: bool = a <= a
+    let gt: bool = b > a
+    let ge: bool = b >= b
+    let ugt: bool = u > v
+    let ult: bool = v < u
+    let beq: bool = false == false
+    let blt: bool = false < true
+    eq; ne; lt; le; gt; ge; ugt; ult; beq; blt;
+    {}
+}

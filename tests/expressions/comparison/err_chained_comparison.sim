@@ -1,0 +1,8 @@
+// 测试内容：比较运算符不能直接链式组合
+// 期望：编译错误 chained-comparison，位置覆盖第二个比较运算符
+//@ error chained-comparison
+fn main() {
+    let b: bool = 1 < 2 ⟦<⟧ 3
+    b;
+    {}
+}

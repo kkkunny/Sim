@@ -336,7 +336,14 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 }
 
 func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
-	t := expr.Type
+	switch expr.Op {
+	case hir.Eq, hir.Ne, hir.Lt, hir.Le, hir.Gt, hir.Ge:
+		return g.compare(expr, left, right)
+	}
+	t, ok := expr.Type.(types.Int)
+	if !ok {
+		return llvm.Value[llvm.IntT]{}, fmt.Errorf("operator %s is not implemented for %s", expr.Op, expr.Type)
+	}
 	switch expr.Op {
 	case hir.Add:
 		result := g.builder.Add(left, right, "")
@@ -376,6 +383,52 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
 	}
+}
+
+func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+	signed := false
+	switch t := expr.OperandType.(type) {
+	case types.Int:
+		signed = t.Signed
+	case types.Bool:
+		signed = false
+	default:
+		return llvm.Value[llvm.IntT]{}, fmt.Errorf("comparison %s is not implemented for %s", expr.Op, expr.OperandType)
+	}
+	var pred llvm.IntPred
+	switch expr.Op {
+	case hir.Eq:
+		pred = llvm.IntEQ
+	case hir.Ne:
+		pred = llvm.IntNE
+	case hir.Lt:
+		if signed {
+			pred = llvm.IntSLT
+		} else {
+			pred = llvm.IntULT
+		}
+	case hir.Le:
+		if signed {
+			pred = llvm.IntSLE
+		} else {
+			pred = llvm.IntULE
+		}
+	case hir.Gt:
+		if signed {
+			pred = llvm.IntSGT
+		} else {
+			pred = llvm.IntUGT
+		}
+	case hir.Ge:
+		if signed {
+			pred = llvm.IntSGE
+		} else {
+			pred = llvm.IntUGE
+		}
+	default:
+		return llvm.Value[llvm.IntT]{}, fmt.Errorf("unsupported comparison %s", expr.Op)
+	}
+	return g.builder.ICmp(pred, left, right, ""), nil
 }
 
 func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
@@ -447,7 +500,10 @@ func (g *functionGenerator) mulWithOverflow(t types.Int, a, b llvm.Value[llvm.In
 }
 
 func (g *functionGenerator) divRem(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
-	t := expr.Type
+	t, ok := expr.Type.(types.Int)
+	if !ok {
+		return llvm.Value[llvm.IntT]{}, fmt.Errorf("division is not implemented for %s", expr.Type)
+	}
 	zero := g.intConst(t, 0)
 	rightZero := g.builder.ICmp(llvm.IntEQ, right, zero, "")
 	if !t.Signed {

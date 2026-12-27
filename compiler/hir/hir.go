@@ -131,6 +131,12 @@ const (
 	Mul
 	Div
 	Rem
+	Eq
+	Ne
+	Lt
+	Le
+	Gt
+	Ge
 )
 
 func (op BinaryOp) String() string {
@@ -145,17 +151,30 @@ func (op BinaryOp) String() string {
 		return "/"
 	case Rem:
 		return "%"
+	case Eq:
+		return "=="
+	case Ne:
+		return "!="
+	case Lt:
+		return "<"
+	case Le:
+		return "<="
+	case Gt:
+		return ">"
+	case Ge:
+		return ">="
 	default:
 		panic("invalid binary operator")
 	}
 }
 
 type BinaryExpr struct {
-	Pos   reader.Position
-	Op    BinaryOp
-	Left  Expr
-	Right Expr
-	Type  types.Int
+	Pos         reader.Position
+	Op          BinaryOp
+	Left        Expr
+	Right       Expr
+	Type        types.Type
+	OperandType types.Type
 }
 
 func (*BinaryExpr) exprNode()                   {}

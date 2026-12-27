@@ -20,6 +20,12 @@ const (
 	Colon
 	Comma
 	Assign
+	Eq
+	Ne
+	Lt
+	Le
+	Gt
+	Ge
 	Plus
 	Minus
 	Arrow
@@ -65,6 +71,18 @@ func (k Kind) String() string {
 		return "','"
 	case Assign:
 		return "'='"
+	case Eq:
+		return "'=='"
+	case Ne:
+		return "'!='"
+	case Lt:
+		return "'<'"
+	case Le:
+		return "'<='"
+	case Gt:
+		return "'>'"
+	case Ge:
+		return "'>='"
 	case Plus:
 		return "'+'"
 	case Minus:

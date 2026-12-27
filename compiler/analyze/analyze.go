@@ -364,8 +364,14 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 // analyzeBinary 分析整数算术表达式。整数字面量按期望类型或其他操作数类型适配；
 // 两侧最终必须为同一整数类型，结果类型与操作数相同。
 func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir.Expr, types.Type) {
+	op, ok := binaryOp(expr.Op.Kind)
+	if !ok {
+		panic("parser produced an unsupported binary operator " + expr.Op.String())
+	}
+	comparison := op >= hir.Eq
+
 	context := expected
-	if _, ok := context.(types.Int); !ok {
+	if _, ok := context.(types.Int); !ok || comparison {
 		context = nil
 	}
 
@@ -405,6 +411,30 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		return nil, nil
 	}
 
+	if comparison {
+		if !types.Equal(leftType, rightType) {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires operands of the same type, found %s and %s",
+				expr.Op.Text, leftType, rightType)
+			return nil, nil
+		}
+		switch leftType.(type) {
+		case types.Int, types.Bool:
+		default:
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s is not supported for type %s", expr.Op.Text, leftType)
+			return nil, nil
+		}
+		return &hir.BinaryExpr{
+			Pos:         expr.Position(),
+			Op:          op,
+			Left:        left,
+			Right:       right,
+			Type:        types.BoolType,
+			OperandType: leftType,
+		}, types.BoolType
+	}
+
 	leftInt, leftOK := leftType.(types.Int)
 	rightInt, rightOK := rightType.(types.Int)
 	if !leftOK || !rightOK {
@@ -420,16 +450,13 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		return nil, nil
 	}
 
-	op, ok := binaryOp(expr.Op.Kind)
-	if !ok {
-		panic("parser produced an unsupported binary operator " + expr.Op.String())
-	}
 	return &hir.BinaryExpr{
-		Pos:   expr.Position(),
-		Op:    op,
-		Left:  left,
-		Right: right,
-		Type:  leftInt,
+		Pos:         expr.Position(),
+		Op:          op,
+		Left:        left,
+		Right:       right,
+		Type:        leftInt,
+		OperandType: leftInt,
 	}, leftInt
 }
 
@@ -526,6 +553,18 @@ func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
 		return hir.Div, true
 	case token.Percent:
 		return hir.Rem, true
+	case token.Eq:
+		return hir.Eq, true
+	case token.Ne:
+		return hir.Ne, true
+	case token.Lt:
+		return hir.Lt, true
+	case token.Le:
+		return hir.Le, true
+	case token.Gt:
+		return hir.Gt, true
+	case token.Ge:
+		return hir.Ge, true
 	default:
 		return 0, false
 	}
