@@ -1,16 +1,13 @@
 package load
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/config"
-	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lex"
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -45,22 +42,25 @@ type loader struct {
 	order    []*sourcePackage
 }
 
-// LoadProject 从项目根目录 root 加载主包及其依赖包并完成分析与合并。
-func LoadProject(root string, reporter *report.Reporter) (*hir.Package, error) {
+// PackageInput 是一个待分析的包：包路径与合并后的语法文件
+type PackageInput struct {
+	Path string
+	File *ast.File
+}
+
+// ParseProject 从项目根目录 root 开始解析主包及其依赖包，按依赖优先顺序返回
+func ParseProject(root string, reporter *report.Reporter) []PackageInput {
 	l := &loader{
 		root:     root,
 		reporter: reporter,
 		nodes:    make(map[string]*sourcePackage),
 	}
 	l.loadPackage("")
-	if reporter.HasErrors() {
-		return nil, nil
-	}
-	inputs := make([]analyze.PackageInput, 0, len(l.order))
+	inputs := make([]PackageInput, 0, len(l.order))
 	for _, node := range l.order {
-		inputs = append(inputs, analyze.PackageInput{Path: node.path, File: node.file})
+		inputs = append(inputs, PackageInput{Path: node.path, File: node.file})
 	}
-	return analyze.AnalyzePackages(inputs, reporter), nil
+	return inputs
 }
 
 func (l *loader) loadPackage(pkgPath string) *sourcePackage {
@@ -123,7 +123,10 @@ func (l *loader) parsePackage(dir string) *ast.File {
 		full := filepath.Join(dir, name)
 		data, err := os.ReadFile(full)
 		if err != nil {
-			return &ast.File{}
+			src := reader.New(full, nil)
+			l.reporter.Error(src.Position(0, 0), report.UnknownPath,
+				"cannot read source file %s", full)
+			continue
 		}
 		src := reader.New(full, data)
 		parsed := parse.New(lex.New(src, l.reporter), l.reporter).Parse()
@@ -150,134 +153,35 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 		pos := reader.Mix(segments[0].Pos, segments[len(segments)-1].Pos)
 		refs = append(refs, pathRef{pkgPath: strings.Join(parts, "/"), pos: pos})
 	}
-	var walkExpr func(ast.Expr)
-	var walkType func(ast.TypeExpr)
-	var walkBlock func(*ast.Block)
-	var walkStmt func(ast.Stmt)
-	walkType = func(t ast.TypeExpr) {
-		switch typ := t.(type) {
-		case *ast.TypePath:
-			addPath(typ.Segments)
-		case *ast.TupleType:
-			for _, elem := range typ.Elems {
-				walkType(elem)
-			}
-		case *ast.ArrayType:
-			walkExpr(typ.Length)
-			walkType(typ.Elem)
+	addSegments := func(segments []token.Token) {
+		parts := make([]string, len(segments))
+		for i, seg := range segments {
+			parts[i] = seg.Text
 		}
+		pos := reader.Mix(segments[0].Pos, segments[len(segments)-1].Pos)
+		refs = append(refs, pathRef{pkgPath: strings.Join(parts, "/"), pos: pos})
 	}
-	walkBlock = func(block *ast.Block) {
-		if block == nil {
-			return
-		}
-		for _, stmt := range block.Stmts {
-			walkStmt(stmt)
-		}
-	}
-	walkStmt = func(stmt ast.Stmt) {
-		switch s := stmt.(type) {
-		case *ast.BlockStmt:
-			walkBlock(s.Block)
-		case *ast.LetStmt:
-			if s.Type != nil {
-				walkType(s.Type)
+	ast.Walk(file, ast.Visitor{
+		Decl: func(decl ast.Decl) {
+			if use, ok := decl.(*ast.UseDecl); ok {
+				addSegments(use.Path)
 			}
-			if s.Value != nil {
-				walkExpr(s.Value)
-			}
-		case *ast.ExprStmt:
-			walkExpr(s.Value)
-		case *ast.ReturnStmt:
-			if s.Value != nil {
-				walkExpr(s.Value)
-			}
-		case *ast.BreakStmt:
-			if s.Value != nil {
-				walkExpr(s.Value)
-			}
-		}
-	}
-	walkExpr = func(expr ast.Expr) {
-		if expr == nil {
-			return
-		}
-		switch e := expr.(type) {
-		case *ast.PathExpr:
-			addPath(e.Path)
-		case *ast.CallExpr:
-			if len(e.Path) > 0 {
+		},
+		Expr: func(expr ast.Expr) {
+			switch e := expr.(type) {
+			case *ast.PathExpr:
 				addPath(e.Path)
+			case *ast.CallExpr:
+				if len(e.Path) > 0 {
+					addPath(e.Path)
+				}
 			}
-			for _, arg := range e.Args {
-				walkExpr(arg)
+		},
+		TypeExpr: func(t ast.TypeExpr) {
+			if path, ok := t.(*ast.TypePath); ok {
+				addPath(path.Segments)
 			}
-		case *ast.AssignExpr:
-			walkExpr(e.Target)
-			walkExpr(e.Value)
-		case *ast.BinaryExpr:
-			walkExpr(e.Left)
-			walkExpr(e.Right)
-		case *ast.UnaryExpr:
-			walkExpr(e.Operand)
-		case *ast.CastExpr:
-			walkExpr(e.Value)
-			walkType(e.Type)
-		case *ast.GroupExpr:
-			walkExpr(e.Value)
-		case *ast.TupleLit:
-			for _, elem := range e.Elems {
-				walkExpr(elem)
-			}
-		case *ast.ArrayLit:
-			for _, elem := range e.Elems {
-				walkExpr(elem)
-			}
-		case *ast.IndexExpr:
-			walkExpr(e.Base)
-			walkExpr(e.Index)
-		case *ast.BlockExpr:
-			walkBlock(e.Block)
-		case *ast.IfExpr:
-			walkExpr(e.Cond)
-			walkBlock(e.Then)
-			if e.Else != nil {
-				walkExpr(e.Else)
-			}
-		case *ast.ForExpr:
-			if e.Cond != nil {
-				walkExpr(e.Cond)
-			}
-			walkBlock(e.Body)
-		}
-	}
-	for _, decl := range file.Decls {
-		switch d := decl.(type) {
-		case *ast.FnDecl:
-			for _, param := range d.Params {
-				walkType(param.Type)
-			}
-			if d.Result != nil {
-				walkType(d.Result)
-			}
-			walkBlock(d.Body)
-		case *ast.ConstDecl:
-			walkType(d.Type)
-			if d.Value != nil {
-				walkExpr(d.Value)
-			}
-		case *ast.TypeDecl:
-			walkType(d.Underlying)
-		case *ast.UseDecl:
-			parts := make([]string, len(d.Path))
-			for i, seg := range d.Path {
-				parts[i] = seg.Text
-			}
-			pos := reader.Mix(d.Path[0].Pos, d.Path[len(d.Path)-1].Pos)
-			refs = append(refs, pathRef{pkgPath: strings.Join(parts, "/"), pos: pos})
-		}
-	}
+		},
+	})
 	return refs
 }
-
-var _ = fmt.Sprintf

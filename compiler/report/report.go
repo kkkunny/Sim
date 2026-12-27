@@ -34,6 +34,21 @@ func (r *Reporter) Diagnostics() []Diagnostic { return r.diagnostics }
 
 func (r *Reporter) HasErrors() bool { return len(r.diagnostics) > 0 }
 
+// Mark 记录当前诊断位置，用于判断之后的分析是否新增诊断
+type Mark struct {
+	reporter *Reporter
+	count    int
+}
+
+func (r *Reporter) Mark() Mark {
+	return Mark{reporter: r, count: len(r.diagnostics)}
+}
+
+// Changed 报告自 Mark 创建后是否新增了诊断
+func (m Mark) Changed() bool {
+	return len(m.reporter.diagnostics) > m.count
+}
+
 // Print 将全部诊断按源码范围格式化写入 w。
 func (r *Reporter) Print(w io.Writer) {
 	for _, d := range r.diagnostics {

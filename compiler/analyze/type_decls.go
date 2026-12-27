@@ -4,11 +4,12 @@ import (
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/hir/types"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 type typeState uint8
@@ -87,7 +88,7 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 }
 
 func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
-	errorsBefore := len(a.reporter.Diagnostics())
+	mark := a.reporter.Mark()
 	prevMode := a.constMode
 	prevScope := a.scope
 	a.constMode = true
@@ -95,7 +96,7 @@ func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 	h, typ := a.analyzeExpr(expr, nil)
 	a.constMode = prevMode
 	a.scope = prevScope
-	if h == nil || typ == nil || len(a.reporter.Diagnostics()) != errorsBefore {
+	if h == nil || typ == nil || mark.Changed() {
 		return 0, false
 	}
 	intType, ok := typ.(types.Int)
@@ -104,13 +105,13 @@ func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 			"array length must be a compile-time integer expression, found %s", typ)
 		return 0, false
 	}
-	value, err := evalHIRConst(h)
+	value, err := consteval.Eval(h)
 	if err != nil || value.Kind != hir.ConstInt {
 		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
 			"array length must be a compile-time integer expression")
 		return 0, false
 	}
-	if intType.Signed && rawToBig(value.Int, intType).Sign() < 0 {
+	if intType.Signed && consteval.IsNegative(value.Int, intType) {
 		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
 			"array length must not be negative")
 		return 0, false

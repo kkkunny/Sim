@@ -3,7 +3,7 @@ package types_test
 import (
 	"testing"
 
-	"github.com/kkkunny/Sim/compiler/hir/types"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 func TestScalarTypesHaveZero(t *testing.T) {

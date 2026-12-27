@@ -182,3 +182,66 @@ func TestInvalidUTF8(t *testing.T) {
 		t.Fatalf("tokens = %+v, want one illegal token", tokens)
 	}
 }
+
+func TestLiteralDecoding(t *testing.T) {
+	tokens, diags := scan(`0xFF 1_000 1.5e2 "a\n\u{1F600}" '\x41'`)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	wantKinds := []token.Kind{
+		token.Integer, token.Integer, token.Float, token.String, token.Char,
+	}
+	if got := kinds(tokens); !equalKinds(got, wantKinds) {
+		t.Fatalf("kinds = %v, want %v", got, wantKinds)
+	}
+	if tokens[0].Lit.Int != 0xFF || tokens[1].Lit.Int != 1000 {
+		t.Fatalf("integer values = %+v", tokens[:2])
+	}
+	if tokens[2].Lit.Float64 != 150 || tokens[2].Lit.Float32 != 150 {
+		t.Fatalf("float values = %+v", tokens[2].Lit)
+	}
+	if tokens[3].Lit.Str != "a\n😀" {
+		t.Fatalf("string value = %q", tokens[3].Lit.Str)
+	}
+	if tokens[4].Lit.Char != 'A' {
+		t.Fatalf("char value = %q", tokens[4].Lit.Char)
+	}
+}
+
+func TestLiteralOverflowFlags(t *testing.T) {
+	long := `999999999999999999999999999999`
+	tokens, diags := scan(long + ` 1e400 1e39`)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if !tokens[0].Lit.IntOverflow {
+		t.Fatalf("expected integer overflow flag: %+v", tokens[0].Lit)
+	}
+	if !tokens[1].Lit.Float64Overflow || !tokens[1].Lit.Float32Overflow {
+		t.Fatalf("expected f64 and f32 overflow flags: %+v", tokens[1].Lit)
+	}
+	if tokens[2].Lit.Float64Overflow || !tokens[2].Lit.Float32Overflow {
+		t.Fatalf("expected only f32 overflow flag: %+v", tokens[2].Lit)
+	}
+}
+
+func TestInvalidLiteralDiagnostics(t *testing.T) {
+	cases := []struct {
+		source string
+		code   report.Code
+	}{
+		{`"\q"`, report.InvalidEscape},
+		{`'\q'`, report.InvalidEscape},
+		{`''`, report.InvalidCharLiteral},
+		{`'ab'`, report.InvalidCharLiteral},
+	}
+	for _, tc := range cases {
+		tokens, diags := scan(tc.source)
+		if len(diags) != 1 || diags[0].Code != tc.code {
+			t.Fatalf("%s: diagnostics = %+v", tc.source, diags)
+		}
+		if len(tokens) != 1 || tokens[0].Kind != token.Illegal {
+			t.Fatalf("%s: tokens = %+v, want one illegal token", tc.source, tokens)
+		}
+	}
+}

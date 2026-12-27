@@ -5,14 +5,10 @@ lowers Sim through `reader → lex → parse → analyze → codegen` to LLVM IR
 [`github.com/kkkunny/go-llvm`](https://github.com/kkkunny/go-llvm), then emits a
 native object and links an executable.
 
-The current implementation covers **TODO 1.2 and items 18–21**: UTF-8 `.sim`
-files, ASCII identifiers, functions and blocks, separators, comments, `bool`
-and fixed-width integers, integer literals, `let`/`let mut` bindings,
-shadowing, assignments, integer arithmetic `+ - * / %` with precedence and
-deterministic overflow/divide/remainder traps, unary `! - +`, expression
-grouping `(Expr)`, zero initialization, and unused/same-scope/type diagnostics.
-Language design lives in `docs/`; the incremental implementation plan is
-`todo.md`.
+The current implementation covers every item checked off in `todo.md` (through
+item 72: scalars and composite types, compile-time constants, control flow,
+packages, imports, and visibility). Language design lives in `docs/`; the
+incremental implementation plan is `todo.md`.
 
 ## Requirements
 
@@ -32,18 +28,18 @@ fn main() {
 ```
 
 ```shell
-go run -tags compile . examples/main.sim
+go run ./cmd/sim compile examples/main.sim
 ./main.out
 ```
 
 Inspect a compiler stage:
 
 ```shell
-go run -tags lex     . examples/main.sim   # tokens
-go run -tags parse   . examples/main.sim   # AST
-go run -tags analyze . examples/main.sim   # HIR
-go run -tags codegen . examples/main.sim   # LLVM IR
-go run -tags debug   . examples/main.sim   # compile and run
+go run ./cmd/sim lex     examples/main.sim   # tokens
+go run ./cmd/sim parse   examples/main.sim   # AST
+go run ./cmd/sim analyze examples/main.sim   # HIR
+go run ./cmd/sim codegen examples/main.sim   # LLVM IR
+go run ./cmd/sim debug   examples/main.sim   # compile and run
 ```
 
 `compile` writes `main.out` in the current working directory. The compiler

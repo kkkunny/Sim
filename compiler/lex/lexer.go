@@ -289,7 +289,7 @@ func (l *Lexer) scanInteger() token.Token {
 					"invalid integer literal %q", string(data[start:l.pos]))
 				return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 			}
-			return l.makeToken(token.Integer, start, l.pos)
+			return l.integerToken(start, l.pos)
 		}
 	}
 	l.pos++
@@ -301,15 +301,15 @@ func (l *Lexer) scanInteger() token.Token {
 		if !l.scanExponent() {
 			return l.invalidFloat(start)
 		}
-		return l.makeToken(token.Float, start, l.pos)
+		return l.floatToken(start, l.pos)
 	}
 	if l.pos < len(data) && (data[l.pos] == 'e' || data[l.pos] == 'E') {
 		if !l.scanExponent() {
 			return l.invalidFloat(start)
 		}
-		return l.makeToken(token.Float, start, l.pos)
+		return l.floatToken(start, l.pos)
 	}
-	return l.makeToken(token.Integer, start, l.pos)
+	return l.integerToken(start, l.pos)
 }
 
 func (l *Lexer) scanFractionalFloat() token.Token {
@@ -319,7 +319,25 @@ func (l *Lexer) scanFractionalFloat() token.Token {
 	if !l.scanExponent() {
 		return l.invalidFloat(start)
 	}
-	return l.makeToken(token.Float, start, l.pos)
+	return l.floatToken(start, l.pos)
+}
+
+func (l *Lexer) integerToken(start, end int) token.Token {
+	tok := l.makeToken(token.Integer, start, end)
+	value, ok := parseIntegerLiteral(tok.Text)
+	tok.Lit.Int = value
+	tok.Lit.IntOverflow = !ok
+	return tok
+}
+
+func (l *Lexer) floatToken(start, end int) token.Token {
+	tok := l.makeToken(token.Float, start, end)
+	f64, ok64, f32, ok32 := parseFloatLiteral(tok.Text)
+	tok.Lit.Float64 = f64
+	tok.Lit.Float32 = f32
+	tok.Lit.Float64Overflow = !ok64
+	tok.Lit.Float32Overflow = !ok32
+	return tok
 }
 
 func (l *Lexer) scanDecimalDigits() {
@@ -388,7 +406,21 @@ func (l *Lexer) scanCharLiteral() token.Token {
 		return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 	}
 	l.pos++
-	return l.makeToken(token.Char, start, l.pos)
+	raw := string(data[start:l.pos])
+	r, valid, escErr := decodeCharLiteral(raw)
+	if escErr != nil {
+		l.reporter.Error(l.escapePosition(start, escErr), report.InvalidEscape,
+			"invalid escape sequence in character literal")
+		return token.Token{Kind: token.Illegal, Text: raw, Pos: l.src.Position(start, l.pos)}
+	}
+	if !valid {
+		pos := l.src.Position(start, l.pos)
+		l.reporter.Error(pos, report.InvalidCharLiteral, "invalid character literal %q", raw)
+		return token.Token{Kind: token.Illegal, Text: raw, Pos: pos}
+	}
+	tok := l.makeToken(token.Char, start, l.pos)
+	tok.Lit.Char = r
+	return tok
 }
 
 func (l *Lexer) scanStringLiteral() token.Token {
@@ -410,7 +442,21 @@ func (l *Lexer) scanStringLiteral() token.Token {
 		return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 	}
 	l.pos++
-	return l.makeToken(token.String, start, l.pos)
+	raw := string(data[start:l.pos])
+	value, escErr := decodeStringLiteral(raw)
+	if escErr != nil {
+		l.reporter.Error(l.escapePosition(start, escErr), report.InvalidEscape,
+			"invalid escape sequence in string literal")
+		return token.Token{Kind: token.Illegal, Text: raw, Pos: l.src.Position(start, l.pos)}
+	}
+	tok := l.makeToken(token.String, start, l.pos)
+	tok.Lit.Str = value
+	return tok
+}
+
+func (l *Lexer) escapePosition(start int, escErr *escapeError) reader.Position {
+	begin := start + escErr.offset
+	return l.src.Position(begin, begin+escErr.length)
 }
 
 func (l *Lexer) illegalCharacter() token.Token {

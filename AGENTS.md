@@ -13,12 +13,11 @@ native object file, and links a native executable. It does not generate C.
 
 ## Running / building
 
-The entrypoint is the repo-root `package main`, split across build-tagged files
-(`lex.go`, `parse.go`, `analyze.go`, `codegen.go`, `compile.go`, `debug.go`).
-Run a stage with:
+The entrypoint is `cmd/sim`, a single `main` with stage subcommands. Run a
+stage with:
 
 ```
-go run -tags <stage> . <file.sim>
+go run ./cmd/sim <stage> <file.sim>
 ```
 
 - `lex` / `parse` / `analyze` / `codegen` — print tokens / AST / HIR / LLVM IR.
@@ -29,12 +28,9 @@ go run -tags <stage> . <file.sim>
 
 After `compile`, run the result with `./main.out`.
 
-The implemented language subset is section 1.2 plus items 18–21 of `todo.md`.
-Expressions cover literals, local identifiers, right-associative `=`
-assignments, integer arithmetic `+ - * / %` with precedence and deterministic
-overflow/divide/remainder traps, unary `! - +`, and grouping `(Expr)`.
-There are no packages, imports, comparison operators, control flow, function
-parameters, return values, or runtime library yet.
+The implemented language subset is tracked by the checked items in `todo.md`
+(currently items 1–72); a feature is only checked after its acceptance tests
+pass.
 
 ## Specs & TODO
 
@@ -46,33 +42,65 @@ parameters, return values, or runtime library yet.
 ## Architecture
 
 `reader` → `lex`/`token` → `parse`/`ast` → `analyze`/`hir` → `codegen` →
-`compile`.
+`compile`, orchestrated by `driver` and invoked from `cmd/sim`.
 
 - `compiler/reader` owns source bytes, UTF-8 offsets, and line/column lookup.
 - `compiler/report` collects source-spanned diagnostics; compiler library
-  layers return errors/diagnostics instead of exiting.
+  layers return errors/diagnostics instead of exiting. `Reporter.Mark` records
+  a diagnostic position so analysis phases can detect whether a nested
+  operation added diagnostics.
+- `compiler/config` holds compiler constants and `Options` (currently the
+  project root passed to a `driver.Session`).
 - `compiler/lex` recognizes implemented keywords (`fn`, `let`, `mut`) and
   reserves `true`/`false`; unimplemented keywords remain identifiers. It emits
-  newline/integer tokens and skips nested block comments.
+  newline/integer tokens, skips nested block comments, and decodes literal
+  tokens (integer/float values, char/string escapes) into `token.Literal`;
+  invalid escapes and char contents are reported during lexing.
+- `compiler/token` defines token kinds and the decoded `Literal` payload.
 - `compiler/parse` separates statements/declarations with newline or `;`;
   newlines in grouping parentheses are ignored by the parser context, not by a
   global lexer filter. Unary prefix operators bind tighter than `* / %`,
   which bind tighter than `+ -`, which bind tighter than right-associative
-  assignment.
+  assignment. The package splits top-level declarations, statements, and
+  expressions into `decl.go`, `stmt.go`, and `expr.go`.
+- `compiler/ast` provides the `ast.Walk` visitor over declarations, statements,
+  expressions, and type expressions; package discovery and other tooling should
+  use it instead of hand-written traversals.
 - `compiler/analyze` checks the function table, requires exactly one `main`,
   resolves local scopes, enforces mutability/type/zero-value rules, and reports
   duplicate or unused locals. Shadows are allowed only in nested scopes.
-- `compiler/hir/types` defines HIR types without depending on LLVM.
-- `compiler/codegen` lowers HIR into a caller-owned go-llvm context/module and
-  verifies the module. Sim functions receive internal hex-encoded symbols; a
-  native `main(i32, ptr, ptr) -> i32` wrapper returns 0. Scalars use LLVM iN
-  (bool is i1); locals are stack slots with loads/stores. Checked integer
-  arithmetic branches to an `llvm.trap` block on overflow or invalid
-  division/remainder; unary `-` on the signed minimum or a nonzero unsigned
-  also traps.
-- `compiler/compile` owns target-machine, LLVM context/module, and object
-  lifetime. `TargetMachine.ApplyTo` must run before IR generation, and final
-  linking invokes only the system linker driver on the emitted object.
+  `AnalyzePackages` builds per-package exports and returns a `hir.Program`.
+  Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
+  `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`).
+- `compiler/consteval` evaluates compile-time constant expressions from HIR
+  (checked arithmetic, comparisons, logical short-circuit, bitwise ops).
+- `compiler/hir` separates `Program` (packages + `Main`) from `Package`
+  (path + declarations). `compiler/types` defines HIR types without
+  depending on LLVM.
+- `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages.
+- `compiler/load` discovers packages under the project root, detects dependency
+  cycles, merges per-directory `.sim` files, and returns parsed package inputs
+  in dependency order; dependency collection uses `ast.Walk`.
+- `compiler/driver` owns a `Session` (options + reporter) and is the single
+  pipeline used by `cmd/sim` and tests: `ParseSource`, `AnalyzeSource` (single
+  in-memory file), `LoadProgram` (project), and `Compile`.
+- `compiler/mangle` maps HIR functions to internal LLVM symbol names.
+- `compiler/codegen` lowers `hir.Program` into a caller-owned go-llvm
+  context/module and verifies the module. Files are split by domain
+  (`types.go`, `function.go`, `expr.go`, `operators.go`, `controlflow.go`,
+  `arithmetic.go`). Sim functions receive internal hex-encoded symbols
+  (`compiler/mangle`); a native `main(i32, ptr, ptr) -> i32` wrapper returns 0.
+  Scalars use LLVM iN (bool is i1); locals are stack slots with loads/stores.
+  Checked integer arithmetic branches to an `llvm.trap` block on overflow or
+  invalid division/remainder; unary `-` on the signed minimum or a nonzero
+  unsigned also traps.
+- `compiler/compile` owns backend setup and linking. `Backend` owns the target
+  machine, creates a layout-applied module via `codegen.Generate`, and emits
+  an object file after a bitcode round-trip canonicalizes the builder-produced
+  module. `link.go` locates the system linker driver and atomically replaces
+  the output executable. `TargetMachine.ApplyTo` must run before IR generation,
+  and final linking invokes only the system linker driver on the emitted
+  object.
 - `examples/main.sim` — minimal smoke-test program (`fn main() {}`).
 
 ## Testing
@@ -95,8 +123,8 @@ Run the full suite with `go test ./...`.
     diagnostics in order. Use one directive per expected diagnostic.
   - `//@ project <dir>` — compile the project fixture directory `<dir>`
     (relative to the test file, usually `testdata/...`); all `.sim` files in
-    the fixture root form the main package (subdirectories are packages once
-    package imports exist). Expected diagnostic markers `⟦...⟧` go in the
+    the fixture root form the main package and subdirectories are packages.
+    Expected diagnostic markers `⟦...⟧` go in the
     fixture `.sim` files. The manifest itself contains only header comments
     and directives.
   - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips

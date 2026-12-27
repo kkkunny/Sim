@@ -1,0 +1,263 @@
+package ast
+
+import "fmt"
+
+// Visitor 在 Walk 遍历到对应节点时被调用；为 nil 的回调会被跳过
+type Visitor struct {
+	Decl     func(Decl)
+	Stmt     func(Stmt)
+	Expr     func(Expr)
+	TypeExpr func(TypeExpr)
+}
+
+// Walk 按前序遍历 file 中的全部声明与嵌套节点
+func Walk(file *File, visitor Visitor) {
+	if file == nil {
+		return
+	}
+	for _, decl := range file.Decls {
+		walkDecl(decl, visitor)
+	}
+}
+
+func walkDecl(decl Decl, visitor Visitor) {
+	if decl == nil {
+		return
+	}
+	if visitor.Decl != nil {
+		visitor.Decl(decl)
+	}
+	switch d := decl.(type) {
+	case *FnDecl:
+		if d == nil {
+			return
+		}
+		for _, param := range d.Params {
+			if param != nil {
+				walkType(param.Type, visitor)
+			}
+		}
+		if d.Result != nil {
+			walkType(d.Result, visitor)
+		}
+		walkBlock(d.Body, visitor)
+	case *ConstDecl:
+		if d == nil {
+			return
+		}
+		walkType(d.Type, visitor)
+		if d.Value != nil {
+			walkExpr(d.Value, visitor)
+		}
+	case *UseDecl:
+	case *TypeDecl:
+		if d == nil {
+			return
+		}
+		walkType(d.Underlying, visitor)
+	default:
+		panic(fmt.Sprintf("ast.Walk: unsupported declaration %T", decl))
+	}
+}
+
+func walkBlock(block *Block, visitor Visitor) {
+	if block == nil {
+		return
+	}
+	for _, stmt := range block.Stmts {
+		walkStmt(stmt, visitor)
+	}
+}
+
+func walkStmt(stmt Stmt, visitor Visitor) {
+	if stmt == nil {
+		return
+	}
+	if visitor.Stmt != nil {
+		visitor.Stmt(stmt)
+	}
+	switch s := stmt.(type) {
+	case *BlockStmt:
+		if s != nil {
+			walkBlock(s.Block, visitor)
+		}
+	case *LetStmt:
+		if s == nil {
+			return
+		}
+		if s.Type != nil {
+			walkType(s.Type, visitor)
+		}
+		if s.Value != nil {
+			walkExpr(s.Value, visitor)
+		}
+	case *BreakStmt:
+		if s != nil && s.Value != nil {
+			walkExpr(s.Value, visitor)
+		}
+	case *ContinueStmt:
+	case *ReturnStmt:
+		if s != nil && s.Value != nil {
+			walkExpr(s.Value, visitor)
+		}
+	case *ExprStmt:
+		if s != nil && s.Value != nil {
+			walkExpr(s.Value, visitor)
+		}
+	default:
+		panic(fmt.Sprintf("ast.Walk: unsupported statement %T", stmt))
+	}
+}
+
+func walkType(t TypeExpr, visitor Visitor) {
+	if t == nil {
+		return
+	}
+	if visitor.TypeExpr != nil {
+		visitor.TypeExpr(t)
+	}
+	switch typ := t.(type) {
+	case *TypeName:
+	case *TypePath:
+	case *ArrayType:
+		if typ == nil {
+			return
+		}
+		if typ.Length != nil {
+			walkExpr(typ.Length, visitor)
+		}
+		if typ.Elem != nil {
+			walkType(typ.Elem, visitor)
+		}
+	case *TupleType:
+		if typ == nil {
+			return
+		}
+		for _, elem := range typ.Elems {
+			walkType(elem, visitor)
+		}
+	default:
+		panic(fmt.Sprintf("ast.Walk: unsupported type expression %T", t))
+	}
+}
+
+func walkExpr(expr Expr, visitor Visitor) {
+	if expr == nil {
+		return
+	}
+	if visitor.Expr != nil {
+		visitor.Expr(expr)
+	}
+	switch e := expr.(type) {
+	case *IdentExpr:
+	case *PathExpr:
+	case *IntegerLit:
+	case *FloatLit:
+	case *CharLit:
+	case *StringLit:
+	case *BoolLit:
+	case *CallExpr:
+		if e == nil {
+			return
+		}
+		for _, arg := range e.Args {
+			if arg != nil {
+				walkExpr(arg, visitor)
+			}
+		}
+	case *AssignExpr:
+		if e == nil {
+			return
+		}
+		if e.Target != nil {
+			walkExpr(e.Target, visitor)
+		}
+		if e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
+	case *BinaryExpr:
+		if e == nil {
+			return
+		}
+		if e.Left != nil {
+			walkExpr(e.Left, visitor)
+		}
+		if e.Right != nil {
+			walkExpr(e.Right, visitor)
+		}
+	case *UnaryExpr:
+		if e == nil {
+			return
+		}
+		if e.Operand != nil {
+			walkExpr(e.Operand, visitor)
+		}
+	case *BlockExpr:
+		if e != nil {
+			walkBlock(e.Block, visitor)
+		}
+	case *IfExpr:
+		if e == nil {
+			return
+		}
+		if e.Cond != nil {
+			walkExpr(e.Cond, visitor)
+		}
+		walkBlock(e.Then, visitor)
+		if e.Else != nil {
+			walkExpr(e.Else, visitor)
+		}
+	case *ForExpr:
+		if e == nil {
+			return
+		}
+		if e.Cond != nil {
+			walkExpr(e.Cond, visitor)
+		}
+		walkBlock(e.Body, visitor)
+	case *CastExpr:
+		if e == nil {
+			return
+		}
+		if e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
+		if e.Type != nil {
+			walkType(e.Type, visitor)
+		}
+	case *IndexExpr:
+		if e == nil {
+			return
+		}
+		if e.Base != nil {
+			walkExpr(e.Base, visitor)
+		}
+		if e.Index != nil {
+			walkExpr(e.Index, visitor)
+		}
+	case *ArrayLit:
+		if e == nil {
+			return
+		}
+		for _, elem := range e.Elems {
+			if elem != nil {
+				walkExpr(elem, visitor)
+			}
+		}
+	case *TupleLit:
+		if e == nil {
+			return
+		}
+		for _, elem := range e.Elems {
+			if elem != nil {
+				walkExpr(elem, visitor)
+			}
+		}
+	case *GroupExpr:
+		if e != nil && e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
+	default:
+		panic(fmt.Sprintf("ast.Walk: unsupported expression %T", expr))
+	}
+}

@@ -6,39 +6,30 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/compile"
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/lex"
-	"github.com/kkkunny/Sim/compiler/parse"
-	"github.com/kkkunny/Sim/compiler/reader"
-	"github.com/kkkunny/Sim/compiler/report"
-	"github.com/kkkunny/Sim/compiler/util"
 )
 
-func compileSource(t *testing.T, source string) *hir.Package {
+func compileSource(t *testing.T, source string) *hir.Program {
 	t.Helper()
-	src := reader.New("test.sim", []byte(source))
-	reporter := report.NewReporter()
-	file := parse.New(lex.New(src, reporter), reporter).Parse()
-	if reporter.HasErrors() {
-		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("test.sim", []byte(source))
+	if program == nil {
+		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
 	}
-	pkg := analyze.New(reporter).Analyze(file)
-	if reporter.HasErrors() {
-		t.Fatalf("analyze diagnostics: %+v", reporter.Diagnostics())
-	}
-	return pkg
+	return program
 }
 
 func TestCompileExecutable(t *testing.T) {
-	if _, err := util.LookupLinker(); err != nil {
+	if _, err := compile.LookupLinker(); err != nil {
 		t.Skip(err)
 	}
 
 	dir := t.TempDir()
 	output := filepath.Join(dir, "main.out")
-	pkg := compileSource(t, `fn main() {
+	program := compileSource(t, `fn main() {
     let x: i8 = 127
     let mut y: u64 = 18446744073709551615
     let mut flag: bool
@@ -47,7 +38,7 @@ func TestCompileExecutable(t *testing.T) {
     x; y; flag;
 
 {}}`)
-	if err := compile.Compile(pkg, output); err != nil {
+	if err := compile.Compile(program, output); err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 

@@ -5,11 +5,11 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/hir/types"
 	"github.com/kkkunny/Sim/compiler/lex"
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 func analyzeSource(source string) (*hir.Package, []report.Diagnostic) {

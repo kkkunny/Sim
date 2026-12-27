@@ -122,22 +122,22 @@ func (Never) typeNode()      {}
 func (Never) String() string { return "never" }
 
 var (
-	BoolType = Bool{}
+	BoolType  = Bool{}
 	UnitType  = Unit{}
 	NeverType = Never{}
-	I8       = Int{Bits: 8, Signed: true}
-	I16      = Int{Bits: 16, Signed: true}
-	I32      = Int{Bits: 32, Signed: true}
-	I64      = Int{Bits: 64, Signed: true}
-	U8       = Int{Bits: 8, Signed: false}
-	U16      = Int{Bits: 16, Signed: false}
-	U32      = Int{Bits: 32, Signed: false}
-	U64      = Int{Bits: 64, Signed: false}
-	F32      = Float{Bits: 32}
-	F64      = Float{Bits: 64}
-	StrType  = Str{}
-	Usize    = Int{Bits: uint32(bits.UintSize), Signed: false, Word: true}
-	Isize    = Int{Bits: uint32(bits.UintSize), Signed: true, Word: true}
+	I8        = Int{Bits: 8, Signed: true}
+	I16       = Int{Bits: 16, Signed: true}
+	I32       = Int{Bits: 32, Signed: true}
+	I64       = Int{Bits: 64, Signed: true}
+	U8        = Int{Bits: 8, Signed: false}
+	U16       = Int{Bits: 16, Signed: false}
+	U32       = Int{Bits: 32, Signed: false}
+	U64       = Int{Bits: 64, Signed: false}
+	F32       = Float{Bits: 32}
+	F64       = Float{Bits: 64}
+	StrType   = Str{}
+	Usize     = Int{Bits: uint32(bits.UintSize), Signed: false, Word: true}
+	Isize     = Int{Bits: uint32(bits.UintSize), Signed: true, Word: true}
 )
 
 func Builtin(name string) (Type, bool) {

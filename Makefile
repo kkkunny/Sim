@@ -1,27 +1,28 @@
 FILE ?= examples/main.sim
+SIM = go run ./cmd/sim
 
 .PHONY: lex parse analyze codegen compile run debug test clean
 
 lex:
-	go run -tags lex . $(FILE)
+	$(SIM) lex $(FILE)
 
 parse:
-	go run -tags parse . $(FILE)
+	$(SIM) parse $(FILE)
 
 analyze:
-	go run -tags analyze . $(FILE)
+	$(SIM) analyze $(FILE)
 
 codegen:
-	go run -tags codegen . $(FILE)
+	$(SIM) codegen $(FILE)
 
 compile:
-	go run -tags compile . $(FILE)
+	$(SIM) compile $(FILE)
 
 run: compile
 	./main.out
 
 debug:
-	go run -tags debug . $(FILE)
+	$(SIM) debug $(FILE)
 
 test:
 	go test ./...

@@ -1,0 +1,284 @@
+package parse
+
+import (
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+)
+
+func (p *Parser) parseFn() *ast.FnDecl {
+	fn := p.expect(token.Fn, "'fn'")
+	name := p.expect(token.Ident, "function name")
+	lparen := p.expect(token.LParen, "'('")
+	if p.failed {
+		return nil
+	}
+
+	// 圆括号内部换行按空白处理。
+	p.parenDepth++
+	p.skipNewlines()
+	if p.current.Kind == token.Illegal {
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	var params []*ast.Param
+	if p.current.Kind != token.RParen {
+		for {
+			mut := false
+			if p.current.Kind == token.Mut {
+				mut = true
+				p.advance()
+			}
+			paramName := p.expect(token.Ident, "parameter name")
+			p.expect(token.Colon, "':'")
+			paramType := p.parseType()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			params = append(params, &ast.Param{
+				Mut:  mut,
+				Name: paramName,
+				Type: paramType,
+			})
+			if p.current.Kind == token.Comma {
+				p.advance()
+				if p.current.Kind == token.RParen {
+					break
+				}
+				continue
+			}
+			break
+		}
+	}
+	if p.current.Kind == token.Illegal {
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	if p.current.Kind != token.RParen {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected ')', found %s", p.current)
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	rparen := p.current
+	p.parenDepth--
+	p.advance()
+
+	var arrow token.Token
+	var result ast.TypeExpr
+	if p.current.Kind == token.Arrow {
+		arrow = p.current
+		p.advance()
+		result = p.parseType()
+		if p.failed {
+			return nil
+		}
+	}
+
+	lbrace := p.expect(token.LBrace, "'{'")
+	if p.failed {
+		return nil
+	}
+	body := p.parseBlock(lbrace)
+	if p.failed {
+		return nil
+	}
+	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Body: body}
+}
+
+func (p *Parser) parseUse() *ast.UseDecl {
+	useTok := p.expect(token.Use, "'use'")
+	first := p.expect(token.Ident, "package path segment")
+	if p.failed {
+		return nil
+	}
+	path := p.parsePathTail(first)
+	if p.failed {
+		return nil
+	}
+	var asTok, aliasTok token.Token
+	glob := false
+	if p.current.Kind == token.As {
+		asTok = p.current
+		p.advance()
+		switch p.current.Kind {
+		case token.Ident:
+			aliasTok = p.current
+			p.advance()
+		case token.Dot:
+			aliasTok = p.current
+			glob = true
+			p.advance()
+		default:
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected alias identifier or '.', found %s", p.current)
+			p.failed = true
+			return nil
+		}
+	}
+	return &ast.UseDecl{
+		Use:   useTok,
+		Path:  path,
+		As:    asTok,
+		Alias: aliasTok,
+		Glob:  glob,
+	}
+}
+
+func (p *Parser) parseTypeDecl() *ast.TypeDecl {
+	typeTok := p.expect(token.Type, "'type'")
+	name := p.expect(token.Ident, "type name")
+	var assign token.Token
+	if p.current.Kind == token.Assign {
+		assign = p.current
+		p.advance()
+	}
+	underlying := p.parseType()
+	if p.failed {
+		return nil
+	}
+	return &ast.TypeDecl{
+		Type:       typeTok,
+		Name:       name,
+		Assign:     assign,
+		Underlying: underlying,
+	}
+}
+
+func (p *Parser) parseConst() *ast.ConstDecl {
+	constTok := p.expect(token.Const, "'const'")
+	name := p.expect(token.Ident, "constant name")
+	p.expect(token.Colon, "':'")
+	constType := p.parseType()
+	if p.failed {
+		return nil
+	}
+	var assign token.Token
+	var value ast.Expr
+	if p.current.Kind == token.Assign {
+		assign = p.current
+		p.advance()
+		value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+	return &ast.ConstDecl{
+		Const:  constTok,
+		Name:   name,
+		Type:   constType,
+		Assign: assign,
+		Value:  value,
+	}
+}
+
+func (p *Parser) parseType() ast.TypeExpr {
+	if p.current.Kind == token.LBracket {
+		lbracket := p.current
+		p.parenDepth++
+		p.advance()
+		length := p.parseExpr()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		if p.current.Kind != token.RBracket {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected ']' in array type, found %s", p.current)
+			p.failed = true
+			p.parenDepth--
+			return nil
+		}
+		rbracket := p.current
+		p.parenDepth--
+		p.advance()
+		elem := p.parseType()
+		if p.failed {
+			return nil
+		}
+		return &ast.ArrayType{LBracket: lbracket, Length: length, RBracket: rbracket, Elem: elem}
+	}
+	if p.current.Kind == token.Ident {
+		tok := p.current
+		p.advance()
+		segments := p.parsePathTail(tok)
+		if p.failed {
+			return nil
+		}
+		if len(segments) == 1 {
+			return &ast.TypeName{Name: tok}
+		}
+		return &ast.TypePath{Segments: segments}
+	}
+	if p.current.Kind == token.LParen {
+		lparen := p.current
+		p.parenDepth++
+		p.advance()
+		if p.failed || p.current.Kind == token.Illegal {
+			p.parenDepth--
+			p.failed = true
+			return nil
+		}
+		if p.current.Kind == token.RParen {
+			rparen := p.current
+			p.parenDepth--
+			p.advance()
+			return &ast.TupleType{LParen: lparen, Elems: nil, RParen: rparen}
+		}
+		first := p.parseType()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		if p.current.Kind == token.RParen {
+			p.parenDepth--
+			p.advance()
+			return first
+		}
+		if p.current.Kind != token.Comma {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected ',' or ')' in tuple type, found %s", p.current)
+			p.failed = true
+			p.parenDepth--
+			return nil
+		}
+		elems := []ast.TypeExpr{first}
+		for p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.RParen {
+				if len(elems) < 2 {
+					p.unexpected("another tuple element")
+					p.parenDepth--
+					return nil
+				}
+				break
+			}
+			elem := p.parseType()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			elems = append(elems, elem)
+		}
+		if p.current.Kind != token.RParen {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected ')' in tuple type, found %s", p.current)
+			p.failed = true
+			p.parenDepth--
+			return nil
+		}
+		rparen := p.current
+		p.parenDepth--
+		p.advance()
+		return &ast.TupleType{LParen: lparen, Elems: elems, RParen: rparen}
+	}
+	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected a type, found %s", p.current)
+	p.failed = true
+	return nil
+}
+
+// parseGroup 解析分组表达式 (Expr) 或元组字面量；圆括号内的换行由 parenDepth 忽略。

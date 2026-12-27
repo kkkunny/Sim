@@ -10,6 +10,21 @@ type Token struct {
 	Kind Kind
 	Text string
 	Pos  reader.Position
+	// Lit 保存字面量解码后的值，仅 Integer/Float/Char/String 使用
+	Lit Literal
+}
+
+// Literal 保存字面量 token 的解码结果
+type Literal struct {
+	Int     uint64  // Integer 字面量值；超出 uint64 时 IntOverflow 为 true
+	Float64 float64 // Float 字面量按 f64 舍入的值
+	Float32 float32 // Float 字面量按 f32 舍入的值
+	Char    rune    // Char 字面量解码后的 Unicode 标量
+	Str     string  // String 字面量解码转义后的内容
+
+	IntOverflow     bool
+	Float64Overflow bool
+	Float32Overflow bool
 }
 
 func LookupIdent(s string) Kind {

@@ -1,0 +1,302 @@
+package analyze
+
+import (
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+func (a *Analyzer) analyzeLogical(expr *ast.BinaryExpr) (hir.Expr, types.Type) {
+	left, leftType := a.analyzeExpr(expr.Left, types.BoolType)
+	right, rightType := a.analyzeExpr(expr.Right, types.BoolType)
+	if left == nil || right == nil {
+		return nil, nil
+	}
+	if !types.Equal(leftType, types.BoolType) || !types.Equal(rightType, types.BoolType) {
+		return nil, nil
+	}
+	op := hir.LogicalAnd
+	if expr.Op.Kind == token.OrOr {
+		op = hir.LogicalOr
+	}
+	return &hir.LogicalExpr{
+		Pos:   expr.Position(),
+		Op:    op,
+		Left:  left,
+		Right: right,
+		Type:  types.BoolType,
+	}, types.BoolType
+}
+
+// analyzeBinary 分析整数算术表达式。整数字面量按期望类型或其他操作数类型适配；
+// 两侧最终必须为同一整数类型，结果类型与操作数相同。
+func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir.Expr, types.Type) {
+	op, ok := binaryOp(expr.Op.Kind)
+	if !ok {
+		panic("parser produced an unsupported binary operator " + expr.Op.String())
+	}
+	comparison := op >= hir.Eq && op <= hir.Ge
+	bitwise := op == hir.BitAnd || op == hir.BitOr || op == hir.BitXor || op == hir.Shl || op == hir.Shr
+
+	context := expected
+	if comparison {
+		context = nil
+	} else {
+		switch context.(type) {
+		case types.Int, types.Float:
+		default:
+			context = nil
+		}
+	}
+
+	var left, right hir.Expr
+	var leftType, rightType types.Type
+	leftLiteral := isLiteralOnlyNumericExpr(expr.Left)
+	rightLiteral := isLiteralOnlyNumericExpr(expr.Right)
+
+	switch {
+	case leftLiteral && rightLiteral:
+		left, leftType = a.analyzeExpr(expr.Left, context)
+		right, rightType = a.analyzeExpr(expr.Right, context)
+	case leftLiteral:
+		right, rightType = a.analyzeExpr(expr.Right, nil)
+		leftContext := context
+		if leftContext == nil {
+			switch t := rightType.(type) {
+			case types.Int:
+				leftContext = t
+			case types.Float:
+				leftContext = t
+			}
+		}
+		left, leftType = a.analyzeExpr(expr.Left, leftContext)
+	case rightLiteral:
+		left, leftType = a.analyzeExpr(expr.Left, nil)
+		rightContext := context
+		if rightContext == nil {
+			switch t := leftType.(type) {
+			case types.Int:
+				rightContext = t
+			case types.Float:
+				rightContext = t
+			}
+		}
+		right, rightType = a.analyzeExpr(expr.Right, rightContext)
+	default:
+		left, leftType = a.analyzeExpr(expr.Left, nil)
+		right, rightType = a.analyzeExpr(expr.Right, nil)
+	}
+
+	if left == nil || right == nil {
+		return nil, nil
+	}
+
+	if bitwise {
+		leftInt, leftOK := leftType.(types.Int)
+		rightInt, rightOK := rightType.(types.Int)
+		if !leftOK || !rightOK {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires integer operands, found %s and %s",
+				expr.Op.Text, leftType, rightType)
+			return nil, nil
+		}
+		if !types.Equal(leftInt, rightInt) {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires operands of the same type, found %s and %s",
+				expr.Op.Text, leftInt, rightInt)
+			return nil, nil
+		}
+		return &hir.BinaryExpr{
+			Pos:         expr.Position(),
+			Op:          op,
+			Left:        left,
+			Right:       right,
+			Type:        leftInt,
+			OperandType: leftInt,
+		}, leftInt
+	}
+
+	if comparison {
+		if !types.Equal(leftType, rightType) {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires operands of the same type, found %s and %s",
+				expr.Op.Text, leftType, rightType)
+			return nil, nil
+		}
+		switch leftType.(type) {
+		case types.Int, types.Bool, types.Float:
+		default:
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s is not supported for type %s", expr.Op.Text, leftType)
+			return nil, nil
+		}
+		return &hir.BinaryExpr{
+			Pos:         expr.Position(),
+			Op:          op,
+			Left:        left,
+			Right:       right,
+			Type:        types.BoolType,
+			OperandType: leftType,
+		}, types.BoolType
+	}
+
+	if !types.Equal(leftType, rightType) {
+		a.reporter.Error(expr.Position(), report.TypeMismatch,
+			"operator %s requires operands of the same type, found %s and %s",
+			expr.Op.Text, leftType, rightType)
+		return nil, nil
+	}
+	switch leftType.(type) {
+	case types.Int, types.Float:
+	default:
+		a.reporter.Error(expr.Position(), report.TypeMismatch,
+			"operator %s requires numeric operands, found %s and %s",
+			expr.Op.Text, leftType, rightType)
+		return nil, nil
+	}
+	return &hir.BinaryExpr{
+		Pos:         expr.Position(),
+		Op:          op,
+		Left:        left,
+		Right:       right,
+		Type:        leftType,
+		OperandType: leftType,
+	}, leftType
+}
+
+// analyzeUnary 分析一元运算符 ! - +。直接作用于整数字面量的负号按可表示范围适配，
+// 其余一元运算要求操作数为对应类型。
+func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.Expr, types.Type) {
+	if expr.Op.Kind == token.Minus {
+		if lit, ok := expr.Operand.(*ast.IntegerLit); ok {
+			if floatType, ok := expected.(types.Float); ok {
+				if lit.Value.Lit.IntOverflow {
+					a.reporter.Error(expr.Position(), report.IntegerLiteralOutOfRange,
+						"negative integer literal -%s does not fit in %s", lit.Value.Text, floatType)
+				}
+				return &hir.FloatLit{Pos: expr.Position(), Type: floatType, Value: -float64(lit.Value.Lit.Int)}, floatType
+			}
+			target := types.I64
+			if intType, ok := expected.(types.Int); ok {
+				target = intType
+			}
+			value, ok := negativeIntegerLiteralValue(lit.Value, target)
+			if !ok {
+				a.reporter.Error(expr.Position(), report.IntegerLiteralOutOfRange,
+					"negative integer literal -%s does not fit in %s", lit.Value.Text, target)
+			}
+			return &hir.IntLit{Pos: expr.Position(), Type: target, Value: value}, target
+		}
+	}
+
+	var operandExpected types.Type
+	if expr.Op.Kind == token.Minus || expr.Op.Kind == token.Plus {
+		switch t := expected.(type) {
+		case types.Int:
+			if isLiteralOnlyNumericExpr(expr.Operand) {
+				operandExpected = t
+			}
+		case types.Float:
+			if isLiteralOnlyNumericExpr(expr.Operand) {
+				operandExpected = t
+			}
+		}
+	}
+	operand, operandType := a.analyzeExpr(expr.Operand, operandExpected)
+	if operand == nil {
+		return nil, nil
+	}
+
+	switch expr.Op.Kind {
+	case token.Bang:
+		if !types.Equal(operandType, types.BoolType) {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator ! requires a bool operand, found %s", operandType)
+			return nil, nil
+		}
+		return &hir.UnaryExpr{
+			Pos:     expr.Position(),
+			Op:      hir.Not,
+			Operand: operand,
+			Type:    types.BoolType,
+		}, types.BoolType
+	case token.Minus, token.Plus:
+		switch operandType.(type) {
+		case types.Int, types.Float:
+		default:
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires a numeric operand, found %s", expr.Op.Text, operandType)
+			return nil, nil
+		}
+		op := hir.Neg
+		if expr.Op.Kind == token.Plus {
+			op = hir.Pos
+		}
+		return &hir.UnaryExpr{
+			Pos:     expr.Position(),
+			Op:      op,
+			Operand: operand,
+			Type:    operandType,
+		}, operandType
+	default:
+		panic("parser produced an unsupported unary operator " + expr.Op.String())
+	}
+}
+
+// isLiteralOnlyNumericExpr 报告表达式是否完全由数值字面量与算术运算构成，
+// 此类表达式可以按上下文期望类型适配。
+func isLiteralOnlyNumericExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.IntegerLit, *ast.FloatLit:
+		return true
+	case *ast.BinaryExpr:
+		return isLiteralOnlyNumericExpr(e.Left) && isLiteralOnlyNumericExpr(e.Right)
+	case *ast.UnaryExpr:
+		return (e.Op.Kind == token.Minus || e.Op.Kind == token.Plus) && isLiteralOnlyNumericExpr(e.Operand)
+	case *ast.GroupExpr:
+		return isLiteralOnlyNumericExpr(e.Value)
+	default:
+		return false
+	}
+}
+
+func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
+	switch kind {
+	case token.Plus:
+		return hir.Add, true
+	case token.Minus:
+		return hir.Sub, true
+	case token.Star:
+		return hir.Mul, true
+	case token.Slash:
+		return hir.Div, true
+	case token.Percent:
+		return hir.Rem, true
+	case token.Eq:
+		return hir.Eq, true
+	case token.Ne:
+		return hir.Ne, true
+	case token.Lt:
+		return hir.Lt, true
+	case token.Le:
+		return hir.Le, true
+	case token.Gt:
+		return hir.Gt, true
+	case token.Ge:
+		return hir.Ge, true
+	case token.BitAnd:
+		return hir.BitAnd, true
+	case token.BitOr:
+		return hir.BitOr, true
+	case token.BitXor:
+		return hir.BitXor, true
+	case token.Shl:
+		return hir.Shl, true
+	case token.Shr:
+		return hir.Shr, true
+	default:
+		return 0, false
+	}
+}

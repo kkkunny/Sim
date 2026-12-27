@@ -12,15 +12,12 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/compile"
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/lex"
-	"github.com/kkkunny/Sim/compiler/load"
-	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
-	"github.com/kkkunny/Sim/compiler/util"
 )
 
 const (
@@ -60,18 +57,18 @@ func TestSpec(t *testing.T) {
 				return
 			}
 
-			pkg, diags := check(path, tc.source)
+			session, program, diags := check(path, tc.source)
 			if tc.run || tc.trap {
 				if len(diags) != 0 {
 					t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
 				}
 				if tc.trap {
-					if err := compileAndExpectTrap(t, pkg); err != nil {
+					if err := compileAndExpectTrap(t, session, program); err != nil {
 						t.Fatal(err)
 					}
 					return
 				}
-				if err := compileAndRun(t, pkg); err != nil {
+				if err := compileAndRun(t, session, program); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -324,33 +321,28 @@ func stripSpans(raw []byte) ([]byte, []sourceSpan, error) {
 	return out.Bytes(), spans, nil
 }
 
-func check(path string, source []byte) (*hir.Package, []report.Diagnostic) {
-	src := reader.New(path, source)
-	reporter := report.NewReporter()
-	file := parse.New(lex.New(src, reporter), reporter).Parse()
-	if reporter.HasErrors() {
-		return nil, reporter.Diagnostics()
-	}
-	pkg := analyze.New(reporter).Analyze(file)
-	return pkg, reporter.Diagnostics()
+func check(path string, source []byte) (*driver.Session, *hir.Program, []report.Diagnostic) {
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource(path, source)
+	return session, program, session.Reporter().Diagnostics()
 }
 
-func compileTestExecutable(t *testing.T, pkg *hir.Package) (string, error) {
+func compileTestExecutable(t *testing.T, session *driver.Session, program *hir.Program) (string, error) {
 	t.Helper()
-	if _, err := util.LookupLinker(); err != nil {
+	if _, err := compile.LookupLinker(); err != nil {
 		t.Skipf("native execution unavailable: %v", err)
 		return "", nil
 	}
 	output := filepath.Join(t.TempDir(), "main.out")
-	if err := compile.Compile(pkg, output); err != nil {
+	if err := session.Compile(program, output); err != nil {
 		return "", fmt.Errorf("compile native executable: %w", err)
 	}
 	return output, nil
 }
 
-func compileAndRun(t *testing.T, pkg *hir.Package) error {
+func compileAndRun(t *testing.T, session *driver.Session, program *hir.Program) error {
 	t.Helper()
-	output, err := compileTestExecutable(t, pkg)
+	output, err := compileTestExecutable(t, session, program)
 	if err != nil {
 		return err
 	}
@@ -365,9 +357,9 @@ func compileAndRun(t *testing.T, pkg *hir.Package) error {
 	return nil
 }
 
-func compileAndExpectTrap(t *testing.T, pkg *hir.Package) error {
+func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Program) error {
 	t.Helper()
-	output, err := compileTestExecutable(t, pkg)
+	output, err := compileTestExecutable(t, session, program)
 	if err != nil {
 		return err
 	}
@@ -445,23 +437,20 @@ func runProjectTest(t *testing.T, testPath string, tc testCase) {
 		t.Fatalf("expected one span marker per //@ error directive (%d), found %d", len(tc.codes), totalSpans)
 	}
 
-	reporter := report.NewReporter()
-	pkg, err := load.LoadProject(tempRoot, reporter)
-	if err != nil {
-		t.Fatalf("load project: %v", err)
-	}
-	diags := reporter.Diagnostics()
+	session := driver.New(config.Options{ProjectRoot: tempRoot})
+	program := session.LoadProgram()
+	diags := session.Reporter().Diagnostics()
 	if tc.run || tc.trap {
 		if len(diags) != 0 {
 			t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
 		}
 		if tc.trap {
-			if err := compileAndExpectTrap(t, pkg); err != nil {
+			if err := compileAndExpectTrap(t, session, program); err != nil {
 				t.Fatal(err)
 			}
 			return
 		}
-		if err := compileAndRun(t, pkg); err != nil {
+		if err := compileAndRun(t, session, program); err != nil {
 			t.Fatal(err)
 		}
 		return

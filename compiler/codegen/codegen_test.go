@@ -7,32 +7,24 @@ import (
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 
-	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/codegen"
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/lex"
-	"github.com/kkkunny/Sim/compiler/parse"
-	"github.com/kkkunny/Sim/compiler/reader"
-	"github.com/kkkunny/Sim/compiler/report"
 )
 
-func frontendPackage(t *testing.T, source string) *hir.Package {
+func frontendProgram(t *testing.T, source string) *hir.Program {
 	t.Helper()
-	src := reader.New("test.sim", []byte(source))
-	reporter := report.NewReporter()
-	file := parse.New(lex.New(src, reporter), reporter).Parse()
-	if reporter.HasErrors() {
-		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("test.sim", []byte(source))
+	if program == nil {
+		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
 	}
-	pkg := analyze.New(reporter).Analyze(file)
-	if reporter.HasErrors() {
-		t.Fatalf("analyze diagnostics: %+v", reporter.Diagnostics())
-	}
-	return pkg
+	return program
 }
 
 func TestGenerateScalarBindings(t *testing.T) {
-	pkg := frontendPackage(t, `fn main() {
+	program := frontendProgram(t, `fn main() {
     let a: i8 = 7
     let b: u64
     let c: bool = true
@@ -50,7 +42,7 @@ func TestGenerateScalarBindings(t *testing.T) {
 	module := ir.NewModule(ctx, "bindings")
 	defer module.Close()
 
-	if err := codegen.Generate(ctx, module, pkg); err != nil {
+	if err := codegen.Generate(ctx, module, program); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
@@ -76,7 +68,7 @@ func TestGenerateScalarBindings(t *testing.T) {
 }
 
 func TestGenerateArithmeticInstructions(t *testing.T) {
-	pkg := frontendPackage(t, `fn main() {
+	program := frontendProgram(t, `fn main() {
     let a: i32 = 5
     let b: i32 = 2
     let s: i32 = a + b * 3 - a / b % 2
@@ -91,7 +83,7 @@ func TestGenerateArithmeticInstructions(t *testing.T) {
 	module := ir.NewModule(ctx, "arithmetic")
 	defer module.Close()
 
-	if err := codegen.Generate(ctx, module, pkg); err != nil {
+	if err := codegen.Generate(ctx, module, program); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
@@ -113,7 +105,7 @@ func TestGenerateArithmeticInstructions(t *testing.T) {
 }
 
 func TestGenerateUnaryInstructions(t *testing.T) {
-	pkg := frontendPackage(t, `fn main() {
+	program := frontendProgram(t, `fn main() {
     let flag: bool = true
     let x: i32 = 5
     let a: i32 = -x
@@ -128,7 +120,7 @@ func TestGenerateUnaryInstructions(t *testing.T) {
 	module := ir.NewModule(ctx, "unary")
 	defer module.Close()
 
-	if err := codegen.Generate(ctx, module, pkg); err != nil {
+	if err := codegen.Generate(ctx, module, program); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
@@ -146,7 +138,7 @@ func TestGenerateUnaryInstructions(t *testing.T) {
 }
 
 func TestGenerateGroupingPrecedence(t *testing.T) {
-	pkg := frontendPackage(t, `fn main() {
+	program := frontendProgram(t, `fn main() {
     let x: i32 = 5
     let d: i32 = (x + 1) * 2
     x; d;
@@ -157,7 +149,7 @@ func TestGenerateGroupingPrecedence(t *testing.T) {
 	module := ir.NewModule(ctx, "grouping")
 	defer module.Close()
 
-	if err := codegen.Generate(ctx, module, pkg); err != nil {
+	if err := codegen.Generate(ctx, module, program); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
@@ -173,17 +165,21 @@ func TestGenerateGroupingPrecedence(t *testing.T) {
 }
 
 func TestGenerateModule(t *testing.T) {
-	pkg := &hir.Package{Functions: []*hir.Function{
-		{Name: "main", Body: &hir.Block{}},
-		{Name: "helper", Body: &hir.Block{Stmts: []hir.Stmt{&hir.BlockStmt{Block: &hir.Block{}}}}},
-	}}
+	mainFn := &hir.Function{Name: "main", Body: &hir.Block{}}
+	program := &hir.Program{
+		Main: mainFn,
+		Packages: []*hir.Package{{Functions: []*hir.Function{
+			mainFn,
+			{Name: "helper", Body: &hir.Block{Stmts: []hir.Stmt{&hir.BlockStmt{Block: &hir.Block{}}}}},
+		}}},
+	}
 
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 	module := ir.NewModule(ctx, "test")
 	defer module.Close()
 
-	if err := codegen.Generate(ctx, module, pkg); err != nil {
+	if err := codegen.Generate(ctx, module, program); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()

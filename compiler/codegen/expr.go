@@ -1,0 +1,263 @@
+package codegen
+
+import (
+	"fmt"
+
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/types"
+	"github.com/kkkunny/go-llvm"
+)
+
+func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
+	switch e := expr.(type) {
+	case *hir.IntLit:
+		i := g.ctx.Int(e.Type.Bits)
+		return g.ctx.ConstInt(i, e.Value).Dyn(), true, nil
+	case *hir.BoolLit:
+		var v uint64
+		if e.Value {
+			v = 1
+		}
+		return g.ctx.ConstInt(g.ctx.Int(1), v).Dyn(), true, nil
+	case *hir.FloatLit:
+		ft := floatLLVMType(g.ctx, e.Type)
+		return g.ctx.ConstFloat(ft, e.Value).Dyn(), true, nil
+	case *hir.StrLit:
+		return g.strLiteral(e.Value)
+	case *hir.ConstRef:
+		return g.constValue(e.Const)
+	case *hir.LocalRef:
+		slot, ok := g.slots[e.Local]
+		if !ok {
+			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
+		}
+		t, err := llvmTypeOf(g.ctx, e.Local.Type)
+		if err != nil {
+			return value{}, false, err
+		}
+		loaded := g.builder.Load[llvm.DynT](slot, t.DynType(), e.Local.Name)
+		return loaded.Value, true, nil
+	case *hir.CallExpr:
+		if e.Type == nil {
+			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
+		}
+		args := make([]llvm.AnyValue, len(e.Args))
+		for i, arg := range e.Args {
+			v, hasValue, err := g.expr(arg)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("call argument %d has no value", i)
+			}
+			args[i] = v
+		}
+		callee, ok := g.functions[e.Callee]
+		if !ok {
+			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
+		}
+		if types.Equal(e.Type, types.UnitType) {
+			g.builder.Call[llvm.VoidT](callee, args, "")
+			return value{}, false, nil
+		}
+		call := g.builder.Call[llvm.DynT](callee, args, "")
+		return call.Value, true, nil
+	case *hir.AssignExpr:
+		v, hasValue, err := g.expr(e.Value)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasValue {
+			return value{}, false, fmt.Errorf("assignment value has no value")
+		}
+		if e.Target == nil {
+			return value{}, false, fmt.Errorf("assignment has no target")
+		}
+		slot, ok := g.slots[e.Target]
+		if !ok {
+			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Target.Name)
+		}
+		g.builder.Store(v, slot)
+		return value{}, false, nil
+	case *hir.LogicalExpr:
+		return g.logical(e)
+	case *hir.BlockExpr:
+		return g.blockValue(e.Block)
+	case *hir.IfExpr:
+		return g.ifExpr(e)
+	case *hir.ForExpr:
+		return g.forExpr(e)
+	case *hir.ArrayLit:
+		arrType, ok := e.Type.(*types.Array)
+		if !ok {
+			return value{}, false, fmt.Errorf("array literal has non-array type %s", e.Type)
+		}
+		elemLLVM, err := llvmTypeOf(g.ctx, arrType.Elem)
+		if err != nil {
+			return value{}, false, err
+		}
+		llvmArr := g.ctx.Array(elemLLVM, arrType.Length)
+		if len(e.Elems) == 0 {
+			return g.ctx.ConstZero(llvmArr).Dyn(), true, nil
+		}
+		agg := g.ctx.ConstZero(llvmArr).Dyn()
+		for i, elemExpr := range e.Elems {
+			v, hasValue, err := g.expr(elemExpr)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("array element %d has no value", i)
+			}
+			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
+		}
+		return agg, true, nil
+	case *hir.IndexExpr:
+		base, hasBase, err := g.expr(e.Base)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasBase {
+			return value{}, false, fmt.Errorf("index base has no value")
+		}
+		if e.IsTuple {
+			result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.TupleIndex)}, "")
+			return result, true, nil
+		}
+		arrayType, ok := e.BaseType.(*types.Array)
+		if !ok {
+			return value{}, false, fmt.Errorf("unsupported index base type %s", e.BaseType)
+		}
+		indexDyn, hasIndex, err := g.expr(e.Index)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasIndex {
+			return value{}, false, fmt.Errorf("index expression has no value")
+		}
+		index, err := g.asInt(indexDyn)
+		if err != nil {
+			return value{}, false, err
+		}
+		indexType := g.ctx.Int(types.Usize.Bits)
+		lengthConst := g.ctx.ConstInt(indexType, arrayType.Length).Value
+		outOfBounds := g.builder.ICmp(llvm.IntUGE, index, lengthConst, "")
+		if err := g.branchOnTrap(outOfBounds); err != nil {
+			return value{}, false, err
+		}
+		elemLLVM, err := llvmTypeOf(g.ctx, arrayType.Elem)
+		if err != nil {
+			return value{}, false, err
+		}
+		llvmArr := g.ctx.Array(elemLLVM, arrayType.Length)
+		slot := g.builder.Alloca(llvmArr, "index.base")
+		g.builder.Store(base, slot)
+		zero := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
+		ptr := g.builder.GEP(llvmArr, slot, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
+		loaded := g.builder.Load[llvm.DynT](ptr, elemLLVM.DynType(), "")
+		return loaded.Value, true, nil
+	case *hir.TupleLit:
+		tt, ok := e.Type.(*types.Tuple)
+		if !ok {
+			return value{}, false, fmt.Errorf("tuple literal has non-tuple type %s", e.Type)
+		}
+		elemTypes, err := llvmTypes(g.ctx, tt.Elems)
+		if err != nil {
+			return value{}, false, err
+		}
+		structType := g.ctx.Struct(elemTypes, false)
+		if len(e.Elems) == 0 {
+			return g.ctx.ConstStruct(false).Dyn(), true, nil
+		}
+		agg := g.ctx.ConstZero(structType).Dyn()
+		for i, elem := range e.Elems {
+			v, hasValue, err := g.expr(elem)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("tuple element %d has no value", i)
+			}
+			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
+		}
+		return agg, true, nil
+	case *hir.CastExpr:
+		operand, hasOperand, err := g.expr(e.Value)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasOperand {
+			return value{}, false, fmt.Errorf("cast operand has no value")
+		}
+		result, err := g.cast(e, operand)
+		if err != nil {
+			return value{}, false, err
+		}
+		return result, true, nil
+	case *hir.BinaryExpr:
+		left, hasLeft, err := g.expr(e.Left)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasLeft {
+			return value{}, false, fmt.Errorf("binary expression left operand has no value")
+		}
+		right, hasRight, err := g.expr(e.Right)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasRight {
+			return value{}, false, fmt.Errorf("binary expression right operand has no value")
+		}
+		result, err := g.binary(e, left, right)
+		if err != nil {
+			return value{}, false, err
+		}
+		return result, true, nil
+	case *hir.UnaryExpr:
+		operand, hasOperand, err := g.expr(e.Operand)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasOperand {
+			return value{}, false, fmt.Errorf("unary expression operand has no value")
+		}
+		result, err := g.unary(e, operand)
+		if err != nil {
+			return value{}, false, err
+		}
+		return result, true, nil
+	default:
+		return value{}, false, fmt.Errorf("unsupported expression %T", expr)
+	}
+}

@@ -6,10 +6,10 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/hir/types"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 type PackageInput struct {
@@ -52,10 +52,10 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 	return exp
 }
 
-// AnalyzePackages 按依赖优先顺序分析多个包并合并为可供后端的程序包。
-func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Package {
+// AnalyzePackages 按依赖优先顺序分析多个包并合并为可供后端的程序
+func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Program {
 	exports := make(map[string]*packageExports)
-	combined := &hir.Package{}
+	program := &hir.Program{}
 	for _, input := range inputs {
 		a := New(reporter)
 		a.packagePath = input.Path
@@ -65,15 +65,13 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Pack
 		for _, fn := range pkg.Functions {
 			fn.PackagePath = input.Path
 			if input.Path == "" && fn.Name == "main" {
-				combined.Main = fn
+				program.Main = fn
 			}
 		}
 		exports[input.Path] = a.buildPackageExports(pkg)
-		combined.Functions = append(combined.Functions, pkg.Functions...)
-		combined.Consts = append(combined.Consts, pkg.Consts...)
-		combined.Types = append(combined.Types, pkg.Types...)
+		program.Packages = append(program.Packages, pkg)
 	}
-	return combined
+	return program
 }
 
 func pathPosition(segments []token.Token) reader.Position {

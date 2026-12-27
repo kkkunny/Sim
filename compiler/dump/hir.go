@@ -1,29 +1,43 @@
-package hir
+package dump
 
 import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/kkkunny/Sim/compiler/hir"
 )
 
-func Print(w io.Writer, pkg *Package) {
+func HIR(w io.Writer, program *hir.Program) {
 	var b strings.Builder
+	for i, pkg := range program.Packages {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		if pkg.Path != "" {
+			fmt.Fprintf(&b, "// package %s\n", pkg.Path)
+		}
+		printPackage(&b, pkg)
+	}
+	io.WriteString(w, b.String())
+}
+
+func printPackage(b *strings.Builder, pkg *hir.Package) {
 	for _, td := range pkg.Types {
-		kind := "type"
 		if td.Aliased {
-			fmt.Fprintf(&b, "type %s = %s\n", td.Name, td.Type)
+			fmt.Fprintf(b, "type %s = %s\n", td.Name, td.Type)
 		} else {
-			fmt.Fprintf(&b, "%s %s %s\n", kind, td.Name, td.Type)
+			fmt.Fprintf(b, "type %s %s\n", td.Name, td.Type)
 		}
 	}
 	for _, c := range pkg.Consts {
-		fmt.Fprintf(&b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
+		fmt.Fprintf(b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
 	}
 	for i, fn := range pkg.Functions {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "fn %s(", fn.Name)
+		fmt.Fprintf(b, "fn %s(", fn.Name)
 		for i, param := range fn.Params {
 			if i > 0 {
 				b.WriteString(", ")
@@ -31,45 +45,44 @@ func Print(w io.Writer, pkg *Package) {
 			if param.Local.Mutable {
 				b.WriteString("mut ")
 			}
-			fmt.Fprintf(&b, "%s: %s", param.Local.Name, param.Local.Type)
+			fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
 		}
 		b.WriteString(") ")
-		printBlock(&b, fn.Body, 0)
+		printHIRBlock(b, fn.Body, 0)
 	}
-	io.WriteString(w, b.String())
 }
 
-func printBlock(b *strings.Builder, block *Block, depth int) {
+func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {
 	b.WriteString("{\n")
 	indent := strings.Repeat("    ", depth+1)
 	for _, stmt := range block.Stmts {
 		b.WriteString(indent)
 		switch s := stmt.(type) {
-		case *BlockStmt:
-			printBlock(b, s.Block, depth+1)
-		case *LetStmt:
+		case *hir.BlockStmt:
+			printHIRBlock(b, s.Block, depth+1)
+		case *hir.LetStmt:
 			b.WriteString("let ")
 			if s.Local.Mutable {
 				b.WriteString("mut ")
 			}
 			fmt.Fprintf(b, "%s: %s = ", s.Local.Name, s.Local.Type)
-			printExpr(b, s.Init)
-		case *ContinueStmt:
+			printHIRExpr(b, s.Init)
+		case *hir.ContinueStmt:
 			b.WriteString("continue")
-		case *BreakStmt:
+		case *hir.BreakStmt:
 			b.WriteString("break")
 			if s.Value != nil {
 				b.WriteByte(' ')
-				printExpr(b, s.Value)
+				printHIRExpr(b, s.Value)
 			}
-		case *ReturnStmt:
+		case *hir.ReturnStmt:
 			b.WriteString("return")
 			if s.Value != nil {
 				b.WriteByte(' ')
-				printExpr(b, s.Value)
+				printHIRExpr(b, s.Value)
 			}
-		case *ExprStmt:
-			printExpr(b, s.Value)
+		case *hir.ExprStmt:
+			printHIRExpr(b, s.Value)
 		}
 		b.WriteByte('\n')
 	}
@@ -77,117 +90,117 @@ func printBlock(b *strings.Builder, block *Block, depth int) {
 	b.WriteByte('}')
 }
 
-func printExpr(b *strings.Builder, expr Expr) {
+func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 	switch e := expr.(type) {
-	case *IntLit:
+	case *hir.IntLit:
 		if e.Type.Signed {
 			fmt.Fprintf(b, "%d", int64(e.Value))
 		} else {
 			fmt.Fprintf(b, "%d", e.Value)
 		}
-	case *FloatLit:
+	case *hir.FloatLit:
 		fmt.Fprintf(b, "%g", e.Value)
-	case *StrLit:
+	case *hir.StrLit:
 		fmt.Fprintf(b, "%q", e.Value)
-	case *BoolLit:
+	case *hir.BoolLit:
 		if e.Value {
 			b.WriteString("true")
 		} else {
 			b.WriteString("false")
 		}
-	case *ConstRef:
+	case *hir.ConstRef:
 		b.WriteString(e.Const.Name)
-	case *LocalRef:
+	case *hir.LocalRef:
 		b.WriteString(e.Local.Name)
-	case *CallExpr:
+	case *hir.CallExpr:
 		b.WriteString(e.Callee.Name)
 		b.WriteByte('(')
 		for i, arg := range e.Args {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			printExpr(b, arg)
+			printHIRExpr(b, arg)
 		}
 		b.WriteByte(')')
-	case *AssignExpr:
+	case *hir.AssignExpr:
 		if e.Target != nil {
 			b.WriteString(e.Target.Name)
 		} else {
 			b.WriteString("<invalid>")
 		}
 		b.WriteString(" = ")
-		printExpr(b, e.Value)
-	case *BinaryExpr:
+		printHIRExpr(b, e.Value)
+	case *hir.BinaryExpr:
 		b.WriteByte('(')
-		printExpr(b, e.Left)
+		printHIRExpr(b, e.Left)
 		b.WriteByte(' ')
 		b.WriteString(e.Op.String())
 		b.WriteByte(' ')
-		printExpr(b, e.Right)
+		printHIRExpr(b, e.Right)
 		b.WriteByte(')')
-	case *LogicalExpr:
+	case *hir.LogicalExpr:
 		b.WriteByte('(')
-		printExpr(b, e.Left)
+		printHIRExpr(b, e.Left)
 		b.WriteByte(' ')
 		b.WriteString(e.Op.String())
 		b.WriteByte(' ')
-		printExpr(b, e.Right)
+		printHIRExpr(b, e.Right)
 		b.WriteByte(')')
-	case *IndexExpr:
-		printExpr(b, e.Base)
+	case *hir.IndexExpr:
+		printHIRExpr(b, e.Base)
 		b.WriteByte('[')
 		if e.IsTuple {
 			fmt.Fprintf(b, "%d", e.TupleIndex)
 		} else {
-			printExpr(b, e.Index)
+			printHIRExpr(b, e.Index)
 		}
 		b.WriteByte(']')
-	case *ArrayLit:
+	case *hir.ArrayLit:
 		b.WriteByte('[')
 		for i, elem := range e.Elems {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			printExpr(b, elem)
+			printHIRExpr(b, elem)
 		}
 		b.WriteByte(']')
-	case *TupleLit:
+	case *hir.TupleLit:
 		b.WriteByte('(')
 		for i, elem := range e.Elems {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			printExpr(b, elem)
+			printHIRExpr(b, elem)
 		}
 		b.WriteByte(')')
-	case *CastExpr:
+	case *hir.CastExpr:
 		b.WriteByte('(')
-		printExpr(b, e.Value)
+		printHIRExpr(b, e.Value)
 		b.WriteString(" as ")
 		b.WriteString(e.Type.String())
 		b.WriteByte(')')
-	case *BlockExpr:
-		printBlock(b, e.Block, 1)
-	case *IfExpr:
+	case *hir.BlockExpr:
+		printHIRBlock(b, e.Block, 1)
+	case *hir.IfExpr:
 		b.WriteString("if ")
-		printExpr(b, e.Cond)
+		printHIRExpr(b, e.Cond)
 		b.WriteByte(' ')
-		printBlock(b, e.Then, 1)
+		printHIRBlock(b, e.Then, 1)
 		if e.Else != nil {
 			b.WriteString(" else ")
-			printExpr(b, e.Else)
+			printHIRExpr(b, e.Else)
 		}
-	case *ForExpr:
+	case *hir.ForExpr:
 		b.WriteString("for ")
 		if e.Cond != nil {
-			printExpr(b, e.Cond)
+			printHIRExpr(b, e.Cond)
 			b.WriteByte(' ')
 		}
-		printBlock(b, e.Body, 1)
-	case *UnaryExpr:
+		printHIRBlock(b, e.Body, 1)
+	case *hir.UnaryExpr:
 		b.WriteByte('(')
 		b.WriteString(e.Op.String())
-		printExpr(b, e.Operand)
+		printHIRExpr(b, e.Operand)
 		b.WriteByte(')')
 	}
 }

@@ -1,16 +1,21 @@
 package hir
 
 import (
-	"github.com/kkkunny/Sim/compiler/hir/types"
 	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/types"
 )
+
+// Program 是可供后端生成的完整程序，包含按依赖顺序排列的全部包
+type Program struct {
+	Packages []*Package
+	Main     *Function
+}
 
 type Package struct {
 	Path      string
 	Functions []*Function
 	Consts    []*Const
 	Types     []*TypeDecl
-	Main      *Function
 }
 
 type TypeDecl struct {
