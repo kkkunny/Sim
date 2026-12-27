@@ -5,11 +5,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lex"
+	"github.com/kkkunny/Sim/compiler/load"
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
@@ -45,11 +45,17 @@ func parseSource(path string) (*ast.File, *report.Reporter) {
 }
 
 func loadPackage(path string) (*hir.Package, *report.Reporter) {
-	file, reporter := parseSource(path)
-	if reporter.HasErrors() {
-		return nil, reporter
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: resolve source path %s: %v\n", path, err)
+		os.Exit(1)
 	}
-	pkg := analyze.New(reporter).Analyze(file)
+	reporter := report.NewReporter()
+	pkg, err := load.LoadProject(filepath.Dir(absPath), reporter)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: load project: %v\n", err)
+		os.Exit(1)
+	}
 	return pkg, reporter
 }
 
