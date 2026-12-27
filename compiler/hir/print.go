@@ -45,7 +45,11 @@ func printBlock(b *strings.Builder, block *Block, depth int) {
 func printExpr(b *strings.Builder, expr Expr) {
 	switch e := expr.(type) {
 	case *IntLit:
-		fmt.Fprintf(b, "%d", e.Value)
+		if e.Type.Signed {
+			fmt.Fprintf(b, "%d", int64(e.Value))
+		} else {
+			fmt.Fprintf(b, "%d", e.Value)
+		}
 	case *BoolLit:
 		if e.Value {
 			b.WriteString("true")
@@ -69,6 +73,11 @@ func printExpr(b *strings.Builder, expr Expr) {
 		b.WriteString(e.Op.String())
 		b.WriteByte(' ')
 		printExpr(b, e.Right)
+		b.WriteByte(')')
+	case *UnaryExpr:
+		b.WriteByte('(')
+		b.WriteString(e.Op.String())
+		printExpr(b, e.Operand)
 		b.WriteByte(')')
 	}
 }

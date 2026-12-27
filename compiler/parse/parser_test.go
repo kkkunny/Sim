@@ -176,6 +176,49 @@ func TestParseArithmeticPrecedenceAndAssociativity(t *testing.T) {
 	}
 }
 
+func TestParseUnaryOperators(t *testing.T) {
+	source := `fn main() {
+    let a = -x + +y
+    let b = !flag
+    let c = -x * 2
+}`
+	file, diags := parseSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	stmts := file.Decls[0].Body.Stmts
+	if len(stmts) != 3 {
+		t.Fatalf("statement count = %d, want 3", len(stmts))
+	}
+
+	a := stmts[0].(*ast.LetStmt).Value.(*ast.BinaryExpr)
+	if a.Op.Kind != token.Plus {
+		t.Fatalf("a root op = %s, want '+'", a.Op)
+	}
+	aLeft, ok := a.Left.(*ast.UnaryExpr)
+	if !ok || aLeft.Op.Kind != token.Minus {
+		t.Fatalf("a left = %#v, want unary '-'", a.Left)
+	}
+	aRight, ok := a.Right.(*ast.UnaryExpr)
+	if !ok || aRight.Op.Kind != token.Plus {
+		t.Fatalf("a right = %#v, want unary '+'", a.Right)
+	}
+
+	b := stmts[1].(*ast.LetStmt).Value.(*ast.UnaryExpr)
+	if b.Op.Kind != token.Bang {
+		t.Fatalf("b op = %s, want '!'", b.Op)
+	}
+
+	c := stmts[2].(*ast.LetStmt).Value.(*ast.BinaryExpr)
+	if c.Op.Kind != token.Star {
+		t.Fatalf("c root op = %s, want '*'", c.Op)
+	}
+	cNeg, ok := c.Left.(*ast.UnaryExpr)
+	if !ok || cNeg.Op.Kind != token.Minus {
+		t.Fatalf("c left = %#v, want unary '-'", c.Left)
+	}
+}
+
 func TestParseBoolAndIntegerLiterals(t *testing.T) {
 	file, diags := parseSource("fn main() { true; false; 42; }")
 	if len(diags) != 0 {
@@ -218,6 +261,7 @@ func TestParseDiagnostics(t *testing.T) {
 		{"hex literal not introduced", "fn main() { let x = 0x10; x; }", report.ExpectedSeparator},
 		{"digit separator not introduced", "fn main() { let x = 1_000; x; }", report.ExpectedSeparator},
 		{"binary operator missing right operand", "fn main() { 1 + }", report.UnexpectedToken},
+		{"unary operator missing operand", "fn main() { - }", report.UnexpectedToken},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -96,6 +96,17 @@ func TestArithmeticOperatorTokens(t *testing.T) {
 	}
 }
 
+func TestUnaryOperatorToken(t *testing.T) {
+	tokens, diags := scan("!a+-b")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	want := []token.Kind{token.Bang, token.Ident, token.Plus, token.Minus, token.Ident}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("kinds = %v, want %v", got, want)
+	}
+}
+
 func TestSlashOperatorAndComments(t *testing.T) {
 	tokens, diags := scan("a/b// c\nd/*e*/f")
 	if len(diags) != 0 {

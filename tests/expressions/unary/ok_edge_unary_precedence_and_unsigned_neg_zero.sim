@@ -1,0 +1,10 @@
+// 测试内容：一元运算优先级高于乘除、右结合，且无符号类型的 -0 合法
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let x: i16 = 7
+    let a: i16 = -x * 2 + +x
+    let b: u8 = -0
+    let flag: bool = !false
+    x; a; b; flag;
+}

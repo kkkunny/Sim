@@ -134,3 +134,34 @@ type BinaryExpr struct {
 
 func (*BinaryExpr) exprNode()                   {}
 func (e *BinaryExpr) Position() reader.Position { return e.Pos }
+
+type UnaryOp uint8
+
+const (
+	Neg UnaryOp = iota + 1
+	Pos
+	Not
+)
+
+func (op UnaryOp) String() string {
+	switch op {
+	case Neg:
+		return "-"
+	case Pos:
+		return "+"
+	case Not:
+		return "!"
+	default:
+		panic("invalid unary operator")
+	}
+}
+
+type UnaryExpr struct {
+	Pos     reader.Position
+	Op      UnaryOp
+	Operand Expr
+	Type    types.Type
+}
+
+func (*UnaryExpr) exprNode()                   {}
+func (e *UnaryExpr) Position() reader.Position { return e.Pos }

@@ -29,12 +29,12 @@ go run -tags <stage> . <file.sim>
 
 After `compile`, run the result with `./main.out`.
 
-The implemented language subset is section 1.2 plus items 18–19 of `todo.md`.
+The implemented language subset is section 1.2 plus items 18–20 of `todo.md`.
 Expressions cover literals, local identifiers, right-associative `=`
-assignments, and integer arithmetic `+ - * / %` with precedence and
-deterministic overflow/divide/remainder traps. There are no packages, imports,
-comparison operators, control flow, function parameters, return values, or
-runtime library yet.
+assignments, integer arithmetic `+ - * / %` with precedence and deterministic
+overflow/divide/remainder traps, and unary `! - +`.
+There are no packages, imports, comparison operators, control flow, function
+parameters, return values, or runtime library yet.
 
 ## Specs & TODO
 
@@ -56,7 +56,9 @@ runtime library yet.
   newline/integer tokens and skips nested block comments.
 - `compiler/parse` separates statements/declarations with newline or `;`;
   newlines in grouping parentheses are ignored by the parser context, not by a
-  global lexer filter.
+  global lexer filter. Unary prefix operators bind tighter than `* / %`,
+  which bind tighter than `+ -`, which bind tighter than right-associative
+  assignment.
 - `compiler/analyze` checks the function table, requires exactly one `main`,
   resolves local scopes, enforces mutability/type/zero-value rules, and reports
   duplicate or unused locals. Shadows are allowed only in nested scopes.
@@ -66,7 +68,8 @@ runtime library yet.
   native `main(i32, ptr, ptr) -> i32` wrapper returns 0. Scalars use LLVM iN
   (bool is i1); locals are stack slots with loads/stores. Checked integer
   arithmetic branches to an `llvm.trap` block on overflow or invalid
-  division/remainder.
+  division/remainder; unary `-` on the signed minimum or a nonzero unsigned
+  also traps.
 - `compiler/compile` owns target-machine, LLVM context/module, and object
   lifetime. `TargetMachine.ApplyTo` must run before IR generation, and final
   linking invokes only the system linker driver on the emitted object.

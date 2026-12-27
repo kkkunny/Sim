@@ -144,7 +144,8 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return &ast.BlockStmt{Block: p.parseBlock(lbrace)}
 	case token.Let:
 		return p.parseLet()
-	case token.Ident, token.Integer, token.True, token.False:
+	case token.Ident, token.Integer, token.True, token.False,
+		token.Bang, token.Minus, token.Plus:
 		value := p.parseExpr()
 		if p.failed {
 			return nil
@@ -232,22 +233,42 @@ func (p *Parser) parseAdd() ast.Expr {
 	return left
 }
 
-// parseMul 解析乘除余表达式；左结合。
+// parseMul 解析乘除余表达式；左结合，优先级低于一元运算。
 func (p *Parser) parseMul() ast.Expr {
-	left := p.parsePrimary()
+	left := p.parseUnary()
 	if p.failed {
 		return nil
 	}
 	for p.current.Kind == token.Star || p.current.Kind == token.Slash || p.current.Kind == token.Percent {
 		op := p.current
 		p.advance()
-		right := p.parsePrimary()
+		right := p.parseUnary()
 		if p.failed {
 			return nil
 		}
 		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
 	}
 	return left
+}
+
+// parseUnary 解析右结合的前缀一元表达式。
+func (p *Parser) parseUnary() ast.Expr {
+	if p.current.Kind == token.Illegal {
+		p.failed = true
+		return nil
+	}
+	switch p.current.Kind {
+	case token.Bang, token.Minus, token.Plus:
+		op := p.current
+		p.advance()
+		operand := p.parseUnary()
+		if p.failed {
+			return nil
+		}
+		return &ast.UnaryExpr{Op: op, Operand: operand}
+	default:
+		return p.parsePrimary()
+	}
 }
 
 func (p *Parser) parsePrimary() ast.Expr {

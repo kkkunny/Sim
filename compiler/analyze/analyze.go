@@ -211,6 +211,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		actual = types.UnitType
 	case *ast.BinaryExpr:
 		result, actual = a.analyzeBinary(e, expected)
+	case *ast.UnaryExpr:
+		result, actual = a.analyzeUnary(e, expected)
 	}
 
 	if expected != nil && actual != nil && !types.Equal(actual, expected) {
@@ -292,6 +294,70 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 	}, leftInt
 }
 
+// analyzeUnary 分析一元运算符 ! - +。直接作用于整数字面量的负号按可表示范围适配，
+// 其余一元运算要求操作数为对应类型。
+func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.Expr, types.Type) {
+	if expr.Op.Kind == token.Minus {
+		if lit, ok := expr.Operand.(*ast.IntegerLit); ok {
+			target := types.I64
+			if intType, ok := expected.(types.Int); ok {
+				target = intType
+			}
+			value, ok := negativeIntegerLiteralValue(lit.Value.Text, target)
+			if !ok {
+				a.reporter.Error(expr.Position(), report.IntegerLiteralOutOfRange,
+					"negative integer literal -%s does not fit in %s", lit.Value.Text, target)
+			}
+			return &hir.IntLit{Pos: expr.Position(), Type: target, Value: value}, target
+		}
+	}
+
+	var operandExpected types.Type
+	if expr.Op.Kind == token.Minus || expr.Op.Kind == token.Plus {
+		if intType, ok := expected.(types.Int); ok && isLiteralOnlyIntExpr(expr.Operand) {
+			operandExpected = intType
+		}
+	}
+	operand, operandType := a.analyzeExpr(expr.Operand, operandExpected)
+	if operand == nil {
+		return nil, nil
+	}
+
+	switch expr.Op.Kind {
+	case token.Bang:
+		if !types.Equal(operandType, types.BoolType) {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator ! requires a bool operand, found %s", operandType)
+			return nil, nil
+		}
+		return &hir.UnaryExpr{
+			Pos:     expr.Position(),
+			Op:      hir.Not,
+			Operand: operand,
+			Type:    types.BoolType,
+		}, types.BoolType
+	case token.Minus, token.Plus:
+		intType, ok := operandType.(types.Int)
+		if !ok {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires an integer operand, found %s", expr.Op.Text, operandType)
+			return nil, nil
+		}
+		op := hir.Neg
+		if expr.Op.Kind == token.Plus {
+			op = hir.Pos
+		}
+		return &hir.UnaryExpr{
+			Pos:     expr.Position(),
+			Op:      op,
+			Operand: operand,
+			Type:    intType,
+		}, intType
+	default:
+		panic("parser produced an unsupported unary operator " + expr.Op.String())
+	}
+}
+
 // isLiteralOnlyIntExpr 报告表达式是否完全由整数字面量与算术运算构成，
 // 此类表达式可以按上下文期望类型统一适配。
 func isLiteralOnlyIntExpr(expr ast.Expr) bool {
@@ -300,6 +366,8 @@ func isLiteralOnlyIntExpr(expr ast.Expr) bool {
 		return true
 	case *ast.BinaryExpr:
 		return isLiteralOnlyIntExpr(e.Left) && isLiteralOnlyIntExpr(e.Right)
+	case *ast.UnaryExpr:
+		return (e.Op.Kind == token.Minus || e.Op.Kind == token.Plus) && isLiteralOnlyIntExpr(e.Operand)
 	default:
 		return false
 	}
@@ -365,4 +433,29 @@ func integerLiteralValue(text string, target types.Int) (uint64, bool) {
 		}
 	}
 	return value, true
+}
+
+// negativeIntegerLiteralValue 处理直接加负号的整数字面量，允许有符号类型的最小负数，
+// 返回按目标位宽截断后的二补码表示。
+func negativeIntegerLiteralValue(text string, target types.Int) (uint64, bool) {
+	magnitude, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	if magnitude == 0 {
+		return 0, true
+	}
+	if !target.Signed {
+		return 0, false
+	}
+	var maxMagnitude uint64
+	if target.Bits == 64 {
+		maxMagnitude = uint64(1) << 63
+	} else {
+		maxMagnitude = uint64(1) << (target.Bits - 1)
+	}
+	if magnitude > maxMagnitude {
+		return 0, false
+	}
+	return ^magnitude + 1, true
 }

@@ -23,6 +23,7 @@ const (
 	Star
 	Slash
 	Percent
+	Bang
 	LParen
 	RParen
 	LBrace
@@ -67,6 +68,8 @@ func (k Kind) String() string {
 		return "'/'"
 	case Percent:
 		return "'%'"
+	case Bang:
+		return "'!'"
 	case LParen:
 		return "'('"
 	case RParen:

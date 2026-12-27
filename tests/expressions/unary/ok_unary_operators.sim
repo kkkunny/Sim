@@ -1,0 +1,12 @@
+// 测试内容：一元运算符 ! - + 对布尔与整数类型按规则求值
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let flag: bool = true
+    let x: i32 = -5
+    let y: i32 = +x
+    let not_flag: bool = !flag
+    let double_not: bool = !!flag
+    let min_i8: i8 = -128
+    flag; x; y; not_flag; double_not; min_i8;
+}

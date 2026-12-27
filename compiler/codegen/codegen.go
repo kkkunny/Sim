@@ -178,6 +178,19 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 			return llvm.Value[llvm.IntT]{}, false, err
 		}
 		return result, true, nil
+	case *hir.UnaryExpr:
+		operand, hasOperand, err := g.expr(e.Operand)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if !hasOperand {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unary expression operand has no value")
+		}
+		result, err := g.unary(e, operand)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		return result, true, nil
 	default:
 		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
 	}
@@ -223,6 +236,33 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 		return g.divRem(expr, left, right)
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
+	}
+}
+
+func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+	switch expr.Op {
+	case hir.Pos:
+		return operand, nil
+	case hir.Not:
+		return g.builder.Xor(operand, g.ctx.ConstBool(true), ""), nil
+	case hir.Neg:
+		t, ok := expr.Type.(types.Int)
+		if !ok {
+			return llvm.Value[llvm.IntT]{}, fmt.Errorf("unary '-' on non-integer type %s", expr.Type)
+		}
+		result := g.builder.Neg(operand, "")
+		var overflow llvm.Value[llvm.IntT]
+		if t.Signed {
+			overflow = g.builder.ICmp(llvm.IntEQ, operand, g.intConst(t, uint64(1)<<(t.Bits-1)), "")
+		} else {
+			overflow = g.builder.ICmp(llvm.IntNE, operand, g.intConst(t, 0), "")
+		}
+		if err := g.branchOnTrap(overflow); err != nil {
+			return llvm.Value[llvm.IntT]{}, err
+		}
+		return result, nil
+	default:
+		panic("unsupported unary operator " + expr.Op.String())
 	}
 }
 

@@ -144,3 +144,14 @@ func (*BinaryExpr) exprNode() {}
 func (e *BinaryExpr) Position() reader.Position {
 	return reader.Mix(e.Left.Position(), e.Right.Position())
 }
+
+type UnaryExpr struct {
+	Op      token.Token
+	Operand Expr
+}
+
+func (*UnaryExpr) exprNode() {}
+
+func (e *UnaryExpr) Position() reader.Position {
+	return reader.Mix(e.Op.Pos, e.Operand.Position())
+}

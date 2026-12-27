@@ -1,0 +1,4 @@
+// 测试内容：带负号的整数字面量必须能由目标有符号类型表示
+// 期望：编译错误 integer-literal-out-of-range，位置覆盖整个负字面量
+//@ error integer-literal-out-of-range
+fn main() { let x: i8 = ⟦-129⟧; x; }

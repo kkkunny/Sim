@@ -88,6 +88,8 @@ func (l *Lexer) Scan() token.Token {
 			return l.single(token.Star)
 		case '%':
 			return l.single(token.Percent)
+		case '!':
+			return l.single(token.Bang)
 		case '(':
 			return l.single(token.LParen)
 		case ')':

@@ -276,6 +276,67 @@ func TestAnalyzeArithmeticErrors(t *testing.T) {
 	}
 }
 
+func TestAnalyzeUnary(t *testing.T) {
+	source := `fn main() {
+    let flag: bool = true
+    let a: i8 = -1
+    let b: i8 = +2
+    let c: i8 = -128
+    let d: bool = !flag
+    let f: i32 = 3
+    let g = -f
+    flag; a; b; c; d; f; g;
+}`
+	pkg, diags := analyzeSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	body := pkg.Functions[0].Body
+
+	a := body.Stmts[1].(*hir.LetStmt)
+	if !types.Equal(a.Local.Type, types.I8) {
+		t.Fatalf("a type = %s, want i8", a.Local.Type)
+	}
+	if lit, ok := a.Init.(*hir.IntLit); !ok || lit.Type != types.I8 || uint8(lit.Value) != 0xff {
+		t.Fatalf("a init = %#v, want i8 -1", a.Init)
+	}
+	c := body.Stmts[3].(*hir.LetStmt)
+	if lit, ok := c.Init.(*hir.IntLit); !ok || lit.Type != types.I8 || uint8(lit.Value) != 0x80 {
+		t.Fatalf("c init = %#v, want i8 min", c.Init)
+	}
+	d := body.Stmts[4].(*hir.LetStmt)
+	if un, ok := d.Init.(*hir.UnaryExpr); !ok || un.Op != hir.Not || !types.Equal(un.Type, types.BoolType) {
+		t.Fatalf("d init = %#v, want bool not", d.Init)
+	}
+	g := body.Stmts[6].(*hir.LetStmt)
+	if un, ok := g.Init.(*hir.UnaryExpr); !ok || un.Op != hir.Neg || un.Type != types.I32 {
+		t.Fatalf("g init = %#v, want i32 neg", g.Init)
+	}
+}
+
+func TestAnalyzeUnaryErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		code   report.Code
+	}{
+		{"neg bool", "fn main() { let x = -true }", report.TypeMismatch},
+		{"pos bool", "fn main() { let x = +true }", report.TypeMismatch},
+		{"not integer", "fn main() { let x = !1 }", report.TypeMismatch},
+		{"negative literal overflow", "fn main() { let x: i8 = -129 }", report.IntegerLiteralOutOfRange},
+		{"negative literal unsigned", "fn main() { let x: u8 = -1; x; }", report.IntegerLiteralOutOfRange},
+		{"unary result annotation mismatch", "fn main() { let a: i32 = 1; let b: i8 = -a; b; }", report.TypeMismatch},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, diags := analyzeSource(tt.source)
+			if len(diags) != 1 || diags[0].Code != tt.code {
+				t.Fatalf("diagnostics = %+v, want exactly one %s", diags, tt.code)
+			}
+		})
+	}
+}
+
 func TestAnalyzeUnitIsNotStorable(t *testing.T) {
 	expectDiagnostic(t, "fn main() { let mut x = 1; let y = x = 2 }", report.UnitNotStorable)
 	expectDiagnostic(t, "fn main() { let mut x = 1; let y: i32 = x = 2; y; }", report.TypeMismatch)
