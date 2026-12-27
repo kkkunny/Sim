@@ -134,6 +134,42 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 	return a.resolveTypeSymbol(sym, name.Pos)
 }
 
+func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool) {
+	seen := make(map[string]bool, len(decl.Struct.Fields))
+	fields := make([]types.StructField, 0, len(decl.Struct.Fields))
+	ok := true
+	for _, field := range decl.Struct.Fields {
+		name := field.Name.Text
+		if seen[name] {
+			a.reporter.Error(field.Name.Pos, report.DuplicateField,
+				"struct field %q is already defined", name)
+			ok = false
+			continue
+		}
+		seen[name] = true
+		fieldType := a.resolveTypeExpr(field.Type)
+		if fieldType == nil {
+			ok = false
+			continue
+		}
+		if types.Equal(fieldType, types.UnitType) {
+			a.reporter.Error(field.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type")
+			ok = false
+			continue
+		}
+		fields = append(fields, types.StructField{
+			Name: name,
+			Type: fieldType,
+			Pub:  field.Pub,
+		})
+	}
+	if !ok {
+		return nil, false
+	}
+	return &types.Struct{PackagePath: a.packagePath, Fields: fields}, true
+}
+
 func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) types.Type {
 	switch sym.state {
 	case typeDone:
@@ -147,10 +183,20 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		return nil
 	}
 	sym.state = typeResolving
-	underlying := a.resolveTypeExpr(sym.decl.Underlying)
-	if underlying == nil {
-		sym.state = typeFailed
-		return nil
+	var underlying types.Type
+	if sym.decl.Struct != nil {
+		structType, ok := a.resolveStructFields(sym.decl)
+		if !ok {
+			sym.state = typeFailed
+			return nil
+		}
+		underlying = structType
+	} else {
+		underlying = a.resolveTypeExpr(sym.decl.Underlying)
+		if underlying == nil {
+			sym.state = typeFailed
+			return nil
+		}
 	}
 	sym.hir.Underlying = underlying
 	if sym.decl.Assign.Kind == token.Assign {

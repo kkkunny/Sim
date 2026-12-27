@@ -1,0 +1,4 @@
+// 测试内容：跨包构造包含非 pub 字段的 struct 报错
+// 期望：编译错误 private-field，位置覆盖私有字段初始化
+//@ project testdata/private_construct
+//@ error private-field

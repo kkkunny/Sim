@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 func HIR(w io.Writer, program *hir.Program) {
@@ -26,6 +27,8 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 	for _, td := range pkg.Types {
 		if td.Aliased {
 			fmt.Fprintf(b, "type %s = %s\n", td.Name, td.Type)
+		} else if st, ok := td.Underlying.(*types.Struct); ok {
+			fmt.Fprintf(b, "type %s %s\n", td.Name, st)
 		} else {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, td.Type)
 		}
@@ -124,7 +127,7 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 		b.WriteByte(')')
 	case *hir.AssignExpr:
 		if e.Target != nil {
-			b.WriteString(e.Target.Name)
+			printHIRExpr(b, e.Target)
 		} else {
 			b.WriteString("<invalid>")
 		}
@@ -173,6 +176,28 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 			printHIRExpr(b, elem)
 		}
 		b.WriteByte(')')
+	case *hir.StructLit:
+		b.WriteString(e.Type.String())
+		b.WriteString(" {")
+		_, st, ok := types.AsStruct(e.Type)
+		for i, field := range e.Fields {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte(' ')
+			if ok && i < len(st.Fields) {
+				b.WriteString(st.Fields[i].Name)
+			} else {
+				fmt.Fprintf(b, "%d", i)
+			}
+			b.WriteString(": ")
+			printHIRExpr(b, field)
+		}
+		b.WriteString(" }")
+	case *hir.FieldExpr:
+		printHIRExpr(b, e.Base)
+		b.WriteByte('.')
+		b.WriteString(e.Field)
 	case *hir.CastExpr:
 		b.WriteByte('(')
 		printHIRExpr(b, e.Value)

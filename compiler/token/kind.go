@@ -23,6 +23,7 @@ const (
 	Else
 	For
 	Type
+	Struct
 	Pub
 	Use
 	As
@@ -101,6 +102,8 @@ func (k Kind) String() string {
 		return "'for'"
 	case Type:
 		return "'type'"
+	case Struct:
+		return "'struct'"
 	case Pub:
 		return "'pub'"
 	case Use:

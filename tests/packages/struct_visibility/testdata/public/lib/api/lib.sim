@@ -1,0 +1,17 @@
+pub type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+pub type Mixed struct {
+    pub a: i32,
+    b: i32,
+}
+
+pub fn make_mixed() -> Mixed {
+    return Mixed { a: 1, b: 2 }
+}
+
+pub fn read_b(m: Mixed) -> i32 {
+    return m.b
+}

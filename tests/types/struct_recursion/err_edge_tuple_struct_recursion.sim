@@ -1,0 +1,8 @@
+// 测试内容：元组按值直接包含所属 struct 仍构成递归类型错误
+// 期望：编译错误 recursive-type，位置覆盖元组元素类型中的自引用
+//@ error recursive-type
+type Node struct {
+    pair: (⟦Node⟧, i32),
+}
+
+fn main() {}

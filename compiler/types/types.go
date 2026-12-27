@@ -96,6 +96,58 @@ func NewArray(length uint64, elem Type) *Array {
 	return &Array{Length: length, Elem: elem}
 }
 
+type StructField struct {
+	Name string
+	Type Type
+	Pub  bool
+}
+
+type Struct struct {
+	PackagePath string
+	Fields      []StructField
+}
+
+func (*Struct) typeNode() {}
+func (s *Struct) String() string {
+	if len(s.Fields) == 0 {
+		return "struct {}"
+	}
+	result := "struct {"
+	for i, field := range s.Fields {
+		if i > 0 {
+			result += ","
+		}
+		result += " " + field.Name + ": " + field.Type.String()
+	}
+	return result + " }"
+}
+
+// AsStruct 返回类型对应的 struct 声明信息；仅当类型直接是 struct 名义类型时成功，
+// 不穿过普通名义新类型包装。
+func AsStruct(t Type) (*Nominal, *Struct, bool) {
+	switch t := t.(type) {
+	case *Nominal:
+		s, ok := t.Underlying.(*Struct)
+		if !ok {
+			return nil, nil, false
+		}
+		return t, s, true
+	case *Struct:
+		return nil, t, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func (s *Struct) FieldIndex(name string) int {
+	for i, field := range s.Fields {
+		if field.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 type Str struct{}
 
 func (Str) typeNode()      {}
@@ -223,6 +275,13 @@ func HasZero(t Type) bool {
 	case *Tuple:
 		for _, elem := range t.Elems {
 			if !HasZero(elem) {
+				return false
+			}
+		}
+		return true
+	case *Struct:
+		for _, field := range t.Fields {
+			if !HasZero(field.Type) {
 				return false
 			}
 		}

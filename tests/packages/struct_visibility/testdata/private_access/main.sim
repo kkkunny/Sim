@@ -1,0 +1,7 @@
+use lib::api
+
+fn main() {
+    let m = api::make_mixed()
+    let v = m.⟦secret⟧
+    {}
+}

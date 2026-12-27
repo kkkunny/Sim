@@ -225,7 +225,7 @@ func (e *CallExpr) Position() reader.Position { return e.Pos }
 
 type AssignExpr struct {
 	Pos    reader.Position
-	Target *Local
+	Target Expr
 	Value  Expr
 }
 
@@ -374,6 +374,27 @@ type TupleLit struct {
 
 func (*TupleLit) exprNode()                   {}
 func (e *TupleLit) Position() reader.Position { return e.Pos }
+
+type StructLit struct {
+	Pos    reader.Position
+	Fields []Expr
+	Type   types.Type
+}
+
+func (*StructLit) exprNode()                   {}
+func (e *StructLit) Position() reader.Position { return e.Pos }
+
+type FieldExpr struct {
+	Pos        reader.Position
+	Base       Expr
+	BaseType   types.Type
+	Field      string
+	FieldIndex int
+	Type       types.Type
+}
+
+func (*FieldExpr) exprNode()                   {}
+func (e *FieldExpr) Position() reader.Position { return e.Pos }
 
 type CastExpr struct {
 	Pos    reader.Position

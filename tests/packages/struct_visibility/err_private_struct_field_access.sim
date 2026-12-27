@@ -1,0 +1,4 @@
+// 测试内容：跨包访问非 pub struct 字段报错
+// 期望：编译错误 private-field，位置覆盖私有字段名
+//@ project testdata/private_access
+//@ error private-field

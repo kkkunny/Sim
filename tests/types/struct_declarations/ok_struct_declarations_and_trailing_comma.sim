@@ -1,0 +1,22 @@
+// 测试内容：struct 声明支持空 struct、具名字段、pub 字段与尾随逗号
+// 期望：编译并运行成功
+//@ run
+type Empty struct {}
+
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+type Flags struct {
+    first: bool,
+    second: str,
+}
+
+fn main() {
+    let e: Empty
+    let p: Point
+    let f: Flags
+    e; p; f;
+    {}
+}

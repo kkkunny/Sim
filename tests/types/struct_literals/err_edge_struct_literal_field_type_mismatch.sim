@@ -1,0 +1,12 @@
+// 测试内容：struct 字面量字段初始化表达式类型必须与字段类型一致
+// 期望：编译错误 type-mismatch，位置覆盖字段值
+//@ error type-mismatch
+type Point struct {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: ⟦true⟧, y: 2 }
+    {}
+}

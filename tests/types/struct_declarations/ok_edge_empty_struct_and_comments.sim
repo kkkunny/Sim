@@ -1,0 +1,24 @@
+// 测试内容：空 struct 体内可包含注释与换行，单字段列表允许尾随逗号
+// 期望：编译并运行成功
+//@ run
+type Empty struct {
+    // 空 struct 允许跨行与注释
+}
+
+type Marker struct {
+    value: i32,
+}
+
+fn main() {
+    let e = Empty {}
+    let m = Marker { value: 1 }
+    let ok: bool = m.value == 1
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    e; m; ok;
+    {}
+}

@@ -416,3 +416,29 @@ func TestAnalyzeSameScopeDueShadowing(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
 }
+
+func TestAnalyzeStructLiteralFieldsUseDeclarationOrder(t *testing.T) {
+	source := `type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+fn main() {
+    let p = Point { y: 2, x: 1 }
+    p;
+    {}
+}`
+	pkg, diags := analyzeSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	lit := pkg.Functions[0].Body.Stmts[0].(*hir.LetStmt).Init.(*hir.StructLit)
+	if len(lit.Fields) != 2 {
+		t.Fatalf("struct literal field count = %d, want 2", len(lit.Fields))
+	}
+	x := lit.Fields[0].(*hir.IntLit)
+	y := lit.Fields[1].(*hir.IntLit)
+	if x.Value != 1 || y.Value != 2 {
+		t.Fatalf("struct literal fields = [%d, %d], want declaration order [1, 2]", x.Value, y.Value)
+	}
+}

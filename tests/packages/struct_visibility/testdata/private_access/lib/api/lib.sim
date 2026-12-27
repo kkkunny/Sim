@@ -1,0 +1,8 @@
+pub type Mixed struct {
+    pub x: i32,
+    secret: i32,
+}
+
+pub fn make_mixed() -> Mixed {
+    return Mixed { x: 1, secret: 2 }
+}

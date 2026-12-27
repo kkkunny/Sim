@@ -7,6 +7,9 @@ import (
 )
 
 func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
+	prevNoStruct := p.noStructLit
+	p.noStructLit = false
+	defer func() { p.noStructLit = prevNoStruct }()
 	block := &ast.Block{LBrace: lbrace}
 	p.skipSeparators()
 	for p.current.Kind != token.RBrace {
@@ -120,7 +123,10 @@ func (p *Parser) parseFor() ast.Expr {
 	}
 	var cond ast.Expr
 	if p.current.Kind != token.LBrace {
+		prevNoStruct := p.noStructLit
+		p.noStructLit = true
 		cond = p.parseExpr()
+		p.noStructLit = prevNoStruct
 		if p.failed {
 			return nil
 		}

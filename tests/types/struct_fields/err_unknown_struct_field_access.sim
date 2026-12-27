@@ -1,0 +1,12 @@
+// 测试内容：访问 struct 不存在的字段时报错
+// 期望：编译错误 unknown-field，位置覆盖未知字段名
+//@ error unknown-field
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    let p = Point { x: 1 }
+    let y = p.⟦z⟧
+    {}
+}

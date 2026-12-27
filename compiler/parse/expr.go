@@ -265,11 +265,20 @@ func (p *Parser) parsePostfix() ast.Expr {
 				return nil
 			}
 			expr = &ast.CastExpr{Value: expr, As: asTok, Type: targetType}
+		case token.Dot:
+			dot := p.current
+			p.advance()
+			p.skipNewlines()
+			field := p.expect(token.Ident, "field name")
+			if p.failed {
+				return nil
+			}
+			expr = &ast.FieldExpr{Base: expr, Dot: dot, Field: field}
 		case token.LBracket:
 			lbracket := p.current
 			p.parenDepth++
 			p.advance()
-			index := p.parseExpr()
+			index := p.parseExprAllowStruct()
 			if p.failed {
 				p.parenDepth--
 				return nil
@@ -289,6 +298,73 @@ func (p *Parser) parsePostfix() ast.Expr {
 			return expr
 		}
 	}
+}
+
+func (p *Parser) parseExprAllowStruct() ast.Expr {
+	prev := p.noStructLit
+	p.noStructLit = false
+	expr := p.parseExpr()
+	p.noStructLit = prev
+	return expr
+}
+
+func (p *Parser) parseStructLit(path []token.Token) ast.Expr {
+	lbrace := p.current
+	p.parenDepth++
+	p.advance()
+	var fields []*ast.StructFieldInit
+	for p.current.Kind != token.RBrace {
+		if p.current.Kind == token.Eof {
+			p.parenDepth--
+			p.unclosedBlock(lbrace)
+			return nil
+		}
+		if p.current.Kind == token.Illegal {
+			p.parenDepth--
+			p.failed = true
+			return nil
+		}
+		name := p.expect(token.Ident, "field name")
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		colon := p.expect(token.Colon, "':'")
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		value := p.parseExprAllowStruct()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		fields = append(fields, &ast.StructFieldInit{Name: name, Colon: colon, Value: value})
+		if p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.RBrace {
+				break
+			}
+			continue
+		}
+		break
+	}
+	if p.current.Kind == token.Eof {
+		p.parenDepth--
+		p.unclosedBlock(lbrace)
+		return nil
+	}
+	if p.current.Kind != token.RBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected '}', found %s", p.current)
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	rbrace := p.current
+	p.parenDepth--
+	p.advance()
+	return &ast.StructLit{Path: path, LBrace: lbrace, Fields: fields, RBrace: rbrace}
 }
 
 func (p *Parser) parsePathTail(first token.Token) []token.Token {
@@ -316,6 +392,9 @@ func (p *Parser) parsePrimary() ast.Expr {
 		segments := p.parsePathTail(tok)
 		if p.failed {
 			return nil
+		}
+		if !p.failed && !p.noStructLit && p.current.Kind == token.LBrace {
+			return p.parseStructLit(segments)
 		}
 		if !p.failed && p.current.Kind == token.LParen {
 			return p.parseCall(segments)
@@ -368,7 +447,10 @@ func (p *Parser) parsePrimary() ast.Expr {
 
 func (p *Parser) parseIf() ast.Expr {
 	ifTok := p.expect(token.If, "'if'")
+	prevNoStruct := p.noStructLit
+	p.noStructLit = true
 	cond := p.parseExpr()
+	p.noStructLit = prevNoStruct
 	if p.failed {
 		return nil
 	}
@@ -423,7 +505,7 @@ func (p *Parser) parseArrayLit() ast.Expr {
 				p.failed = true
 				return nil
 			}
-			elem := p.parseExpr()
+			elem := p.parseExprAllowStruct()
 			if p.failed {
 				p.parenDepth--
 				return nil
@@ -464,7 +546,7 @@ func (p *Parser) parseCall(path []token.Token) ast.Expr {
 				p.parenDepth--
 				return nil
 			}
-			arg := p.parseExpr()
+			arg := p.parseExprAllowStruct()
 			if p.failed {
 				p.parenDepth--
 				return nil
@@ -508,7 +590,7 @@ func (p *Parser) parseGroup() ast.Expr {
 		p.advance()
 		return &ast.TupleLit{LParen: lparen, Elems: nil, RParen: rparen}
 	}
-	first := p.parseExpr()
+	first := p.parseExprAllowStruct()
 	if p.failed {
 		p.parenDepth--
 		return nil
@@ -537,7 +619,7 @@ func (p *Parser) parseGroup() ast.Expr {
 			}
 			break
 		}
-		elem := p.parseExpr()
+		elem := p.parseExprAllowStruct()
 		if p.failed {
 			p.parenDepth--
 			return nil

@@ -54,6 +54,13 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d == nil {
 			return
 		}
+		if d.Struct != nil {
+			for _, field := range d.Struct.Fields {
+				if field != nil {
+					walkType(field.Type, visitor)
+				}
+			}
+		}
 		walkType(d.Underlying, visitor)
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported declaration %T", decl))
@@ -252,6 +259,22 @@ func walkExpr(expr Expr, visitor Visitor) {
 			if elem != nil {
 				walkExpr(elem, visitor)
 			}
+		}
+	case *StructLit:
+		if e == nil {
+			return
+		}
+		for _, field := range e.Fields {
+			if field != nil && field.Value != nil {
+				walkExpr(field.Value, visitor)
+			}
+		}
+	case *FieldExpr:
+		if e == nil {
+			return
+		}
+		if e.Base != nil {
+			walkExpr(e.Base, visitor)
 		}
 	case *GroupExpr:
 		if e != nil && e.Value != nil {

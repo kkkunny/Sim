@@ -74,6 +74,16 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 			return nil, err
 		}
 		return ctx.Array(elem, t.Length), nil
+	case *types.Struct:
+		fields := make([]llvm.AnyType, len(t.Fields))
+		for i, field := range t.Fields {
+			fieldType, err := llvmTypeOf(ctx, field.Type)
+			if err != nil {
+				return nil, fmt.Errorf("struct field %s: %w", field.Name, err)
+			}
+			fields[i] = fieldType
+		}
+		return ctx.Struct(fields, false), nil
 	case *types.Nominal:
 		return llvmTypeOf(ctx, t.Underlying)
 	case types.Unit:

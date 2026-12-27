@@ -45,6 +45,8 @@ func LookupIdent(s string) Kind {
 		return For
 	case "type":
 		return Type
+	case "struct":
+		return Struct
 	case "pub":
 		return Pub
 	case "use":

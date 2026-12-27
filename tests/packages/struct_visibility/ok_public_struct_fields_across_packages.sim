@@ -1,0 +1,4 @@
+// 测试内容：pub struct 及其 pub 字段可跨包构造、访问与传参
+// 期望：编译并运行成功
+//@ project testdata/public
+//@ run

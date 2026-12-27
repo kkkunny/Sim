@@ -1,0 +1,4 @@
+// 测试内容：同包内可构造和访问私有 struct 字段，且可通过类型别名使用 struct
+// 期望：编译并运行成功
+//@ project testdata/own_private
+//@ run

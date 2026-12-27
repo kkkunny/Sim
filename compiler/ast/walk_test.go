@@ -15,11 +15,14 @@ func TestWalkVisitsAllNodeKinds(t *testing.T) {
 	source := `use a::b as c
 type Arr = [2]i32
 type Path p::q
+type S struct { pub a: i32, b: [2]i32 }
 const N: (i32, u8) = (1, 2)
 fn f(x: i32) -> [2]i32 {
     let y: p::q = x
     let mut z = foo::bar
     let w = g(1, 2.5, 'a', "s", true, -x, !true, x + 1, y[0], [1, 2], (x, 1), (x), 1 as i32)
+    let s = S { a: 1, b: [1, 2] }
+    let v = s.a
     z = w
     {
         break 1
@@ -59,7 +62,7 @@ fn f(x: i32) -> [2]i32 {
 		"*ast.IdentExpr", "*ast.PathExpr", "*ast.CallExpr", "*ast.IntegerLit", "*ast.FloatLit",
 		"*ast.CharLit", "*ast.StringLit", "*ast.BoolLit", "*ast.AssignExpr", "*ast.BinaryExpr",
 		"*ast.UnaryExpr", "*ast.BlockExpr", "*ast.IfExpr", "*ast.ForExpr", "*ast.CastExpr",
-		"*ast.IndexExpr", "*ast.ArrayLit", "*ast.TupleLit", "*ast.GroupExpr",
+		"*ast.IndexExpr", "*ast.ArrayLit", "*ast.TupleLit", "*ast.StructLit", "*ast.FieldExpr", "*ast.GroupExpr",
 	}
 	for _, name := range want {
 		if !visited[name] {

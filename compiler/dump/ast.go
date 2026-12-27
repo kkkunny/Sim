@@ -62,7 +62,20 @@ func AST(w io.Writer, file *ast.File) {
 				}
 			}
 		case *ast.TypeDecl:
-			if d.Assign.Kind == 0 {
+			if d.Struct != nil {
+				fmt.Fprintf(&b, "type %s struct {", d.Name.Text)
+				for i, field := range d.Struct.Fields {
+					if i > 0 {
+						b.WriteByte(',')
+					}
+					b.WriteByte(' ')
+					if field.Pub {
+						b.WriteString("pub ")
+					}
+					fmt.Fprintf(&b, "%s: %s", field.Name.Text, astTypeString(field.Type))
+				}
+				b.WriteString(" }")
+			} else if d.Assign.Kind == 0 {
 				fmt.Fprintf(&b, "type %s %s", d.Name.Text, astTypeString(d.Underlying))
 			} else {
 				fmt.Fprintf(&b, "type %s = %s", d.Name.Text, astTypeString(d.Underlying))
@@ -219,6 +232,28 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 			printASTExpr(b, elem)
 		}
 		b.WriteByte(')')
+	case *ast.StructLit:
+		for i, seg := range e.Path {
+			if i > 0 {
+				b.WriteString("::")
+			}
+			b.WriteString(seg.Text)
+		}
+		b.WriteString(" {")
+		for i, field := range e.Fields {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte(' ')
+			b.WriteString(field.Name.Text)
+			b.WriteString(": ")
+			printASTExpr(b, field.Value)
+		}
+		b.WriteString(" }")
+	case *ast.FieldExpr:
+		printASTExpr(b, e.Base)
+		b.WriteByte('.')
+		b.WriteString(e.Field.Text)
 	case *ast.GroupExpr:
 		b.WriteByte('(')
 		printASTExpr(b, e.Value)

@@ -1,0 +1,8 @@
+// 测试内容：不能对非 struct 类型的值进行字段访问
+// 期望：编译错误 invalid-field-access，位置覆盖字段访问表达式
+//@ error invalid-field-access
+fn main() {
+    let x = 1
+    let y = ⟦x.field⟧
+    {}
+}

@@ -8,12 +8,13 @@ import (
 )
 
 type Parser struct {
-	lexer      *lex.Lexer
-	reporter   *report.Reporter
-	current    token.Token
-	buffered   []token.Token
-	failed     bool
-	parenDepth int
+	lexer       *lex.Lexer
+	reporter    *report.Reporter
+	current     token.Token
+	buffered    []token.Token
+	failed      bool
+	parenDepth  int
+	noStructLit bool
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {

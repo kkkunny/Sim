@@ -1,0 +1,4 @@
+pub type Mixed struct {
+    pub x: i32,
+    secret: i32,
+}

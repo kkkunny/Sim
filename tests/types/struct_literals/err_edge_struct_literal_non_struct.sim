@@ -1,0 +1,7 @@
+// 测试内容：非 struct 类型不能使用 struct 字面量语法
+// 期望：编译错误 not-struct，位置覆盖 struct 字面量
+//@ error not-struct
+fn main() {
+    let x = ⟦i32 {}⟧
+    {}
+}

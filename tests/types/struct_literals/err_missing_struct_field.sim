@@ -1,0 +1,12 @@
+// 测试内容：struct 字面量缺少字段时报错
+// 期望：编译错误 missing-field，位置覆盖整个 struct 字面量
+//@ error missing-field
+type Point struct {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = ⟦Point { x: 1 }⟧
+    {}
+}

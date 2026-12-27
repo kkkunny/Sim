@@ -79,11 +79,19 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if e.Target == nil {
 			return value{}, false, fmt.Errorf("assignment has no target")
 		}
-		slot, ok := g.slots[e.Target]
-		if !ok {
-			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Target.Name)
+		root, err := placeRoot(e.Target)
+		if err != nil {
+			return value{}, false, err
 		}
-		g.builder.Store(v, slot)
+		slot, ok := g.slots[root]
+		if !ok {
+			return value{}, false, fmt.Errorf("local %s has no stack slot", root.Name)
+		}
+		updated, err := g.assignedPlaceValue(e.Target, v)
+		if err != nil {
+			return value{}, false, err
+		}
+		g.builder.Store(updated, slot)
 		return value{}, false, nil
 	case *hir.LogicalExpr:
 		return g.logical(e)
@@ -199,6 +207,51 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
 		}
 		return agg, true, nil
+	case *hir.StructLit:
+		_, st, ok := types.AsStruct(e.Type)
+		if !ok {
+			return value{}, false, fmt.Errorf("struct literal has non-struct type %s", e.Type)
+		}
+		if len(e.Fields) != len(st.Fields) {
+			return value{}, false, fmt.Errorf("struct literal %s has %d field value(s), want %d",
+				e.Type, len(e.Fields), len(st.Fields))
+		}
+		fieldTypes, err := llvmTypes(g.ctx, structFieldTypes(st))
+		if err != nil {
+			return value{}, false, err
+		}
+		structType := g.ctx.Struct(fieldTypes, false)
+		if len(e.Fields) == 0 {
+			return g.ctx.ConstZero(structType).Dyn(), true, nil
+		}
+		agg := g.ctx.ConstZero(structType).Dyn()
+		for i, field := range e.Fields {
+			v, hasValue, err := g.expr(field)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("struct field %s has no value", st.Fields[i].Name)
+			}
+			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
+		}
+		return agg, true, nil
+	case *hir.FieldExpr:
+		base, hasBase, err := g.expr(e.Base)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasBase {
+			return value{}, false, fmt.Errorf("field access base has no value")
+		}
+		result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.FieldIndex)}, "")
+		return result, true, nil
 	case *hir.CastExpr:
 		operand, hasOperand, err := g.expr(e.Value)
 		if err != nil {
@@ -259,5 +312,46 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return result, true, nil
 	default:
 		return value{}, false, fmt.Errorf("unsupported expression %T", expr)
+	}
+}
+
+func structFieldTypes(st *types.Struct) []types.Type {
+	result := make([]types.Type, len(st.Fields))
+	for i, field := range st.Fields {
+		result[i] = field.Type
+	}
+	return result
+}
+
+func placeRoot(place hir.Expr) (*hir.Local, error) {
+	switch p := place.(type) {
+	case *hir.LocalRef:
+		return p.Local, nil
+	case *hir.FieldExpr:
+		return placeRoot(p.Base)
+	default:
+		return nil, fmt.Errorf("unsupported assignment target %T", place)
+	}
+}
+
+func (g *functionGenerator) assignedPlaceValue(place hir.Expr, val value) (value, error) {
+	switch p := place.(type) {
+	case *hir.LocalRef:
+		return val, nil
+	case *hir.FieldExpr:
+		base, hasBase, err := g.expr(p.Base)
+		if err != nil {
+			return value{}, err
+		}
+		if g.term {
+			return value{}, nil
+		}
+		if !hasBase {
+			return value{}, fmt.Errorf("field assignment base has no value")
+		}
+		updated := g.builder.InsertValue[llvm.DynT](base, val, []uint32{uint32(p.FieldIndex)}, "")
+		return g.assignedPlaceValue(p.Base, updated)
+	default:
+		return value{}, fmt.Errorf("unsupported assignment target %T", place)
 	}
 }

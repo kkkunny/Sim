@@ -102,12 +102,31 @@ func (d *UseDecl) Position() reader.Position {
 	return reader.Mix(d.Use.Pos, end)
 }
 
+type Field struct {
+	Pub   bool
+	Name  token.Token
+	Colon token.Token
+	Type  TypeExpr
+}
+
+type StructBody struct {
+	Struct token.Token
+	LBrace token.Token
+	Fields []*Field
+	RBrace token.Token
+}
+
+func (b *StructBody) Position() reader.Position {
+	return reader.Mix(b.Struct.Pos, b.RBrace.Pos)
+}
+
 type TypeDecl struct {
 	Pub        bool
 	Type       token.Token
 	Name       token.Token
 	Assign     token.Token
 	Underlying TypeExpr
+	Struct     *StructBody
 }
 
 func (*TypeDecl) declNode() {}
@@ -117,6 +136,9 @@ func (d *TypeDecl) DeclName() token.Token {
 }
 
 func (d *TypeDecl) Position() reader.Position {
+	if d.Struct != nil {
+		return reader.Mix(d.Type.Pos, d.Struct.RBrace.Pos)
+	}
 	return reader.Mix(d.Type.Pos, d.Underlying.Position())
 }
 
@@ -478,6 +500,37 @@ func (*TupleLit) exprNode() {}
 
 func (e *TupleLit) Position() reader.Position {
 	return reader.Mix(e.LParen.Pos, e.RParen.Pos)
+}
+
+type StructFieldInit struct {
+	Name  token.Token
+	Colon token.Token
+	Value Expr
+}
+
+type StructLit struct {
+	Path   []token.Token
+	LBrace token.Token
+	Fields []*StructFieldInit
+	RBrace token.Token
+}
+
+func (*StructLit) exprNode() {}
+
+func (e *StructLit) Position() reader.Position {
+	return reader.Mix(e.Path[0].Pos, e.RBrace.Pos)
+}
+
+type FieldExpr struct {
+	Base  Expr
+	Dot   token.Token
+	Field token.Token
+}
+
+func (*FieldExpr) exprNode() {}
+
+func (e *FieldExpr) Position() reader.Position {
+	return reader.Mix(e.Base.Position(), e.Field.Pos)
 }
 
 type GroupExpr struct {

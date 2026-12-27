@@ -1,0 +1,26 @@
+// 测试内容：struct 可嵌套数组、元组与其他 struct，且零值递归生成
+// 期望：编译并运行成功
+//@ run
+type Inner struct {
+    v: i32,
+}
+
+type Outer struct {
+    inner: Inner,
+    arr: [2]Inner,
+    pair: (Inner, bool),
+}
+
+fn main() {
+    let o: Outer
+    let ok: bool = o.inner.v == 0 && o.arr[0].v == 0 && o.arr[1].v == 0 &&
+        o.pair[0].v == 0 && !o.pair[1]
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    o; ok;
+    {}
+}

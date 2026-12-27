@@ -114,10 +114,10 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 	case *ast.CallExpr:
 		result, actual = a.analyzeCall(e)
 	case *ast.AssignExpr:
-		target := a.analyzeAssignTarget(e.Target)
+		target, targetType := a.analyzeAssignTarget(e.Target)
 		var rhsExpected types.Type
 		if target != nil {
-			rhsExpected = target.Type
+			rhsExpected = targetType
 		}
 		value, _ := a.analyzeExpr(e.Value, rhsExpected)
 		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value}
@@ -138,6 +138,10 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result, actual = a.analyzeIndex(e)
 	case *ast.ArrayLit:
 		result, actual = a.analyzeArrayLit(e, expected)
+	case *ast.StructLit:
+		result, actual = a.analyzeStructLit(e, expected)
+	case *ast.FieldExpr:
+		result, actual = a.analyzeFieldExpr(e)
 	case *ast.IfExpr:
 		result, actual = a.analyzeIf(e, expected)
 	case *ast.ForExpr:

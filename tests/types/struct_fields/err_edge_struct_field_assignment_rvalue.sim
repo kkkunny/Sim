@@ -1,0 +1,11 @@
+// 测试内容：不能对临时 struct 值的字段赋值
+// 期望：编译错误 invalid-assignment-target，位置覆盖字段赋值目标
+//@ error invalid-assignment-target
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    ⟦Point { x: 1 }.x⟧ = 2
+    {}
+}

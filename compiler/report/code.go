@@ -53,4 +53,10 @@ const (
 	UnitNotStorable          Code = "unit-not-storable"
 	MissingLetTypeOrValue    Code = "missing-let-type-or-value"
 	MissingZeroValue         Code = "missing-zero-value"
+	DuplicateField           Code = "duplicate-field"
+	MissingField             Code = "missing-field"
+	UnknownField             Code = "unknown-field"
+	PrivateField             Code = "private-field"
+	InvalidFieldAccess       Code = "invalid-field-access"
+	NotStruct                Code = "not-struct"
 )

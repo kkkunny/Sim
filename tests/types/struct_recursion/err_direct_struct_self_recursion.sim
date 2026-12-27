@@ -1,0 +1,8 @@
+// 测试内容：struct 按值直接包含自身是递归类型错误
+// 期望：编译错误 recursive-type，位置覆盖字段类型中的自引用
+//@ error recursive-type
+type Node struct {
+    next: ⟦Node⟧,
+}
+
+fn main() {}

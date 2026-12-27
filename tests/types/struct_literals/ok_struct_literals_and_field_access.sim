@@ -1,0 +1,35 @@
+// 测试内容：struct 字面量构造、空 struct 字面量、嵌套字段访问与字段类型适配
+// 期望：编译并运行成功
+//@ run
+type Empty struct {}
+
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+type Nested struct {
+    pub p: Point,
+    pub flag: bool,
+}
+
+fn make_point() -> Point {
+    return Point { x: 3, y: 4 }
+}
+
+fn main() {
+    let p = Point { y: 20, x: 10 }
+    let e = Empty {}
+    let n = Nested { flag: true, p: p }
+    let q = make_point()
+    let ok: bool = p.x == 10 && p.y == 20 && n.p.x == 10 && n.p.y == 20 &&
+        n.flag && q.x == 3 && q.y == 4
+    if (Point { x: 1, y: 2 }).x == 1 && ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    p; e; n; q; ok;
+    {}
+}

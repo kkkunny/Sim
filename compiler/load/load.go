@@ -175,6 +175,8 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 				if len(e.Path) > 0 {
 					addPath(e.Path)
 				}
+			case *ast.StructLit:
+				addPath(e.Path)
 			}
 		},
 		TypeExpr: func(t ast.TypeExpr) {

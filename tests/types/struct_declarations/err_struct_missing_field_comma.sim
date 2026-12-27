@@ -1,0 +1,9 @@
+// 测试内容：struct 字段之间必须用逗号分隔
+// 期望：编译错误 expected-token，位置覆盖第二个字段名
+//@ error expected-token
+type Point struct {
+    x: i32
+    ⟦y⟧: i32
+}
+
+fn main() {}

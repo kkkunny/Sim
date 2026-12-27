@@ -132,6 +132,20 @@ func (p *Parser) parseUse() *ast.UseDecl {
 func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 	typeTok := p.expect(token.Type, "'type'")
 	name := p.expect(token.Ident, "type name")
+	if p.failed {
+		return nil
+	}
+	if p.current.Kind == token.Struct {
+		body := p.parseStructBody()
+		if p.failed {
+			return nil
+		}
+		return &ast.TypeDecl{
+			Type:   typeTok,
+			Name:   name,
+			Struct: body,
+		}
+	}
 	var assign token.Token
 	if p.current.Kind == token.Assign {
 		assign = p.current
@@ -147,6 +161,77 @@ func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 		Assign:     assign,
 		Underlying: underlying,
 	}
+}
+
+func (p *Parser) parseStructBody() *ast.StructBody {
+	structTok := p.expect(token.Struct, "'struct'")
+	if p.failed {
+		return nil
+	}
+	lbrace := p.expect(token.LBrace, "'{'")
+	if p.failed {
+		return nil
+	}
+	p.parenDepth++
+	p.skipNewlines()
+	var fields []*ast.Field
+	for p.current.Kind != token.RBrace {
+		if p.current.Kind == token.Eof {
+			p.parenDepth--
+			p.unclosedBlock(lbrace)
+			return nil
+		}
+		if p.current.Kind == token.Illegal {
+			p.parenDepth--
+			p.failed = true
+			return nil
+		}
+		pub := false
+		if p.current.Kind == token.Pub {
+			pub = true
+			p.advance()
+		}
+		name := p.expect(token.Ident, "field name")
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		colon := p.expect(token.Colon, "':'")
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		fieldType := p.parseType()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		fields = append(fields, &ast.Field{Pub: pub, Name: name, Colon: colon, Type: fieldType})
+		if p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.RBrace {
+				break
+			}
+			continue
+		}
+		break
+	}
+	if p.current.Kind == token.Eof {
+		p.parenDepth--
+		p.unclosedBlock(lbrace)
+		return nil
+	}
+	if p.current.Kind != token.RBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected '}', found %s", p.current)
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	rbrace := p.current
+	p.parenDepth--
+	p.advance()
+	return &ast.StructBody{Struct: structTok, LBrace: lbrace, Fields: fields, RBrace: rbrace}
 }
 
 func (p *Parser) parseConst() *ast.ConstDecl {

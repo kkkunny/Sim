@@ -81,9 +81,22 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 
 func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 	if n, ok := t.(*types.Nominal); ok {
+		if st, ok := n.Underlying.(*types.Struct); ok {
+			fields := make([]hir.Expr, len(st.Fields))
+			for i, field := range st.Fields {
+				fields[i] = zeroExpr(field.Type, pos)
+			}
+			return &hir.StructLit{Pos: pos, Fields: fields, Type: t}
+		}
 		return zeroExpr(n.Underlying, pos)
 	}
 	switch t := t.(type) {
+	case *types.Struct:
+		fields := make([]hir.Expr, len(t.Fields))
+		for i, field := range t.Fields {
+			fields[i] = zeroExpr(field.Type, pos)
+		}
+		return &hir.StructLit{Pos: pos, Fields: fields, Type: t}
 	case *types.Array:
 		elems := make([]hir.Expr, t.Length)
 		for i := range elems {
@@ -109,7 +122,7 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 	}
 }
 
-func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) *hir.Local {
+func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) (hir.Expr, types.Type) {
 	for {
 		group, ok := expr.(*ast.GroupExpr)
 		if !ok {
@@ -117,22 +130,18 @@ func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) *hir.Local {
 		}
 		expr = group.Value
 	}
-	ident, ok := expr.(*ast.IdentExpr)
+	mark := a.reporter.Mark()
+	target, typ, root, ok := a.analyzePlace(expr)
 	if !ok {
-		a.reporter.Error(expr.Position(), report.InvalidAssignmentTarget,
-			"left side of assignment is not assignable")
-		return nil
+		if !mark.Changed() {
+			a.reporter.Error(expr.Position(), report.InvalidAssignmentTarget,
+				"left side of assignment is not assignable")
+		}
+		return nil, nil
 	}
-	b, ok := a.scope.lookup(ident.Name.Text)
-	if !ok {
-		a.reporter.Error(ident.Name.Pos, report.UnknownIdentifier,
-			"unknown identifier %q", ident.Name.Text)
-		return nil
+	if root != nil && !root.Mutable {
+		a.reporter.Error(expr.Position(), report.ImmutableAssignment,
+			"cannot assign to immutable variable %q", root.Name)
 	}
-	b.local.Used = true
-	if !b.local.Mutable {
-		a.reporter.Error(ident.Position(), report.ImmutableAssignment,
-			"cannot assign to immutable variable %q", b.local.Name)
-	}
-	return b.local
+	return target, typ
 }

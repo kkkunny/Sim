@@ -1,0 +1,9 @@
+// 测试内容：struct 字段列表不允许连续逗号
+// 期望：编译错误 expected-token，位置覆盖第二个逗号
+//@ error expected-token
+type Point struct {
+    x: i32,
+    ⟦,⟧ y: i32,
+}
+
+fn main() {}

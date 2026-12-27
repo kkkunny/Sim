@@ -1,0 +1,4 @@
+// 测试内容：跨包构造 struct 时不能省略非 pub 字段
+// 期望：编译错误 missing-field，位置覆盖整个 struct 字面量
+//@ project testdata/private_missing
+//@ error missing-field

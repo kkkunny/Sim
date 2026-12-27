@@ -1,0 +1,12 @@
+// 测试内容：struct 字面量重复初始化同一字段时报错
+// 期望：编译错误 duplicate-field，位置覆盖重复字段名
+//@ error duplicate-field
+type Point struct {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2, ⟦x⟧: 3 }
+    {}
+}

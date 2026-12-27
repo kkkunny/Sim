@@ -107,6 +107,14 @@ func exprFlow(expr hir.Expr) flowInfo {
 			cur = seqFlow(cur, exprFlow(elem))
 		}
 		return cur
+	case *hir.StructLit:
+		cur := flowInfo{canFallthrough: true}
+		for _, field := range e.Fields {
+			cur = seqFlow(cur, exprFlow(field))
+		}
+		return cur
+	case *hir.FieldExpr:
+		return exprFlow(e.Base)
 	case *hir.IndexExpr:
 		cur := seqFlow(exprFlow(e.Base), exprFlow(e.Index))
 		return cur
