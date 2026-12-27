@@ -1,0 +1,14 @@
+// 测试内容：定长数组类型 [N]T 的长度为编译期整型常量表达式，可作参数与返回类型
+// 期望：编译并运行成功
+//@ run
+const N: usize = 3
+type Row = [N]i32
+type Matrix = [2]Row
+
+fn first(a: [N]i32) -> [N]i32 {
+    a
+}
+
+fn main() {
+    {}
+}

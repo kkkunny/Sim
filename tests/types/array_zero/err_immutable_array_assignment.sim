@@ -1,0 +1,7 @@
+// 测试内容：不可变数组绑定不能整体重新赋值
+// 期望：编译错误 immutable-assignment，位置覆盖赋值目标
+//@ error immutable-assignment
+fn main() {
+    let a: [2]i32
+    ⟦a⟧ = [1, 2]
+}

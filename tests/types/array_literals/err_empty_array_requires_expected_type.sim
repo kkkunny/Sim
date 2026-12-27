@@ -1,0 +1,7 @@
+// 测试内容：空数组字面量没有期望类型时无法推断元素类型
+// 期望：编译错误 type-mismatch，位置覆盖空数组字面量
+//@ error type-mismatch
+fn main() {
+    let a = ⟦[]⟧
+    {}
+}

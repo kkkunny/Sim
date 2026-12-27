@@ -17,6 +17,7 @@ const (
 	RecursiveType            Code = "recursive-type"
 	InvalidCast              Code = "invalid-cast"
 	InvalidIndex             Code = "invalid-index"
+	InvalidArrayLength       Code = "invalid-array-length"
 	DuplicateParameter       Code = "duplicate-parameter"
 	MissingMain              Code = "missing-main"
 	InvalidMainSignature     Code = "invalid-main-signature"

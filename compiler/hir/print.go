@@ -142,6 +142,15 @@ func printExpr(b *strings.Builder, expr Expr) {
 			printExpr(b, e.Index)
 		}
 		b.WriteByte(']')
+	case *ArrayLit:
+		b.WriteByte('[')
+		for i, elem := range e.Elems {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printExpr(b, elem)
+		}
+		b.WriteByte(']')
 	case *TupleLit:
 		b.WriteByte('(')
 		for i, elem := range e.Elems {

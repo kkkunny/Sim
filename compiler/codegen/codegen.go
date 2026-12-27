@@ -165,6 +165,12 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 			elems[i] = elemType
 		}
 		return ctx.Struct(elems, false), nil
+	case *types.Array:
+		elem, err := llvmTypeOf(ctx, t.Elem)
+		if err != nil {
+			return nil, err
+		}
+		return ctx.Array(elem, t.Length), nil
 	case *types.Nominal:
 		return llvmTypeOf(ctx, t.Underlying)
 	case types.Unit:
@@ -469,6 +475,34 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.ifExpr(e)
 	case *hir.ForExpr:
 		return g.forExpr(e)
+	case *hir.ArrayLit:
+		arrType, ok := e.Type.(*types.Array)
+		if !ok {
+			return value{}, false, fmt.Errorf("array literal has non-array type %s", e.Type)
+		}
+		elemLLVM, err := llvmTypeOf(g.ctx, arrType.Elem)
+		if err != nil {
+			return value{}, false, err
+		}
+		llvmArr := g.ctx.Array(elemLLVM, arrType.Length)
+		if len(e.Elems) == 0 {
+			return g.ctx.ConstZero(llvmArr).Dyn(), true, nil
+		}
+		agg := g.ctx.ConstZero(llvmArr).Dyn()
+		for i, elemExpr := range e.Elems {
+			v, hasValue, err := g.expr(elemExpr)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("array element %d has no value", i)
+			}
+			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
+		}
+		return agg, true, nil
 	case *hir.IndexExpr:
 		base, hasBase, err := g.expr(e.Base)
 		if err != nil {
@@ -484,7 +518,41 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.TupleIndex)}, "")
 			return result, true, nil
 		}
-		return value{}, false, fmt.Errorf("unsupported index expression")
+		arrayType, ok := e.BaseType.(*types.Array)
+		if !ok {
+			return value{}, false, fmt.Errorf("unsupported index base type %s", e.BaseType)
+		}
+		indexDyn, hasIndex, err := g.expr(e.Index)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasIndex {
+			return value{}, false, fmt.Errorf("index expression has no value")
+		}
+		index, err := g.asInt(indexDyn)
+		if err != nil {
+			return value{}, false, err
+		}
+		indexType := g.ctx.Int(types.Usize.Bits)
+		lengthConst := g.ctx.ConstInt(indexType, arrayType.Length).Value
+		outOfBounds := g.builder.ICmp(llvm.IntUGE, index, lengthConst, "")
+		if err := g.branchOnTrap(outOfBounds); err != nil {
+			return value{}, false, err
+		}
+		elemLLVM, err := llvmTypeOf(g.ctx, arrayType.Elem)
+		if err != nil {
+			return value{}, false, err
+		}
+		llvmArr := g.ctx.Array(elemLLVM, arrayType.Length)
+		slot := g.builder.Alloca(llvmArr, "index.base")
+		g.builder.Store(base, slot)
+		zero := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
+		ptr := g.builder.GEP(llvmArr, slot, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
+		loaded := g.builder.Load[llvm.DynT](ptr, elemLLVM.DynType(), "")
+		return loaded.Value, true, nil
 	case *hir.TupleLit:
 		tt, ok := e.Type.(*types.Tuple)
 		if !ok {

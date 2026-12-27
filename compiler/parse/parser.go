@@ -241,7 +241,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 			return nil
 		}
 		return &ast.ContinueStmt{Continue: tok}
-	case token.Ident, token.Integer, token.Float, token.Char, token.String, token.True, token.False,
+	case token.Ident, token.Integer, token.Float, token.Char, token.String, token.True, token.False, token.LBracket,
 		token.Bang, token.Minus, token.Plus, token.LParen, token.If, token.For:
 		value := p.parseExpr()
 		if p.failed {
@@ -734,6 +734,8 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return &ast.BoolLit{Value: tok}
 	case token.LParen:
 		return p.parseGroup()
+	case token.LBracket:
+		return p.parseArrayLit()
 	case token.LBrace:
 		block := p.parseBlock(p.current)
 		if p.failed {
@@ -795,6 +797,47 @@ func (p *Parser) parseIf() ast.Expr {
 }
 
 // parseCall 解析位置实参函数调用 callee(args...)。
+func (p *Parser) parseArrayLit() ast.Expr {
+	lbracket := p.current
+	p.parenDepth++
+	p.advance()
+	var elems []ast.Expr
+	if p.current.Kind != token.RBracket {
+		for {
+			if p.failed || p.current.Kind == token.Illegal {
+				p.parenDepth--
+				p.failed = true
+				return nil
+			}
+			elem := p.parseExpr()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			elems = append(elems, elem)
+			if p.current.Kind == token.Comma {
+				p.advance()
+				if p.current.Kind == token.RBracket {
+					break
+				}
+				continue
+			}
+			break
+		}
+	}
+	if p.current.Kind != token.RBracket {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected ']', found %s", p.current)
+		p.failed = true
+		p.parenDepth--
+		return nil
+	}
+	rbracket := p.current
+	p.parenDepth--
+	p.advance()
+	return &ast.ArrayLit{LBracket: lbracket, Elems: elems, RBracket: rbracket}
+}
+
 func (p *Parser) parseCall(callee token.Token) ast.Expr {
 	lparen := p.current
 	p.parenDepth++
@@ -837,6 +880,31 @@ func (p *Parser) parseCall(callee token.Token) ast.Expr {
 }
 
 func (p *Parser) parseType() ast.TypeExpr {
+	if p.current.Kind == token.LBracket {
+		lbracket := p.current
+		p.parenDepth++
+		p.advance()
+		length := p.parseExpr()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		if p.current.Kind != token.RBracket {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected ']' in array type, found %s", p.current)
+			p.failed = true
+			p.parenDepth--
+			return nil
+		}
+		rbracket := p.current
+		p.parenDepth--
+		p.advance()
+		elem := p.parseType()
+		if p.failed {
+			return nil
+		}
+		return &ast.ArrayType{LBracket: lbracket, Length: length, RBracket: rbracket, Elem: elem}
+	}
 	if p.current.Kind == token.Ident {
 		tok := p.current
 		p.advance()

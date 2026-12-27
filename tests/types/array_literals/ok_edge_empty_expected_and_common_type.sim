@@ -1,0 +1,15 @@
+// 测试内容：空数组字面量按期望类型确定元素，非字面量元素参与共同类型推断
+// 期望：编译并运行成功
+//@ run
+fn pair(x: i32) -> [2]i32 {
+    [x, 2]
+}
+
+fn main() {
+    let empty: [0]i32 = []
+    let adapted = [1, 2, 3,]
+    let p: [2]i32 = pair(1)
+    let mixed = [1, 2.5]
+    empty; adapted; p; mixed;
+    {}
+}

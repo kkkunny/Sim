@@ -1,0 +1,12 @@
+// 测试内容：数组下标整数字面量自动适配 usize，支持常量下标和变量下标
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: [2]i32 = [5, 6]
+    let idx: usize = 1
+    let x: i32 = a[1]
+    let y: i32 = a[idx]
+    let ok: bool = x == 6 && y == 6
+    ok; x; y;
+    {}
+}

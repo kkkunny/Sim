@@ -1,0 +1,8 @@
+// 测试内容：数组长度必须是整型常量表达式
+// 期望：编译错误 invalid-array-length，位置覆盖非整数长度表达式
+//@ error invalid-array-length
+type Bad = [⟦true⟧]i32
+
+fn main() {
+    {}
+}

@@ -127,6 +127,19 @@ func (t *TypeName) Position() reader.Position {
 	return t.Name.Pos
 }
 
+type ArrayType struct {
+	LBracket token.Token
+	Length   Expr
+	RBracket token.Token
+	Elem     TypeExpr
+}
+
+func (*ArrayType) typeNode() {}
+
+func (t *ArrayType) Position() reader.Position {
+	return reader.Mix(t.LBracket.Pos, t.Elem.Position())
+}
+
 type TupleType struct {
 	LParen token.Token
 	Elems  []TypeExpr
@@ -387,6 +400,18 @@ func (*IndexExpr) exprNode() {}
 
 func (e *IndexExpr) Position() reader.Position {
 	return reader.Mix(e.Base.Position(), e.RBracket.Pos)
+}
+
+type ArrayLit struct {
+	LBracket token.Token
+	Elems    []Expr
+	RBracket token.Token
+}
+
+func (*ArrayLit) exprNode() {}
+
+func (e *ArrayLit) Position() reader.Position {
+	return reader.Mix(e.LBracket.Pos, e.RBracket.Pos)
 }
 
 type TupleLit struct {

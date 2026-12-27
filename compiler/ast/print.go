@@ -163,6 +163,15 @@ func printExpr(b *strings.Builder, expr Expr) {
 		b.WriteByte('[')
 		printExpr(b, e.Index)
 		b.WriteByte(']')
+	case *ArrayLit:
+		b.WriteByte('[')
+		for i, elem := range e.Elems {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printExpr(b, elem)
+		}
+		b.WriteByte(']')
 	case *TupleLit:
 		b.WriteByte('(')
 		for i, elem := range e.Elems {
@@ -183,6 +192,13 @@ func typeString(t TypeExpr) string {
 	switch typ := t.(type) {
 	case *TypeName:
 		return typ.Name.Text
+	case *ArrayType:
+		b := new(strings.Builder)
+		b.WriteByte('[')
+		printExpr(b, typ.Length)
+		b.WriteByte(']')
+		b.WriteString(typeString(typ.Elem))
+		return b.String()
 	case *TupleType:
 		result := "("
 		for i, elem := range typ.Elems {

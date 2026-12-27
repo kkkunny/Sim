@@ -1,0 +1,14 @@
+// 测试内容：数组长度可为 0，数组类型可嵌套并使用表达式长度
+// 期望：编译并运行成功
+//@ run
+const TWO: i32 = 2
+type Empty = [0]i32
+type Nested = [TWO + 1][1 + 1]bool
+
+fn take(a: Empty, b: Nested) -> [0]i32 {
+    a
+}
+
+fn main() {
+    {}
+}

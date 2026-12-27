@@ -1,0 +1,16 @@
+// 测试内容：长度 0 的数组有合法零值，嵌套数组逐层零值初始化
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let empty: [0]i32
+    let nested: [2][2]i32
+    let ok: bool = nested[0][0] == 0 && nested[1][1] == 0
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    empty; ok;
+    {}
+}

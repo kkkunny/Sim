@@ -1,0 +1,9 @@
+// 测试内容：数组长度不能为负
+// 期望：编译错误 invalid-array-length，位置覆盖负常量引用
+//@ error invalid-array-length
+const N: i32 = -1
+type Bad = [⟦N⟧]i32
+
+fn main() {
+    {}
+}

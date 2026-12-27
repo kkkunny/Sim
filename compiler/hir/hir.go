@@ -140,11 +140,11 @@ func (*BlockExpr) exprNode()                   {}
 func (e *BlockExpr) Position() reader.Position { return e.Pos }
 
 type IfExpr struct {
-	Pos   reader.Position
-	Cond  Expr
-	Then  *Block
-	Else  Expr
-	Type  types.Type
+	Pos  reader.Position
+	Cond Expr
+	Then *Block
+	Else Expr
+	Type types.Type
 }
 
 func (*IfExpr) exprNode()                   {}
@@ -335,6 +335,7 @@ func (e *LogicalExpr) Position() reader.Position { return e.Pos }
 type IndexExpr struct {
 	Pos        reader.Position
 	Base       Expr
+	BaseType   types.Type
 	Index      Expr
 	Type       types.Type
 	IsTuple    bool
@@ -343,6 +344,15 @@ type IndexExpr struct {
 
 func (*IndexExpr) exprNode()                   {}
 func (e *IndexExpr) Position() reader.Position { return e.Pos }
+
+type ArrayLit struct {
+	Pos   reader.Position
+	Elems []Expr
+	Type  types.Type
+}
+
+func (*ArrayLit) exprNode()                   {}
+func (e *ArrayLit) Position() reader.Position { return e.Pos }
 
 type TupleLit struct {
 	Pos   reader.Position

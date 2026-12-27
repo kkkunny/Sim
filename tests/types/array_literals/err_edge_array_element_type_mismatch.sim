@@ -1,0 +1,8 @@
+// 测试内容：数组字面量元素必须匹配推断或期望的元素类型
+// 期望：编译错误 type-mismatch，位置覆盖不匹配元素
+//@ error type-mismatch
+fn main() {
+    let a: [2]i32 = [1, ⟦true⟧]
+    a;
+    {}
+}

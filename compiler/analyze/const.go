@@ -22,9 +22,35 @@ const (
 )
 
 type constSymbol struct {
-	decl  *ast.ConstDecl
-	hir   *hir.Const
-	state constState
+	decl         *ast.ConstDecl
+	hir          *hir.Const
+	state        constState
+	typeResolved bool
+}
+
+func (a *Analyzer) resolveConstType(sym *constSymbol) bool {
+	if sym.typeResolved {
+		return sym.hir.Type != nil && sym.state != constFailed
+	}
+	sym.typeResolved = true
+	declared := a.resolveTypeExpr(sym.decl.Type)
+	if declared != nil && types.Equal(declared, types.UnitType) {
+		a.reporter.Error(sym.decl.Type.Position(), report.UnitNotReturnType,
+			"unit is only allowed as a function return type")
+		declared = nil
+	}
+	sym.hir.Type = declared
+	if declared == nil {
+		sym.state = constFailed
+		return false
+	}
+	if sym.decl.Value == nil {
+		a.reporter.Error(sym.decl.Name.Pos, report.MissingConstInitializer,
+			"constant %q requires an initializer", sym.hir.Name)
+		sym.state = constFailed
+		return false
+	}
+	return true
 }
 
 func (a *Analyzer) resolveConst(sym *constSymbol) bool {
@@ -39,7 +65,12 @@ func (a *Analyzer) resolveConst(sym *constSymbol) bool {
 		sym.state = constFailed
 		return false
 	}
-	if sym.decl.Value == nil || sym.hir.Type == nil {
+	if !sym.typeResolved {
+		if !a.resolveConstType(sym) {
+			return false
+		}
+	}
+	if sym.decl.Value == nil || sym.hir.Type == nil || sym.state == constFailed {
 		sym.state = constFailed
 		return false
 	}

@@ -1,0 +1,9 @@
+// 测试内容：数组下标的负整数字面量无法适配 usize
+// 期望：编译错误 integer-literal-out-of-range，位置覆盖负字面量
+//@ error integer-literal-out-of-range
+fn main() {
+    let a: [2]i32 = [1, 2]
+    let x: i32 = a[⟦-1⟧]
+    x;
+    {}
+}

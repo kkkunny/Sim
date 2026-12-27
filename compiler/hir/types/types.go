@@ -82,6 +82,20 @@ func NewTuple(elems []Type) *Tuple {
 	return &Tuple{Elems: elems}
 }
 
+type Array struct {
+	Length uint64
+	Elem   Type
+}
+
+func (*Array) typeNode() {}
+func (a *Array) String() string {
+	return fmt.Sprintf("[%d]%s", a.Length, a.Elem)
+}
+
+func NewArray(length uint64, elem Type) *Array {
+	return &Array{Length: length, Elem: elem}
+}
+
 type Str struct{}
 
 func (Str) typeNode()      {}
@@ -171,6 +185,10 @@ func Equal(a, b Type) bool {
 		nb, ok := b.(*Nominal)
 		return ok && na == nb
 	}
+	if aa, ok := a.(*Array); ok {
+		ab, ok := b.(*Array)
+		return ok && aa.Length == ab.Length && Equal(aa.Elem, ab.Elem)
+	}
 	if ta, ok := a.(*Tuple); ok {
 		tb, ok := b.(*Tuple)
 		if !ok || len(ta.Elems) != len(tb.Elems) {
@@ -197,6 +215,11 @@ func HasZero(t Type) bool {
 	switch t := t.(type) {
 	case Bool, Int, Float, Str:
 		return true
+	case *Array:
+		if t.Length == 0 {
+			return true
+		}
+		return HasZero(t.Elem)
 	case *Tuple:
 		for _, elem := range t.Elems {
 			if !HasZero(elem) {

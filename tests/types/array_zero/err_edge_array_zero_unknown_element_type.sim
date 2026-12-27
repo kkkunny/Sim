@@ -1,0 +1,7 @@
+// 测试内容：数组零值初始化要求元素类型已知
+// 期望：编译错误 unknown-type，位置覆盖未知类型名
+//@ error unknown-type
+fn main() {
+    let a: [2]⟦Missing⟧
+    {}
+}

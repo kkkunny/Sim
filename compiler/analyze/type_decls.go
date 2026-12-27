@@ -30,6 +30,21 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	switch t := expr.(type) {
 	case *ast.TypeName:
 		return a.resolveType(t.Name)
+	case *ast.ArrayType:
+		length, ok := a.evalArrayLength(t.Length)
+		if !ok {
+			return nil
+		}
+		elem := a.resolveTypeExpr(t.Elem)
+		if elem == nil {
+			return nil
+		}
+		if types.Equal(elem, types.UnitType) {
+			a.reporter.Error(t.Elem.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type")
+			return nil
+		}
+		return types.NewArray(length, elem)
 	case *ast.TupleType:
 		elems := make([]types.Type, len(t.Elems))
 		for i, elemExpr := range t.Elems {
@@ -48,6 +63,38 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	default:
 		return nil
 	}
+}
+
+func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
+	errorsBefore := len(a.reporter.Diagnostics())
+	prevMode := a.constMode
+	prevScope := a.scope
+	a.constMode = true
+	a.scope = nil
+	h, typ := a.analyzeExpr(expr, nil)
+	a.constMode = prevMode
+	a.scope = prevScope
+	if h == nil || typ == nil || len(a.reporter.Diagnostics()) != errorsBefore {
+		return 0, false
+	}
+	intType, ok := typ.(types.Int)
+	if !ok {
+		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
+			"array length must be a compile-time integer expression, found %s", typ)
+		return 0, false
+	}
+	value, err := evalHIRConst(h)
+	if err != nil || value.Kind != hir.ConstInt {
+		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
+			"array length must be a compile-time integer expression")
+		return 0, false
+	}
+	if intType.Signed && rawToBig(value.Int, intType).Sign() < 0 {
+		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
+			"array length must not be negative")
+		return 0, false
+	}
+	return value.Int, true
 }
 
 func (a *Analyzer) resolveType(name token.Token) types.Type {
