@@ -1,0 +1,8 @@
+// 测试内容：元组字面量元素个数必须与期望元组类型长度一致
+// 期望：编译错误 type-mismatch，位置覆盖整个元组字面量
+//@ error type-mismatch
+fn main() {
+    let x: (i32, bool) = ⟦(1, true, 2)⟧
+    x;
+    {}
+}

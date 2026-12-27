@@ -1,0 +1,8 @@
+// 测试内容：(e) 仍是分组而非单元素元组
+// 期望：编译错误 type-mismatch，位置覆盖分组内表达式
+//@ error type-mismatch
+fn main() {
+    let x: (i32, i32) = (⟦1⟧)
+    x;
+    {}
+}

@@ -1,0 +1,8 @@
+// 测试内容：元组字面量各元素按位置适配并检查期望元素类型
+// 期望：编译错误 type-mismatch，位置覆盖第二个元素字面量
+//@ error type-mismatch
+fn main() {
+    let x: (i32, bool) = (1, ⟦1⟧)
+    x;
+    {}
+}

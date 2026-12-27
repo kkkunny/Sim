@@ -1,0 +1,20 @@
+// 测试内容：元组零值按元素递归生成，元组赋值按值复制
+// 期望：编译并运行成功
+//@ run
+type Pair = (i32, bool)
+type Label str
+
+fn echo(x: (Pair, (f32, Label))) -> (Pair, (f32, Label)) {
+    x
+}
+
+fn main() {
+    let a: (i32, bool)
+    let b: (f32, str)
+    let c: ((i32, bool), ())
+    let d: (Pair, (f32, Label))
+    let copy = a
+    let returned = echo(d)
+    a; b; c; copy; returned;
+    {}
+}

@@ -1,0 +1,8 @@
+// 测试内容：不存在单元素元组类型 (T,)
+// 期望：编译错误 unexpected-token，位置覆盖逗号后的右圆括号
+//@ error unexpected-token
+fn main() {
+    let x: (i32,⟦)⟧ = (1, 2)
+    x;
+    {}
+}

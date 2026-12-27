@@ -1,0 +1,7 @@
+// 测试内容：元组元素类型必须是已知类型
+// 期望：编译错误 unknown-type，位置覆盖未知类型名
+//@ error unknown-type
+fn main() {
+    let t: (i32, ⟦Missing⟧)
+    {}
+}

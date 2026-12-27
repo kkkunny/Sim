@@ -1,0 +1,16 @@
+// 测试内容：元组类型可用尾随逗号、嵌套空元组并通过别名使用
+// 期望：编译并运行成功
+//@ run
+type Pair = (i32, bool)
+
+fn keep(p: Pair) -> Pair {
+    p
+}
+
+fn main() {
+    let p: (i32, bool,) = (1, true,)
+    let q: Pair = keep(p)
+    let n: (Pair, ()) = (q, ())
+    p; q; n;
+    {}
+}
