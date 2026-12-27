@@ -1,0 +1,4 @@
+// 测试内容：局部变量遮蔽 glob 导入函数时按最内层名字解析为不可调用错误
+// 期望：编译错误 not-callable，位置覆盖调用名
+//@ project testdata/shadow_call
+//@ error not-callable

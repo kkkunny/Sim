@@ -1,0 +1,7 @@
+use lib::api as .
+
+fn main() {
+    let add: i32 = 1
+    ⟦add⟧(2)
+    {}
+}

@@ -1,0 +1,17 @@
+fn main() {
+    let x: i32 = 1
+    let ok1: bool = {
+        let x: i32 = 2
+        x == 2
+    }
+    let ok2: bool = x == 1
+    let ok: bool = ok1 && ok2
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    ok;
+    {}
+}

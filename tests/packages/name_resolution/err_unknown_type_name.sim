@@ -1,0 +1,6 @@
+// 测试内容：类型标注引用未知类型名报 unknown-type
+// 期望：编译错误 unknown-type，位置覆盖未知类型名
+//@ error unknown-type
+fn main() {
+    let x: ⟦Missing⟧ = 1
+}

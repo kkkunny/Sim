@@ -1,0 +1,6 @@
+// 测试内容：引用未知局部名字报 unknown-identifier
+// 期望：编译错误 unknown-identifier，位置覆盖未知标识符
+//@ error unknown-identifier
+fn main() {
+    let x = ⟦missing⟧
+}

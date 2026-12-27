@@ -813,7 +813,9 @@ func (p *Parser) parsePrimary() ast.Expr {
 	case token.LBracket:
 		return p.parseArrayLit()
 	case token.LBrace:
-		block := p.parseBlock(p.current)
+		lbrace := p.current
+		p.advance()
+		block := p.parseBlock(lbrace)
 		if p.failed {
 			return nil
 		}

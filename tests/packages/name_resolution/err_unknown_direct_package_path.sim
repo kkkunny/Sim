@@ -1,0 +1,4 @@
+// 测试内容：跨包路径指向未知包或声明时报告 unknown-path
+// 期望：编译错误 unknown-path，位置覆盖完整路径
+//@ project testdata/unknown_path
+//@ error unknown-path

@@ -1,0 +1,26 @@
+use lib::public as .
+
+const LOCAL: i32 = 3
+
+fn trap_if(cond: bool) {
+    if cond {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+
+fn main() {
+    let LOCAL: i32 = 5
+    let inner_val: i32 = VALUE
+    trap_if(LOCAL != 5)
+    trap_if(inner_val != 5)
+    trap_if(get() != 5)
+    {
+        let VALUE: i32 = 9
+        let block_val: i32 = VALUE
+        trap_if(block_val != 9)
+    }
+    trap_if(VALUE != 5)
+    LOCAL; inner_val;
+    {}
+}
