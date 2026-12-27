@@ -1,0 +1,8 @@
+// 测试内容：解析前瞻识别 for-in 形式并明确报告当前不支持（迭代器特性后续补齐）
+// 期望：编译错误 for-in-unsupported，位置覆盖 in 标识符
+//@ error for-in-unsupported
+fn main() {
+    for item ⟦in⟧ items {
+    }
+    {}
+}

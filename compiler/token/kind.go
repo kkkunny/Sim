@@ -18,6 +18,8 @@ const (
 	If
 	Else
 	For
+	Break
+	Continue
 	Return
 	Semicolon
 	Colon
@@ -77,6 +79,10 @@ func (k Kind) String() string {
 		return "'else'"
 	case For:
 		return "'for'"
+	case Break:
+		return "'break'"
+	case Continue:
+		return "'continue'"
 	case Return:
 		return "'return'"
 	case Semicolon:

@@ -1,0 +1,9 @@
+// 测试内容：条件循环体块的最后值不能是非 unit 表达式
+// 期望：编译错误 type-mismatch，位置覆盖非 unit 尾表达式
+//@ error type-mismatch
+fn main() {
+    for false {
+        ⟦1⟧
+    }
+    {}
+}

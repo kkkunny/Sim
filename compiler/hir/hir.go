@@ -58,6 +58,21 @@ type LetStmt struct {
 func (*LetStmt) stmtNode()                   {}
 func (s *LetStmt) Position() reader.Position { return s.Pos }
 
+type BreakStmt struct {
+	Value Expr
+	Pos   reader.Position
+}
+
+func (*BreakStmt) stmtNode()                   {}
+func (s *BreakStmt) Position() reader.Position { return s.Pos }
+
+type ContinueStmt struct {
+	Pos reader.Position
+}
+
+func (*ContinueStmt) stmtNode()                   {}
+func (s *ContinueStmt) Position() reader.Position { return s.Pos }
+
 type ReturnStmt struct {
 	Value Expr
 	Pos   reader.Position

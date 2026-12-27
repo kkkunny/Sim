@@ -1,0 +1,11 @@
+// 测试内容：循环体内嵌套块作为尾语句时，嵌套块值也必须为 unit
+// 期望：编译错误 type-mismatch，位置覆盖嵌套块内非 unit 尾表达式
+//@ error type-mismatch
+fn main() {
+    for {
+        {
+            ⟦true⟧
+        }
+    }
+    {}
+}

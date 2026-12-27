@@ -43,6 +43,14 @@ func printBlock(b *strings.Builder, block *Block, depth int) {
 			}
 			fmt.Fprintf(b, "%s: %s = ", s.Local.Name, s.Local.Type)
 			printExpr(b, s.Init)
+		case *ContinueStmt:
+			b.WriteString("continue")
+		case *BreakStmt:
+			b.WriteString("break")
+			if s.Value != nil {
+				b.WriteByte(' ')
+				printExpr(b, s.Value)
+			}
 		case *ReturnStmt:
 			b.WriteString("return")
 			if s.Value != nil {

@@ -199,6 +199,40 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 	switch s := stmt.(type) {
 	case *hir.BlockStmt:
 		return g.block(s.Block)
+	case *hir.ContinueStmt:
+		if len(g.loops) == 0 {
+			return fmt.Errorf("continue outside loop reached codegen")
+		}
+		loop := g.loops[len(g.loops)-1]
+		g.builder.Br(loop.continueBlock)
+		g.term = true
+		return nil
+	case *hir.BreakStmt:
+		if len(g.loops) == 0 {
+			return fmt.Errorf("break outside loop reached codegen")
+		}
+		loop := g.loops[len(g.loops)-1]
+		hasResult := loop.resultType != nil && !types.Equal(loop.resultType, types.UnitType) && !types.IsNever(loop.resultType)
+		if s.Value != nil {
+			value, hasValue, err := g.expr(s.Value)
+			if err != nil {
+				return err
+			}
+			if g.term {
+				return nil
+			}
+			if hasResult {
+				if !hasValue {
+					return fmt.Errorf("break value has no value")
+				}
+				g.builder.Store(value, loop.resultSlot)
+			}
+		} else if hasResult {
+			return fmt.Errorf("infinite loop result requires break value")
+		}
+		g.builder.Br(loop.breakBlock)
+		g.term = true
+		return nil
 	case *hir.ReturnStmt:
 		if s.Value == nil {
 			g.builder.RetVoid()
@@ -450,6 +484,7 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], b
 		g.loops = append(g.loops, loopContext{
 			breakBlock:    endBlock,
 			continueBlock: condBlock,
+			resultType:    types.UnitType,
 		})
 		err = g.block(expr.Body)
 		g.loops = g.loops[:len(g.loops)-1]

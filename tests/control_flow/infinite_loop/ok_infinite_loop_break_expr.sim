@@ -1,0 +1,10 @@
+// 测试内容：无限循环 for { ... } 与 break Expr 作为循环表达式值
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let x: i32 = for {
+        break 42
+    }
+    x;
+    {}
+}

@@ -89,6 +89,30 @@ func (s *LetStmt) Position() reader.Position {
 	return reader.Mix(s.Let.Pos, end)
 }
 
+type BreakStmt struct {
+	Break token.Token
+	Value Expr
+}
+
+func (*BreakStmt) stmtNode() {}
+
+func (s *BreakStmt) Position() reader.Position {
+	if s.Value != nil {
+		return reader.Mix(s.Break.Pos, s.Value.Position())
+	}
+	return s.Break.Pos
+}
+
+type ContinueStmt struct {
+	Continue token.Token
+}
+
+func (*ContinueStmt) stmtNode() {}
+
+func (s *ContinueStmt) Position() reader.Position {
+	return s.Continue.Pos
+}
+
 type ReturnStmt struct {
 	Return token.Token
 	Value  Expr

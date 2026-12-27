@@ -1,0 +1,6 @@
+// 测试内容：循环外禁止使用 continue
+// 期望：编译错误 continue-outside-loop，位置覆盖 continue 关键字
+//@ error continue-outside-loop
+fn main() {
+    ⟦continue⟧
+}

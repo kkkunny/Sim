@@ -11,17 +11,37 @@ type Parser struct {
 	lexer      *lex.Lexer
 	reporter   *report.Reporter
 	current    token.Token
+	buffered   []token.Token
 	failed     bool
 	parenDepth int
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
-	return &Parser{lexer: lexer, reporter: reporter, current: lexer.Scan()}
+	p := &Parser{lexer: lexer, reporter: reporter}
+	p.current = p.nextToken()
+	return p
+}
+
+func (p *Parser) nextToken() token.Token {
+	if len(p.buffered) != 0 {
+		tok := p.buffered[0]
+		p.buffered = p.buffered[1:]
+		return tok
+	}
+	return p.lexer.Scan()
+}
+
+// peekToken 返回当前 token 之后第 n 个 token（n 从 1 开始），不消费。
+func (p *Parser) peekToken(n int) token.Token {
+	for len(p.buffered) < n {
+		p.buffered = append(p.buffered, p.lexer.Scan())
+	}
+	return p.buffered[n-1]
 }
 
 func (p *Parser) advance() {
 	for {
-		p.current = p.lexer.Scan()
+		p.current = p.nextToken()
 		if p.parenDepth > 0 && p.current.Kind == token.Newline {
 			continue
 		}
@@ -208,6 +228,14 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return p.parseLet()
 	case token.Return:
 		return p.parseReturn()
+	case token.Break:
+		return p.parseBreak()
+	case token.Continue:
+		tok := p.expect(token.Continue, "'continue'")
+		if p.failed {
+			return nil
+		}
+		return &ast.ContinueStmt{Continue: tok}
 	case token.Ident, token.Integer, token.True, token.False,
 		token.Bang, token.Minus, token.Plus, token.LParen, token.If, token.For:
 		value := p.parseExpr()
@@ -219,6 +247,64 @@ func (p *Parser) parseStmt() ast.Stmt {
 		p.unexpected("a statement")
 		return nil
 	}
+}
+
+func (p *Parser) parseBreak() *ast.BreakStmt {
+	breakTok := p.expect(token.Break, "'break'")
+	if p.failed {
+		return nil
+	}
+	var value ast.Expr
+	if !isSeparator(p.current.Kind) && p.current.Kind != token.RBrace && p.current.Kind != token.Eof {
+		value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+	return &ast.BreakStmt{Break: breakTok, Value: value}
+}
+
+func (p *Parser) parseFor() ast.Expr {
+	forTok := p.expect(token.For, "'for'")
+	if p.current.Kind != token.LBrace {
+		forIn := false
+		inTok := token.Token{}
+		if p.current.Kind == token.Mut {
+			if p.peekToken(1).Kind == token.Ident && p.peekToken(2).Kind == token.Ident && p.peekToken(2).Text == "in" {
+				forIn = true
+				inTok = p.peekToken(2)
+			}
+		} else if p.current.Kind == token.Ident && p.peekToken(1).Kind == token.Ident && p.peekToken(1).Text == "in" {
+			forIn = true
+			inTok = p.peekToken(1)
+		}
+		if forIn {
+			p.reporter.Error(inTok.Pos, report.UnsupportedForIn,
+				"for-in loops are not supported until the iterator feature")
+			p.failed = true
+			return nil
+		}
+	}
+	var cond ast.Expr
+	if p.current.Kind != token.LBrace {
+		cond = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+	if p.current.Kind != token.LBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected '{', found %s", p.current)
+		p.failed = true
+		return nil
+	}
+	lbrace := p.current
+	p.advance()
+	body := p.parseBlock(lbrace)
+	if p.failed {
+		return nil
+	}
+	return &ast.ForExpr{For: forTok, Cond: cond, Body: body}
 }
 
 func (p *Parser) parseReturn() *ast.ReturnStmt {
@@ -602,27 +688,6 @@ func (p *Parser) parseIf() ast.Expr {
 		}
 	}
 	return &ast.IfExpr{If: ifTok, Cond: cond, Then: thenBlock, Else: elseExpr}
-}
-
-func (p *Parser) parseFor() ast.Expr {
-	forTok := p.expect(token.For, "'for'")
-	cond := p.parseExpr()
-	if p.failed {
-		return nil
-	}
-	if p.current.Kind != token.LBrace {
-		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected '{', found %s", p.current)
-		p.failed = true
-		return nil
-	}
-	lbrace := p.current
-	p.advance()
-	body := p.parseBlock(lbrace)
-	if p.failed {
-		return nil
-	}
-	return &ast.ForExpr{For: forTok, Cond: cond, Body: body}
 }
 
 // parseCall 解析位置实参函数调用 callee(args...)。

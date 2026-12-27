@@ -1,0 +1,11 @@
+// 测试内容：for 后的标识符后不是 in 时按条件表达式解析，而非 for-in
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut count: i32 = 0
+    for count < 2 {
+        count = count + 1
+    }
+    count;
+    {}
+}

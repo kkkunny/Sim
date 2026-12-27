@@ -1,0 +1,10 @@
+// 测试内容：break Expr 的值类型必须匹配循环表达式期望类型
+// 期望：编译错误 type-mismatch，位置覆盖 break 值
+//@ error type-mismatch
+fn main() {
+    let x: i32 = for {
+        break ⟦true⟧
+    }
+    x;
+    {}
+}

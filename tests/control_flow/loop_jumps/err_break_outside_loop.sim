@@ -1,0 +1,6 @@
+// 测试内容：循环外禁止使用 break
+// 期望：编译错误 break-outside-loop，位置覆盖 break 关键字
+//@ error break-outside-loop
+fn main() {
+    ⟦break⟧
+}

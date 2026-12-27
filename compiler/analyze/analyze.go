@@ -12,11 +12,19 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
+type loopInfo struct {
+	infinite  bool
+	expected  types.Type
+	hasBreak  bool
+	breakType types.Type
+}
+
 type Analyzer struct {
 	reporter        *report.Reporter
 	scope           *localScope
 	functions       map[string]*hir.Function
 	currentFunction *hir.Function
+	loops           []*loopInfo
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -112,6 +120,9 @@ func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.
 		scope.bindings[param.Local.Name] = &binding{local: param.Local, exempt: true}
 		scope.order = append(scope.order, scope.bindings[param.Local.Name])
 	}
+	prevLoops := a.loops
+	a.loops = nil
+	defer func() { a.loops = prevLoops }()
 	errorsBefore := len(a.reporter.Diagnostics())
 	var expected types.Type
 	if fn.Result != nil {
@@ -176,6 +187,21 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ty
 		case *ast.ReturnStmt:
 			if ret := a.analyzeReturn(s); ret != nil {
 				result.Stmts = append(result.Stmts, ret)
+			}
+			result.Type = types.NeverType
+			terminated = true
+		case *ast.BreakStmt:
+			if brk := a.analyzeBreak(s); brk != nil {
+				result.Stmts = append(result.Stmts, brk)
+			}
+			result.Type = types.NeverType
+			terminated = true
+		case *ast.ContinueStmt:
+			if len(a.loops) == 0 {
+				a.reporter.Error(s.Continue.Pos, report.ContinueOutsideLoop,
+					"continue is only allowed inside a loop")
+			} else {
+				result.Stmts = append(result.Stmts, &hir.ContinueStmt{Pos: s.Position()})
 			}
 			result.Type = types.NeverType
 			terminated = true
@@ -382,8 +408,12 @@ func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected types.Type) (h
 }
 
 func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr, types.Type) {
+	infinite := expr.Cond == nil
 	var cond hir.Expr
-	if expr.Cond != nil {
+	loop := &loopInfo{infinite: infinite}
+	if infinite {
+		loop.expected = expected
+	} else {
 		analyzedCond, condType := a.analyzeExpr(expr.Cond, types.BoolType)
 		if analyzedCond == nil || condType == nil {
 			return nil, nil
@@ -393,15 +423,68 @@ func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr,
 		}
 		cond = analyzedCond
 	}
+	a.loops = append(a.loops, loop)
 	body := a.analyzeBlock(expr.Body, newLocalScope(a.scope), types.UnitType)
+	a.loops = a.loops[:len(a.loops)-1]
+	var resultType types.Type = types.UnitType
+	if infinite && loop.hasBreak && loop.breakType != nil {
+		resultType = loop.breakType
+	}
 	forExpr := &hir.ForExpr{
 		Pos:      expr.Position(),
 		Cond:     cond,
 		Body:     body,
-		Infinite: expr.Cond == nil,
-		Type:     types.UnitType,
+		Infinite: infinite,
+		Type:     resultType,
 	}
-	return forExpr, forExpr.Type
+	return forExpr, resultType
+}
+
+func (a *Analyzer) analyzeBreak(stmt *ast.BreakStmt) *hir.BreakStmt {
+	if len(a.loops) == 0 {
+		a.reporter.Error(stmt.Break.Pos, report.BreakOutsideLoop,
+			"break is only allowed inside a loop")
+		return nil
+	}
+	loop := a.loops[len(a.loops)-1]
+	if stmt.Value == nil {
+		if loop.infinite {
+			a.recordBreakType(loop, types.UnitType, stmt.Break.Pos)
+		}
+		return &hir.BreakStmt{Pos: stmt.Position()}
+	}
+	if !loop.infinite {
+		a.reporter.Error(stmt.Break.Pos, report.InvalidBreakValue,
+			"break with a value is only allowed in an infinite loop")
+		return &hir.BreakStmt{Pos: stmt.Position()}
+	}
+	errorsBefore := len(a.reporter.Diagnostics())
+	var expected types.Type
+	if loop.hasBreak {
+		expected = loop.breakType
+	} else if loop.expected != nil {
+		expected = loop.expected
+	}
+	value, valueType := a.analyzeExpr(stmt.Value, expected)
+	if value == nil || valueType == nil {
+		return &hir.BreakStmt{Pos: stmt.Position()}
+	}
+	if len(a.reporter.Diagnostics()) == errorsBefore {
+		a.recordBreakType(loop, valueType, stmt.Value.Position())
+	}
+	return &hir.BreakStmt{Value: value, Pos: stmt.Position()}
+}
+
+func (a *Analyzer) recordBreakType(loop *loopInfo, typ types.Type, pos reader.Position) {
+	if !loop.hasBreak {
+		loop.hasBreak = true
+		loop.breakType = typ
+		return
+	}
+	if !types.Equal(loop.breakType, typ) {
+		a.reporter.Error(pos, report.TypeMismatch,
+			"break value has type %s, but previous break values have type %s", typ, loop.breakType)
+	}
 }
 
 func unifyIfTypes(thenType, elseType types.Type) types.Type {
