@@ -1,0 +1,10 @@
+// 测试内容：非 ASCII 多字节 Unicode 字符仍是一个标量值
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let emoji = '😀'
+    let code: u32 = '😀'
+    let ok: bool = emoji > 0 && code == 128512
+    ok;
+    {}
+}

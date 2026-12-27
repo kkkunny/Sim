@@ -11,6 +11,7 @@ const (
 	Ident
 	Integer
 	Float
+	Char
 	True
 	False
 	Fn
@@ -67,6 +68,8 @@ func (k Kind) String() string {
 		return "integer literal"
 	case Float:
 		return "float literal"
+	case Char:
+		return "character literal"
 	case True:
 		return "'true'"
 	case False:

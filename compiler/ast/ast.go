@@ -185,6 +185,16 @@ func (e *FloatLit) Position() reader.Position {
 	return e.Value.Pos
 }
 
+type CharLit struct {
+	Value token.Token
+}
+
+func (*CharLit) exprNode() {}
+
+func (e *CharLit) Position() reader.Position {
+	return e.Value.Pos
+}
+
 type BoolLit struct {
 	Value token.Token
 }

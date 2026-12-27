@@ -1,0 +1,8 @@
+// 测试内容：字符字面量必须恰好包含一个 Unicode 标量
+// 期望：编译错误 invalid-char-literal，位置覆盖字符字面量
+//@ error invalid-char-literal
+fn main() {
+    let x = ⟦'ab'⟧
+    x;
+    {}
+}

@@ -1,0 +1,8 @@
+// 测试内容：字符码点超出目标整数类型范围时报错
+// 期望：编译错误 integer-literal-out-of-range，位置覆盖字符字面量
+//@ error integer-literal-out-of-range
+fn main() {
+    let x: i8 = ⟦'中'⟧
+    x;
+    {}
+}

@@ -183,6 +183,8 @@ func (l *Lexer) scanToken() token.Token {
 				return l.scanFractionalFloat()
 			}
 			return l.single(token.Dot)
+		case '\'':
+			return l.scanCharLiteral()
 		case '(':
 			return l.single(token.LParen)
 		case ')':
@@ -354,6 +356,22 @@ func (l *Lexer) invalidFloat(start int) token.Token {
 	l.reporter.Error(pos, report.InvalidFloatLiteral,
 		"invalid floating-point literal %q", string(data[start:l.pos]))
 	return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
+}
+
+func (l *Lexer) scanCharLiteral() token.Token {
+	data := l.src.Bytes()
+	start := l.pos
+	l.pos++
+	for l.pos < len(data) && data[l.pos] != '\'' && data[l.pos] != '\n' && data[l.pos] != '\r' {
+		l.pos++
+	}
+	if l.pos >= len(data) || data[l.pos] != '\'' {
+		pos := l.src.Position(start, l.pos)
+		l.reporter.Error(pos, report.UnterminatedChar, "unterminated character literal")
+		return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
+	}
+	l.pos++
+	return l.makeToken(token.Char, start, l.pos)
 }
 
 func (l *Lexer) illegalCharacter() token.Token {

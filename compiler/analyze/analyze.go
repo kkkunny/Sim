@@ -3,6 +3,7 @@ package analyze
 import (
 	"math"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
@@ -368,6 +369,21 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 				"float literal %q is out of range for %s", e.Value.Text, target)
 		}
 		result = &hir.FloatLit{Pos: e.Position(), Type: target, Value: value}
+		actual = target
+	case *ast.CharLit:
+		target := types.I32
+		if intType, ok := expected.(types.Int); ok {
+			target = intType
+		}
+		r, ok := decodeCharLiteral(e.Value.Text)
+		if !ok {
+			a.reporter.Error(e.Value.Pos, report.InvalidCharLiteral,
+				"invalid character literal %q", e.Value.Text)
+		} else if !intValueFits(uint64(r), target) {
+			a.reporter.Error(e.Value.Pos, report.IntegerLiteralOutOfRange,
+				"character literal %q does not fit in %s", e.Value.Text, target)
+		}
+		result = &hir.IntLit{Pos: e.Position(), Type: target, Value: uint64(r)}
 		actual = target
 	case *ast.BoolLit:
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
@@ -946,11 +962,7 @@ func parseIntegerLiteralText(text string) (uint64, error) {
 	return strconv.ParseUint(string(cleaned), base, 64)
 }
 
-func integerLiteralValue(text string, target types.Int) (uint64, bool) {
-	value, err := parseIntegerLiteralText(text)
-	if err != nil {
-		return 0, false
-	}
+func intValueFits(value uint64, target types.Int) bool {
 	if target.Signed {
 		var maxValue uint64
 		if target.Bits == 64 {
@@ -958,14 +970,36 @@ func integerLiteralValue(text string, target types.Int) (uint64, bool) {
 		} else {
 			maxValue = (uint64(1) << (target.Bits - 1)) - 1
 		}
-		if value > maxValue {
-			return 0, false
-		}
-	} else if target.Bits < 64 {
-		maxValue := (uint64(1) << target.Bits) - 1
-		if value > maxValue {
-			return 0, false
-		}
+		return value <= maxValue
+	}
+	if target.Bits < 64 {
+		return value <= (uint64(1) << target.Bits) - 1
+	}
+	return true
+}
+
+func decodeCharLiteral(raw string) (rune, bool) {
+	if len(raw) < 2 || raw[0] != '\'' || raw[len(raw)-1] != '\'' {
+		return 0, false
+	}
+	content := raw[1 : len(raw)-1]
+	if content == "" || !utf8.ValidString(content) {
+		return 0, false
+	}
+	r, size := utf8.DecodeRuneInString(content)
+	if r == utf8.RuneError && size == 1 {
+		return 0, false
+	}
+	if size != len(content) {
+		return 0, false
+	}
+	return r, true
+}
+
+func integerLiteralValue(text string, target types.Int) (uint64, bool) {
+	value, err := parseIntegerLiteralText(text)
+	if err != nil || !intValueFits(value, target) {
+		return 0, false
 	}
 	return value, true
 }

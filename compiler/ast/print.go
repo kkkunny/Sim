@@ -93,6 +93,8 @@ func printExpr(b *strings.Builder, expr Expr) {
 		b.WriteString(e.Value.Text)
 	case *FloatLit:
 		b.WriteString(e.Value.Text)
+	case *CharLit:
+		b.WriteString(e.Value.Text)
 	case *BoolLit:
 		b.WriteString(e.Value.Text)
 	case *AssignExpr:
