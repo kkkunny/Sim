@@ -209,7 +209,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 	case token.Return:
 		return p.parseReturn()
 	case token.Ident, token.Integer, token.True, token.False,
-		token.Bang, token.Minus, token.Plus, token.LParen:
+		token.Bang, token.Minus, token.Plus, token.LParen, token.If:
 		value := p.parseExpr()
 		if p.failed {
 			return nil
@@ -544,10 +544,62 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return &ast.BoolLit{Value: tok}
 	case token.LParen:
 		return p.parseGroup()
+	case token.LBrace:
+		block := p.parseBlock(p.current)
+		if p.failed {
+			return nil
+		}
+		return &ast.BlockExpr{Block: block}
+	case token.If:
+		return p.parseIf()
 	default:
 		p.unexpected("an expression")
 		return nil
 	}
+}
+
+func (p *Parser) parseIf() ast.Expr {
+	ifTok := p.expect(token.If, "'if'")
+	cond := p.parseExpr()
+	if p.failed {
+		return nil
+	}
+	if p.current.Kind != token.LBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected '{', found %s", p.current)
+		p.failed = true
+		return nil
+	}
+	lbrace := p.current
+	p.advance()
+	thenBlock := p.parseBlock(lbrace)
+	if p.failed {
+		return nil
+	}
+	var elseExpr ast.Expr
+	if p.current.Kind == token.Else {
+		p.advance()
+		if p.current.Kind == token.If {
+			elseExpr = p.parseIf()
+		} else if p.current.Kind == token.LBrace {
+			lbrace := p.current
+			p.advance()
+			block := p.parseBlock(lbrace)
+			if p.failed {
+				return nil
+			}
+			elseExpr = &ast.BlockExpr{Block: block}
+		} else {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected 'if' or '{' after else, found %s", p.current)
+			p.failed = true
+			return nil
+		}
+		if p.failed {
+			return nil
+		}
+	}
+	return &ast.IfExpr{If: ifTok, Cond: cond, Then: thenBlock, Else: elseExpr}
 }
 
 // parseCall 解析位置实参函数调用 callee(args...)。

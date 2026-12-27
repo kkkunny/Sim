@@ -100,6 +100,17 @@ func printExpr(b *strings.Builder, expr Expr) {
 	case *UnaryExpr:
 		b.WriteString(e.Op.Text)
 		printExpr(b, e.Operand)
+	case *BlockExpr:
+		printBlock(b, e.Block, 0)
+	case *IfExpr:
+		b.WriteString("if ")
+		printExpr(b, e.Cond)
+		b.WriteByte(' ')
+		printBlock(b, e.Then, 1)
+		if e.Else != nil {
+			b.WriteString(" else ")
+			printExpr(b, e.Else)
+		}
 	case *GroupExpr:
 		b.WriteByte('(')
 		printExpr(b, e.Value)

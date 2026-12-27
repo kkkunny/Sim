@@ -131,42 +131,45 @@ func functionResult(fn *hir.Function) types.Type {
 }
 
 func (g *functionGenerator) functionBody(block *hir.Block) error {
-	stmts := block.Stmts
-	for i, stmt := range stmts {
-		if g.term {
-			break
-		}
-		isLast := i == len(stmts)-1
-		if isLast && !types.Equal(g.resultType, types.UnitType) {
-			if exprStmt, ok := stmt.(*hir.ExprStmt); ok {
-				value, hasValue, err := g.expr(exprStmt.Value)
-				if err != nil {
-					return err
-				}
-				if g.term {
-					return nil
-				}
-				if !hasValue {
-					return fmt.Errorf("tail expression has no value")
-				}
-				g.builder.Ret(value)
-				g.term = true
-				return nil
-			}
-		}
-		if err := g.stmt(stmt); err != nil {
-			return err
-		}
+	value, hasValue, err := g.blockValue(block)
+	if err != nil {
+		return err
 	}
 	if g.term {
 		return nil
 	}
 	if !types.Equal(g.resultType, types.UnitType) {
-		return fmt.Errorf("function body does not return %s", g.resultType)
+		if !hasValue {
+			return fmt.Errorf("function body does not return %s", g.resultType)
+		}
+		g.builder.Ret(value)
+		g.term = true
+		return nil
 	}
 	g.builder.RetVoid()
 	g.term = true
 	return nil
+}
+
+func (g *functionGenerator) blockValue(block *hir.Block) (llvm.Value[llvm.IntT], bool, error) {
+	stmts := block.Stmts
+	for i, stmt := range stmts {
+		if g.term {
+			return llvm.Value[llvm.IntT]{}, false, nil
+		}
+		if i == len(stmts)-1 {
+			switch s := stmt.(type) {
+			case *hir.ExprStmt:
+				return g.expr(s.Value)
+			case *hir.BlockStmt:
+				return g.blockValue(s.Block)
+			}
+		}
+		if err := g.stmt(stmt); err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+	}
+	return llvm.Value[llvm.IntT]{}, false, nil
 }
 
 func (g *functionGenerator) block(block *hir.Block) error {
@@ -260,6 +263,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		if err != nil {
 			return llvm.Value[llvm.IntT]{}, false, err
 		}
+		if g.term {
+			return llvm.Value[llvm.IntT]{}, false, nil
+		}
 		if !hasValue {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("assignment value has no value")
 		}
@@ -274,10 +280,17 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		return llvm.Value[llvm.IntT]{}, false, nil
 	case *hir.LogicalExpr:
 		return g.logical(e)
+	case *hir.BlockExpr:
+		return g.blockValue(e.Block)
+	case *hir.IfExpr:
+		return g.ifExpr(e)
 	case *hir.BinaryExpr:
 		left, hasLeft, err := g.expr(e.Left)
 		if err != nil {
 			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if g.term {
+			return llvm.Value[llvm.IntT]{}, false, nil
 		}
 		if !hasLeft {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression left operand has no value")
@@ -285,6 +298,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		right, hasRight, err := g.expr(e.Right)
 		if err != nil {
 			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if g.term {
+			return llvm.Value[llvm.IntT]{}, false, nil
 		}
 		if !hasRight {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression right operand has no value")
@@ -298,6 +314,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		operand, hasOperand, err := g.expr(e.Operand)
 		if err != nil {
 			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if g.term {
+			return llvm.Value[llvm.IntT]{}, false, nil
 		}
 		if !hasOperand {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unary expression operand has no value")
@@ -316,6 +335,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 			value, hasValue, err := g.expr(arg)
 			if err != nil {
 				return llvm.Value[llvm.IntT]{}, false, err
+			}
+			if g.term {
+				return llvm.Value[llvm.IntT]{}, false, nil
 			}
 			if !hasValue {
 				return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("call argument %d has no value", i)
@@ -393,6 +415,92 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
 	}
+}
+
+func (g *functionGenerator) ifExpr(expr *hir.IfExpr) (llvm.Value[llvm.IntT], bool, error) {
+	cond, hasCond, err := g.expr(expr.Cond)
+	if err != nil {
+		return llvm.Value[llvm.IntT]{}, false, err
+	}
+	if g.term {
+		return llvm.Value[llvm.IntT]{}, false, nil
+	}
+	if !hasCond {
+		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("if condition has no value")
+	}
+
+	thenBlock := g.fn.NewBlock("if.then")
+	var elseBlock ir.Block
+	if expr.Else != nil {
+		elseBlock = g.fn.NewBlock("if.else")
+	}
+	mergeBlock := g.fn.NewBlock("if.merge")
+	if expr.Else == nil {
+		elseBlock = mergeBlock
+	}
+
+	needValue := !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type)
+	var resultSlot ir.Alloca
+	var resultLLVMType llvm.IntType
+	if needValue {
+		resultLLVMType, err = g.scalarType(expr.Type)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		resultSlot = g.builder.Alloca(resultLLVMType, "if.result")
+	}
+
+	g.builder.CondBr(cond, thenBlock, elseBlock)
+
+	g.builder.MoveToEnd(thenBlock)
+	g.term = false
+	thenValue, thenHas, err := g.blockValue(expr.Then)
+	if err != nil {
+		return llvm.Value[llvm.IntT]{}, false, err
+	}
+	thenTerm := g.term
+	if !thenTerm {
+		if needValue {
+			if !thenHas {
+				return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("if then branch has no value")
+			}
+			g.builder.Store(thenValue, resultSlot)
+		}
+		g.builder.Br(mergeBlock)
+	}
+
+	elseTerm := false
+	if expr.Else != nil {
+		g.builder.MoveToEnd(elseBlock)
+		g.term = false
+		elseValue, elseHas, err := g.expr(expr.Else)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		elseTerm = g.term
+		if !elseTerm {
+			if needValue {
+				if !elseHas {
+					return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("if else branch has no value")
+				}
+				g.builder.Store(elseValue, resultSlot)
+			}
+			g.builder.Br(mergeBlock)
+		}
+	}
+
+	g.builder.MoveToEnd(mergeBlock)
+	if thenTerm && elseTerm {
+		g.builder.Unreachable()
+		g.term = true
+		return llvm.Value[llvm.IntT]{}, false, nil
+	}
+	g.term = false
+	if needValue {
+		loaded := g.builder.Load(resultSlot, resultLLVMType, "if.value")
+		return loaded.Value, true, nil
+	}
+	return llvm.Value[llvm.IntT]{}, false, nil
 }
 
 func (g *functionGenerator) logical(expr *hir.LogicalExpr) (llvm.Value[llvm.IntT], bool, error) {

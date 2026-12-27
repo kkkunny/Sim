@@ -308,6 +308,7 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, types.Type) {
 	var result hir.Expr
 	var actual types.Type
+	errorsBefore := len(a.reporter.Diagnostics())
 
 	switch e := expr.(type) {
 	case *ast.IntegerLit:
@@ -354,15 +355,90 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		}
 	case *ast.UnaryExpr:
 		result, actual = a.analyzeUnary(e, expected)
+	case *ast.IfExpr:
+		result, actual = a.analyzeIf(e, expected)
+	case *ast.BlockExpr:
+		result, actual = a.analyzeBlockExpr(e, expected)
 	case *ast.GroupExpr:
 		return a.analyzeExpr(e.Value, expected)
 	}
 
-	if expected != nil && actual != nil && !types.Equal(actual, expected) && !types.IsNever(actual) {
+	if expected != nil && actual != nil && !types.Equal(actual, expected) &&
+		!types.IsNever(actual) && len(a.reporter.Diagnostics()) == errorsBefore {
 		a.reporter.Error(expr.Position(), report.TypeMismatch,
 			"expected type %s, found %s", expected, actual)
 	}
 	return result, actual
+}
+
+func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected types.Type) (hir.Expr, types.Type) {
+	block := a.analyzeBlock(expr.Block, newLocalScope(a.scope), expected)
+	if block.Type == nil {
+		return nil, nil
+	}
+	return &hir.BlockExpr{Pos: expr.Position(), Block: block, Type: block.Type}, block.Type
+}
+
+func unifyIfTypes(thenType, elseType types.Type) types.Type {
+	if types.IsNever(thenType) {
+		if types.IsNever(elseType) {
+			return types.NeverType
+		}
+		return elseType
+	}
+	if types.IsNever(elseType) {
+		return thenType
+	}
+	if thenType != nil && elseType != nil && types.Equal(thenType, elseType) {
+		return thenType
+	}
+	return nil
+}
+
+func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, types.Type) {
+	cond, condType := a.analyzeExpr(expr.Cond, types.BoolType)
+	if cond == nil || condType == nil {
+		return nil, nil
+	}
+	if !types.Equal(condType, types.BoolType) {
+		return nil, nil
+	}
+	thenExpected := expected
+	if expr.Else == nil {
+		thenExpected = nil
+	}
+	errorsBeforeBranches := len(a.reporter.Diagnostics())
+	thenBlock := a.analyzeBlock(expr.Then, newLocalScope(a.scope), thenExpected)
+	if expr.Else == nil {
+		return &hir.IfExpr{
+			Pos:  expr.Position(),
+			Cond: cond,
+			Then: thenBlock,
+			Type: types.UnitType,
+		}, types.UnitType
+	}
+	if thenBlock.Type == nil {
+		return nil, nil
+	}
+	elseExpr, elseType := a.analyzeExpr(expr.Else, expected)
+	if elseExpr == nil || elseType == nil {
+		return nil, nil
+	}
+	resultType := unifyIfTypes(thenBlock.Type, elseType)
+	if resultType == nil {
+		if len(a.reporter.Diagnostics()) == errorsBeforeBranches {
+			a.reporter.Error(expr.Else.Position(), report.TypeMismatch,
+				"if branches have different types: %s and %s", thenBlock.Type, elseType)
+		}
+		return nil, nil
+	}
+	return &hir.IfExpr{
+		Pos:  expr.Position(),
+		Cond: cond,
+		Then: thenBlock,
+		Else: elseExpr,
+		Type: resultType,
+	}, resultType
 }
 
 func (a *Analyzer) analyzeLogical(expr *ast.BinaryExpr) (hir.Expr, types.Type) {

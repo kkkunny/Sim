@@ -48,17 +48,17 @@ func equalKinds(got, want []token.Kind) bool {
 }
 
 func TestKeywordBoundaries(t *testing.T) {
-	tokens, diags := scan("fn let mut return true false if else")
+	tokens, diags := scan("fn let mut return if else true false match")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
 	want := []token.Kind{
-		token.Fn, token.Let, token.Mut, token.Return, token.True, token.False, token.Ident, token.Ident,
+		token.Fn, token.Let, token.Mut, token.Return, token.If, token.Else, token.True, token.False, token.Ident,
 	}
 	if got := kinds(tokens); !equalKinds(got, want) {
 		t.Fatalf("kinds = %v, want %v", got, want)
 	}
-	if tokens[6].Text != "if" || tokens[7].Text != "else" {
+	if tokens[8].Text != "match" {
 		t.Fatalf("unimplemented keywords must remain identifiers: %+v", tokens)
 	}
 }

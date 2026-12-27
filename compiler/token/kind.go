@@ -15,6 +15,8 @@ const (
 	Fn
 	Let
 	Mut
+	If
+	Else
 	Return
 	Semicolon
 	Colon
@@ -68,6 +70,10 @@ func (k Kind) String() string {
 		return "'let'"
 	case Mut:
 		return "'mut'"
+	case If:
+		return "'if'"
+	case Else:
+		return "'else'"
 	case Return:
 		return "'return'"
 	case Semicolon:

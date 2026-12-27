@@ -1,0 +1,8 @@
+// 测试内容：无 else 的 if 表达式类型为 unit，不能绑定为整数
+// 期望：编译错误 type-mismatch，位置覆盖 if 表达式
+//@ error type-mismatch
+fn main() {
+    let x: i32 = ⟦if true { 1 }⟧
+    x;
+    {}
+}

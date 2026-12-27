@@ -79,6 +79,26 @@ type Expr interface {
 	Position() reader.Position
 }
 
+type BlockExpr struct {
+	Pos   reader.Position
+	Block *Block
+	Type  types.Type
+}
+
+func (*BlockExpr) exprNode()                   {}
+func (e *BlockExpr) Position() reader.Position { return e.Pos }
+
+type IfExpr struct {
+	Pos   reader.Position
+	Cond  Expr
+	Then  *Block
+	Else  Expr
+	Type  types.Type
+}
+
+func (*IfExpr) exprNode()                   {}
+func (e *IfExpr) Position() reader.Position { return e.Pos }
+
 type IntLit struct {
 	Pos   reader.Position
 	Type  types.Int

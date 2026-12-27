@@ -196,6 +196,33 @@ func (e *UnaryExpr) Position() reader.Position {
 	return reader.Mix(e.Op.Pos, e.Operand.Position())
 }
 
+type BlockExpr struct {
+	Block *Block
+}
+
+func (*BlockExpr) exprNode() {}
+
+func (e *BlockExpr) Position() reader.Position {
+	return e.Block.Position()
+}
+
+type IfExpr struct {
+	If   token.Token
+	Cond Expr
+	Then *Block
+	Else Expr
+}
+
+func (*IfExpr) exprNode() {}
+
+func (e *IfExpr) Position() reader.Position {
+	end := e.Then.Position()
+	if e.Else != nil {
+		end = e.Else.Position()
+	}
+	return reader.Mix(e.If.Pos, end)
+}
+
 type GroupExpr struct {
 	LParen token.Token
 	Value  Expr

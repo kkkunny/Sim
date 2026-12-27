@@ -1,0 +1,8 @@
+// 测试内容：if 条件必须是 bool 类型
+// 期望：编译错误 type-mismatch，位置覆盖条件表达式
+//@ error type-mismatch
+fn main() {
+    if ⟦1⟧ {
+    }
+    {}
+}

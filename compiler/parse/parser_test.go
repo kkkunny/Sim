@@ -32,7 +32,7 @@ func TestParseMinimalProgram(t *testing.T) {
 }
 
 func TestParseNestedBlocksAndSeparators(t *testing.T) {
-	source := "; \n fn if(\n\n) {\n;\n{ {} }\n;\n{ }\n}\n;\nfn loop() {}"
+	source := "; \n fn match(\n\n) {\n;\n{ {} }\n;\n{ }\n}\n;\nfn loop() {}"
 	file, diags := parseSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)

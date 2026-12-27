@@ -35,7 +35,7 @@ func expectDiagnostic(t *testing.T, source string, code report.Code) {
 }
 
 func TestAnalyzeMainAndHelpers(t *testing.T) {
-	pkg, diags := analyzeSource("fn if() {;{}}; fn main() {;{}}; fn loop() { {} ;{}}")
+	pkg, diags := analyzeSource("fn match() {;{}}; fn main() {;{}}; fn loop() { {} ;{}}")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}

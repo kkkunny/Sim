@@ -20,6 +20,10 @@ func LookupIdent(s string) Kind {
 		return Let
 	case "mut":
 		return Mut
+	case "if":
+		return If
+	case "else":
+		return Else
 	case "return":
 		return Return
 	case "true":
