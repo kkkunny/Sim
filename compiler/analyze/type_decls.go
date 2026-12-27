@@ -23,6 +23,7 @@ type typeSymbol struct {
 	hir      *hir.TypeDecl
 	state    typeState
 	resolved types.Type
+	nominal  *types.Nominal
 }
 
 func (a *Analyzer) resolveType(name token.Token) types.Type {
@@ -55,10 +56,21 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		sym.state = typeFailed
 		return nil
 	}
-	sym.resolved = underlying
-	sym.hir.Type = underlying
 	sym.hir.Underlying = underlying
-	sym.hir.Aliased = true
+	if sym.decl.Assign.Kind == token.Assign {
+		sym.resolved = underlying
+		sym.hir.Type = underlying
+		sym.hir.Aliased = true
+		sym.state = typeDone
+		return underlying
+	}
+	if sym.nominal == nil {
+		sym.nominal = &types.Nominal{Name: sym.hir.Name}
+	}
+	sym.nominal.Underlying = underlying
+	sym.resolved = sym.nominal
+	sym.hir.Type = sym.nominal
+	sym.hir.Aliased = false
 	sym.state = typeDone
-	return underlying
+	return sym.nominal
 }

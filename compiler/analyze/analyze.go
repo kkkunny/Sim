@@ -108,8 +108,14 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Name:    name,
 				NamePos: decl.Name.Pos,
 				Pos:     decl.Position(),
+				Aliased: decl.Assign.Kind == token.Assign,
 			}
 			sym := &typeSymbol{decl: decl, hir: hirDecl}
+			if !hirDecl.Aliased {
+				sym.nominal = &types.Nominal{Name: name}
+				sym.resolved = sym.nominal
+				hirDecl.Type = sym.nominal
+			}
 			a.typeSymbols[name] = sym
 			a.typeOrder = append(a.typeOrder, sym)
 			pkg.Types = append(pkg.Types, hirDecl)
@@ -399,6 +405,9 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 }
 
 func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
+	if n, ok := t.(*types.Nominal); ok {
+		return zeroExpr(n.Underlying, pos)
+	}
 	switch t := t.(type) {
 	case types.Bool:
 		return &hir.BoolLit{Pos: pos, Value: false}
@@ -493,8 +502,14 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 			a.reporter.Error(escapePosition(e.Value.Pos, escErr), report.InvalidEscape,
 				"invalid escape sequence in string literal")
 		}
-		result = &hir.StrLit{Pos: e.Position(), Type: types.StrType, Value: value}
-		actual = types.StrType
+		var target types.Type = types.StrType
+		if expected != nil {
+			if _, ok := types.Underlying(expected).(types.Str); ok {
+				target = expected
+			}
+		}
+		result = &hir.StrLit{Pos: e.Position(), Type: target, Value: value}
+		actual = target
 	case *ast.BoolLit:
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
 		actual = types.BoolType

@@ -1,0 +1,23 @@
+// 测试内容：同一名义声明与其别名等价，不同名义声明不等价
+// 期望：编译并运行成功
+//@ run
+type A i32
+type B i32
+type AliasA = A
+
+fn take(x: A) -> A {
+    x
+}
+
+fn via_alias(x: AliasA) -> AliasA {
+    x
+}
+
+fn main() {
+    let a: A
+    let alias_a: AliasA = take(a)
+    let b: B
+    let again: A = via_alias(alias_a)
+    again; b;
+    {}
+}

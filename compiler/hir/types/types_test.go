@@ -27,3 +27,24 @@ func TestBuiltinNames(t *testing.T) {
 		}
 	}
 }
+
+func TestNominalTypeEqualityAndZero(t *testing.T) {
+	a := &types.Nominal{Name: "A", Underlying: types.I32}
+	b := &types.Nominal{Name: "B", Underlying: types.I32}
+	aliasOfA := a
+	if !types.Equal(a, a) || !types.Equal(a, aliasOfA) {
+		t.Fatal("same nominal declaration must be equal")
+	}
+	if types.Equal(a, b) {
+		t.Fatal("distinct nominal declarations must not be equal")
+	}
+	if types.Equal(a, types.I32) {
+		t.Fatal("nominal type must not equal its underlying type")
+	}
+	if got := types.Underlying(a); !types.Equal(got, types.I32) {
+		t.Fatalf("Underlying(A) = %s, want i32", got)
+	}
+	if !types.HasZero(a) {
+		t.Fatal("nominal type zero follows underlying type")
+	}
+}

@@ -1,0 +1,10 @@
+// 测试内容：布尔字面量只适配 bool，不适配底层为 bool 的名义类型
+// 期望：编译错误 type-mismatch，位置覆盖布尔字面量
+//@ error type-mismatch
+type Flag bool
+
+fn main() {
+    let f: Flag = ⟦true⟧
+    f;
+    {}
+}

@@ -1,0 +1,16 @@
+// 测试内容：名义类型可包装另一个名义类型，零值递归取自最终底层零值
+// 期望：编译并运行成功
+//@ run
+type Base i32
+type Wrap Base
+
+fn pass(x: Wrap) -> Wrap {
+    x
+}
+
+fn main() {
+    let w: Wrap
+    let v: Wrap = pass(w)
+    v;
+    {}
+}

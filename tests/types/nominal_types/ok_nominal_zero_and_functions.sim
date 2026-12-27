@@ -1,0 +1,20 @@
+// 测试内容：名义新类型零值等于底层零值，字符串字面量适配底层为 str 的具名类型
+// 期望：编译并运行成功
+//@ run
+type UserId u64
+type Flag bool
+type Name str
+
+fn id_of(x: UserId) -> UserId {
+    x
+}
+
+fn main() {
+    let u: UserId
+    let f: Flag
+    let n: Name
+    let s: Name = "alice"
+    let u2: UserId = id_of(u)
+    u; f; n; s; u2;
+    {}
+}

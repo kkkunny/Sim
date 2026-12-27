@@ -331,7 +331,11 @@ func (p *Parser) parseReturn() *ast.ReturnStmt {
 func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 	typeTok := p.expect(token.Type, "'type'")
 	name := p.expect(token.Ident, "type name")
-	assign := p.expect(token.Assign, "'='")
+	var assign token.Token
+	if p.current.Kind == token.Assign {
+		assign = p.current
+		p.advance()
+	}
 	underlying := p.expect(token.Ident, "underlying type name")
 	if p.failed {
 		return nil

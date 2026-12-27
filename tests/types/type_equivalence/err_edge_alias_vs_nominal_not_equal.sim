@@ -1,0 +1,12 @@
+// 测试内容：底层类型别名与名义新类型不等价
+// 期望：编译错误 type-mismatch，位置覆盖名义类型变量引用
+//@ error type-mismatch
+type A i32
+type AliasInt = i32
+
+fn main() {
+    let a: A
+    let x: AliasInt = ⟦a⟧
+    x;
+    {}
+}

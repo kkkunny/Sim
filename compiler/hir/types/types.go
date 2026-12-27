@@ -37,6 +37,28 @@ func (t Int) String() string {
 }
 
 // Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
+// Nominal 表示名义新类型 type Name T：与底层类型不同、按声明身份判定等价。
+type Nominal struct {
+	Name       string
+	Underlying Type
+}
+
+func (*Nominal) typeNode() {}
+func (n *Nominal) String() string {
+	return n.Name
+}
+
+// Underlying 递归剥去名义包装，返回最底层类型。
+func Underlying(t Type) Type {
+	for {
+		n, ok := t.(*Nominal)
+		if !ok || n.Underlying == nil {
+			return t
+		}
+		t = n.Underlying
+	}
+}
+
 type Str struct{}
 
 func (Str) typeNode()      {}
@@ -119,6 +141,13 @@ func Builtin(name string) (Type, bool) {
 }
 
 func Equal(a, b Type) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if na, ok := a.(*Nominal); ok {
+		nb, ok := b.(*Nominal)
+		return ok && na == nb
+	}
 	return a == b
 }
 
@@ -129,6 +158,7 @@ func IsNever(t Type) bool {
 
 // HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。
 func HasZero(t Type) bool {
+	t = Underlying(t)
 	switch t.(type) {
 	case Bool, Int, Float, Str:
 		return true

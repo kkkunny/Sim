@@ -154,6 +154,8 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 		return floatLLVMType(ctx, t), nil
 	case types.Str:
 		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}, false), nil
+	case *types.Nominal:
+		return llvmTypeOf(ctx, t.Underlying)
 	case types.Unit:
 		return ctx.Void(), nil
 	default:
@@ -164,7 +166,7 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 func (g *functionGenerator) constValue(c *hir.Const) (value, bool, error) {
 	switch c.Value.Kind {
 	case hir.ConstInt:
-		t, ok := c.Type.(types.Int)
+		t, ok := types.Underlying(c.Type).(types.Int)
 		if !ok {
 			return value{}, false, fmt.Errorf("integer constant %s has non-integer type %s", c.Name, c.Type)
 		}
@@ -176,7 +178,7 @@ func (g *functionGenerator) constValue(c *hir.Const) (value, bool, error) {
 		}
 		return g.ctx.ConstInt(g.ctx.Int(1), n).Dyn(), true, nil
 	case hir.ConstFloat:
-		t, ok := c.Type.(types.Float)
+		t, ok := types.Underlying(c.Type).(types.Float)
 		if !ok {
 			return value{}, false, fmt.Errorf("float constant %s has non-float type %s", c.Name, c.Type)
 		}
