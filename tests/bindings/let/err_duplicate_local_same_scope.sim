@@ -1,0 +1,4 @@
+// 测试内容：同一作用域内重复声明同名局部绑定
+// 期望：编译错误 duplicate-local，位置覆盖第二次声明名
+//@ error duplicate-local
+fn main() { let x = 1; let ⟦x⟧ = 2 }

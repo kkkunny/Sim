@@ -1,0 +1,4 @@
+// 测试内容：类型标注引用了不存在的类型
+// 期望：编译错误 unknown-type，位置覆盖类型名
+//@ error unknown-type
+fn main() { let x: ⟦missing⟧ = 1 }

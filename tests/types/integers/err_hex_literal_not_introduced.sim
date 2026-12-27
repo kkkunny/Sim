@@ -1,0 +1,4 @@
+// 测试内容：多进制字面量尚未引入，0x10 被拆成整数 0 与标识符 x10
+// 期望：编译错误 expected-separator，位置覆盖 x10 标识符
+//@ error expected-separator
+fn main() { let x = 0⟦x10⟧; x; }

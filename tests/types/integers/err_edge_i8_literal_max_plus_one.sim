@@ -1,0 +1,4 @@
+// 测试内容：i8 字面量边界：最大值 127 加一被拒绝
+// 期望：编译错误 integer-literal-out-of-range，位置覆盖字面量
+//@ error integer-literal-out-of-range
+fn main() { let x: i8 = ⟦128⟧; x; }

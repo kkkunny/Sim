@@ -1,0 +1,4 @@
+// 测试内容：程序缺少 main 函数
+// 期望：编译错误 missing-main，位置在文件末尾
+//@ error missing-main
+⟦⟧

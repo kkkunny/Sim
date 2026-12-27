@@ -1,0 +1,4 @@
+// 测试内容：同一行两条语句之间缺少分隔符
+// 期望：编译错误 expected-separator，位置在第二条语句起始处
+//@ error expected-separator
+fn main() { {} ⟦{⟧} }

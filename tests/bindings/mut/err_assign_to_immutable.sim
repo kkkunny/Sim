@@ -1,0 +1,4 @@
+// 测试内容：不可变 let 绑定不能被赋值
+// 期望：编译错误 immutable-assignment，位置覆盖赋值目标
+//@ error immutable-assignment
+fn main() { let x = 1; ⟦x⟧ = 2 }

@@ -1,0 +1,5 @@
+// 测试内容：块注释内部的换行不产生语句分隔符，不能分隔相邻语句
+// 期望：编译错误 expected-separator，位置在注释后的第二个块起始处
+//@ error expected-separator
+fn main() { {} /* 注释
+*/ ⟦{⟧} }

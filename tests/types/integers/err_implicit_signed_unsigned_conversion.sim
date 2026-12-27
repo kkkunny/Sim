@@ -1,0 +1,8 @@
+// 测试内容：有符号与无符号整数之间没有隐式转换
+// 期望：编译错误 type-mismatch，位置覆盖右值标识符
+//@ error type-mismatch
+fn main() {
+    let x: u8 = 1
+    let y: i16 = ⟦x⟧
+    y;
+}

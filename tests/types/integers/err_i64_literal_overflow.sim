@@ -1,0 +1,4 @@
+// 测试内容：i64 字面量超过有符号 64 位上限
+// 期望：编译错误 integer-literal-out-of-range，位置覆盖字面量
+//@ error integer-literal-out-of-range
+fn main() { let x: i64 = ⟦9223372036854775808⟧; x; }

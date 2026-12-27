@@ -1,0 +1,4 @@
+// 测试内容：let 绑定既没有类型标注也没有初始化器
+// 期望：编译错误 missing-let-type-or-value，位置覆盖绑定名
+//@ error missing-let-type-or-value
+fn main() { let ⟦x⟧ }

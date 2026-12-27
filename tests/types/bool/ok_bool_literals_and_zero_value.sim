@@ -1,0 +1,9 @@
+// 测试内容：bool 字面量 true/false 与类型标注零值 false
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let explicit: bool = true
+    let inferred = false
+    let zero: bool
+    explicit; inferred; zero;
+}

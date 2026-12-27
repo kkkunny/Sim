@@ -1,0 +1,4 @@
+// 测试内容：mut 不能单独作为语句出现
+// 期望：编译错误 unexpected-token，位置覆盖 mut
+//@ error unexpected-token
+fn main() { ⟦mut⟧ x }

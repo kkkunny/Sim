@@ -1,0 +1,4 @@
+// 测试内容：函数体块未闭合
+// 期望：编译错误 unclosed-block，位置覆盖起始左花括号
+//@ error unclosed-block
+fn main() ⟦{⟧

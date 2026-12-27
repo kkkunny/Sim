@@ -1,0 +1,9 @@
+// 测试内容：可变 bool 绑定可以赋值为相反布尔字面量
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut flag: bool
+    flag = false
+    flag = true
+    flag;
+}

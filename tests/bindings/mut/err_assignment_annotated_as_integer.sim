@@ -1,0 +1,4 @@
+// 测试内容：unit 类型的赋值表达式不能作为整数类型标注的初始化器
+// 期望：编译错误 type-mismatch，位置覆盖赋值表达式
+//@ error type-mismatch
+fn main() { let mut x = 1; let y: i32 = ⟦x = 2⟧; y; }

@@ -1,0 +1,11 @@
+// 测试内容：内层遮蔽绑定默认不可变，即使外层同名绑定是 mut
+// 期望：编译错误 immutable-assignment，位置覆盖内层赋值目标
+//@ error immutable-assignment
+fn main() {
+    let mut x = 1
+    {
+        let x = 2
+        ⟦x⟧ = 3
+    }
+    x = 4
+}

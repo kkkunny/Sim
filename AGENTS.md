@@ -68,9 +68,36 @@ function parameters, return values, or runtime library yet.
   linking invokes only the system linker driver on the emitted object.
 - `examples/main.sim` — minimal smoke-test program (`fn main() {}`).
 
+## Testing
+
+Run the full suite with `go test ./...`.
+
+- Go unit tests beside compiler packages (`compiler/*/*_test.go`) cover internal
+  algorithms and invariants.
+- Language feature acceptance tests live under `tests/` in subdirectories named
+  by language feature, never by TODO number.
+- Every feature directory must contain a positive `ok_*.sim`, a negative
+  `err_*.sim`, and a boundary `ok_edge_*.sim` or `err_edge_*.sim`. File names
+  must distinguish the exact rule or case being tested.
+- Every `.sim` test starts with `// 测试内容：...` and `// 期望：...` comments
+  explaining what it checks, followed by `//@` directives:
+  - `//@ run` — compilation must succeed and the executable must exit 0.
+  - `//@ error <code>` — compilation must fail with exactly the listed
+    diagnostics in order. Use one directive per expected diagnostic.
+  - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips
+    them before compilation and checks the exact source span. Use `⟦⟧` for a
+    zero-width position such as EOF.
+- `tests/runner_test.go` auto-discovers `.sim` files and enforces headers,
+  filename prefixes, directive/prefix agreement, and per-directory positive,
+  negative, and boundary coverage. Extend the runner when a new runtime
+  behavior (e.g. traps or compile flags) needs a new directive; do not add
+  undocumented directives.
+- A feature is not complete (do not tick its TODO item) until its positive,
+  negative, and boundary tests are committed and passing. Fixing a bug starts
+  with a minimal `.sim` regression test.
+
 ## Conventions / gotchas
 
-- Go tests live beside compiler packages: `go test ./compiler/...`.
 - Diagnostics are deterministic and must carry a source range; do not add
   unimplemented keywords or punctuation ahead of the TODO item that needs them.
 - LLVM API misuse may panic inside go-llvm; expected user errors must be caught

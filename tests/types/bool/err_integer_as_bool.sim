@@ -1,0 +1,4 @@
+// 测试内容：整数字面量不能隐式当作 bool
+// 期望：编译错误 type-mismatch，位置覆盖整数字面量
+//@ error type-mismatch
+fn main() { let x: bool = ⟦1⟧; x; }

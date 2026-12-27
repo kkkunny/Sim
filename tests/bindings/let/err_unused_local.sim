@@ -1,0 +1,4 @@
+// 测试内容：局部 let 绑定从未被使用
+// 期望：编译错误 unused-local，位置覆盖绑定名
+//@ error unused-local
+fn main() { let ⟦x⟧ = 1 }

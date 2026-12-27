@@ -1,0 +1,338 @@
+package tests
+
+import (
+	"bytes"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kkkunny/Sim/compiler/analyze"
+	"github.com/kkkunny/Sim/compiler/compile"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lex"
+	"github.com/kkkunny/Sim/compiler/parse"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/util"
+)
+
+const (
+	spanOpen  = "⟦"
+	spanClose = "⟧"
+)
+
+type sourceSpan struct {
+	begin int
+	end   int
+}
+
+type testCase struct {
+	source []byte
+	spans  []sourceSpan
+	run    bool
+	codes  []report.Code
+}
+
+func TestSpec(t *testing.T) {
+	for _, path := range discoverTests(t) {
+		rel := filepath.ToSlash(path)
+		t.Run(rel, func(t *testing.T) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read test: %v", err)
+			}
+			tc, err := parseTestCase(path, raw)
+			if err != nil {
+				t.Fatalf("parse test file: %v", err)
+			}
+
+			pkg, diags := check(path, tc.source)
+			if tc.run {
+				if len(diags) != 0 {
+					t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
+				}
+				if err := compileAndRun(t, pkg); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+
+			if len(diags) != len(tc.codes) {
+				t.Fatalf("expected %d diagnostics, got %d:\n%s", len(tc.codes), len(diags), formatDiagnostics(diags))
+			}
+			src := reader.New(path, tc.source)
+			for i, code := range tc.codes {
+				diag := diags[i]
+				span := tc.spans[i]
+				if diag.Code != code {
+					t.Fatalf("diagnostic %d code = %s, want %s:\n%s", i, diag.Code, code, formatDiagnostics(diags))
+				}
+				if diag.Position.Begin != span.begin || diag.Position.End != span.end {
+					t.Fatalf(
+						"diagnostic %d %s span = %s, want %s:\n%s",
+						i,
+						diag.Code,
+						formatSpan(src, diag.Position),
+						formatSpan(src, reader.Position{Source: src, Begin: span.begin, End: span.end}),
+						formatDiagnostics(diags),
+					)
+				}
+			}
+		})
+	}
+}
+
+func TestFeatureDirectoriesHavePositiveNegativeAndBoundaryTests(t *testing.T) {
+	dirs := make(map[string][]string)
+	for _, path := range discoverTests(t) {
+		dir := filepath.ToSlash(filepath.Dir(path))
+		dirs[dir] = append(dirs[dir], filepath.Base(path))
+	}
+	for dir, files := range dirs {
+		var hasPositive, hasNegative, hasBoundary bool
+		for _, file := range files {
+			switch {
+			case strings.HasPrefix(file, "ok_edge_"):
+				hasPositive = true
+				hasBoundary = true
+			case strings.HasPrefix(file, "err_edge_"):
+				hasNegative = true
+				hasBoundary = true
+			case strings.HasPrefix(file, "ok_"):
+				hasPositive = true
+			case strings.HasPrefix(file, "err_"):
+				hasNegative = true
+			}
+		}
+		if !hasPositive {
+			t.Errorf("%s: missing ok_* positive test", dir)
+		}
+		if !hasNegative {
+			t.Errorf("%s: missing err_* negative test", dir)
+		}
+		if !hasBoundary {
+			t.Errorf("%s: missing ok_edge_* or err_edge_* boundary test", dir)
+		}
+	}
+}
+
+func discoverTests(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".sim" {
+			return nil
+		}
+		paths = append(paths, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("discover tests: %v", err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no .sim tests found")
+	}
+	return paths
+}
+
+func parseTestCase(path string, raw []byte) (testCase, error) {
+	hasContent, hasExpectation, directives, err := parseHeader(path, raw)
+	if err != nil {
+		return testCase{}, err
+	}
+	if !hasContent {
+		return testCase{}, fmt.Errorf("missing '// 测试内容：' comment")
+	}
+	if !hasExpectation {
+		return testCase{}, fmt.Errorf("missing '// 期望：' comment")
+	}
+
+	var tc testCase
+	for _, directive := range directives {
+		fields := strings.Fields(directive)
+		if len(fields) == 0 {
+			return testCase{}, fmt.Errorf("empty //@ directive")
+		}
+		switch fields[0] {
+		case "run":
+			if len(fields) != 1 {
+				return testCase{}, fmt.Errorf("//@ run does not take arguments")
+			}
+			if tc.run {
+				return testCase{}, fmt.Errorf("duplicate //@ run")
+			}
+			tc.run = true
+		case "error":
+			if len(fields) != 2 {
+				return testCase{}, fmt.Errorf("//@ error requires exactly one diagnostic code")
+			}
+			tc.codes = append(tc.codes, report.Code(fields[1]))
+		default:
+			return testCase{}, fmt.Errorf("unknown directive %q", fields[0])
+		}
+	}
+
+	if tc.run && len(tc.codes) != 0 {
+		return testCase{}, fmt.Errorf("//@ run cannot be combined with //@ error")
+	}
+	if !tc.run && len(tc.codes) == 0 {
+		return testCase{}, fmt.Errorf("missing //@ run or //@ error directive")
+	}
+
+	base := filepath.Base(path)
+	switch {
+	case strings.HasPrefix(base, "ok_"):
+		if !tc.run {
+			return testCase{}, fmt.Errorf("%s must use //@ run", base)
+		}
+	case strings.HasPrefix(base, "err_"):
+		if len(tc.codes) == 0 {
+			return testCase{}, fmt.Errorf("%s must use //@ error", base)
+		}
+	default:
+		return testCase{}, fmt.Errorf("%s must start with ok_ or err_", base)
+	}
+
+	source, spans, err := stripSpans(raw)
+	if err != nil {
+		return testCase{}, err
+	}
+	if tc.run {
+		if len(spans) != 0 {
+			return testCase{}, fmt.Errorf("ok_* test must not contain span markers")
+		}
+	} else if len(spans) != len(tc.codes) {
+		return testCase{}, fmt.Errorf(
+			"expected one span marker per //@ error directive (%d), found %d",
+			len(tc.codes), len(spans),
+		)
+	}
+	tc.source = source
+	tc.spans = spans
+	return tc, nil
+}
+
+func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, directives []string, err error) {
+	lines := strings.Split(string(raw), "\n")
+	for _, line := range lines {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.HasPrefix(line, "//@") {
+			directives = append(directives, strings.TrimSpace(strings.TrimPrefix(line, "//@")))
+			continue
+		}
+		if strings.HasPrefix(line, "// 测试内容：") {
+			hasContent = true
+			continue
+		}
+		if strings.HasPrefix(line, "// 期望：") {
+			hasExpectation = true
+			continue
+		}
+		if strings.HasPrefix(line, "//") || strings.TrimSpace(line) == "" {
+			continue
+		}
+		break
+	}
+	if len(directives) == 0 {
+		return false, false, nil, fmt.Errorf("%s: missing //@ directive in header", path)
+	}
+	return hasContent, hasExpectation, directives, nil
+}
+
+func stripSpans(raw []byte) ([]byte, []sourceSpan, error) {
+	var out bytes.Buffer
+	var spans []sourceSpan
+	open := -1
+	for i := 0; i < len(raw); {
+		switch {
+		case bytes.HasPrefix(raw[i:], []byte(spanOpen)):
+			if open >= 0 {
+				return nil, nil, fmt.Errorf("nested span marker")
+			}
+			open = out.Len()
+			i += len(spanOpen)
+		case bytes.HasPrefix(raw[i:], []byte(spanClose)):
+			if open < 0 {
+				return nil, nil, fmt.Errorf("unmatched closing span marker")
+			}
+			spans = append(spans, sourceSpan{begin: open, end: out.Len()})
+			open = -1
+			i += len(spanClose)
+		default:
+			out.WriteByte(raw[i])
+			i++
+		}
+	}
+	if open >= 0 {
+		return nil, nil, fmt.Errorf("unclosed span marker")
+	}
+	return out.Bytes(), spans, nil
+}
+
+func check(path string, source []byte) (*hir.Package, []report.Diagnostic) {
+	src := reader.New(path, source)
+	reporter := report.NewReporter()
+	file := parse.New(lex.New(src, reporter), reporter).Parse()
+	if reporter.HasErrors() {
+		return nil, reporter.Diagnostics()
+	}
+	pkg := analyze.New(reporter).Analyze(file)
+	return pkg, reporter.Diagnostics()
+}
+
+func compileAndRun(t *testing.T, pkg *hir.Package) error {
+	t.Helper()
+	if _, err := util.LookupLinker(); err != nil {
+		t.Skipf("native execution unavailable: %v", err)
+	}
+	output := filepath.Join(t.TempDir(), "main.out")
+	if err := compile.Compile(pkg, output); err != nil {
+		return fmt.Errorf("compile native executable: %w", err)
+	}
+	cmd := exec.Command(output)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		if len(out) != 0 {
+			return fmt.Errorf("run executable: %w\n%s", err, out)
+		}
+		return fmt.Errorf("run executable: %w", err)
+	}
+	return nil
+}
+
+func formatDiagnostics(diags []report.Diagnostic) string {
+	if len(diags) == 0 {
+		return "(none)"
+	}
+	var b strings.Builder
+	for i, diag := range diags {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		line, col := diag.Position.LineCol()
+		fmt.Fprintf(
+			&b,
+			"%d: %s at %d:%d [%d,%d): %s",
+			i,
+			diag.Code,
+			line,
+			col,
+			diag.Position.Begin,
+			diag.Position.End,
+			diag.Message,
+		)
+	}
+	return b.String()
+}
+
+func formatSpan(src *reader.Source, pos reader.Position) string {
+	line, col := pos.LineCol()
+	return fmt.Sprintf("%d:%d [%d,%d)", line, col, pos.Begin, pos.End)
+}

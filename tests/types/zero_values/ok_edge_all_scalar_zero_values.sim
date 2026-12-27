@@ -1,0 +1,15 @@
+// 测试内容：所有标量类型无初始化器时得到零值（bool=false，整数=0）
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let b: bool
+    let a: i8
+    let c: i16
+    let d: i32
+    let e: i64
+    let f: u8
+    let g: u16
+    let h: u32
+    let i: u64
+    b; a; c; d; e; f; g; h; i;
+}

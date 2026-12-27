@@ -1,0 +1,4 @@
+// 测试内容：赋值表达式的结果是 unit，不能用于初始化局部绑定
+// 期望：编译错误 unit-not-storable，位置覆盖赋值表达式
+//@ error unit-not-storable
+fn main() { let mut x = 1; let y = ⟦x = 2⟧ }

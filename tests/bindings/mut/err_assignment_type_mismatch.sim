@@ -1,0 +1,4 @@
+// 测试内容：赋值右侧类型必须与目标绑定类型一致
+// 期望：编译错误 type-mismatch，位置覆盖右侧字面量
+//@ error type-mismatch
+fn main() { let mut x: i32 = 1; x = ⟦true⟧ }

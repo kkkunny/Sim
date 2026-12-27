@@ -1,0 +1,4 @@
+// 测试内容：标识符不能以数字开头，数字与后续字母被拆成两个 token
+// 期望：编译错误 expected-token，位置在非法变量名的数字部分
+//@ error expected-token
+fn main() { let ⟦1⟧x = 2 }

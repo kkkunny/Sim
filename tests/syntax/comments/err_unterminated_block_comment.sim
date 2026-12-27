@@ -1,0 +1,6 @@
+// 测试内容：嵌套块注释缺少闭合
+// 期望：编译错误 unterminated-block-comment，位置覆盖最外层注释起始符
+//@ error unterminated-block-comment
+fn main() {
+    ⟦/*⟧ outer /* inner */
+}

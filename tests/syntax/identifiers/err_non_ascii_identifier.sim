@@ -1,0 +1,4 @@
+// 测试内容：标识符不允许非 ASCII 字符
+// 期望：编译错误 invalid-character，位置覆盖该字符
+//@ error invalid-character
+fn main() { let ⟦名⟧ = 1 }

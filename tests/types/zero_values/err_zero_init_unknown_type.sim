@@ -1,0 +1,4 @@
+// 测试内容：零值初始化仍要求类型存在
+// 期望：编译错误 unknown-type，位置覆盖缺失类型名
+//@ error unknown-type
+fn main() { let x: ⟦missing⟧ }

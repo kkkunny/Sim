@@ -1,0 +1,4 @@
+// 测试内容：bool 值不能隐式当作整数（bool 的 0/1 表示不是语言层整数）
+// 期望：编译错误 type-mismatch，位置覆盖 true
+//@ error type-mismatch
+fn main() { let x: i8 = ⟦true⟧; x; }

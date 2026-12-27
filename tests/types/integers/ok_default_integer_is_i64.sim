@@ -1,0 +1,8 @@
+// 测试内容：无类型标注的整数字面量默认类型为 i64
+// 期望：编译并运行成功，可赋给 i64 绑定
+//@ run
+fn main() {
+    let inferred = 1
+    let explicit: i64 = inferred
+    inferred; explicit;
+}

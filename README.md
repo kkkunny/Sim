@@ -48,4 +48,4 @@ go run -tags debug   . examples/main.sim   # compile and run
 does not generate C; LLVM emits the object directly and the system linker
 driver links it into an executable.
 
-Run tests with `go test ./compiler/...`.
+Run tests with `go test ./...`.

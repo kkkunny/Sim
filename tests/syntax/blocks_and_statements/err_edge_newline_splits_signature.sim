@@ -1,0 +1,5 @@
+// 测试内容：函数签名与函数体之间的换行不是空白，不能拆开签名与块
+// 期望：编译错误 expected-token，位置覆盖换行符
+//@ error expected-token
+fn main()⟦
+⟧{}

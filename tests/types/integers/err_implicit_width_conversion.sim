@@ -1,0 +1,8 @@
+// 测试内容：不同位宽整数之间没有隐式转换
+// 期望：编译错误 type-mismatch，位置覆盖右值标识符
+//@ error type-mismatch
+fn main() {
+    let x: i32 = 1
+    let y: i64 = ⟦x⟧
+    y;
+}
