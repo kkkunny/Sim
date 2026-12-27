@@ -1,0 +1,23 @@
+// 测试内容：名义类型与底层互转、不同名义类型经由底层转换及数值底层转换
+// 期望：编译并运行成功
+//@ run
+type UserId u64
+type RawId u64
+type Count i32
+
+fn main() {
+    let raw: u64 = 42
+    let uid: UserId = raw as UserId
+    let raw2: u64 = uid as u64
+    let rid: RawId = uid as RawId
+    let back: UserId = rid as UserId
+    let c: Count = 7 as Count
+    let ci: i32 = c as i32
+    let c64: i64 = c as i64
+    let f: f32 = c as f32
+    let b: UserId = 3 as UserId
+    let ok: bool = raw2 == 42 && (rid as u64) == 42 && (back as u64) == 42 &&
+        ci == 7 && c64 == 7 && f == 7.0 && (b as u64) == 3
+    ok; uid; c;
+    {}
+}

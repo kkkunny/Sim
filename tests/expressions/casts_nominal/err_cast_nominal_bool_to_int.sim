@@ -1,0 +1,11 @@
+// 测试内容：普通数值转换不允许 bool/名义 bool 转整数
+// 期望：编译错误 invalid-cast，位置覆盖整个转换表达式
+//@ error invalid-cast
+type Flag bool
+
+fn main() {
+    let f: Flag
+    let x: i32 = ⟦f as i32⟧
+    x;
+    {}
+}

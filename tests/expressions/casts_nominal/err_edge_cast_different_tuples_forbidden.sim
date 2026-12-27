@@ -1,0 +1,9 @@
+// 测试内容：不同元组类型之间不能使用 as 转换
+// 期望：编译错误 invalid-cast，位置覆盖整个转换表达式
+//@ error invalid-cast
+fn main() {
+    let t: (i32, bool) = (1, true)
+    let u: (i32, i32) = ⟦t as (i32, i32)⟧
+    u;
+    {}
+}

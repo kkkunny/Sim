@@ -714,9 +714,14 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (val
 }
 
 func (g *functionGenerator) cast(expr *hir.CastExpr, operand value) (value, error) {
-	switch src := expr.Source.(type) {
+	srcBase := types.Underlying(expr.Source)
+	dstBase := types.Underlying(expr.Type)
+	if types.Equal(srcBase, dstBase) {
+		return operand, nil
+	}
+	switch src := srcBase.(type) {
 	case types.Int:
-		switch dst := expr.Type.(type) {
+		switch dst := dstBase.(type) {
 		case types.Int:
 			v, err := g.asInt(operand)
 			if err != nil {
@@ -745,7 +750,7 @@ func (g *functionGenerator) cast(expr *hir.CastExpr, operand value) (value, erro
 			return g.builder.UIToFP(v, targetFloat, "").Dyn(), nil
 		}
 	case types.Float:
-		switch dst := expr.Type.(type) {
+		switch dst := dstBase.(type) {
 		case types.Float:
 			v, err := g.asFloat(operand)
 			if err != nil {

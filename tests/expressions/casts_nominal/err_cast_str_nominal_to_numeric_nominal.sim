@@ -1,0 +1,11 @@
+// 测试内容：底层为 str 的名义类型不能转换为数值名义类型
+// 期望：编译错误 invalid-cast，位置覆盖整个转换表达式
+//@ error invalid-cast
+type Name str
+type Id u64
+
+fn main() {
+    let s: Name = "x"
+    let id = ⟦s as Id⟧
+    {}
+}

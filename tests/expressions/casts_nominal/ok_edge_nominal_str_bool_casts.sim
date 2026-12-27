@@ -1,0 +1,20 @@
+// 测试内容：底层为 str/bool 的名义类型与底层之间可用 as 显式转换
+// 期望：编译并运行成功
+//@ run
+type Name str
+type Flag bool
+
+fn take(s: str) -> str {
+    s
+}
+
+fn main() {
+    let n: Name = "alice"
+    let s: str = n as str
+    let n2: Name = s as Name
+    let f: Flag = true as Flag
+    let b: bool = f as bool
+    take(n as str)
+    s; n2; b;
+    {}
+}

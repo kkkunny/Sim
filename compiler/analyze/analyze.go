@@ -1007,7 +1007,17 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 	if value == nil || source == nil {
 		return nil, nil
 	}
-	if !isNumericType(source) || !isNumericType(target) {
+	srcBase := types.Underlying(source)
+	dstBase := types.Underlying(target)
+	allowed := false
+	if !types.Equal(srcBase, types.UnitType) && !types.Equal(dstBase, types.UnitType) {
+		if types.Equal(srcBase, dstBase) {
+			allowed = true
+		} else if isNumericType(srcBase) && isNumericType(dstBase) {
+			allowed = true
+		}
+	}
+	if !allowed {
 		a.reporter.Error(expr.Position(), report.InvalidCast,
 			"cannot convert %s to %s with 'as'", source, target)
 		return nil, nil
