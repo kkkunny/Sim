@@ -332,6 +332,16 @@ type LogicalExpr struct {
 func (*LogicalExpr) exprNode()                   {}
 func (e *LogicalExpr) Position() reader.Position { return e.Pos }
 
+type CastExpr struct {
+	Pos    reader.Position
+	Value  Expr
+	Source types.Type
+	Type   types.Type
+}
+
+func (*CastExpr) exprNode()                   {}
+func (e *CastExpr) Position() reader.Position { return e.Pos }
+
 type UnaryOp uint8
 
 const (

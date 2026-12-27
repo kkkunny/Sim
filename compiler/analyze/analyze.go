@@ -552,6 +552,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		}
 	case *ast.UnaryExpr:
 		result, actual = a.analyzeUnary(e, expected)
+	case *ast.CastExpr:
+		result, actual = a.analyzeCast(e)
 	case *ast.IfExpr:
 		result, actual = a.analyzeIf(e, expected)
 	case *ast.ForExpr:
@@ -718,6 +720,37 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 		Else: elseExpr,
 		Type: resultType,
 	}, resultType
+}
+
+func isNumericType(t types.Type) bool {
+	switch t.(type) {
+	case types.Int, types.Float:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
+	target := a.resolveType(expr.Type.Name)
+	if target == nil {
+		return nil, nil
+	}
+	value, source := a.analyzeExpr(expr.Value, nil)
+	if value == nil || source == nil {
+		return nil, nil
+	}
+	if !isNumericType(source) || !isNumericType(target) {
+		a.reporter.Error(expr.Position(), report.InvalidCast,
+			"cannot convert %s to %s with 'as'", source, target)
+		return nil, nil
+	}
+	return &hir.CastExpr{
+		Pos:    expr.Position(),
+		Value:  value,
+		Source: source,
+		Type:   target,
+	}, target
 }
 
 func (a *Analyzer) analyzeLogical(expr *ast.BinaryExpr) (hir.Expr, types.Type) {

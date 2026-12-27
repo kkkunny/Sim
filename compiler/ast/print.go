@@ -143,6 +143,12 @@ func printExpr(b *strings.Builder, expr Expr) {
 			b.WriteByte(' ')
 		}
 		printBlock(b, e.Body, 1)
+	case *CastExpr:
+		b.WriteByte('(')
+		printExpr(b, e.Value)
+		b.WriteString(" as ")
+		b.WriteString(e.Type.Name.Text)
+		b.WriteByte(')')
 	case *GroupExpr:
 		b.WriteByte('(')
 		printExpr(b, e.Value)

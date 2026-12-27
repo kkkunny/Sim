@@ -1,0 +1,8 @@
+// 测试内容：不能使用 as 将整数转换为 bool
+// 期望：编译错误 invalid-cast，位置覆盖整个转换表达式
+//@ error invalid-cast
+fn main() {
+    let b: bool = ⟦1 as bool⟧
+    b;
+    {}
+}

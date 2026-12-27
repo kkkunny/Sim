@@ -1,0 +1,17 @@
+// 测试内容：as 支持整数截断/符号扩展、整数浮点互转与浮点精度转换
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: i32 = 300
+    let b: u8 = a as u8
+    let c: i64 = ((-1) as i8) as i64
+    let d: u64 = ((-1) as i8) as u64
+    let e: f32 = a as f32
+    let f: i32 = 3.9 as i32
+    let g: f64 = e as f64
+    let h: u16 = 65535
+    let i: i16 = h as i16
+    let ok: bool = b == 44 && c == -1 && d > 0 && f == 3 && g == 300.0 && i == -1
+    ok; a; e; g;
+    {}
+}

@@ -345,6 +345,18 @@ func (e *ForExpr) Position() reader.Position {
 	return reader.Mix(e.For.Pos, end)
 }
 
+type CastExpr struct {
+	Value Expr
+	As    token.Token
+	Type  *TypeName
+}
+
+func (*CastExpr) exprNode() {}
+
+func (e *CastExpr) Position() reader.Position {
+	return reader.Mix(e.Value.Position(), e.Type.Position())
+}
+
 type GroupExpr struct {
 	LParen token.Token
 	Value  Expr

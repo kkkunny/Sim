@@ -656,8 +656,25 @@ func (p *Parser) parseUnary() ast.Expr {
 		}
 		return &ast.UnaryExpr{Op: op, Operand: operand}
 	default:
-		return p.parsePrimary()
+		return p.parsePostfix()
 	}
+}
+
+func (p *Parser) parsePostfix() ast.Expr {
+	expr := p.parsePrimary()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.As {
+		asTok := p.current
+		p.advance()
+		typeTok := p.expect(token.Ident, "type name")
+		if p.failed {
+			return nil
+		}
+		expr = &ast.CastExpr{Value: expr, As: asTok, Type: &ast.TypeName{Name: typeTok}}
+	}
+	return expr
 }
 
 func (p *Parser) parsePrimary() ast.Expr {

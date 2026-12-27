@@ -3,6 +3,7 @@ package codegen
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
@@ -444,6 +445,22 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.ifExpr(e)
 	case *hir.ForExpr:
 		return g.forExpr(e)
+	case *hir.CastExpr:
+		operand, hasOperand, err := g.expr(e.Value)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasOperand {
+			return value{}, false, fmt.Errorf("cast operand has no value")
+		}
+		result, err := g.cast(e, operand)
+		if err != nil {
+			return value{}, false, err
+		}
+		return result, true, nil
 	case *hir.BinaryExpr:
 		left, hasLeft, err := g.expr(e.Left)
 		if err != nil {
@@ -562,6 +579,86 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (val
 		return result.Dyn(), nil
 	}
 	return value{}, fmt.Errorf("operator %s is not implemented for %s", expr.Op, expr.Type)
+}
+
+func (g *functionGenerator) cast(expr *hir.CastExpr, operand value) (value, error) {
+	switch src := expr.Source.(type) {
+	case types.Int:
+		switch dst := expr.Type.(type) {
+		case types.Int:
+			v, err := g.asInt(operand)
+			if err != nil {
+				return value{}, err
+			}
+			if dst.Bits == src.Bits {
+				return v.Dyn(), nil
+			}
+			targetInt := g.ctx.Int(dst.Bits)
+			if dst.Bits < src.Bits {
+				return g.builder.Trunc(v, targetInt, "").Dyn(), nil
+			}
+			if src.Signed {
+				return g.builder.SExt(v, targetInt, "").Dyn(), nil
+			}
+			return g.builder.ZExt(v, targetInt, "").Dyn(), nil
+		case types.Float:
+			v, err := g.asInt(operand)
+			if err != nil {
+				return value{}, err
+			}
+			targetFloat := floatLLVMType(g.ctx, dst)
+			if src.Signed {
+				return g.builder.SIToFP(v, targetFloat, "").Dyn(), nil
+			}
+			return g.builder.UIToFP(v, targetFloat, "").Dyn(), nil
+		}
+	case types.Float:
+		switch dst := expr.Type.(type) {
+		case types.Float:
+			v, err := g.asFloat(operand)
+			if err != nil {
+				return value{}, err
+			}
+			if dst.Bits == src.Bits {
+				return v.Dyn(), nil
+			}
+			targetFloat := floatLLVMType(g.ctx, dst)
+			if dst.Bits < src.Bits {
+				return g.builder.FPTrunc(v, targetFloat, "").Dyn(), nil
+			}
+			return g.builder.FPExt(v, targetFloat, "").Dyn(), nil
+		case types.Int:
+			v, err := g.asFloat(operand)
+			if err != nil {
+				return value{}, err
+			}
+			srcFloat := floatLLVMType(g.ctx, src)
+			lower := -math.Ldexp(1, int(dst.Bits-1)) - 1
+			if dst.Signed && dst.Bits == 64 {
+				lower = -math.Ldexp(1, 63)
+			}
+			upper := math.Ldexp(1, int(dst.Bits)-1)
+			if !dst.Signed {
+				lower = -1
+				upper = math.Ldexp(1, int(dst.Bits))
+			}
+			lowerConst := g.ctx.ConstFloat(srcFloat, lower).Value
+			upperConst := g.ctx.ConstFloat(srcFloat, upper).Value
+			lowerOK := g.builder.FCmp(llvm.FloatOGT, v, lowerConst, "")
+			upperOK := g.builder.FCmp(llvm.FloatOLT, v, upperConst, "")
+			valid := g.builder.And(lowerOK, upperOK, "")
+			invalid := g.builder.Xor(valid, g.ctx.ConstBool(true), "")
+			if err := g.branchOnTrap(invalid); err != nil {
+				return value{}, err
+			}
+			targetInt := g.ctx.Int(dst.Bits)
+			if dst.Signed {
+				return g.builder.FPToSI(v, targetInt, "").Dyn(), nil
+			}
+			return g.builder.FPToUI(v, targetInt, "").Dyn(), nil
+		}
+	}
+	return value{}, fmt.Errorf("unsupported cast from %s to %s", expr.Source, expr.Type)
 }
 
 func (g *functionGenerator) intBinary(expr *hir.BinaryExpr, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {

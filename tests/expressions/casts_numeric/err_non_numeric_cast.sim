@@ -1,0 +1,8 @@
+// 测试内容：as 只允许数值类型之间的转换
+// 期望：编译错误 invalid-cast，位置覆盖整个转换表达式
+//@ error invalid-cast
+fn main() {
+    let x: i32 = ⟦true as i32⟧
+    x;
+    {}
+}
