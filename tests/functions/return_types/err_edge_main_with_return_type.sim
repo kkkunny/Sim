@@ -1,0 +1,6 @@
+// 测试内容：main 固定返回 unit，不能声明其他返回类型
+// 期望：编译错误 invalid-main-signature，位置覆盖 main 名字
+//@ error invalid-main-signature
+fn ⟦main⟧() -> i32 {
+    1
+}

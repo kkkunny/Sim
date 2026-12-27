@@ -6,4 +6,5 @@ fn main() {
     let b: i8 = 1
     let c: i8 = a - b
     c;
-}
+
+{}}

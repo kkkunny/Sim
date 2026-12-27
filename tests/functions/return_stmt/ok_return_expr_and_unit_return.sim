@@ -1,0 +1,23 @@
+// 测试内容：return Expr 返回值，return; 与 unit 表达式可提前结束函数
+// 期望：编译并运行成功
+//@ run
+fn value() -> i32 {
+    return 1 + 2
+}
+
+fn stop() {
+    return;
+
+{}}
+
+fn unit_call() {
+    return stop()
+
+{}}
+
+fn main() {
+    let x: i32 = value()
+    unit_call()
+    x;
+
+{}}

@@ -4,4 +4,5 @@
 fn main() {
     let value: i8 = 007
     value;
-}
+
+{}}

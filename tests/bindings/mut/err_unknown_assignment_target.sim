@@ -1,4 +1,5 @@
 // 测试内容：给未声明的标识符赋值
 // 期望：编译错误 unknown-identifier，位置覆盖赋值目标
 //@ error unknown-identifier
-fn main() { ⟦x⟧ = 1 }
+fn main() { ⟦x⟧ = 1 
+{}}

@@ -6,4 +6,5 @@ fn main() {
     flag = false
     flag = true
     flag;
-}
+
+{}}

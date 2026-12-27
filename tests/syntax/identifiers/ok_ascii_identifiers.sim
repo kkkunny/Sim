@@ -1,9 +1,11 @@
 // 测试内容：ASCII 字母、数字和下划线组成的标识符可用
 // 期望：编译并运行成功
 //@ run
-fn helper_1() {}
+fn helper_1() {
+{}}
 fn main() {
     let _value2: i8 = 1
     let A = 2
     _value2; A;
-}
+
+{}}

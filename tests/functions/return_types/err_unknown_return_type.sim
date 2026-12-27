@@ -1,0 +1,10 @@
+// 测试内容：函数返回类型必须是已知类型
+// 期望：编译错误 unknown-type，位置覆盖未知类型名
+//@ error unknown-type
+fn value() -> ⟦missing⟧ {
+    1
+}
+
+fn main() {
+
+{}}

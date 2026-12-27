@@ -3,4 +3,5 @@
 //@ error invalid-main-signature
 fn ⟦main⟧(x: i32) {
     x;
-}
+
+{}}

@@ -9,4 +9,5 @@ fn main() {
     let mut y: i32 = 1
     (y) = (x)
     x; y;
-}
+
+{}}

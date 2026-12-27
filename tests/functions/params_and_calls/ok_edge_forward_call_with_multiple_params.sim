@@ -3,9 +3,11 @@
 //@ run
 fn main() {
     later(1, true, 3)
-}
+
+{}}
 
 fn later(x: i32, flag: bool, y: i32) {
     let z: i32 = x + y
     z;
-}
+
+{}}

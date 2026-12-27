@@ -6,4 +6,5 @@ fn main() {
     let inferred = false
     let zero: bool
     explicit; inferred; zero;
-}
+
+{}}

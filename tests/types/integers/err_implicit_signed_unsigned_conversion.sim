@@ -5,4 +5,5 @@ fn main() {
     let x: u8 = 1
     let y: i16 = ⟦x⟧
     y;
-}
+
+{}}

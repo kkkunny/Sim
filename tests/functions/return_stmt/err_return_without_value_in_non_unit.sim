@@ -1,0 +1,10 @@
+// 测试内容：非 unit 返回函数中禁止 return;
+// 期望：编译错误 return-type-mismatch，位置覆盖 return 关键字
+//@ error return-type-mismatch
+fn value() -> i32 {
+    ⟦return⟧;
+}
+
+fn main() {
+
+{}}

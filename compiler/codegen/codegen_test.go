@@ -43,7 +43,8 @@ func TestGenerateScalarBindings(t *testing.T) {
         a;
     }
     a; b; c; d;
-}`)
+
+{}}`)
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 	module := ir.NewModule(ctx, "bindings")
@@ -83,7 +84,8 @@ func TestGenerateArithmeticInstructions(t *testing.T) {
     let w: u8 = u / 2 % 3
     let m: u16 = 3 * 4
     s; w; m;
-}`)
+
+{}}`)
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 	module := ir.NewModule(ctx, "arithmetic")
@@ -119,7 +121,8 @@ func TestGenerateUnaryInstructions(t *testing.T) {
     let c: bool = !flag
     let d: i32 = x + 1 * 2
     flag; a; b; c; d;
-}`)
+
+{}}`)
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 	module := ir.NewModule(ctx, "unary")
@@ -147,7 +150,8 @@ func TestGenerateGroupingPrecedence(t *testing.T) {
     let x: i32 = 5
     let d: i32 = (x + 1) * 2
     x; d;
-}`)
+
+{}}`)
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 	module := ir.NewModule(ctx, "grouping")

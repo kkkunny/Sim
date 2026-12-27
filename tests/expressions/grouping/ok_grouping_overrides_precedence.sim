@@ -7,4 +7,5 @@ fn main() {
     let z: bool = !(true)
     let w: i32 = -(1 + 2)
     x; y; z; w;
-}
+
+{}}

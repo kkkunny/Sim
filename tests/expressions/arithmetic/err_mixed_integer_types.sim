@@ -5,4 +5,5 @@ fn main() {
     let a: i8 = 1
     let b: i32 = 2
     let c = ⟦a + b⟧
-}
+
+{}}

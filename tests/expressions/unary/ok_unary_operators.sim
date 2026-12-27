@@ -9,4 +9,5 @@ fn main() {
     let double_not: bool = !!flag
     let min_i8: i8 = -128
     flag; x; y; not_flag; double_not; min_i8;
-}
+
+{}}

@@ -30,7 +30,6 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 	}
 
 	builder := ir.NewBuilder(ctx)
-	voidFnType := ctx.Fn(ctx.Void(), nil, false)
 	functions := make(map[string]ir.Function, len(pkg.Functions))
 	llvmFunctions := make(map[string]ir.Function, len(pkg.Functions))
 
@@ -45,10 +44,17 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			}
 			paramTypes[i] = t
 		}
-		fnType := voidFnType
-		if len(paramTypes) != 0 {
-			fnType = ctx.Fn(ctx.Void(), paramTypes, false)
+		resultType := functionResult(fn)
+		var retType llvm.AnyType = ctx.Void()
+		if !types.Equal(resultType, types.UnitType) {
+			t, err := scalarTypeOf(ctx, resultType)
+			if err != nil {
+				_ = builder.Close()
+				return fmt.Errorf("function %s return type: %w", fn.Name, err)
+			}
+			retType = t
 		}
+		fnType := ctx.Fn(retType, paramTypes, false)
 		llvmFn := module.NewFunction(symbolName(fn.Name), fnType)
 		llvmFn.SetLinkage(llvm.LinkageInternal)
 		functions[fn.Name] = llvmFn
@@ -66,6 +72,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			fn:            llvmFn,
 			fnHir:         fn,
 			functions:     llvmFunctions,
+			resultType:    functionResult(fn),
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
 		}
@@ -79,11 +86,10 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			gen.slots[param.Local] = slot
 			builder.Store(llvmFn.ParamAs[llvm.IntT](uint(i)), slot)
 		}
-		if err := gen.block(fn.Body); err != nil {
+		if err := gen.functionBody(fn.Body); err != nil {
 			_ = builder.Close()
 			return fmt.Errorf("function %s: %w", fn.Name, err)
 		}
-		builder.RetVoid()
 	}
 
 	mainFn := functions["main"]
@@ -108,15 +114,66 @@ type functionGenerator struct {
 	fn            ir.Function
 	fnHir         *hir.Function
 	functions     map[string]ir.Function
+	resultType    types.Type
 	trapIntrinsic ir.Intrinsic
 	slots         map[*hir.Local]ir.Alloca
 
 	trapBlock    ir.Block
 	hasTrapBlock bool
+	term         bool
+}
+
+func functionResult(fn *hir.Function) types.Type {
+	if fn.Result == nil {
+		return types.UnitType
+	}
+	return fn.Result
+}
+
+func (g *functionGenerator) functionBody(block *hir.Block) error {
+	stmts := block.Stmts
+	for i, stmt := range stmts {
+		if g.term {
+			break
+		}
+		isLast := i == len(stmts)-1
+		if isLast && !types.Equal(g.resultType, types.UnitType) {
+			if exprStmt, ok := stmt.(*hir.ExprStmt); ok {
+				value, hasValue, err := g.expr(exprStmt.Value)
+				if err != nil {
+					return err
+				}
+				if g.term {
+					return nil
+				}
+				if !hasValue {
+					return fmt.Errorf("tail expression has no value")
+				}
+				g.builder.Ret(value)
+				g.term = true
+				return nil
+			}
+		}
+		if err := g.stmt(stmt); err != nil {
+			return err
+		}
+	}
+	if g.term {
+		return nil
+	}
+	if !types.Equal(g.resultType, types.UnitType) {
+		return fmt.Errorf("function body does not return %s", g.resultType)
+	}
+	g.builder.RetVoid()
+	g.term = true
+	return nil
 }
 
 func (g *functionGenerator) block(block *hir.Block) error {
 	for _, stmt := range block.Stmts {
+		if g.term {
+			break
+		}
 		if err := g.stmt(stmt); err != nil {
 			return err
 		}
@@ -125,9 +182,32 @@ func (g *functionGenerator) block(block *hir.Block) error {
 }
 
 func (g *functionGenerator) stmt(stmt hir.Stmt) error {
+	if g.term {
+		return nil
+	}
 	switch s := stmt.(type) {
 	case *hir.BlockStmt:
 		return g.block(s.Block)
+	case *hir.ReturnStmt:
+		if s.Value == nil {
+			g.builder.RetVoid()
+			g.term = true
+			return nil
+		}
+		value, hasValue, err := g.expr(s.Value)
+		if err != nil {
+			return err
+		}
+		if g.term {
+			return nil
+		}
+		if !hasValue {
+			g.builder.RetVoid()
+		} else {
+			g.builder.Ret(value)
+		}
+		g.term = true
+		return nil
 	case *hir.LetStmt:
 		llvmType, err := g.scalarType(s.Local.Type)
 		if err != nil {
@@ -229,9 +309,6 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		if e.Type == nil {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
 		}
-		if !types.Equal(e.Type, types.UnitType) {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("non-unit return values are not supported yet")
-		}
 		args := make([]llvm.AnyValue, len(e.Args))
 		for i, arg := range e.Args {
 			value, hasValue, err := g.expr(arg)
@@ -247,8 +324,12 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		if !ok {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
 		}
-		g.builder.Call[llvm.VoidT](callee, args, "")
-		return llvm.Value[llvm.IntT]{}, false, nil
+		if types.Equal(e.Type, types.UnitType) {
+			g.builder.Call[llvm.VoidT](callee, args, "")
+			return llvm.Value[llvm.IntT]{}, false, nil
+		}
+		call := g.builder.Call[llvm.IntT](callee, args, "")
+		return call.Value, true, nil
 	default:
 		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
 	}

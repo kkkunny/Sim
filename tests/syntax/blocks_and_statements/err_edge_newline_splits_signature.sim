@@ -2,4 +2,5 @@
 // 期望：编译错误 expected-token，位置覆盖换行符
 //@ error expected-token
 fn main()⟦
-⟧{}
+⟧{
+{}}

@@ -1,4 +1,5 @@
 // 测试内容：布尔值不能作为一元负号 / 正号的操作数
 // 期望：编译错误 type-mismatch，位置覆盖整个一元表达式
 //@ error type-mismatch
-fn main() { let x = ⟦-true⟧ }
+fn main() { let x = ⟦-true⟧ 
+{}}

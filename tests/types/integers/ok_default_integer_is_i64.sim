@@ -5,4 +5,5 @@ fn main() {
     let inferred = 1
     let explicit: i64 = inferred
     inferred; explicit;
-}
+
+{}}

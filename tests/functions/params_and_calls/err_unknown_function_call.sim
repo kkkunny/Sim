@@ -3,4 +3,5 @@
 //@ error unknown-identifier
 fn main() {
     ⟦missing⟧(1)
-}
+
+{}}

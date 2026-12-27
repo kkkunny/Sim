@@ -85,6 +85,11 @@ func (l *Lexer) Scan() token.Token {
 		case '+':
 			return l.single(token.Plus)
 		case '-':
+			if l.pos+1 < len(data) && data[l.pos+1] == '>' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.Arrow, start, l.pos)
+			}
 			return l.single(token.Minus)
 		case '*':
 			return l.single(token.Star)

@@ -6,4 +6,5 @@ fn main() {
     let annotated: i8 = 7
     let zero: i16
     inferred; annotated; zero;
-}
+
+{}}

@@ -2,4 +2,5 @@
 // 期望：编译错误 expected-separator，位置在注释后的第二个块起始处
 //@ error expected-separator
 fn main() { {} /* 注释
-*/ ⟦{⟧} }
+*/ ⟦{⟧} 
+{}}

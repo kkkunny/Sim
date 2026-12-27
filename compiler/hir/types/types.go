@@ -32,9 +32,16 @@ type Unit struct{}
 func (Unit) typeNode()      {}
 func (Unit) String() string { return "unit" }
 
+// Never 表示总是终止当前控制流的表达式/语句类型（return/break/continue 等）。
+type Never struct{}
+
+func (Never) typeNode()      {}
+func (Never) String() string { return "never" }
+
 var (
 	BoolType = Bool{}
-	UnitType = Unit{}
+	UnitType  = Unit{}
+	NeverType = Never{}
 	I8       = Int{Bits: 8, Signed: true}
 	I16      = Int{Bits: 16, Signed: true}
 	I32      = Int{Bits: 32, Signed: true}
@@ -65,6 +72,8 @@ func Builtin(name string) (Type, bool) {
 		return U32, true
 	case "u64":
 		return U64, true
+	case "unit":
+		return UnitType, true
 	default:
 		return nil, false
 	}
@@ -72,6 +81,11 @@ func Builtin(name string) (Type, bool) {
 
 func Equal(a, b Type) bool {
 	return a == b
+}
+
+func IsNever(t Type) bool {
+	_, ok := t.(Never)
+	return ok
 }
 
 // HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。

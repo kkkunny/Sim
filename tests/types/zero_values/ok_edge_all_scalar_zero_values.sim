@@ -12,4 +12,5 @@ fn main() {
     let h: u32
     let i: u64
     b; a; c; d; e; f; g; h; i;
-}
+
+{}}

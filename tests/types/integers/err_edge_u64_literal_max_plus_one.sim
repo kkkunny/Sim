@@ -1,4 +1,5 @@
 // 测试内容：u64 字面量边界：最大值 2^64-1 加一超过可解析范围
 // 期望：编译错误 integer-literal-out-of-range，位置覆盖字面量
 //@ error integer-literal-out-of-range
-fn main() { let x: u64 = ⟦18446744073709551616⟧; x; }
+fn main() { let x: u64 = ⟦18446744073709551616⟧; x; 
+{}}

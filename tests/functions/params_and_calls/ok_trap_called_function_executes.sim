@@ -4,8 +4,10 @@
 fn crash(x: i32) {
     let y: i32 = x / 0
     y;
-}
+
+{}}
 
 fn main() {
     crash(1)
-}
+
+{}}

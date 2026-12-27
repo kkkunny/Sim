@@ -49,6 +49,12 @@ func printBlock(b *strings.Builder, block *Block, depth int) {
 				b.WriteString(" = ")
 				printExpr(b, s.Value)
 			}
+		case *ReturnStmt:
+			b.WriteString("return")
+			if s.Value != nil {
+				b.WriteByte(' ')
+				printExpr(b, s.Value)
+			}
 		case *ExprStmt:
 			printExpr(b, s.Value)
 		}

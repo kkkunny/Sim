@@ -1,4 +1,5 @@
 // 测试内容：u8 字面量超过无符号 8 位范围
 // 期望：编译错误 integer-literal-out-of-range，位置覆盖字面量
 //@ error integer-literal-out-of-range
-fn main() { let x: u8 = ⟦256⟧; x; }
+fn main() { let x: u8 = ⟦256⟧; x; 
+{}}

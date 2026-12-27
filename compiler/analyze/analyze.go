@@ -13,9 +13,10 @@ import (
 )
 
 type Analyzer struct {
-	reporter  *report.Reporter
-	scope     *localScope
-	functions map[string]*hir.Function
+	reporter        *report.Reporter
+	scope           *localScope
+	functions       map[string]*hir.Function
+	currentFunction *hir.Function
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -49,10 +50,22 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			Result:  types.UnitType,
 			Pos:     decl.Position(),
 		}
+		if decl.Result != nil {
+			if resultType := a.resolveType(decl.Result.Name); resultType != nil {
+				fn.Result = resultType
+			} else {
+				fn.Result = nil
+			}
+		}
 		seenParams := make(map[string]bool, len(decl.Params))
 		for _, param := range decl.Params {
 			paramType := a.resolveType(param.Type.Name)
 			if paramType == nil {
+				continue
+			}
+			if types.Equal(paramType, types.UnitType) {
+				a.reporter.Error(param.Type.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type")
 				continue
 			}
 			if seenParams[param.Name.Text] {
@@ -70,9 +83,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Pos: param.Position(),
 			})
 		}
-		if name == "main" && len(decl.Params) != 0 {
+		if name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
 			a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
-				"main must not take parameters")
+				"main must have signature fn main()")
 		}
 		pkg.Functions = append(pkg.Functions, fn)
 		a.functions[name] = fn
@@ -91,39 +104,113 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 
 func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {
 	scope := newLocalScope(nil)
+	prevFn := a.currentFunction
+	a.currentFunction = fn
+	defer func() { a.currentFunction = prevFn }()
 	for _, param := range fn.Params {
 		scope.bindings[param.Local.Name] = &binding{local: param.Local, exempt: true}
 		scope.order = append(scope.order, scope.bindings[param.Local.Name])
 	}
-	return a.analyzeBlock(decl.Body, scope)
+	errorsBefore := len(a.reporter.Diagnostics())
+	var expected types.Type
+	if fn.Result != nil {
+		expected = fn.Result
+	}
+	body := a.analyzeBlock(decl.Body, scope, expected)
+	if fn.Result != nil && body.Type != nil && !types.Equal(body.Type, fn.Result) &&
+		!types.IsNever(body.Type) && len(a.reporter.Diagnostics()) == errorsBefore {
+		a.reporter.Error(tailPosition(decl.Body), report.ReturnTypeMismatch,
+			"function %q returns %s, but its body has type %s", fn.Name, fn.Result, body.Type)
+	}
+	return body
 }
 
-func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope) *hir.Block {
+func tailPosition(block *ast.Block) reader.Position {
+	if len(block.Stmts) == 0 {
+		return block.Position()
+	}
+	last := block.Stmts[len(block.Stmts)-1]
+	switch s := last.(type) {
+	case *ast.ExprStmt:
+		return s.Position()
+	case *ast.BlockStmt:
+		return s.Block.Position()
+	default:
+		return last.Position()
+	}
+}
+
+func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected types.Type) *hir.Block {
 	prev := a.scope
 	a.scope = scope
 	defer func() { a.scope = prev }()
 
-	result := &hir.Block{Pos: block.Position()}
-	for _, stmt := range block.Stmts {
+	result := &hir.Block{Pos: block.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
+	terminated := false
+	for i, stmt := range block.Stmts {
+		var tailExpected types.Type
+		if i == len(block.Stmts)-1 && !terminated {
+			tailExpected = expected
+		}
 		switch s := stmt.(type) {
 		case *ast.BlockStmt:
 			childScope := newLocalScope(scope)
+			nested := a.analyzeBlock(s.Block, childScope, tailExpected)
 			result.Stmts = append(result.Stmts, &hir.BlockStmt{
-				Block: a.analyzeBlock(s.Block, childScope),
+				Block: nested,
 			})
+			if nested.Type != nil {
+				result.Type = nested.Type
+				if types.IsNever(nested.Type) {
+					terminated = true
+				}
+			} else {
+				result.Type = nil
+			}
 		case *ast.LetStmt:
 			if let := a.analyzeLet(s, scope); let != nil {
 				result.Stmts = append(result.Stmts, let)
 			}
+			result.Type = types.UnitType
+		case *ast.ReturnStmt:
+			if ret := a.analyzeReturn(s); ret != nil {
+				result.Stmts = append(result.Stmts, ret)
+			}
+			result.Type = types.NeverType
+			terminated = true
 		case *ast.ExprStmt:
-			value, _ := a.analyzeExpr(s.Value, nil)
+			value, typ := a.analyzeExpr(s.Value, tailExpected)
 			if value != nil {
 				result.Stmts = append(result.Stmts, &hir.ExprStmt{Value: value, Pos: s.Position()})
 			}
+			result.Type = typ
+			if types.IsNever(typ) {
+				terminated = true
+			}
 		}
+	}
+	if terminated {
+		result.Type = types.NeverType
 	}
 	a.finishScope(scope)
 	return result
+}
+
+func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
+	fn := a.currentFunction
+	if fn == nil || fn.Result == nil {
+		return nil
+	}
+	var value hir.Expr
+	if stmt.Value == nil {
+		if !types.Equal(fn.Result, types.UnitType) {
+			a.reporter.Error(stmt.Return.Pos, report.ReturnTypeMismatch,
+				"return without a value in function returning %s", fn.Result)
+		}
+	} else {
+		value, _ = a.analyzeExpr(stmt.Value, fn.Result)
+	}
+	return &hir.ReturnStmt{Value: value, Pos: stmt.Position()}
 }
 
 func (a *Analyzer) finishScope(scope *localScope) {
@@ -142,6 +229,11 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 	hasAnnotation := stmt.Type != nil
 	if hasAnnotation {
 		declared = a.resolveType(stmt.Type.Name)
+		if declared != nil && types.Equal(declared, types.UnitType) {
+			a.reporter.Error(stmt.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type")
+			return nil
+		}
 	}
 
 	var init hir.Expr
@@ -261,7 +353,7 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		return a.analyzeExpr(e.Value, expected)
 	}
 
-	if expected != nil && actual != nil && !types.Equal(actual, expected) {
+	if expected != nil && actual != nil && !types.Equal(actual, expected) && !types.IsNever(actual) {
 		a.reporter.Error(expr.Position(), report.TypeMismatch,
 			"expected type %s, found %s", expected, actual)
 	}

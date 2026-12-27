@@ -1,0 +1,19 @@
+// 测试内容：unit 可作为函数/方法返回类型，尾 unit 表达式与 return; 合法
+// 期望：编译并运行成功
+//@ run
+fn noop() -> unit {
+}
+
+fn tail_call() -> unit {
+    noop()
+}
+
+fn early() -> unit {
+    return;
+}
+
+fn main() {
+    tail_call()
+    early()
+    {}
+}

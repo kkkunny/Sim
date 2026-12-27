@@ -5,10 +5,12 @@ fn helper(
     a: i32,
 ) {
     a;
-}
+
+{}}
 
 fn main() {
     helper(
         1,
     )
-}
+
+{}}

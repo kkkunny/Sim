@@ -3,8 +3,10 @@
 //@ error type-mismatch
 fn helper(x: i32) {
     x;
-}
+
+{}}
 
 fn main() {
     helper(⟦true⟧)
-}
+
+{}}

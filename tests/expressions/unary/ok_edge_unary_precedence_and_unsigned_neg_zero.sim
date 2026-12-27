@@ -7,4 +7,5 @@ fn main() {
     let b: u8 = -0
     let flag: bool = !false
     x; a; b; flag;
-}
+
+{}}

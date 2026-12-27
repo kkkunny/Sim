@@ -35,7 +35,7 @@ func expectDiagnostic(t *testing.T, source string, code report.Code) {
 }
 
 func TestAnalyzeMainAndHelpers(t *testing.T) {
-	pkg, diags := analyzeSource("fn if() {}; fn main() {}; fn return() { {} }")
+	pkg, diags := analyzeSource("fn if() {;{}}; fn main() {;{}}; fn loop() { {} ;{}}")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
@@ -45,7 +45,7 @@ func TestAnalyzeMainAndHelpers(t *testing.T) {
 }
 
 func TestAnalyzeRequiresMain(t *testing.T) {
-	for _, source := range []string{"", "// only a comment", "fn helper() {}"} {
+	for _, source := range []string{"", "// only a comment", "fn helper() {;{}}"} {
 		_, diags := analyzeSource(source)
 		if len(diags) != 1 || diags[0].Code != report.MissingMain {
 			t.Fatalf("%q: diagnostics = %+v", source, diags)
@@ -54,8 +54,8 @@ func TestAnalyzeRequiresMain(t *testing.T) {
 }
 
 func TestAnalyzeRejectsDuplicateFunctions(t *testing.T) {
-	expectDiagnostic(t, "fn main() {}; fn main() {}", report.DuplicateFunction)
-	expectDiagnostic(t, "fn main() {}; fn helper() {}; fn helper() {}", report.DuplicateFunction)
+	expectDiagnostic(t, "fn main() {;{}}; fn main() {;{}}", report.DuplicateFunction)
+	expectDiagnostic(t, "fn main() {;{}}; fn helper() {;{}}; fn helper() {;{}}", report.DuplicateFunction)
 }
 
 func TestAnalyzeBindingsAndScopes(t *testing.T) {
@@ -71,14 +71,15 @@ func TestAnalyzeBindingsAndScopes(t *testing.T) {
     }
     x;
     flag;
-}`
+
+{}}`
 	pkg, diags := analyzeSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
 	body := pkg.Functions[0].Body
-	if len(body.Stmts) != 8 {
-		t.Fatalf("top-level statement count = %d, want 8", len(body.Stmts))
+	if len(body.Stmts) != 9 {
+		t.Fatalf("top-level statement count = %d, want 9", len(body.Stmts))
 	}
 	x := body.Stmts[0].(*hir.LetStmt).Local
 	if !types.Equal(x.Type, types.I8) || x.Mutable {
@@ -100,7 +101,8 @@ func TestAnalyzeZeroInitialization(t *testing.T) {
     let b: u64
     let c: bool
     a; b; c;
-}`)
+
+{}}`)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
@@ -130,7 +132,8 @@ func TestAnalyzeLiteralAdaptation(t *testing.T) {
     let g: u32 = 4294967295
     let h: u64 = 18446744073709551615
     a; b; c; d; e; f; g; h;
-}`
+
+{}}`
 	pkg, diags := analyzeSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -149,7 +152,7 @@ func TestAnalyzeLiteralAdaptation(t *testing.T) {
 }
 
 func TestAnalyzeDefaultIntegerIsI64(t *testing.T) {
-	pkg, diags := analyzeSource("fn main() { let x = 1; x; }")
+	pkg, diags := analyzeSource("fn main() { let x = 1; x; ;{}}")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
@@ -161,10 +164,10 @@ func TestAnalyzeDefaultIntegerIsI64(t *testing.T) {
 
 func TestAnalyzeIntegerLiteralOutOfRange(t *testing.T) {
 	sources := []string{
-		"fn main() { let x: i8 = 128; x; }",
-		"fn main() { let x: u8 = 256; x; }",
-		"fn main() { let x = 9223372036854775808; x; }",
-		"fn main() { let x: u64 = 18446744073709551616; x; }",
+		"fn main() { let x: i8 = 128; x; ;{}}",
+		"fn main() { let x: u8 = 256; x; ;{}}",
+		"fn main() { let x = 9223372036854775808; x; ;{}}",
+		"fn main() { let x: u64 = 18446744073709551616; x; ;{}}",
 	}
 	for _, source := range sources {
 		expectDiagnostic(t, source, report.IntegerLiteralOutOfRange)
@@ -172,26 +175,26 @@ func TestAnalyzeIntegerLiteralOutOfRange(t *testing.T) {
 }
 
 func TestAnalyzeNoImplicitIntegerConversion(t *testing.T) {
-	expectDiagnostic(t, "fn main() { let x: i32 = 1; let y: i64 = x; y; }", report.TypeMismatch)
-	expectDiagnostic(t, "fn main() { let x: bool = 1; x; }", report.TypeMismatch)
-	expectDiagnostic(t, "fn main() { let mut x: i32 = 1; x = true; }", report.TypeMismatch)
+	expectDiagnostic(t, "fn main() { let x: i32 = 1; let y: i64 = x; y; ;{}}", report.TypeMismatch)
+	expectDiagnostic(t, "fn main() { let x: bool = 1; x; ;{}}", report.TypeMismatch)
+	expectDiagnostic(t, "fn main() { let mut x: i32 = 1; x = true; ;{}}", report.TypeMismatch)
 }
 
 func TestAnalyzeAssignmentRules(t *testing.T) {
 	t.Run("immutable", func(t *testing.T) {
-		expectDiagnostic(t, "fn main() { let x = 1; x = 2 }", report.ImmutableAssignment)
+		expectDiagnostic(t, "fn main() { let x = 1; x = 2 ;{}}", report.ImmutableAssignment)
 	})
 	t.Run("literal target", func(t *testing.T) {
-		expectDiagnostic(t, "fn main() { 1 = 2 }", report.InvalidAssignmentTarget)
+		expectDiagnostic(t, "fn main() { 1 = 2 ;{}}", report.InvalidAssignmentTarget)
 	})
 	t.Run("right associative chain", func(t *testing.T) {
-		expectDiagnostic(t, "fn main() { let mut x = 1; let mut y = 2; x = y = 3 }", report.TypeMismatch)
+		expectDiagnostic(t, "fn main() { let mut x = 1; let mut y = 2; x = y = 3 ;{}}", report.TypeMismatch)
 	})
 	t.Run("unknown target", func(t *testing.T) {
-		expectDiagnostic(t, "fn main() { x = 1 }", report.UnknownIdentifier)
+		expectDiagnostic(t, "fn main() { x = 1 ;{}}", report.UnknownIdentifier)
 	})
 	t.Run("assignment counts as use", func(t *testing.T) {
-		_, diags := analyzeSource("fn main() { let mut x = 0; x = 2 }")
+		_, diags := analyzeSource("fn main() { let mut x = 0; x = 2 ;{}}")
 		if len(diags) != 0 {
 			t.Fatalf("unexpected diagnostics: %+v", diags)
 		}
@@ -201,7 +204,8 @@ func TestAnalyzeAssignmentRules(t *testing.T) {
     let mut x = 1
     { let x = 2; x = 3 }
     x = 4
-}`, report.ImmutableAssignment)
+
+{}}`, report.ImmutableAssignment)
 	})
 }
 
@@ -213,7 +217,8 @@ func TestAnalyzeArithmeticTypesAndLiteralAdaptation(t *testing.T) {
     let c = x + 2 * 3
     let d = 2 + x
     a; b; c; d;
-}`
+
+{}}`
 	pkg, diags := analyzeSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -259,12 +264,12 @@ func TestAnalyzeArithmeticErrors(t *testing.T) {
 		name   string
 		source string
 	}{
-		{"bool plus bool", "fn main() { let x = true + false }"},
-		{"bool times int", "fn main() { let x = true * 1 }"},
-		{"mixed widths", "fn main() { let a: i8 = 1; let b: i32 = 2; let c = a + b }"},
-		{"mixed signedness", "fn main() { let a: i8 = 1; let b: u8 = 2; let c = a - b }"},
-		{"operator precedence mixed widths", "fn main() { let a: i8 = 1; let x: i32 = a + 1 }"},
-		{"result annotation mismatch", "fn main() { let x: bool = 1 + 2; x; }"},
+		{"bool plus bool", "fn main() { let x = true + false ;{}}"},
+		{"bool times int", "fn main() { let x = true * 1 ;{}}"},
+		{"mixed widths", "fn main() { let a: i8 = 1; let b: i32 = 2; let c = a + b ;{}}"},
+		{"mixed signedness", "fn main() { let a: i8 = 1; let b: u8 = 2; let c = a - b ;{}}"},
+		{"operator precedence mixed widths", "fn main() { let a: i8 = 1; let x: i32 = a + 1 ;{}}"},
+		{"result annotation mismatch", "fn main() { let x: bool = 1 + 2; x; ;{}}"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -286,7 +291,8 @@ func TestAnalyzeUnary(t *testing.T) {
     let f: i32 = 3
     let g = -f
     flag; a; b; c; d; f; g;
-}`
+
+{}}`
 	pkg, diags := analyzeSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -322,7 +328,8 @@ func TestAnalyzeGrouping(t *testing.T) {
     let mut h: i32 = 0
     (h) = (f)
     flag; e; f; h;
-}`
+
+{}}`
 	pkg, diags := analyzeSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -348,12 +355,12 @@ func TestAnalyzeUnaryErrors(t *testing.T) {
 		source string
 		code   report.Code
 	}{
-		{"neg bool", "fn main() { let x = -true }", report.TypeMismatch},
-		{"pos bool", "fn main() { let x = +true }", report.TypeMismatch},
-		{"not integer", "fn main() { let x = !1 }", report.TypeMismatch},
-		{"negative literal overflow", "fn main() { let x: i8 = -129 }", report.IntegerLiteralOutOfRange},
-		{"negative literal unsigned", "fn main() { let x: u8 = -1; x; }", report.IntegerLiteralOutOfRange},
-		{"unary result annotation mismatch", "fn main() { let a: i32 = 1; let b: i8 = -a; b; }", report.TypeMismatch},
+		{"neg bool", "fn main() { let x = -true ;{}}", report.TypeMismatch},
+		{"pos bool", "fn main() { let x = +true ;{}}", report.TypeMismatch},
+		{"not integer", "fn main() { let x = !1 ;{}}", report.TypeMismatch},
+		{"negative literal overflow", "fn main() { let x: i8 = -129 ;{}}", report.IntegerLiteralOutOfRange},
+		{"negative literal unsigned", "fn main() { let x: u8 = -1; x; ;{}}", report.IntegerLiteralOutOfRange},
+		{"unary result annotation mismatch", "fn main() { let a: i32 = 1; let b: i8 = -a; b; ;{}}", report.TypeMismatch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -366,32 +373,33 @@ func TestAnalyzeUnaryErrors(t *testing.T) {
 }
 
 func TestAnalyzeGroupingErrors(t *testing.T) {
-	_, diags := analyzeSource("fn main() { let x: bool = (1 + 2); x; }")
+	_, diags := analyzeSource("fn main() { let x: bool = (1 + 2); x; ;{}}")
 	if len(diags) != 1 || diags[0].Code != report.TypeMismatch {
 		t.Fatalf("diagnostics = %+v, want exactly one type-mismatch", diags)
 	}
 }
 
 func TestAnalyzeUnitIsNotStorable(t *testing.T) {
-	expectDiagnostic(t, "fn main() { let mut x = 1; let y = x = 2 }", report.UnitNotStorable)
-	expectDiagnostic(t, "fn main() { let mut x = 1; let y: i32 = x = 2; y; }", report.TypeMismatch)
+	expectDiagnostic(t, "fn main() { let mut x = 1; let y = x = 2 ;{}}", report.UnitNotStorable)
+	expectDiagnostic(t, "fn main() { let mut x = 1; let y: i32 = x = 2; y; ;{}}", report.TypeMismatch)
 }
 
 func TestAnalyzeDuplicateLocal(t *testing.T) {
-	expectDiagnostic(t, "fn main() { let x = 1; let x = 2 }", report.DuplicateLocal)
+	expectDiagnostic(t, "fn main() { let x = 1; let x = 2 ;{}}", report.DuplicateLocal)
 }
 
 func TestAnalyzeUnusedLocal(t *testing.T) {
-	expectDiagnostic(t, "fn main() { let x = 1 }", report.UnusedLocal)
+	expectDiagnostic(t, "fn main() { let x = 1 ;{}}", report.UnusedLocal)
 	expectDiagnostic(t, `fn main() {
     let x = 1
     { let x = 2; x; }
-}`, report.UnusedLocal)
+
+{}}`, report.UnusedLocal)
 }
 
 func TestAnalyzeUnknownNames(t *testing.T) {
-	expectDiagnostic(t, "fn main() { let x = missing; x; }", report.UnknownIdentifier)
-	expectDiagnostic(t, "fn main() { let x: missing = 1 }", report.UnknownType)
+	expectDiagnostic(t, "fn main() { let x = missing; x; ;{}}", report.UnknownIdentifier)
+	expectDiagnostic(t, "fn main() { let x: missing = 1 ;{}}", report.UnknownType)
 }
 
 func TestAnalyzeSameScopeDueShadowing(t *testing.T) {
@@ -402,7 +410,8 @@ func TestAnalyzeSameScopeDueShadowing(t *testing.T) {
         let x = x
         x;
     }
-}`)
+
+{}}`)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}

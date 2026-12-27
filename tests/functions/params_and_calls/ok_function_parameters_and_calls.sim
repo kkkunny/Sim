@@ -4,8 +4,10 @@
 fn compute(a: i8, b: i16, flag: bool) {
     let c: i8 = a + a
     c;
-}
+
+{}}
 
 fn main() {
     compute(1, 2, true)
-}
+
+{}}

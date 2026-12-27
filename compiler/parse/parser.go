@@ -124,6 +124,18 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	p.parenDepth--
 	p.advance()
 
+	var arrow token.Token
+	var result *ast.TypeName
+	if p.current.Kind == token.Arrow {
+		arrow = p.current
+		p.advance()
+		typeTok := p.expect(token.Ident, "return type")
+		if p.failed {
+			return nil
+		}
+		result = &ast.TypeName{Name: typeTok}
+	}
+
 	lbrace := p.expect(token.LBrace, "'{'")
 	if p.failed {
 		return nil
@@ -132,7 +144,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	if p.failed {
 		return nil
 	}
-	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Body: body}
+	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Body: body}
 }
 
 func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
@@ -188,6 +200,8 @@ func (p *Parser) parseStmt() ast.Stmt {
 		return &ast.BlockStmt{Block: p.parseBlock(lbrace)}
 	case token.Let:
 		return p.parseLet()
+	case token.Return:
+		return p.parseReturn()
 	case token.Ident, token.Integer, token.True, token.False,
 		token.Bang, token.Minus, token.Plus, token.LParen:
 		value := p.parseExpr()
@@ -199,6 +213,21 @@ func (p *Parser) parseStmt() ast.Stmt {
 		p.unexpected("a statement")
 		return nil
 	}
+}
+
+func (p *Parser) parseReturn() *ast.ReturnStmt {
+	ret := p.expect(token.Return, "'return'")
+	if p.failed {
+		return nil
+	}
+	var value ast.Expr
+	if !isSeparator(p.current.Kind) && p.current.Kind != token.RBrace && p.current.Kind != token.Eof {
+		value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+	return &ast.ReturnStmt{Return: ret, Value: value}
 }
 
 func (p *Parser) parseLet() *ast.LetStmt {

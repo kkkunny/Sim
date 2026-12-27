@@ -40,6 +40,12 @@ func printBlock(b *strings.Builder, block *Block, depth int) {
 			}
 			fmt.Fprintf(b, "%s: %s = ", s.Local.Name, s.Local.Type)
 			printExpr(b, s.Init)
+		case *ReturnStmt:
+			b.WriteString("return")
+			if s.Value != nil {
+				b.WriteByte(' ')
+				printExpr(b, s.Value)
+			}
 		case *ExprStmt:
 			printExpr(b, s.Value)
 		}

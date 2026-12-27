@@ -1,0 +1,13 @@
+// 测试内容：尾表达式与 return Expr 等价，return 后可跟不可达语句
+// 期望：编译并运行成功
+//@ run
+fn early(flag: bool) -> i32 {
+    return 9
+    flag;
+}
+
+fn main() {
+    let x: i32 = early(true)
+    x;
+
+{}}

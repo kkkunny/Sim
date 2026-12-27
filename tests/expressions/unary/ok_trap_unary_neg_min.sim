@@ -5,4 +5,5 @@ fn main() {
     let min: i8 = -128
     let x: i8 = -min
     x;
-}
+
+{}}

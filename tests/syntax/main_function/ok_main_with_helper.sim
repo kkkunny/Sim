@@ -1,5 +1,7 @@
 // 测试内容：允许存在除 main 外的其他函数
 // 期望：编译并运行成功
 //@ run
-fn helper() {}
-fn main() {}
+fn helper() {
+{}}
+fn main() {
+{}}

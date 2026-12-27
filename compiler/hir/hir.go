@@ -26,6 +26,7 @@ type Param struct {
 type Block struct {
 	Pos   reader.Position
 	Stmts []Stmt
+	Type  types.Type
 }
 
 type Stmt interface {
@@ -56,6 +57,14 @@ type LetStmt struct {
 
 func (*LetStmt) stmtNode()                   {}
 func (s *LetStmt) Position() reader.Position { return s.Pos }
+
+type ReturnStmt struct {
+	Value Expr
+	Pos   reader.Position
+}
+
+func (*ReturnStmt) stmtNode()                   {}
+func (s *ReturnStmt) Position() reader.Position { return s.Pos }
 
 type ExprStmt struct {
 	Value Expr

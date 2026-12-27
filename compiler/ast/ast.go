@@ -25,6 +25,8 @@ type FnDecl struct {
 	LParen token.Token
 	Params []*Param
 	RParen token.Token
+	Arrow  token.Token
+	Result *TypeName
 	Body   *Block
 }
 
@@ -84,6 +86,20 @@ func (s *LetStmt) Position() reader.Position {
 		end = s.Value.Position()
 	}
 	return reader.Mix(s.Let.Pos, end)
+}
+
+type ReturnStmt struct {
+	Return token.Token
+	Value  Expr
+}
+
+func (*ReturnStmt) stmtNode() {}
+
+func (s *ReturnStmt) Position() reader.Position {
+	if s.Value != nil {
+		return reader.Mix(s.Return.Pos, s.Value.Position())
+	}
+	return s.Return.Pos
 }
 
 type ExprStmt struct {

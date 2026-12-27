@@ -2,7 +2,9 @@
 // 期望：编译错误 duplicate-parameter，位置覆盖重复形参名
 //@ error duplicate-parameter
 fn helper(x: i32, ⟦x⟧: i32) {
-}
+
+{}}
 
 fn main() {
-}
+
+{}}

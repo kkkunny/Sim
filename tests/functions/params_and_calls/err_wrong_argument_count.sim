@@ -3,8 +3,10 @@
 //@ error argument-count
 fn helper(x: i32) {
     x;
-}
+
+{}}
 
 fn main() {
     ⟦helper()⟧
-}
+
+{}}

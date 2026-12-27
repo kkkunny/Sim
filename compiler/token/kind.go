@@ -15,12 +15,14 @@ const (
 	Fn
 	Let
 	Mut
+	Return
 	Semicolon
 	Colon
 	Comma
 	Assign
 	Plus
 	Minus
+	Arrow
 	Star
 	Slash
 	Percent
@@ -53,6 +55,8 @@ func (k Kind) String() string {
 		return "'let'"
 	case Mut:
 		return "'mut'"
+	case Return:
+		return "'return'"
 	case Semicolon:
 		return "';'"
 	case Colon:
@@ -65,6 +69,8 @@ func (k Kind) String() string {
 		return "'+'"
 	case Minus:
 		return "'-'"
+	case Arrow:
+		return "'->'"
 	case Star:
 		return "'*'"
 	case Slash:

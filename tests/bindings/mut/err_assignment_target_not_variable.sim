@@ -1,4 +1,5 @@
 // 测试内容：赋值左侧必须是变量 place，不能是字面量
 // 期望：编译错误 invalid-assignment-target，位置覆盖字面量目标
 //@ error invalid-assignment-target
-fn main() { ⟦1⟧ = 2 }
+fn main() { ⟦1⟧ = 2 
+{}}

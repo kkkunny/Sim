@@ -1,5 +1,7 @@
 // 测试内容：main 唯一性边界：重复定义 main 被拒绝
 // 期望：编译错误 duplicate-function，位置在第二个 main 名称
 //@ error duplicate-function
-fn main() {}
-fn ⟦main⟧() {}
+fn main() {
+{}}
+fn ⟦main⟧() {
+{}}

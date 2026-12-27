@@ -4,8 +4,10 @@
 fn helper(a: i32, b: i32) {
     a;
     b;
-}
+
+{}}
 
 fn main() {
     helper(1, ⟦,⟧ 2)
-}
+
+{}}

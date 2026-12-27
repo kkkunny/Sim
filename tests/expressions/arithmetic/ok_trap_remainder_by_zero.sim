@@ -6,4 +6,5 @@ fn main() {
     let b: u16 = 0
     let c: u16 = a % b
     c;
-}
+
+{}}
