@@ -1,0 +1,9 @@
+// 测试内容：浮点类型不能绑定到 bool
+// 期望：编译错误 type-mismatch，位置覆盖浮点变量引用
+//@ error type-mismatch
+fn main() {
+    let a: f32
+    let b: bool = ⟦a⟧
+    b;
+    {}
+}

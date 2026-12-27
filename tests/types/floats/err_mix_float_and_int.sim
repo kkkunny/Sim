@@ -1,0 +1,10 @@
+// 测试内容：浮点与整数之间不能隐式混用运算
+// 期望：编译错误 type-mismatch，位置覆盖混合运算表达式
+//@ error type-mismatch
+fn main() {
+    let a: f32
+    let b: i32 = 1
+    let c: f32 = ⟦a + b⟧
+    c;
+    {}
+}

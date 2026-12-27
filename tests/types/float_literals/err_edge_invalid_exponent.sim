@@ -1,0 +1,8 @@
+// 测试内容：指数缺少数字时词法报错
+// 期望：编译错误 invalid-float-literal，位置覆盖整个字面量
+//@ error invalid-float-literal
+fn main() {
+    let x: f64 = ⟦1e⟧
+    x;
+    {}
+}

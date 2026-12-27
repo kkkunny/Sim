@@ -10,6 +10,7 @@ const (
 	Newline
 	Ident
 	Integer
+	Float
 	True
 	False
 	Fn
@@ -25,6 +26,7 @@ const (
 	Colon
 	Comma
 	Assign
+	Dot
 	Eq
 	Ne
 	Lt
@@ -63,6 +65,8 @@ func (k Kind) String() string {
 		return "identifier"
 	case Integer:
 		return "integer literal"
+	case Float:
+		return "float literal"
 	case True:
 		return "'true'"
 	case False:
@@ -93,6 +97,8 @@ func (k Kind) String() string {
 		return "','"
 	case Assign:
 		return "'='"
+	case Dot:
+		return "'.'"
 	case Eq:
 		return "'=='"
 	case Ne:

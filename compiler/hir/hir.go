@@ -131,6 +131,15 @@ type BoolLit struct {
 func (*BoolLit) exprNode()                   {}
 func (e *BoolLit) Position() reader.Position { return e.Pos }
 
+type FloatLit struct {
+	Pos   reader.Position
+	Type  types.Float
+	Value float64
+}
+
+func (*FloatLit) exprNode()                   {}
+func (e *FloatLit) Position() reader.Position { return e.Pos }
+
 type LocalRef struct {
 	Pos   reader.Position
 	Local *Local

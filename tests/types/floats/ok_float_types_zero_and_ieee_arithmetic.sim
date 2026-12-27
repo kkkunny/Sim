@@ -1,0 +1,14 @@
+// 测试内容：f32/f64 零值为 +0.0，算术与一元运算遵循 IEEE-754 且浮点除零不 trap
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: f32
+    let b: f64
+    let c: f32 = a + a - a * a
+    let d: f64 = b / b
+    let e: f32 = -c
+    let f: f64 = +d
+    let neq: bool = d != d
+    a; b; c; d; e; f; neq;
+    {}
+}

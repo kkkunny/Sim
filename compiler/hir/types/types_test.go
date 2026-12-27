@@ -9,7 +9,7 @@ import (
 func TestScalarTypesHaveZero(t *testing.T) {
 	for _, typ := range []types.Type{
 		types.BoolType, types.I8, types.I16, types.I32, types.I64,
-		types.U8, types.U16, types.U32, types.U64, types.Usize, types.Isize,
+		types.U8, types.U16, types.U32, types.U64, types.Usize, types.Isize, types.F32, types.F64,
 	} {
 		if !types.HasZero(typ) {
 			t.Errorf("%s should have a zero value", typ)
@@ -21,7 +21,7 @@ func TestScalarTypesHaveZero(t *testing.T) {
 }
 
 func TestBuiltinNames(t *testing.T) {
-	for _, name := range []string{"bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize"} {
+	for _, name := range []string{"bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "f32", "f64"} {
 		if _, ok := types.Builtin(name); !ok {
 			t.Errorf("Builtin(%q) not found", name)
 		}

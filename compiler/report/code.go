@@ -18,6 +18,8 @@ const (
 	TypeMismatch             Code = "type-mismatch"
 	IntegerLiteralOutOfRange Code = "integer-literal-out-of-range"
 	InvalidIntegerLiteral    Code = "invalid-integer-literal"
+	InvalidFloatLiteral      Code = "invalid-float-literal"
+	FloatLiteralOutOfRange   Code = "float-literal-out-of-range"
 	UnknownIdentifier        Code = "unknown-identifier"
 	NotCallable              Code = "not-callable"
 	ArgumentCount            Code = "argument-count"

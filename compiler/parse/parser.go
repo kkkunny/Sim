@@ -236,7 +236,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 			return nil
 		}
 		return &ast.ContinueStmt{Continue: tok}
-	case token.Ident, token.Integer, token.True, token.False,
+	case token.Ident, token.Integer, token.Float, token.True, token.False,
 		token.Bang, token.Minus, token.Plus, token.LParen, token.If, token.For:
 		value := p.parseExpr()
 		if p.failed {
@@ -624,6 +624,10 @@ func (p *Parser) parsePrimary() ast.Expr {
 		tok := p.current
 		p.advance()
 		return &ast.IntegerLit{Value: tok}
+	case token.Float:
+		tok := p.current
+		p.advance()
+		return &ast.FloatLit{Value: tok}
 	case token.True, token.False:
 		tok := p.current
 		p.advance()

@@ -178,6 +178,11 @@ func (l *Lexer) scanToken() token.Token {
 			return l.single(token.BitOr)
 		case '^':
 			return l.single(token.BitXor)
+		case '.':
+			if l.pos+1 < len(data) && data[l.pos+1] >= '0' && data[l.pos+1] <= '9' {
+				return l.scanFractionalFloat()
+			}
+			return l.single(token.Dot)
 		case '(':
 			return l.single(token.LParen)
 		case ')':
@@ -275,6 +280,37 @@ func (l *Lexer) scanInteger() token.Token {
 		}
 	}
 	l.pos++
+	l.scanDecimalDigits()
+	if l.pos < len(data) && data[l.pos] == '.' && l.pos+1 < len(data) &&
+		data[l.pos+1] >= '0' && data[l.pos+1] <= '9' {
+		l.pos++
+		l.scanDecimalDigits()
+		if !l.scanExponent() {
+			return l.invalidFloat(start)
+		}
+		return l.makeToken(token.Float, start, l.pos)
+	}
+	if l.pos < len(data) && (data[l.pos] == 'e' || data[l.pos] == 'E') {
+		if !l.scanExponent() {
+			return l.invalidFloat(start)
+		}
+		return l.makeToken(token.Float, start, l.pos)
+	}
+	return l.makeToken(token.Integer, start, l.pos)
+}
+
+func (l *Lexer) scanFractionalFloat() token.Token {
+	start := l.pos
+	l.pos++ // '.'
+	l.scanDecimalDigits()
+	if !l.scanExponent() {
+		return l.invalidFloat(start)
+	}
+	return l.makeToken(token.Float, start, l.pos)
+}
+
+func (l *Lexer) scanDecimalDigits() {
+	data := l.src.Bytes()
 	for l.pos < len(data) {
 		c := data[l.pos]
 		if (c >= '0' && c <= '9') || c == '_' {
@@ -283,7 +319,41 @@ func (l *Lexer) scanInteger() token.Token {
 		}
 		break
 	}
-	return l.makeToken(token.Integer, start, l.pos)
+}
+
+// scanExponent 扫描可选的指数部分；没有指数返回 true，指数格式错误返回 false。
+func (l *Lexer) scanExponent() bool {
+	data := l.src.Bytes()
+	if l.pos >= len(data) || (data[l.pos] != 'e' && data[l.pos] != 'E') {
+		return true
+	}
+	l.pos++
+	if l.pos < len(data) && (data[l.pos] == '+' || data[l.pos] == '-') {
+		l.pos++
+	}
+	digits := 0
+	for l.pos < len(data) {
+		c := data[l.pos]
+		if c >= '0' && c <= '9' {
+			digits++
+			l.pos++
+			continue
+		}
+		if c == '_' {
+			l.pos++
+			continue
+		}
+		break
+	}
+	return digits > 0
+}
+
+func (l *Lexer) invalidFloat(start int) token.Token {
+	data := l.src.Bytes()
+	pos := l.src.Position(start, l.pos)
+	l.reporter.Error(pos, report.InvalidFloatLiteral,
+		"invalid floating-point literal %q", string(data[start:l.pos]))
+	return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 }
 
 func (l *Lexer) illegalCharacter() token.Token {

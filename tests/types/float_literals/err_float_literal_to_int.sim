@@ -1,0 +1,8 @@
+// 测试内容：浮点字面量不能适配整数类型
+// 期望：编译错误 type-mismatch，位置覆盖浮点字面量
+//@ error type-mismatch
+fn main() {
+    let x: i32 = ⟦1.5⟧
+    x;
+    {}
+}

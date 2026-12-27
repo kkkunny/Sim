@@ -1,0 +1,8 @@
+// 测试内容：浮点字面量超出目标 f32 范围报错
+// 期望：编译错误 float-literal-out-of-range，位置覆盖字面量
+//@ error float-literal-out-of-range
+fn main() {
+    let x: f32 = ⟦1e39⟧
+    x;
+    {}
+}

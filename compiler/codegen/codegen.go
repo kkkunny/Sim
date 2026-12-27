@@ -11,6 +11,8 @@ import (
 	"github.com/kkkunny/Sim/compiler/hir/types"
 )
 
+type value = llvm.Value[llvm.DynT]
+
 // Generate 将 HIR 降低到 module 中，并验证生成的 LLVM 模块。
 // 调用方拥有 ctx 和 module，并负责在生成前把目标布局应用到 module。
 func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
@@ -31,13 +33,12 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 
 	builder := ir.NewBuilder(ctx)
 	functions := make(map[string]ir.Function, len(pkg.Functions))
-	llvmFunctions := make(map[string]ir.Function, len(pkg.Functions))
 
 	// 先声明全部函数，支持任意顺序的前向调用。
 	for _, fn := range pkg.Functions {
 		paramTypes := make([]llvm.AnyType, len(fn.Params))
 		for i, param := range fn.Params {
-			t, err := scalarTypeOf(ctx, param.Local.Type)
+			t, err := llvmTypeOf(ctx, param.Local.Type)
 			if err != nil {
 				_ = builder.Close()
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
@@ -45,20 +46,15 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			paramTypes[i] = t
 		}
 		resultType := functionResult(fn)
-		var retType llvm.AnyType = ctx.Void()
-		if !types.Equal(resultType, types.UnitType) {
-			t, err := scalarTypeOf(ctx, resultType)
-			if err != nil {
-				_ = builder.Close()
-				return fmt.Errorf("function %s return type: %w", fn.Name, err)
-			}
-			retType = t
+		retType, err := llvmTypeOf(ctx, resultType)
+		if err != nil {
+			_ = builder.Close()
+			return fmt.Errorf("function %s return type: %w", fn.Name, err)
 		}
 		fnType := ctx.Fn(retType, paramTypes, false)
 		llvmFn := module.NewFunction(symbolName(fn.Name), fnType)
 		llvmFn.SetLinkage(llvm.LinkageInternal)
 		functions[fn.Name] = llvmFn
-		llvmFunctions[fn.Name] = llvmFn
 	}
 
 	for _, fn := range pkg.Functions {
@@ -71,20 +67,20 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			module:        module,
 			fn:            llvmFn,
 			fnHir:         fn,
-			functions:     llvmFunctions,
+			functions:     functions,
 			resultType:    functionResult(fn),
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
 		}
 		for i, param := range fn.Params {
-			llvmType, err := scalarTypeOf(ctx, param.Local.Type)
+			t, err := llvmTypeOf(ctx, param.Local.Type)
 			if err != nil {
 				_ = builder.Close()
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}
-			slot := builder.Alloca(llvmType, param.Local.Name)
+			slot := builder.Alloca(t, param.Local.Name)
 			gen.slots[param.Local] = slot
-			builder.Store(llvmFn.ParamAs[llvm.IntT](uint(i)), slot)
+			builder.Store(llvmFn.Param(uint(i)).Dyn(), slot)
 		}
 		if err := gen.functionBody(fn.Body); err != nil {
 			_ = builder.Close()
@@ -138,8 +134,38 @@ func functionResult(fn *hir.Function) types.Type {
 	return fn.Result
 }
 
+func floatLLVMType(ctx *llvm.Context, t types.Float) llvm.FloatType {
+	if t.Bits == 32 {
+		return ctx.Float(llvm.FloatSingle)
+	}
+	return ctx.Float(llvm.FloatDouble)
+}
+
+func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
+	switch t := t.(type) {
+	case types.Bool:
+		return ctx.Int(1), nil
+	case types.Int:
+		return ctx.Int(t.Bits), nil
+	case types.Float:
+		return floatLLVMType(ctx, t), nil
+	case types.Unit:
+		return ctx.Void(), nil
+	default:
+		return nil, fmt.Errorf("unsupported value type %s", t)
+	}
+}
+
+func (g *functionGenerator) asInt(v value) (llvm.Value[llvm.IntT], error) {
+	return v.As[llvm.IntT]()
+}
+
+func (g *functionGenerator) asFloat(v value) (llvm.Value[llvm.FloatT], error) {
+	return v.As[llvm.FloatT]()
+}
+
 func (g *functionGenerator) functionBody(block *hir.Block) error {
-	value, hasValue, err := g.blockValue(block)
+	v, hasValue, err := g.blockValue(block)
 	if err != nil {
 		return err
 	}
@@ -150,7 +176,7 @@ func (g *functionGenerator) functionBody(block *hir.Block) error {
 		if !hasValue {
 			return fmt.Errorf("function body does not return %s", g.resultType)
 		}
-		g.builder.Ret(value)
+		g.builder.Ret(v)
 		g.term = true
 		return nil
 	}
@@ -159,11 +185,11 @@ func (g *functionGenerator) functionBody(block *hir.Block) error {
 	return nil
 }
 
-func (g *functionGenerator) blockValue(block *hir.Block) (llvm.Value[llvm.IntT], bool, error) {
+func (g *functionGenerator) blockValue(block *hir.Block) (value, bool, error) {
 	stmts := block.Stmts
 	for i, stmt := range stmts {
 		if g.term {
-			return llvm.Value[llvm.IntT]{}, false, nil
+			return value{}, false, nil
 		}
 		if i == len(stmts)-1 {
 			switch s := stmt.(type) {
@@ -174,10 +200,10 @@ func (g *functionGenerator) blockValue(block *hir.Block) (llvm.Value[llvm.IntT],
 			}
 		}
 		if err := g.stmt(stmt); err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 	}
-	return llvm.Value[llvm.IntT]{}, false, nil
+	return value{}, false, nil
 }
 
 func (g *functionGenerator) block(block *hir.Block) error {
@@ -214,7 +240,7 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		loop := g.loops[len(g.loops)-1]
 		hasResult := loop.resultType != nil && !types.Equal(loop.resultType, types.UnitType) && !types.IsNever(loop.resultType)
 		if s.Value != nil {
-			value, hasValue, err := g.expr(s.Value)
+			v, hasValue, err := g.expr(s.Value)
 			if err != nil {
 				return err
 			}
@@ -225,7 +251,7 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 				if !hasValue {
 					return fmt.Errorf("break value has no value")
 				}
-				g.builder.Store(value, loop.resultSlot)
+				g.builder.Store(v, loop.resultSlot)
 			}
 		} else if hasResult {
 			return fmt.Errorf("infinite loop result requires break value")
@@ -239,7 +265,7 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 			g.term = true
 			return nil
 		}
-		value, hasValue, err := g.expr(s.Value)
+		v, hasValue, err := g.expr(s.Value)
 		if err != nil {
 			return err
 		}
@@ -249,25 +275,28 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		if !hasValue {
 			g.builder.RetVoid()
 		} else {
-			g.builder.Ret(value)
+			g.builder.Ret(v)
 		}
 		g.term = true
 		return nil
 	case *hir.LetStmt:
-		llvmType, err := g.scalarType(s.Local.Type)
+		llvmType, err := llvmTypeOf(g.ctx, s.Local.Type)
 		if err != nil {
 			return err
 		}
-		value, hasValue, err := g.expr(s.Init)
+		v, hasValue, err := g.expr(s.Init)
 		if err != nil {
 			return err
+		}
+		if g.term {
+			return nil
 		}
 		if !hasValue {
 			return fmt.Errorf("local %s initializer has no value", s.Local.Name)
 		}
 		slot := g.builder.Alloca(llvmType, s.Local.Name)
 		g.slots[s.Local] = slot
-		g.builder.Store(value, slot)
+		g.builder.Store(v, slot)
 		return nil
 	case *hir.ExprStmt:
 		_, _, err := g.expr(s.Value)
@@ -277,49 +306,79 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 	}
 }
 
-func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, error) {
+func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 	switch e := expr.(type) {
 	case *hir.IntLit:
 		i := g.ctx.Int(e.Type.Bits)
-		return g.ctx.ConstInt(i, e.Value).Value, true, nil
+		return g.ctx.ConstInt(i, e.Value).Dyn(), true, nil
 	case *hir.BoolLit:
-		i1 := g.ctx.Int(1)
-		var value uint64
+		var v uint64
 		if e.Value {
-			value = 1
+			v = 1
 		}
-		return g.ctx.ConstInt(i1, value).Value, true, nil
+		return g.ctx.ConstInt(g.ctx.Int(1), v).Dyn(), true, nil
+	case *hir.FloatLit:
+		ft := floatLLVMType(g.ctx, e.Type)
+		return g.ctx.ConstFloat(ft, e.Value).Dyn(), true, nil
 	case *hir.LocalRef:
 		slot, ok := g.slots[e.Local]
 		if !ok {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
+			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
 		}
-		llvmType, err := g.scalarType(e.Local.Type)
+		t, err := llvmTypeOf(g.ctx, e.Local.Type)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
-		loaded := g.builder.Load(slot, llvmType, e.Local.Name)
+		loaded := g.builder.Load[llvm.DynT](slot, t.DynType(), e.Local.Name)
 		return loaded.Value, true, nil
+	case *hir.CallExpr:
+		if e.Type == nil {
+			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
+		}
+		args := make([]llvm.AnyValue, len(e.Args))
+		for i, arg := range e.Args {
+			v, hasValue, err := g.expr(arg)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("call argument %d has no value", i)
+			}
+			args[i] = v
+		}
+		callee, ok := g.functions[e.Callee.Name]
+		if !ok {
+			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
+		}
+		if types.Equal(e.Type, types.UnitType) {
+			g.builder.Call[llvm.VoidT](callee, args, "")
+			return value{}, false, nil
+		}
+		call := g.builder.Call[llvm.DynT](callee, args, "")
+		return call.Value, true, nil
 	case *hir.AssignExpr:
-		value, hasValue, err := g.expr(e.Value)
+		v, hasValue, err := g.expr(e.Value)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		if g.term {
-			return llvm.Value[llvm.IntT]{}, false, nil
+			return value{}, false, nil
 		}
 		if !hasValue {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("assignment value has no value")
+			return value{}, false, fmt.Errorf("assignment value has no value")
 		}
 		if e.Target == nil {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("assignment has no target")
+			return value{}, false, fmt.Errorf("assignment has no target")
 		}
 		slot, ok := g.slots[e.Target]
 		if !ok {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("local %s has no stack slot", e.Target.Name)
+			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Target.Name)
 		}
-		g.builder.Store(value, slot)
-		return llvm.Value[llvm.IntT]{}, false, nil
+		g.builder.Store(v, slot)
+		return value{}, false, nil
 	case *hir.LogicalExpr:
 		return g.logical(e)
 	case *hir.BlockExpr:
@@ -331,87 +390,124 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 	case *hir.BinaryExpr:
 		left, hasLeft, err := g.expr(e.Left)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		if g.term {
-			return llvm.Value[llvm.IntT]{}, false, nil
+			return value{}, false, nil
 		}
 		if !hasLeft {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression left operand has no value")
+			return value{}, false, fmt.Errorf("binary expression left operand has no value")
 		}
 		right, hasRight, err := g.expr(e.Right)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		if g.term {
-			return llvm.Value[llvm.IntT]{}, false, nil
+			return value{}, false, nil
 		}
 		if !hasRight {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression right operand has no value")
+			return value{}, false, fmt.Errorf("binary expression right operand has no value")
 		}
 		result, err := g.binary(e, left, right)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		return result, true, nil
 	case *hir.UnaryExpr:
 		operand, hasOperand, err := g.expr(e.Operand)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		if g.term {
-			return llvm.Value[llvm.IntT]{}, false, nil
+			return value{}, false, nil
 		}
 		if !hasOperand {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unary expression operand has no value")
+			return value{}, false, fmt.Errorf("unary expression operand has no value")
 		}
 		result, err := g.unary(e, operand)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		return result, true, nil
-	case *hir.CallExpr:
-		if e.Type == nil {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
-		}
-		args := make([]llvm.AnyValue, len(e.Args))
-		for i, arg := range e.Args {
-			value, hasValue, err := g.expr(arg)
-			if err != nil {
-				return llvm.Value[llvm.IntT]{}, false, err
-			}
-			if g.term {
-				return llvm.Value[llvm.IntT]{}, false, nil
-			}
-			if !hasValue {
-				return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("call argument %d has no value", i)
-			}
-			args[i] = value
-		}
-		callee, ok := g.functions[e.Callee.Name]
-		if !ok {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
-		}
-		if types.Equal(e.Type, types.UnitType) {
-			g.builder.Call[llvm.VoidT](callee, args, "")
-			return llvm.Value[llvm.IntT]{}, false, nil
-		}
-		call := g.builder.Call[llvm.IntT](callee, args, "")
-		return call.Value, true, nil
 	default:
-		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
+		return value{}, false, fmt.Errorf("unsupported expression %T", expr)
 	}
 }
 
-func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (value, error) {
 	switch expr.Op {
 	case hir.Eq, hir.Ne, hir.Lt, hir.Le, hir.Gt, hir.Ge:
 		return g.compare(expr, left, right)
 	}
-	t, ok := expr.Type.(types.Int)
-	if !ok {
-		return llvm.Value[llvm.IntT]{}, fmt.Errorf("operator %s is not implemented for %s", expr.Op, expr.Type)
+	if expr.Op == hir.BitAnd || expr.Op == hir.BitOr || expr.Op == hir.BitXor || expr.Op == hir.Shl || expr.Op == hir.Shr {
+		l, err := g.asInt(left)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := g.asInt(right)
+		if err != nil {
+			return value{}, err
+		}
+		t, ok := expr.Type.(types.Int)
+		if !ok {
+			return value{}, fmt.Errorf("bitwise operator %s requires integer result", expr.Op)
+		}
+		switch expr.Op {
+		case hir.BitAnd:
+			return g.builder.And(l, r, "").Dyn(), nil
+		case hir.BitOr:
+			return g.builder.Or(l, r, "").Dyn(), nil
+		case hir.BitXor:
+			return g.builder.Xor(l, r, "").Dyn(), nil
+		case hir.Shl, hir.Shr:
+			result, err := g.shift(t, expr.Op, l, r)
+			if err != nil {
+				return value{}, err
+			}
+			return result.Dyn(), nil
+		}
 	}
+	switch t := expr.Type.(type) {
+	case types.Float:
+		l, err := g.asFloat(left)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := g.asFloat(right)
+		if err != nil {
+			return value{}, err
+		}
+		switch expr.Op {
+		case hir.Add:
+			return g.builder.FAdd(l, r, "").Dyn(), nil
+		case hir.Sub:
+			return g.builder.FSub(l, r, "").Dyn(), nil
+		case hir.Mul:
+			return g.builder.FMul(l, r, "").Dyn(), nil
+		case hir.Div:
+			return g.builder.FDiv(l, r, "").Dyn(), nil
+		case hir.Rem:
+			return g.builder.FRem(l, r, "").Dyn(), nil
+		}
+	case types.Int:
+		l, err := g.asInt(left)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := g.asInt(right)
+		if err != nil {
+			return value{}, err
+		}
+		result, err := g.intBinary(expr, t, l, r)
+		if err != nil {
+			return value{}, err
+		}
+		return result.Dyn(), nil
+	}
+	return value{}, fmt.Errorf("operator %s is not implemented for %s", expr.Op, expr.Type)
+}
+
+func (g *functionGenerator) intBinary(expr *hir.BinaryExpr, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
 	switch expr.Op {
 	case hir.Add:
 		result := g.builder.Add(left, right, "")
@@ -422,7 +518,7 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 			overflow = g.builder.ICmp(llvm.IntULT, result, left, "")
 		}
 		if err := g.branchOnTrap(overflow); err != nil {
-			return llvm.Value[llvm.IntT]{}, err
+			return valueInt{}, err
 		}
 		return result, nil
 	case hir.Sub:
@@ -434,34 +530,249 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 			overflow = g.builder.ICmp(llvm.IntULT, left, right, "")
 		}
 		if err := g.branchOnTrap(overflow); err != nil {
-			return llvm.Value[llvm.IntT]{}, err
+			return valueInt{}, err
 		}
 		return result, nil
 	case hir.Mul:
 		result, overflow, err := g.mulWithOverflow(t, left, right)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, err
+			return valueInt{}, err
 		}
 		if err := g.branchOnTrap(overflow); err != nil {
-			return llvm.Value[llvm.IntT]{}, err
+			return valueInt{}, err
 		}
 		return result, nil
 	case hir.Div, hir.Rem:
-		return g.divRem(expr, left, right)
-	case hir.BitAnd:
-		return g.builder.And(left, right, ""), nil
-	case hir.BitOr:
-		return g.builder.Or(left, right, ""), nil
-	case hir.BitXor:
-		return g.builder.Xor(left, right, ""), nil
-	case hir.Shl, hir.Shr:
-		return g.shift(t, expr.Op, left, right)
+		return g.divRem(expr, t, left, right)
 	default:
-		panic("unsupported binary operator " + expr.Op.String())
+		return valueInt{}, fmt.Errorf("unsupported integer operator %s", expr.Op)
 	}
 }
 
-func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], bool, error) {
+func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right value) (value, error) {
+	switch t := expr.OperandType.(type) {
+	case types.Int:
+		l, err := g.asInt(left)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := g.asInt(right)
+		if err != nil {
+			return value{}, err
+		}
+		pred := intComparePredicate(expr.Op, t.Signed)
+		return g.builder.ICmp(pred, l, r, "").Dyn(), nil
+	case types.Bool:
+		l, err := g.asInt(left)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := g.asInt(right)
+		if err != nil {
+			return value{}, err
+		}
+		pred := intComparePredicate(expr.Op, false)
+		return g.builder.ICmp(pred, l, r, "").Dyn(), nil
+	case types.Float:
+		l, err := g.asFloat(left)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := g.asFloat(right)
+		if err != nil {
+			return value{}, err
+		}
+		pred, err := floatComparePredicate(expr.Op)
+		if err != nil {
+			return value{}, err
+		}
+		return g.builder.FCmp(pred, l, r, "").Dyn(), nil
+	default:
+		return value{}, fmt.Errorf("comparison %s is not implemented for %s", expr.Op, expr.OperandType)
+	}
+}
+
+func intComparePredicate(op hir.BinaryOp, signed bool) llvm.IntPred {
+	switch op {
+	case hir.Eq:
+		return llvm.IntEQ
+	case hir.Ne:
+		return llvm.IntNE
+	case hir.Lt:
+		if signed {
+			return llvm.IntSLT
+		}
+		return llvm.IntULT
+	case hir.Le:
+		if signed {
+			return llvm.IntSLE
+		}
+		return llvm.IntULE
+	case hir.Gt:
+		if signed {
+			return llvm.IntSGT
+		}
+		return llvm.IntUGT
+	case hir.Ge:
+		if signed {
+			return llvm.IntSGE
+		}
+		return llvm.IntUGE
+	default:
+		panic("not a comparison operator")
+	}
+}
+
+func floatComparePredicate(op hir.BinaryOp) (llvm.FloatPred, error) {
+	switch op {
+	case hir.Eq:
+		return llvm.FloatOEQ, nil
+	case hir.Ne:
+		return llvm.FloatUNE, nil
+	case hir.Lt:
+		return llvm.FloatOLT, nil
+	case hir.Le:
+		return llvm.FloatOLE, nil
+	case hir.Gt:
+		return llvm.FloatOGT, nil
+	case hir.Ge:
+		return llvm.FloatOGE, nil
+	default:
+		return 0, fmt.Errorf("unsupported float comparison %s", op)
+	}
+}
+
+func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand value) (value, error) {
+	switch expr.Op {
+	case hir.Pos:
+		return operand, nil
+	case hir.Not:
+		v, err := g.asInt(operand)
+		if err != nil {
+			return value{}, err
+		}
+		return g.builder.Xor(v, g.ctx.ConstBool(true), "").Dyn(), nil
+	case hir.Neg:
+		switch expr.Type.(type) {
+		case types.Float:
+			v, err := g.asFloat(operand)
+			if err != nil {
+				return value{}, err
+			}
+			return g.builder.FNeg(v, "").Dyn(), nil
+		case types.Int:
+			t := expr.Type.(types.Int)
+			v, err := g.asInt(operand)
+			if err != nil {
+				return value{}, err
+			}
+			result := g.builder.Neg(v, "")
+			var overflow llvm.Value[llvm.IntT]
+			if t.Signed {
+				overflow = g.builder.ICmp(llvm.IntEQ, v, g.intConst(t, uint64(1)<<(t.Bits-1)), "")
+			} else {
+				overflow = g.builder.ICmp(llvm.IntNE, v, g.intConst(t, 0), "")
+			}
+			if err := g.branchOnTrap(overflow); err != nil {
+				return value{}, err
+			}
+			return result.Dyn(), nil
+		}
+	}
+	return value{}, fmt.Errorf("unsupported unary operator %s on %s", expr.Op, expr.Type)
+}
+
+func (g *functionGenerator) ifExpr(expr *hir.IfExpr) (value, bool, error) {
+	condDyn, hasCond, err := g.expr(expr.Cond)
+	if err != nil {
+		return value{}, false, err
+	}
+	if g.term {
+		return value{}, false, nil
+	}
+	if !hasCond {
+		return value{}, false, fmt.Errorf("if condition has no value")
+	}
+	cond, err := g.asInt(condDyn)
+	if err != nil {
+		return value{}, false, err
+	}
+
+	thenBlock := g.fn.NewBlock("if.then")
+	var elseBlock ir.Block
+	if expr.Else != nil {
+		elseBlock = g.fn.NewBlock("if.else")
+	}
+	mergeBlock := g.fn.NewBlock("if.merge")
+	if expr.Else == nil {
+		elseBlock = mergeBlock
+	}
+
+	needValue := !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type)
+	var resultSlot ir.Alloca
+	var resultLLVMType llvm.AnyType
+	if needValue {
+		resultLLVMType, err = llvmTypeOf(g.ctx, expr.Type)
+		if err != nil {
+			return value{}, false, err
+		}
+		resultSlot = g.builder.Alloca(resultLLVMType, "if.result")
+	}
+
+	g.builder.CondBr(cond, thenBlock, elseBlock)
+
+	g.builder.MoveToEnd(thenBlock)
+	g.term = false
+	thenValue, thenHas, err := g.blockValue(expr.Then)
+	if err != nil {
+		return value{}, false, err
+	}
+	thenTerm := g.term
+	if !thenTerm {
+		if needValue {
+			if !thenHas {
+				return value{}, false, fmt.Errorf("if then branch has no value")
+			}
+			g.builder.Store(thenValue, resultSlot)
+		}
+		g.builder.Br(mergeBlock)
+	}
+
+	elseTerm := false
+	if expr.Else != nil {
+		g.builder.MoveToEnd(elseBlock)
+		g.term = false
+		elseValue, elseHas, err := g.expr(expr.Else)
+		if err != nil {
+			return value{}, false, err
+		}
+		elseTerm = g.term
+		if !elseTerm {
+			if needValue {
+				if !elseHas {
+					return value{}, false, fmt.Errorf("if else branch has no value")
+				}
+				g.builder.Store(elseValue, resultSlot)
+			}
+			g.builder.Br(mergeBlock)
+		}
+	}
+
+	g.builder.MoveToEnd(mergeBlock)
+	if thenTerm && elseTerm {
+		g.builder.Unreachable()
+		g.term = true
+		return value{}, false, nil
+	}
+	g.term = false
+	if needValue {
+		loaded := g.builder.Load[llvm.DynT](resultSlot, resultLLVMType.DynType(), "if.value")
+		return loaded.Value, true, nil
+	}
+	return value{}, false, nil
+}
+
+func (g *functionGenerator) forExpr(expr *hir.ForExpr) (value, bool, error) {
 	if !expr.Infinite {
 		endBlock := g.fn.NewBlock("for.end")
 		condBlock := g.fn.NewBlock("for.cond")
@@ -470,12 +781,16 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], b
 
 		g.builder.MoveToEnd(condBlock)
 		g.term = false
-		cond, hasCond, err := g.expr(expr.Cond)
+		condDyn, hasCond, err := g.expr(expr.Cond)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		if !hasCond {
-			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("for condition has no value")
+			return value{}, false, fmt.Errorf("for condition has no value")
+		}
+		cond, err := g.asInt(condDyn)
+		if err != nil {
+			return value{}, false, err
 		}
 		g.builder.CondBr(cond, bodyBlock, endBlock)
 
@@ -489,7 +804,7 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], b
 		err = g.block(expr.Body)
 		g.loops = g.loops[:len(g.loops)-1]
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		if !g.term {
 			g.builder.Br(condBlock)
@@ -497,18 +812,18 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], b
 
 		g.builder.MoveToEnd(endBlock)
 		g.term = false
-		return llvm.Value[llvm.IntT]{}, false, nil
+		return value{}, false, nil
 	}
 
 	endBlock := g.fn.NewBlock("for.end")
 	bodyBlock := g.fn.NewBlock("for.body")
 	var resultSlot ir.Alloca
-	var resultLLVMType llvm.IntType
+	var resultLLVMType llvm.AnyType
 	var err error
 	if !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type) {
-		resultLLVMType, err = g.scalarType(expr.Type)
+		resultLLVMType, err = llvmTypeOf(g.ctx, expr.Type)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return value{}, false, err
 		}
 		resultSlot = g.builder.Alloca(resultLLVMType, "for.result")
 	}
@@ -525,7 +840,7 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], b
 	err = g.block(expr.Body)
 	g.loops = g.loops[:len(g.loops)-1]
 	if err != nil {
-		return llvm.Value[llvm.IntT]{}, false, err
+		return value{}, false, err
 	}
 	if !g.term {
 		g.builder.Br(bodyBlock)
@@ -534,105 +849,23 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], b
 	g.builder.MoveToEnd(endBlock)
 	g.term = false
 	if !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type) {
-		loaded := g.builder.Load(resultSlot, resultLLVMType, "for.value")
+		loaded := g.builder.Load[llvm.DynT](resultSlot, resultLLVMType.DynType(), "for.value")
 		return loaded.Value, true, nil
 	}
-	return llvm.Value[llvm.IntT]{}, false, nil
+	return value{}, false, nil
 }
 
-func (g *functionGenerator) ifExpr(expr *hir.IfExpr) (llvm.Value[llvm.IntT], bool, error) {
-	cond, hasCond, err := g.expr(expr.Cond)
+func (g *functionGenerator) logical(expr *hir.LogicalExpr) (value, bool, error) {
+	leftDyn, hasLeft, err := g.expr(expr.Left)
 	if err != nil {
-		return llvm.Value[llvm.IntT]{}, false, err
-	}
-	if g.term {
-		return llvm.Value[llvm.IntT]{}, false, nil
-	}
-	if !hasCond {
-		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("if condition has no value")
-	}
-
-	thenBlock := g.fn.NewBlock("if.then")
-	var elseBlock ir.Block
-	if expr.Else != nil {
-		elseBlock = g.fn.NewBlock("if.else")
-	}
-	mergeBlock := g.fn.NewBlock("if.merge")
-	if expr.Else == nil {
-		elseBlock = mergeBlock
-	}
-
-	needValue := !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type)
-	var resultSlot ir.Alloca
-	var resultLLVMType llvm.IntType
-	if needValue {
-		resultLLVMType, err = g.scalarType(expr.Type)
-		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
-		}
-		resultSlot = g.builder.Alloca(resultLLVMType, "if.result")
-	}
-
-	g.builder.CondBr(cond, thenBlock, elseBlock)
-
-	g.builder.MoveToEnd(thenBlock)
-	g.term = false
-	thenValue, thenHas, err := g.blockValue(expr.Then)
-	if err != nil {
-		return llvm.Value[llvm.IntT]{}, false, err
-	}
-	thenTerm := g.term
-	if !thenTerm {
-		if needValue {
-			if !thenHas {
-				return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("if then branch has no value")
-			}
-			g.builder.Store(thenValue, resultSlot)
-		}
-		g.builder.Br(mergeBlock)
-	}
-
-	elseTerm := false
-	if expr.Else != nil {
-		g.builder.MoveToEnd(elseBlock)
-		g.term = false
-		elseValue, elseHas, err := g.expr(expr.Else)
-		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
-		}
-		elseTerm = g.term
-		if !elseTerm {
-			if needValue {
-				if !elseHas {
-					return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("if else branch has no value")
-				}
-				g.builder.Store(elseValue, resultSlot)
-			}
-			g.builder.Br(mergeBlock)
-		}
-	}
-
-	g.builder.MoveToEnd(mergeBlock)
-	if thenTerm && elseTerm {
-		g.builder.Unreachable()
-		g.term = true
-		return llvm.Value[llvm.IntT]{}, false, nil
-	}
-	g.term = false
-	if needValue {
-		loaded := g.builder.Load(resultSlot, resultLLVMType, "if.value")
-		return loaded.Value, true, nil
-	}
-	return llvm.Value[llvm.IntT]{}, false, nil
-}
-
-func (g *functionGenerator) logical(expr *hir.LogicalExpr) (llvm.Value[llvm.IntT], bool, error) {
-	left, hasLeft, err := g.expr(expr.Left)
-	if err != nil {
-		return llvm.Value[llvm.IntT]{}, false, err
+		return value{}, false, err
 	}
 	if !hasLeft {
-		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("logical left operand has no value")
+		return value{}, false, fmt.Errorf("logical left operand has no value")
+	}
+	left, err := g.asInt(leftDyn)
+	if err != nil {
+		return value{}, false, err
 	}
 	i1 := g.ctx.Int(1)
 	slot := g.builder.Alloca(i1, "logical")
@@ -647,92 +880,23 @@ func (g *functionGenerator) logical(expr *hir.LogicalExpr) (llvm.Value[llvm.IntT
 	}
 
 	g.builder.MoveToEnd(rhsBlock)
-	right, hasRight, err := g.expr(expr.Right)
+	rightDyn, hasRight, err := g.expr(expr.Right)
 	if err != nil {
-		return llvm.Value[llvm.IntT]{}, false, err
+		return value{}, false, err
 	}
 	if !hasRight {
-		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("logical right operand has no value")
+		return value{}, false, fmt.Errorf("logical right operand has no value")
+	}
+	right, err := g.asInt(rightDyn)
+	if err != nil {
+		return value{}, false, err
 	}
 	g.builder.Store(right, slot)
 	g.builder.Br(mergeBlock)
 
 	g.builder.MoveToEnd(mergeBlock)
-	result := g.builder.Load(slot, i1, "logical.result")
+	result := g.builder.Load[llvm.DynT](slot, i1.DynType(), "logical.result")
 	return result.Value, true, nil
-}
-
-func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
-	signed := false
-	switch t := expr.OperandType.(type) {
-	case types.Int:
-		signed = t.Signed
-	case types.Bool:
-		signed = false
-	default:
-		return llvm.Value[llvm.IntT]{}, fmt.Errorf("comparison %s is not implemented for %s", expr.Op, expr.OperandType)
-	}
-	var pred llvm.IntPred
-	switch expr.Op {
-	case hir.Eq:
-		pred = llvm.IntEQ
-	case hir.Ne:
-		pred = llvm.IntNE
-	case hir.Lt:
-		if signed {
-			pred = llvm.IntSLT
-		} else {
-			pred = llvm.IntULT
-		}
-	case hir.Le:
-		if signed {
-			pred = llvm.IntSLE
-		} else {
-			pred = llvm.IntULE
-		}
-	case hir.Gt:
-		if signed {
-			pred = llvm.IntSGT
-		} else {
-			pred = llvm.IntUGT
-		}
-	case hir.Ge:
-		if signed {
-			pred = llvm.IntSGE
-		} else {
-			pred = llvm.IntUGE
-		}
-	default:
-		return llvm.Value[llvm.IntT]{}, fmt.Errorf("unsupported comparison %s", expr.Op)
-	}
-	return g.builder.ICmp(pred, left, right, ""), nil
-}
-
-func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
-	switch expr.Op {
-	case hir.Pos:
-		return operand, nil
-	case hir.Not:
-		return g.builder.Xor(operand, g.ctx.ConstBool(true), ""), nil
-	case hir.Neg:
-		t, ok := expr.Type.(types.Int)
-		if !ok {
-			return llvm.Value[llvm.IntT]{}, fmt.Errorf("unary '-' on non-integer type %s", expr.Type)
-		}
-		result := g.builder.Neg(operand, "")
-		var overflow llvm.Value[llvm.IntT]
-		if t.Signed {
-			overflow = g.builder.ICmp(llvm.IntEQ, operand, g.intConst(t, uint64(1)<<(t.Bits-1)), "")
-		} else {
-			overflow = g.builder.ICmp(llvm.IntNE, operand, g.intConst(t, 0), "")
-		}
-		if err := g.branchOnTrap(overflow); err != nil {
-			return llvm.Value[llvm.IntT]{}, err
-		}
-		return result, nil
-	default:
-		panic("unsupported unary operator " + expr.Op.String())
-	}
 }
 
 func (g *functionGenerator) signedAddOverflow(t types.Int, a, b, result llvm.Value[llvm.IntT]) llvm.Value[llvm.IntT] {
@@ -763,12 +927,12 @@ func (g *functionGenerator) mulWithOverflow(t types.Int, a, b llvm.Value[llvm.In
 	name := fmt.Sprintf("llvm.%s.with.overflow.i%d", op, t.Bits)
 	intrinsic, ok := ir.FindIntrinsic(name)
 	if !ok {
-		return llvm.Value[llvm.IntT]{}, llvm.Value[llvm.IntT]{}, fmt.Errorf("LLVM intrinsic %s not found", name)
+		return valueInt{}, valueInt{}, fmt.Errorf("LLVM intrinsic %s not found", name)
 	}
 	intType := g.ctx.Int(t.Bits)
 	fn, ok := intrinsic.Declaration(g.module, []llvm.AnyType{intType})
 	if !ok {
-		return llvm.Value[llvm.IntT]{}, llvm.Value[llvm.IntT]{}, fmt.Errorf("declare LLVM intrinsic %s", name)
+		return valueInt{}, valueInt{}, fmt.Errorf("declare LLVM intrinsic %s", name)
 	}
 	call := g.builder.Call[llvm.StructT](fn, []llvm.AnyValue{a.Dyn(), b.Dyn()}, "")
 	result := g.builder.ExtractValue[llvm.IntT](call.Value, []uint32{0}, "")
@@ -776,16 +940,12 @@ func (g *functionGenerator) mulWithOverflow(t types.Int, a, b llvm.Value[llvm.In
 	return result, overflow, nil
 }
 
-func (g *functionGenerator) divRem(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
-	t, ok := expr.Type.(types.Int)
-	if !ok {
-		return llvm.Value[llvm.IntT]{}, fmt.Errorf("division is not implemented for %s", expr.Type)
-	}
+func (g *functionGenerator) divRem(expr *hir.BinaryExpr, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
 	zero := g.intConst(t, 0)
 	rightZero := g.builder.ICmp(llvm.IntEQ, right, zero, "")
 	if !t.Signed {
 		if err := g.branchOnTrap(rightZero); err != nil {
-			return llvm.Value[llvm.IntT]{}, err
+			return valueInt{}, err
 		}
 		if expr.Op == hir.Div {
 			return g.builder.UDiv(left, right, ""), nil
@@ -801,15 +961,14 @@ func (g *functionGenerator) divRem(expr *hir.BinaryExpr, left, right llvm.Value[
 	if expr.Op == hir.Div {
 		cond := g.builder.Or(rightZero, overflowPair, "")
 		if err := g.branchOnTrap(cond); err != nil {
-			return llvm.Value[llvm.IntT]{}, err
+			return valueInt{}, err
 		}
 		return g.builder.SDiv(left, right, ""), nil
 	}
 
 	if err := g.branchOnTrap(rightZero); err != nil {
-		return llvm.Value[llvm.IntT]{}, err
+		return valueInt{}, err
 	}
-	// LLVM 的 srem 对最小值 % -1 是未定义行为；数学结果为 0，单独规避该组合。
 	safeRight := g.builder.Select(overflowPair, g.intConst(t, 1), right, "")
 	rem := g.builder.SRem(left, safeRight, "")
 	return g.builder.Select(overflowPair, zero, rem, ""), nil
@@ -818,7 +977,7 @@ func (g *functionGenerator) divRem(expr *hir.BinaryExpr, left, right llvm.Value[
 func (g *functionGenerator) shift(t types.Int, op hir.BinaryOp, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
 	tooLarge := g.builder.ICmp(llvm.IntUGE, right, g.intConst(t, uint64(t.Bits)), "")
 	if err := g.branchOnTrap(tooLarge); err != nil {
-		return llvm.Value[llvm.IntT]{}, err
+		return valueInt{}, err
 	}
 	if op == hir.Shl {
 		return g.builder.Shl(left, right, ""), nil
@@ -852,24 +1011,12 @@ func (g *functionGenerator) branchOnTrap(cond llvm.ValueRef[llvm.IntT]) error {
 	return nil
 }
 
-func (g *functionGenerator) intConst(t types.Int, value uint64) llvm.Value[llvm.IntT] {
-	return g.ctx.ConstInt(g.ctx.Int(t.Bits), value).Value
+func (g *functionGenerator) intConst(t types.Int, v uint64) llvm.Value[llvm.IntT] {
+	return g.ctx.ConstInt(g.ctx.Int(t.Bits), v).Value
 }
 
-func (g *functionGenerator) scalarType(t types.Type) (llvm.IntType, error) {
-	return scalarTypeOf(g.ctx, t)
-}
-
-func scalarTypeOf(ctx *llvm.Context, t types.Type) (llvm.IntType, error) {
-	switch t := t.(type) {
-	case types.Bool:
-		return ctx.Int(1), nil
-	case types.Int:
-		return ctx.Int(t.Bits), nil
-	default:
-		return llvm.IntType{}, fmt.Errorf("type %s is not a scalar value type", t)
-	}
-}
+// valueInt 是 llvm.Value[llvm.IntT] 的零值简写，用于错误返回。
+type valueInt = llvm.Value[llvm.IntT]
 
 // symbolName 为 Sim 顶层函数生成模块内部符号名，避免与入口或宿主符号冲突。
 func symbolName(name string) string {

@@ -1,0 +1,15 @@
+// 测试内容：无期望类型时浮点字面量默认为 f64，调用实参按形参期望适配 f32
+// 期望：编译并运行成功
+//@ run
+fn take(x: f32) -> f32 {
+    x
+}
+
+fn main() {
+    let default = 1.5
+    let via: f32 = take(2.5)
+    let exp: f32 = 1e2
+    let ok: bool = default > 1.0 && via < exp
+    ok;
+    {}
+}

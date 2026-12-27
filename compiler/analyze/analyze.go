@@ -326,6 +326,8 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 		return &hir.BoolLit{Pos: pos, Value: false}
 	case types.Int:
 		return &hir.IntLit{Pos: pos, Type: t, Value: 0}
+	case types.Float:
+		return &hir.FloatLit{Pos: pos, Type: t, Value: 0}
 	default:
 		panic("zero value requested for a type without a zero value")
 	}
@@ -348,6 +350,24 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 				"integer literal %q does not fit in %s", e.Value.Text, target)
 		}
 		result = &hir.IntLit{Pos: e.Position(), Type: target, Value: value}
+		actual = target
+	case *ast.FloatLit:
+		target := types.F64
+		if floatType, ok := expected.(types.Float); ok {
+			target = floatType
+		}
+		cleaned := make([]byte, 0, len(e.Value.Text))
+		for i := 0; i < len(e.Value.Text); i++ {
+			if e.Value.Text[i] != '_' {
+				cleaned = append(cleaned, e.Value.Text[i])
+			}
+		}
+		value, err := strconv.ParseFloat(string(cleaned), int(target.Bits))
+		if err != nil {
+			a.reporter.Error(e.Value.Pos, report.FloatLiteralOutOfRange,
+				"float literal %q is out of range for %s", e.Value.Text, target)
+		}
+		result = &hir.FloatLit{Pos: e.Position(), Type: target, Value: value}
 		actual = target
 	case *ast.BoolLit:
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
@@ -582,14 +602,20 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 	bitwise := op == hir.BitAnd || op == hir.BitOr || op == hir.BitXor || op == hir.Shl || op == hir.Shr
 
 	context := expected
-	if _, ok := context.(types.Int); !ok || comparison {
+	if comparison {
 		context = nil
+	} else {
+		switch context.(type) {
+		case types.Int, types.Float:
+		default:
+			context = nil
+		}
 	}
 
 	var left, right hir.Expr
 	var leftType, rightType types.Type
-	leftLiteral := isLiteralOnlyIntExpr(expr.Left)
-	rightLiteral := isLiteralOnlyIntExpr(expr.Right)
+	leftLiteral := isLiteralOnlyNumericExpr(expr.Left)
+	rightLiteral := isLiteralOnlyNumericExpr(expr.Right)
 
 	switch {
 	case leftLiteral && rightLiteral:
@@ -599,8 +625,11 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		right, rightType = a.analyzeExpr(expr.Right, nil)
 		leftContext := context
 		if leftContext == nil {
-			if rightInt, ok := rightType.(types.Int); ok {
-				leftContext = rightInt
+			switch t := rightType.(type) {
+			case types.Int:
+				leftContext = t
+			case types.Float:
+				leftContext = t
 			}
 		}
 		left, leftType = a.analyzeExpr(expr.Left, leftContext)
@@ -608,8 +637,11 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		left, leftType = a.analyzeExpr(expr.Left, nil)
 		rightContext := context
 		if rightContext == nil {
-			if leftInt, ok := leftType.(types.Int); ok {
-				rightContext = leftInt
+			switch t := leftType.(type) {
+			case types.Int:
+				rightContext = t
+			case types.Float:
+				rightContext = t
 			}
 		}
 		right, rightType = a.analyzeExpr(expr.Right, rightContext)
@@ -655,7 +687,7 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 			return nil, nil
 		}
 		switch leftType.(type) {
-		case types.Int, types.Bool:
+		case types.Int, types.Bool, types.Float:
 		default:
 			a.reporter.Error(expr.Position(), report.TypeMismatch,
 				"operator %s is not supported for type %s", expr.Op.Text, leftType)
@@ -671,29 +703,28 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		}, types.BoolType
 	}
 
-	leftInt, leftOK := leftType.(types.Int)
-	rightInt, rightOK := rightType.(types.Int)
-	if !leftOK || !rightOK {
+	if !types.Equal(leftType, rightType) {
 		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"operator %s requires integer operands, found %s and %s",
+			"operator %s requires operands of the same type, found %s and %s",
 			expr.Op.Text, leftType, rightType)
 		return nil, nil
 	}
-	if !types.Equal(leftInt, rightInt) {
+	switch leftType.(type) {
+	case types.Int, types.Float:
+	default:
 		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"operator %s requires operands of the same type, found %s and %s",
-			expr.Op.Text, leftInt, rightInt)
+			"operator %s requires numeric operands, found %s and %s",
+			expr.Op.Text, leftType, rightType)
 		return nil, nil
 	}
-
 	return &hir.BinaryExpr{
 		Pos:         expr.Position(),
 		Op:          op,
 		Left:        left,
 		Right:       right,
-		Type:        leftInt,
-		OperandType: leftInt,
-	}, leftInt
+		Type:        leftType,
+		OperandType: leftType,
+	}, leftType
 }
 
 // analyzeUnary 分析一元运算符 ! - +。直接作用于整数字面量的负号按可表示范围适配，
@@ -716,8 +747,15 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 
 	var operandExpected types.Type
 	if expr.Op.Kind == token.Minus || expr.Op.Kind == token.Plus {
-		if intType, ok := expected.(types.Int); ok && isLiteralOnlyIntExpr(expr.Operand) {
-			operandExpected = intType
+		switch t := expected.(type) {
+		case types.Int:
+			if isLiteralOnlyNumericExpr(expr.Operand) {
+				operandExpected = t
+			}
+		case types.Float:
+			if isLiteralOnlyNumericExpr(expr.Operand) {
+				operandExpected = t
+			}
 		}
 	}
 	operand, operandType := a.analyzeExpr(expr.Operand, operandExpected)
@@ -739,10 +777,11 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 			Type:    types.BoolType,
 		}, types.BoolType
 	case token.Minus, token.Plus:
-		intType, ok := operandType.(types.Int)
-		if !ok {
+		switch operandType.(type) {
+		case types.Int, types.Float:
+		default:
 			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator %s requires an integer operand, found %s", expr.Op.Text, operandType)
+				"operator %s requires a numeric operand, found %s", expr.Op.Text, operandType)
 			return nil, nil
 		}
 		op := hir.Neg
@@ -753,25 +792,25 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 			Pos:     expr.Position(),
 			Op:      op,
 			Operand: operand,
-			Type:    intType,
-		}, intType
+			Type:    operandType,
+		}, operandType
 	default:
 		panic("parser produced an unsupported unary operator " + expr.Op.String())
 	}
 }
 
-// isLiteralOnlyIntExpr 报告表达式是否完全由整数字面量与算术运算构成，
-// 此类表达式可以按上下文期望类型统一适配。
-func isLiteralOnlyIntExpr(expr ast.Expr) bool {
+// isLiteralOnlyNumericExpr 报告表达式是否完全由数值字面量与算术运算构成，
+// 此类表达式可以按上下文期望类型适配。
+func isLiteralOnlyNumericExpr(expr ast.Expr) bool {
 	switch e := expr.(type) {
-	case *ast.IntegerLit:
+	case *ast.IntegerLit, *ast.FloatLit:
 		return true
 	case *ast.BinaryExpr:
-		return isLiteralOnlyIntExpr(e.Left) && isLiteralOnlyIntExpr(e.Right)
+		return isLiteralOnlyNumericExpr(e.Left) && isLiteralOnlyNumericExpr(e.Right)
 	case *ast.UnaryExpr:
-		return (e.Op.Kind == token.Minus || e.Op.Kind == token.Plus) && isLiteralOnlyIntExpr(e.Operand)
+		return (e.Op.Kind == token.Minus || e.Op.Kind == token.Plus) && isLiteralOnlyNumericExpr(e.Operand)
 	case *ast.GroupExpr:
-		return isLiteralOnlyIntExpr(e.Value)
+		return isLiteralOnlyNumericExpr(e.Value)
 	default:
 		return false
 	}

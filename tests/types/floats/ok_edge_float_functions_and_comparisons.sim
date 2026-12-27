@@ -1,0 +1,20 @@
+// 测试内容：f32/f64 可作为参数与返回类型，并支持比较运算
+// 期望：编译并运行成功
+//@ run
+fn scale(x: f64) -> f64 {
+    x + x
+}
+
+fn choose(flag: bool, a: f32, b: f32) -> f32 {
+    if flag { a } else { b }
+}
+
+fn main() {
+    let zero64: f64
+    let zero32: f32
+    let x: f64 = scale(zero64)
+    let y: f32 = choose(true, zero32, zero32)
+    let ok: bool = x == x && x >= x && y <= y && y != y
+    ok;
+    {}
+}
