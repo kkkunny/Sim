@@ -1,0 +1,13 @@
+// 测试内容：单元变体不能写成空括号调用
+// 期望：编译错误 variant-arg-count，位置覆盖整个构造调用
+//@ error variant-arg-count
+type Color enum {
+    Red,
+    Green,
+}
+
+fn main() {
+    let x = ⟦Color::Red()⟧
+    x;
+    {}
+}

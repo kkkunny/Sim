@@ -1,0 +1,13 @@
+// 测试内容：enum 判别值不得通过 `as` 暴露给用户代码
+// 期望：编译错误 invalid-cast，位置覆盖整个转换表达式
+//@ error invalid-cast
+type Color enum {
+    Red,
+    Green,
+}
+
+fn main() {
+    let x = ⟦Color::Red as i64⟧
+    x;
+    {}
+}

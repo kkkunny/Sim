@@ -1,0 +1,12 @@
+// 测试内容：enum 变体负载参数类型必须与声明的负载类型一致
+// 期望：编译错误 argument-type-mismatch，位置覆盖错误实参
+//@ error argument-type-mismatch
+type Shape enum {
+    Circle: f64,
+}
+
+fn main() {
+    let x = Shape::Circle(⟦true⟧)
+    x;
+    {}
+}

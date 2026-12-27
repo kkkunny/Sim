@@ -101,7 +101,11 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
 		actual = types.BoolType
 	case *ast.PathExpr:
-		result, actual = a.analyzeExternalValue(e.Path, e.Position())
+		if a.isEnumPath(e.Path) {
+			result, actual = a.analyzeEnumVariantValue(e)
+		} else {
+			result, actual = a.analyzeExternalValue(e.Path, e.Position())
+		}
 	case *ast.IdentExpr:
 		if !a.constMode {
 			if b, ok := a.scope.lookup(e.Name.Text); ok {
@@ -239,6 +243,9 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
 	path := expr.Path
 	if len(path) == 0 {
 		path = []token.Token{expr.Callee}
+	}
+	if a.isEnumPath(path) {
+		return a.analyzeEnumConstruction(expr, path)
 	}
 	if len(path) > 1 {
 		exp, nameTok, ok := a.resolveExternalPackage(path)

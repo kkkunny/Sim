@@ -151,6 +151,79 @@ func (s *Struct) FieldIndex(name string) int {
 	return -1
 }
 
+type EnumVariant struct {
+	Name         string
+	Type         Type // nil 表示单元变体
+	Discriminant uint64
+	Pos          reader.Position
+}
+
+type Enum struct {
+	PackagePath string
+	Variants    []EnumVariant
+	TagBits     uint32
+}
+
+func (*Enum) typeNode() {}
+func (e *Enum) String() string {
+	if len(e.Variants) == 0 {
+		return "enum {}"
+	}
+	result := "enum {"
+	for i, variant := range e.Variants {
+		if i > 0 {
+			result += ","
+		}
+		result += " " + variant.Name
+		if variant.Type != nil {
+			result += ": " + variant.Type.String()
+		}
+	}
+	return result + " }"
+}
+
+func (e *Enum) VariantIndex(name string) int {
+	for i, variant := range e.Variants {
+		if variant.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// AsEnum 返回类型对应的 enum 声明信息；仅当类型直接是 enum 名义类型时成功，
+// 不穿过普通名义新类型包装。
+func AsEnum(t Type) (*Nominal, *Enum, bool) {
+	switch t := t.(type) {
+	case *Nominal:
+		e, ok := t.Underlying.(*Enum)
+		if !ok {
+			return nil, nil, false
+		}
+		return t, e, true
+	case *Enum:
+		return nil, t, true
+	default:
+		return nil, nil, false
+	}
+}
+
+// TagBitsForVariantCount 返回按变体数量选择的最小字节宽整数宽度；空 enum 不存储 tag。
+func TagBitsForVariantCount(count int) uint32 {
+	switch {
+	case count <= 0:
+		return 0
+	case count <= 1<<8:
+		return 8
+	case count <= 1<<16:
+		return 16
+	case count <= 1<<32:
+		return 32
+	default:
+		return 64
+	}
+}
+
 type Str struct{}
 
 func (Str) typeNode()      {}
@@ -289,6 +362,12 @@ func HasZero(t Type) bool {
 			}
 		}
 		return true
+	case *Enum:
+		if len(t.Variants) == 0 {
+			return false
+		}
+		first := t.Variants[0]
+		return first.Type == nil || HasZero(first.Type)
 	default:
 		return false
 	}

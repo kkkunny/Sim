@@ -1,0 +1,9 @@
+// 测试内容：enum 变体之间必须用逗号分隔
+// 期望：编译错误 expected-token，位置覆盖缺少逗号后的变体名
+//@ error expected-token
+type Bad enum {
+    First
+    ⟦Second⟧,
+}
+
+fn main() {}

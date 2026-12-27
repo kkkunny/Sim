@@ -1,0 +1,12 @@
+// 测试内容：变体全路径构造只能用于 enum 类型
+// 期望：编译错误 not-enum，位置覆盖非 enum 的类型路径
+//@ error not-enum
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    let x = ⟦Point⟧::X
+    x;
+    {}
+}

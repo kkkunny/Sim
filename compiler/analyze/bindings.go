@@ -132,6 +132,9 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 			}
 			return &hir.StructLit{Pos: pos, Fields: fields, Type: t}
 		}
+		if en, ok := n.Underlying.(*types.Enum); ok {
+			return enumZeroExpr(t, en, pos)
+		}
 		return zeroExpr(n.Underlying, pos)
 	}
 	switch t := t.(type) {
@@ -141,6 +144,8 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 			fields[i] = zeroExpr(field.Type, pos)
 		}
 		return &hir.StructLit{Pos: pos, Fields: fields, Type: t}
+	case *types.Enum:
+		return enumZeroExpr(t, t, pos)
 	case *types.Array:
 		elems := make([]hir.Expr, t.Length)
 		for i := range elems {
@@ -164,6 +169,14 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 	default:
 		panic("zero value requested for a type without a zero value")
 	}
+}
+
+func enumZeroExpr(t types.Type, en *types.Enum, pos reader.Position) hir.Expr {
+	var payload hir.Expr
+	if first := en.Variants[0]; first.Type != nil {
+		payload = zeroExpr(first.Type, pos)
+	}
+	return &hir.EnumLit{Pos: pos, Type: t, VariantIndex: 0, Payload: payload}
 }
 
 func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) (hir.Expr, types.Type) {

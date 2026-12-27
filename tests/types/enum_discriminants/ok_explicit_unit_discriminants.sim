@@ -1,0 +1,16 @@
+// 测试内容：单元变体可显式指定互不重复的判别值，其他变体自动分配
+// 期望：编译并运行成功
+//@ run
+type Status enum {
+    Ok = 0,
+    NotFound = 200,
+    Error,
+}
+
+fn main() {
+    let a = Status::Ok
+    let b = Status::NotFound
+    let c = Status::Error
+    a; b; c;
+    {}
+}

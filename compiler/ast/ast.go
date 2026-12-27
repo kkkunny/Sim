@@ -120,6 +120,25 @@ func (b *StructBody) Position() reader.Position {
 	return reader.Mix(b.Struct.Pos, b.RBrace.Pos)
 }
 
+type Variant struct {
+	Name         token.Token
+	Colon        token.Token
+	Type         TypeExpr
+	Assign       token.Token
+	Discriminant token.Token
+}
+
+type EnumBody struct {
+	Enum     token.Token
+	LBrace   token.Token
+	Variants []*Variant
+	RBrace   token.Token
+}
+
+func (b *EnumBody) Position() reader.Position {
+	return reader.Mix(b.Enum.Pos, b.RBrace.Pos)
+}
+
 type TypeDecl struct {
 	Pub        bool
 	Type       token.Token
@@ -127,6 +146,7 @@ type TypeDecl struct {
 	Assign     token.Token
 	Underlying TypeExpr
 	Struct     *StructBody
+	Enum       *EnumBody
 }
 
 func (*TypeDecl) declNode() {}
@@ -138,6 +158,9 @@ func (d *TypeDecl) DeclName() token.Token {
 func (d *TypeDecl) Position() reader.Position {
 	if d.Struct != nil {
 		return reader.Mix(d.Type.Pos, d.Struct.RBrace.Pos)
+	}
+	if d.Enum != nil {
+		return reader.Mix(d.Type.Pos, d.Enum.RBrace.Pos)
 	}
 	return reader.Mix(d.Type.Pos, d.Underlying.Position())
 }

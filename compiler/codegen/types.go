@@ -32,6 +32,7 @@ type functionGenerator struct {
 	term          bool
 	loops         []loopContext
 	stringCounter *int
+	layout        *llvm.DataLayout
 }
 
 func functionResult(fn *hir.Function) types.Type {
@@ -48,7 +49,62 @@ func floatLLVMType(ctx *llvm.Context, t types.Float) llvm.FloatType {
 	return ctx.Float(llvm.FloatDouble)
 }
 
-func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
+type enumLLVMInfo struct {
+	llvmType     llvm.AnyType
+	hasUnion     bool
+	payloadIndex uint32
+}
+
+func enumLLVMInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, e *types.Enum) (enumLLVMInfo, error) {
+	switch len(e.Variants) {
+	case 0:
+		return enumLLVMInfo{llvmType: ctx.Struct([]llvm.AnyType{}, false)}, nil
+	case 1:
+		if e.Variants[0].Type == nil {
+			return enumLLVMInfo{llvmType: ctx.Struct([]llvm.AnyType{}, false)}, nil
+		}
+		payloadType, err := llvmTypeOf(ctx, layout, e.Variants[0].Type)
+		if err != nil {
+			return enumLLVMInfo{}, fmt.Errorf("enum payload %s: %w", e.Variants[0].Name, err)
+		}
+		return enumLLVMInfo{llvmType: payloadType}, nil
+	}
+	tagType := ctx.Int(e.TagBits)
+	fields := []llvm.AnyType{tagType}
+	var maxSize uint64
+	maxAlign := uint32(1)
+	for _, variant := range e.Variants {
+		if variant.Type == nil {
+			continue
+		}
+		payloadType, err := llvmTypeOf(ctx, layout, variant.Type)
+		if err != nil {
+			return enumLLVMInfo{}, fmt.Errorf("enum payload %s: %w", variant.Name, err)
+		}
+		size := layout.StoreSizeOfType(payloadType)
+		align := layout.ABIAlignOfType(payloadType)
+		if align == 0 {
+			align = 1
+		}
+		if size > maxSize {
+			maxSize = size
+		}
+		if align > maxAlign {
+			maxAlign = align
+		}
+	}
+	info := enumLLVMInfo{payloadIndex: 1}
+	if maxSize > 0 {
+		elemType := ctx.Int(maxAlign * 8)
+		count := (maxSize + uint64(maxAlign) - 1) / uint64(maxAlign)
+		fields = append(fields, ctx.Array(elemType, count))
+		info.hasUnion = true
+	}
+	info.llvmType = ctx.Struct(fields, false)
+	return info, nil
+}
+
+func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (llvm.AnyType, error) {
 	switch t := t.(type) {
 	case types.Bool:
 		return ctx.Int(1), nil
@@ -61,7 +117,7 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 	case *types.Tuple:
 		elems := make([]llvm.AnyType, len(t.Elems))
 		for i, elem := range t.Elems {
-			elemType, err := llvmTypeOf(ctx, elem)
+			elemType, err := llvmTypeOf(ctx, layout, elem)
 			if err != nil {
 				return nil, err
 			}
@@ -69,7 +125,7 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 		}
 		return ctx.Struct(elems, false), nil
 	case *types.Array:
-		elem, err := llvmTypeOf(ctx, t.Elem)
+		elem, err := llvmTypeOf(ctx, layout, t.Elem)
 		if err != nil {
 			return nil, err
 		}
@@ -77,15 +133,21 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 	case *types.Struct:
 		fields := make([]llvm.AnyType, len(t.Fields))
 		for i, field := range t.Fields {
-			fieldType, err := llvmTypeOf(ctx, field.Type)
+			fieldType, err := llvmTypeOf(ctx, layout, field.Type)
 			if err != nil {
 				return nil, fmt.Errorf("struct field %s: %w", field.Name, err)
 			}
 			fields[i] = fieldType
 		}
 		return ctx.Struct(fields, false), nil
+	case *types.Enum:
+		info, err := enumLLVMInfoOf(ctx, layout, t)
+		if err != nil {
+			return nil, err
+		}
+		return info.llvmType, nil
 	case *types.Nominal:
-		return llvmTypeOf(ctx, t.Underlying)
+		return llvmTypeOf(ctx, layout, t.Underlying)
 	case types.Unit:
 		return ctx.Void(), nil
 	default:
@@ -93,10 +155,10 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 	}
 }
 
-func llvmTypes(ctx *llvm.Context, ts []types.Type) ([]llvm.AnyType, error) {
+func llvmTypes(ctx *llvm.Context, layout *llvm.DataLayout, ts []types.Type) ([]llvm.AnyType, error) {
 	result := make([]llvm.AnyType, len(ts))
 	for i, t := range ts {
-		v, err := llvmTypeOf(ctx, t)
+		v, err := llvmTypeOf(ctx, layout, t)
 		if err != nil {
 			return nil, err
 		}

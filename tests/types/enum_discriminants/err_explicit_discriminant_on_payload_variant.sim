@@ -1,0 +1,8 @@
+// 测试内容：只有单元变体可以写显式判别值
+// 期望：编译错误 invalid-discriminant，位置覆盖判别值字面量
+//@ error invalid-discriminant
+type Bad enum {
+    Value: i32 = ⟦1⟧,
+}
+
+fn main() {}

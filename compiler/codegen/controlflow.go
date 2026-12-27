@@ -39,7 +39,7 @@ func (g *functionGenerator) ifExpr(expr *hir.IfExpr) (value, bool, error) {
 	var resultSlot ir.Alloca
 	var resultLLVMType llvm.AnyType
 	if needValue {
-		resultLLVMType, err = llvmTypeOf(g.ctx, expr.Type)
+		resultLLVMType, err = llvmTypeOf(g.ctx, g.layout, expr.Type)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -148,7 +148,7 @@ func (g *functionGenerator) forExpr(expr *hir.ForExpr) (value, bool, error) {
 	var resultLLVMType llvm.AnyType
 	var err error
 	if !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type) {
-		resultLLVMType, err = llvmTypeOf(g.ctx, expr.Type)
+		resultLLVMType, err = llvmTypeOf(g.ctx, g.layout, expr.Type)
 		if err != nil {
 			return value{}, false, err
 		}

@@ -1,0 +1,13 @@
+// 测试内容：带负载变体不带参数时不能当值使用
+// 期望：编译错误 variant-arg-count，位置覆盖变体路径
+//@ error variant-arg-count
+type Shape enum {
+    Dot,
+    Circle: f64,
+}
+
+fn main() {
+    let x = ⟦Shape::Circle⟧
+    x;
+    {}
+}

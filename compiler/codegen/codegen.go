@@ -14,6 +14,8 @@ type value = llvm.Value[llvm.DynT]
 // Generate 将 HIR 降低到 module 中，并验证生成的 LLVM 模块。
 // 调用方拥有 ctx 和 module，并负责在生成前把目标布局应用到 module。
 func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error {
+	layout := module.DataLayout()
+	defer layout.Close()
 	functionsHir := programFunctions(program)
 	symbols := make(map[string]bool, len(functionsHir))
 	for _, fn := range functionsHir {
@@ -45,14 +47,14 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 	for _, fn := range functionsHir {
 		paramTypes := make([]llvm.AnyType, len(fn.Params))
 		for i, param := range fn.Params {
-			t, err := llvmTypeOf(ctx, param.Local.Type)
+			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
 			if err != nil {
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}
 			paramTypes[i] = t
 		}
 		resultType := functionResult(fn)
-		retType, err := llvmTypeOf(ctx, resultType)
+		retType, err := llvmTypeOf(ctx, layout, resultType)
 		if err != nil {
 			return fmt.Errorf("function %s return type: %w", fn.Name, err)
 		}
@@ -78,9 +80,10 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
 			stringCounter: &stringCounter,
+			layout:        layout,
 		}
 		for i, param := range fn.Params {
-			t, err := llvmTypeOf(ctx, param.Local.Type)
+			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
 			if err != nil {
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}

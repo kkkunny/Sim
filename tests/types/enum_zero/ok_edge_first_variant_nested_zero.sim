@@ -1,0 +1,23 @@
+// 测试内容：首变体负载为 struct/数组/嵌套 enum 时递归生成零值
+// 期望：编译并运行成功
+//@ run
+type Inner enum {
+    Empty,
+    Payload: i32,
+}
+
+type Pair struct {
+    pub inner: Inner,
+    pub nums: [2]i32,
+}
+
+type Outer enum {
+    First: Pair,
+    Second,
+}
+
+fn main() {
+    let x: Outer
+    x;
+    {}
+}

@@ -1,0 +1,205 @@
+package analyze
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+type enumVariantRef struct {
+	typ     types.Type
+	enum    *types.Enum
+	index   int
+	variant types.EnumVariant
+}
+
+func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
+	if sym, ok := a.typeSymbols[name]; ok {
+		return a.resolveTypeSymbol(sym, sym.decl.Name.Pos), true
+	}
+	if t, ok := a.globTypes[name]; ok {
+		return t, true
+	}
+	return nil, false
+}
+
+func (a *Analyzer) hasNamedType(name string) bool {
+	if _, ok := a.typeSymbols[name]; ok {
+		return true
+	}
+	_, ok := a.globTypes[name]
+	return ok
+}
+
+func (a *Analyzer) isEnumPath(path []token.Token) bool {
+	switch len(path) {
+	case 2:
+		return a.hasNamedType(path[0].Text)
+	case 3:
+		_, ok := a.imports[path[0].Text]
+		return ok
+	default:
+		return false
+	}
+}
+
+func enumVariantCandidates(en *types.Enum) []string {
+	names := make([]string, len(en.Variants))
+	for i, variant := range en.Variants {
+		names[i] = variant.Name
+	}
+	return names
+}
+
+func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Position) (enumVariantRef, bool) {
+	var enumType types.Type
+	var variantTok token.Token
+	switch len(path) {
+	case 2:
+		var exists bool
+		enumType, exists = a.lookupNamedType(path[0].Text)
+		if !exists {
+			a.reporter.Report(report.NewError(
+				pos, report.UnknownPath,
+				"unknown enum type `%s`", path[0].Text,
+			))
+			return enumVariantRef{}, false
+		}
+		if enumType == nil {
+			return enumVariantRef{}, false
+		}
+		variantTok = path[1]
+	case 3:
+		exp, ok := a.imports[path[0].Text]
+		if !ok {
+			a.reporter.Report(report.NewError(
+				pos, report.UnknownPath,
+				"unknown package alias `%s`", path[0].Text,
+			))
+			return enumVariantRef{}, false
+		}
+		decl, ok := exp.Types[path[1].Text]
+		if !ok {
+			diag := report.NewError(
+				pathPosition(path[:2]), report.UnknownPath,
+				"package `%s` has no type `%s`", exp.Path, path[1].Text,
+			)
+			names := mapKeys(exp.Types)
+			a.addDidYouMean(diag, path[1].Text, names)
+			addAvailableNames(diag, "types in this package", names)
+			a.reporter.Report(diag)
+			return enumVariantRef{}, false
+		}
+		if !decl.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:2]), report.PrivateItem,
+				"type `%s` in package `%s` is private", path[1].Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return enumVariantRef{}, false
+		}
+		enumType = decl.Type
+		variantTok = path[2]
+	default:
+		return enumVariantRef{}, false
+	}
+
+	_, en, ok := types.AsEnum(enumType)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			pathPosition(path[:len(path)-1]), report.NotEnum,
+			"type `%s` is not an enum", enumType,
+		).WithHelp("enum constructors use `Enum::Variant` on an enum type"))
+		return enumVariantRef{}, false
+	}
+	idx := en.VariantIndex(variantTok.Text)
+	if idx < 0 {
+		diag := report.NewError(
+			variantTok.Pos, report.UnknownVariant,
+			"enum `%s` has no variant `%s`", enumType, variantTok.Text,
+		)
+		candidates := enumVariantCandidates(en)
+		a.addDidYouMean(diag, variantTok.Text, candidates)
+		addAvailableNames(diag, "variants of this enum", candidates)
+		a.reporter.Report(diag)
+		return enumVariantRef{}, false
+	}
+	return enumVariantRef{
+		typ:     enumType,
+		enum:    en,
+		index:   idx,
+		variant: en.Variants[idx],
+	}, true
+}
+
+func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr) (hir.Expr, types.Type) {
+	ref, ok := a.resolveEnumVariantPath(expr.Path, expr.Position())
+	if !ok {
+		return nil, nil
+	}
+	display := strings.Join(tokenTexts(expr.Path), "::")
+	if ref.variant.Type != nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` requires one argument", display,
+		).WithHelp("construct it as `%s(value)`", display))
+		return nil, nil
+	}
+	return &hir.EnumLit{
+		Pos:          expr.Position(),
+		Type:         ref.typ,
+		VariantIndex: ref.index,
+	}, ref.typ
+}
+
+func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Token) (hir.Expr, types.Type) {
+	ref, ok := a.resolveEnumVariantPath(path, expr.Position())
+	if !ok {
+		return nil, nil
+	}
+	display := strings.Join(tokenTexts(path), "::")
+	if ref.variant.Type == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"unit variant `%s` does not take a payload", display,
+		).WithHelp("write `%s` without parentheses", display))
+		return nil, nil
+	}
+	if len(expr.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
+		).WithHelp("pass exactly one payload argument; use a tuple for multi-value payloads"))
+		return nil, nil
+	}
+	mark := a.reporter.Mark()
+	payload, payloadType := a.analyzeExprWith(expr.Args[0], expectation{
+		typ:    ref.variant.Type,
+		pos:    ref.variant.Pos,
+		reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, ref.variant.Type),
+		code:   report.ArgumentTypeMismatch,
+	})
+	if payload == nil || payloadType == nil || mark.Changed() {
+		return nil, nil
+	}
+	if !types.Equal(payloadType, ref.variant.Type) {
+		a.reportTypeMismatch(expr.Args[0].Position(), expectation{
+			typ:    ref.variant.Type,
+			pos:    ref.variant.Pos,
+			reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, ref.variant.Type),
+			code:   report.ArgumentTypeMismatch,
+		}, payloadType)
+		return nil, nil
+	}
+	return &hir.EnumLit{
+		Pos:          expr.Position(),
+		Type:         ref.typ,
+		VariantIndex: ref.index,
+		Payload:      payload,
+	}, ref.typ
+}

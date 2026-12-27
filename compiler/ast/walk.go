@@ -61,6 +61,13 @@ func walkDecl(decl Decl, visitor Visitor) {
 				}
 			}
 		}
+		if d.Enum != nil {
+			for _, variant := range d.Enum.Variants {
+				if variant != nil {
+					walkType(variant.Type, visitor)
+				}
+			}
+		}
 		walkType(d.Underlying, visitor)
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported declaration %T", decl))

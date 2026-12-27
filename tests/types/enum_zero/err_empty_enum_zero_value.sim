@@ -1,0 +1,10 @@
+// 测试内容：空 enum 没有变体，也没有零值
+// 期望：编译错误 missing-zero-value，位置覆盖 let 的类型标注
+//@ error missing-zero-value
+type Empty enum {}
+
+fn main() {
+    let x: ⟦Empty⟧
+    x;
+    {}
+}

@@ -146,6 +146,17 @@ func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 			Struct: body,
 		}
 	}
+	if p.current.Kind == token.Enum {
+		body := p.parseEnumBody()
+		if p.failed {
+			return nil
+		}
+		return &ast.TypeDecl{
+			Type: typeTok,
+			Name: name,
+			Enum: body,
+		}
+	}
 	var assign token.Token
 	if p.current.Kind == token.Assign {
 		assign = p.current
@@ -232,6 +243,94 @@ func (p *Parser) parseStructBody() *ast.StructBody {
 	p.parenDepth--
 	p.advance()
 	return &ast.StructBody{Struct: structTok, LBrace: lbrace, Fields: fields, RBrace: rbrace}
+}
+
+func (p *Parser) parseEnumBody() *ast.EnumBody {
+	enumTok := p.expect(token.Enum, "`enum`")
+	if p.failed {
+		return nil
+	}
+	lbrace := p.expect(token.LBrace, "`{`")
+	if p.failed {
+		return nil
+	}
+	p.parenDepth++
+	p.skipNewlines()
+	var variants []*ast.Variant
+	for p.current.Kind != token.RBrace {
+		if p.current.Kind == token.Eof {
+			p.parenDepth--
+			p.unclosedBlock(lbrace)
+			return nil
+		}
+		if p.current.Kind == token.Illegal {
+			p.parenDepth--
+			p.failed = true
+			return nil
+		}
+		name := p.expect(token.Ident, "variant name")
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		var colon token.Token
+		var variantType ast.TypeExpr
+		if p.current.Kind == token.Colon {
+			colon = p.current
+			p.advance()
+			variantType = p.parseType()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+		}
+		var assign token.Token
+		var discriminant token.Token
+		if p.current.Kind == token.Assign {
+			assign = p.current
+			p.advance()
+			if p.current.Kind != token.Integer {
+				p.reporter.Error(p.current.Pos, report.ExpectedToken,
+					"expected integer literal after `=`, found %s", describeToken(p.current))
+				p.parenDepth--
+				p.failed = true
+				return nil
+			}
+			discriminant = p.current
+			p.advance()
+		}
+		variants = append(variants, &ast.Variant{
+			Name:         name,
+			Colon:        colon,
+			Type:         variantType,
+			Assign:       assign,
+			Discriminant: discriminant,
+		})
+		if p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.RBrace {
+				break
+			}
+			continue
+		}
+		break
+	}
+	if p.current.Kind == token.Eof {
+		p.parenDepth--
+		p.unclosedBlock(lbrace)
+		return nil
+	}
+	if p.current.Kind != token.RBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `}`, found %s", describeToken(p.current))
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	rbrace := p.current
+	p.parenDepth--
+	p.advance()
+	return &ast.EnumBody{Enum: enumTok, LBrace: lbrace, Variants: variants, RBrace: rbrace}
 }
 
 func (p *Parser) parseConst() *ast.ConstDecl {

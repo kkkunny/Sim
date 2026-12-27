@@ -65,6 +65,14 @@ const (
 	PrivateField             Code = "private-field"
 	InvalidFieldAccess       Code = "invalid-field-access"
 	NotStruct                Code = "not-struct"
+	DuplicateVariant         Code = "duplicate-variant"
+	InvalidVariantPayload    Code = "invalid-variant-payload"
+	InvalidDiscriminant      Code = "invalid-discriminant"
+	DuplicateDiscriminant    Code = "duplicate-discriminant"
+	DiscriminantOutOfRange   Code = "discriminant-out-of-range"
+	NotEnum                  Code = "not-enum"
+	UnknownVariant           Code = "unknown-variant"
+	VariantArgCount          Code = "variant-arg-count"
 )
 
 // Category 对应 docs/guarantees.md 中的编译期保证编号
@@ -102,11 +110,14 @@ func CategoryFor(code Code) Category {
 		AssignmentTypeMismatch, ArgumentTypeMismatch, BreakTypeMismatch,
 		IndexTypeMismatch, IntegerLiteralOutOfRange, FloatLiteralOutOfRange,
 		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
-		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature:
+		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
+		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
-		DuplicateLocal, DuplicateField, UnusedLocal:
+		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal:
 		return CategoryG3
+	case VariantArgCount:
+		return CategoryG6
 	case ImmutableAssignment, InvalidAssignmentTarget:
 		return CategoryG4
 	case ReturnTypeMismatch, MissingReturn, MissingMain,
@@ -122,7 +133,7 @@ func CategoryFor(code Code) Category {
 	case ConstEvalError, MissingConstInitializer:
 		return CategoryG12
 	case UnknownPath, DependencyCycle, ImportConflict,
-		UnknownType, UnknownIdentifier:
+		UnknownType, UnknownIdentifier, UnknownVariant:
 		return CategoryG15
 	default:
 		return CategoryG1

@@ -164,6 +164,41 @@ func TestGenerateGroupingPrecedence(t *testing.T) {
 	}
 }
 
+func TestGenerateEnumLayout(t *testing.T) {
+	program := frontendProgram(t, `type Single enum { Only: i64 }
+type TaglessUnit enum { One }
+type Multi enum { A, B: i64 }
+fn main() {
+    let a = Single::Only(7)
+    let b = TaglessUnit::One
+    let c = Multi::B(9)
+    a; b; c;
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "enum")
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	defer module.Close()
+
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, want := range []string{
+		"alloca i64, align 8",
+		"store i64 7, ptr",
+		"alloca {}, align 8",
+		"alloca { i8, [1 x i64] }, align 8",
+		"store i8 1,",
+		"store i64 9,",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("module does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGenerateModule(t *testing.T) {
 	mainFn := &hir.Function{Name: "main", Body: &hir.Block{}}
 	program := &hir.Program{

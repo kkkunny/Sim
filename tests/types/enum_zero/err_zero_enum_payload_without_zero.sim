@@ -1,0 +1,15 @@
+// 测试内容：首变体负载没有零值时，整个 enum 没有零值
+// 期望：编译错误 missing-zero-value，位置覆盖 let 的类型标注
+//@ error missing-zero-value
+type Never enum {}
+
+type Wrap enum {
+    First: Never,
+    Second,
+}
+
+fn main() {
+    let x: ⟦Wrap⟧
+    x;
+    {}
+}

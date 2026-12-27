@@ -29,6 +29,8 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 			fmt.Fprintf(b, "type %s = %s\n", td.Name, td.Type)
 		} else if st, ok := td.Underlying.(*types.Struct); ok {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, st)
+		} else if en, ok := td.Underlying.(*types.Enum); ok {
+			fmt.Fprintf(b, "type %s %s\n", td.Name, en)
 		} else {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, td.Type)
 		}
@@ -194,6 +196,19 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 			printHIRExpr(b, field)
 		}
 		b.WriteString(" }")
+	case *hir.EnumLit:
+		b.WriteString(e.Type.String())
+		b.WriteString("::")
+		if _, en, ok := types.AsEnum(e.Type); ok && e.VariantIndex >= 0 && e.VariantIndex < len(en.Variants) {
+			b.WriteString(en.Variants[e.VariantIndex].Name)
+		} else {
+			fmt.Fprintf(b, "<variant %d>", e.VariantIndex)
+		}
+		if e.Payload != nil {
+			b.WriteByte('(')
+			printHIRExpr(b, e.Payload)
+			b.WriteByte(')')
+		}
 	case *hir.FieldExpr:
 		printHIRExpr(b, e.Base)
 		b.WriteByte('.')

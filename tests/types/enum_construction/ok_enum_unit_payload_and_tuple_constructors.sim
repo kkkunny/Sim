@@ -1,0 +1,28 @@
+// 测试内容：enum 单元变体、带负载变体、元组负载与具名 struct 负载均使用全路径和 `()` 构造
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+type Shape enum {
+    Dot,
+    Circle: f64,
+    Rect: (i32, i32),
+    At: Point,
+}
+
+fn make() -> Shape {
+    return Shape::Circle(2.5)
+}
+
+fn main() {
+    let a: Shape = Shape::Dot
+    let b: Shape = Shape::Circle(1.5)
+    let c: Shape = Shape::Rect((3, 4))
+    let d: Shape = Shape::At(Point { x: 5, y: 6 })
+    let g = make()
+    a; b; c; d; g;
+    {}
+}

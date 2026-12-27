@@ -384,6 +384,16 @@ type StructLit struct {
 func (*StructLit) exprNode()                   {}
 func (e *StructLit) Position() reader.Position { return e.Pos }
 
+type EnumLit struct {
+	Pos          reader.Position
+	Type         types.Type
+	VariantIndex int
+	Payload      Expr // 单元变体为 nil
+}
+
+func (*EnumLit) exprNode()                   {}
+func (e *EnumLit) Position() reader.Position { return e.Pos }
+
 type FieldExpr struct {
 	Pos        reader.Position
 	Base       Expr

@@ -24,6 +24,7 @@ const (
 	For
 	Type
 	Struct
+	Enum
 	Pub
 	Use
 	As
@@ -104,6 +105,8 @@ func (k Kind) String() string {
 		return "'type'"
 	case Struct:
 		return "'struct'"
+	case Enum:
+		return "'enum'"
 	case Pub:
 		return "'pub'"
 	case Use:

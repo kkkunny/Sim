@@ -1,0 +1,8 @@
+// 测试内容：禁止用空元组 `()` 作为 enum 变体负载，无负载必须写单元变体
+// 期望：编译错误 invalid-variant-payload，位置覆盖 `()`
+//@ error invalid-variant-payload
+type Bad enum {
+    None: ⟦()⟧,
+}
+
+fn main() {}

@@ -205,6 +205,131 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 	return &types.Struct{PackagePath: a.packagePath, Fields: fields}, true
 }
 
+func discriminantFits(value uint64, bits uint32) bool {
+	switch bits {
+	case 0:
+		return false
+	case 64:
+		return true
+	default:
+		return value < uint64(1)<<bits
+	}
+}
+
+func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
+	count := len(decl.Enum.Variants)
+	tagBits := types.TagBitsForVariantCount(count)
+	seenNames := make(map[string]reader.Position, count)
+	seenExplicit := make(map[uint64]reader.Position)
+	explicitValues := make(map[uint64]bool)
+	variants := make([]types.EnumVariant, 0, count)
+	explicit := make([]bool, 0, count)
+	ok := true
+	for _, variant := range decl.Enum.Variants {
+		name := variant.Name.Text
+		if prev, exists := seenNames[name]; exists {
+			diag := report.NewError(
+				variant.Name.Pos, report.DuplicateVariant,
+				"enum variant `%s` is already defined", name,
+			)
+			if prev.Source != nil {
+				diag.WithLabel(prev, "previous variant is here")
+			}
+			a.reporter.Report(diag)
+			ok = false
+			continue
+		}
+		seenNames[name] = variant.Name.Pos
+		var payload types.Type
+		if variant.Type != nil {
+			payload = a.resolveTypeExpr(variant.Type)
+			if payload == nil {
+				ok = false
+				continue
+			}
+			if types.Equal(payload, types.UnitType) {
+				a.reporter.Report(report.NewError(
+					variant.Type.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("omit `: unit` to declare a unit variant"))
+				ok = false
+				continue
+			}
+			if tuple, isTuple := payload.(*types.Tuple); isTuple && len(tuple.Elems) == 0 {
+				a.reporter.Report(report.NewError(
+					variant.Type.Position(), report.InvalidVariantPayload,
+					"enum variant payload cannot be the empty tuple `()`",
+				).WithHelp("declare `%s` as a unit variant without `: ()`", name))
+				ok = false
+				continue
+			}
+		}
+		hasExplicit := variant.Assign.Kind == token.Assign
+		var disc uint64
+		if hasExplicit {
+			if payload != nil {
+				a.reporter.Report(report.NewError(
+					variant.Discriminant.Pos, report.InvalidDiscriminant,
+					"payload variant `%s` cannot specify an explicit discriminant", name,
+				).WithHelp("explicit discriminants are only allowed on unit variants"))
+				ok = false
+				continue
+			}
+			little := variant.Discriminant
+			if little.Lit.IntOverflow || !discriminantFits(little.Lit.Int, tagBits) {
+				a.reporter.Report(report.NewError(
+					little.Pos, report.DiscriminantOutOfRange,
+					"discriminant `%s` of variant `%s` does not fit in %d bits",
+					little.Text, name, tagBits,
+				).WithHelp("use a value between 0 and %d for this enum", uint64(1)<<tagBits-1))
+				ok = false
+				continue
+			}
+			disc = little.Lit.Int
+			if prev, exists := seenExplicit[disc]; exists {
+				diag := report.NewError(
+					little.Pos, report.DuplicateDiscriminant,
+					"discriminant %d is already used by another variant", disc,
+				)
+				if prev.Source != nil {
+					diag.WithLabel(prev, "previous discriminant is here")
+				}
+				a.reporter.Report(diag)
+				ok = false
+				continue
+			}
+			seenExplicit[disc] = little.Pos
+			explicitValues[disc] = true
+		}
+		variants = append(variants, types.EnumVariant{
+			Name:         name,
+			Type:         payload,
+			Discriminant: disc,
+			Pos:          variant.Name.Pos,
+		})
+		explicit = append(explicit, hasExplicit)
+	}
+	if !ok {
+		return nil, false
+	}
+	next := uint64(0)
+	for i := range variants {
+		if explicit[i] {
+			continue
+		}
+		for explicitValues[next] {
+			next++
+		}
+		variants[i].Discriminant = next
+		next++
+	}
+	return &types.Enum{
+		PackagePath: a.packagePath,
+		Variants:    variants,
+		TagBits:     tagBits,
+	}, true
+}
+
 func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) types.Type {
 	switch sym.state {
 	case typeDone:
@@ -232,6 +357,13 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 			return nil
 		}
 		underlying = structType
+	} else if sym.decl.Enum != nil {
+		enumType, ok := a.resolveEnumVariants(sym.decl)
+		if !ok {
+			sym.state = typeFailed
+			return nil
+		}
+		underlying = enumType
 	} else {
 		underlying = a.resolveTypeExpr(sym.decl.Underlying)
 		if underlying == nil {

@@ -1,0 +1,23 @@
+// 测试内容：单变体 enum（单元/带负载）仍可通过全路径构造，并可嵌套为其他 enum 负载
+// 期望：编译并运行成功
+//@ run
+type One enum {
+    Only: i32,
+}
+
+type UnitOne enum {
+    One,
+}
+
+type Wrap enum {
+    A: One,
+    B,
+}
+
+fn main() {
+    let a = One::Only(7)
+    let b = UnitOne::One
+    let w = Wrap::A(a)
+    a; b; w;
+    {}
+}

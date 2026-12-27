@@ -75,6 +75,23 @@ func AST(w io.Writer, file *ast.File) {
 					fmt.Fprintf(&b, "%s: %s", field.Name.Text, astTypeString(field.Type))
 				}
 				b.WriteString(" }")
+			} else if d.Enum != nil {
+				fmt.Fprintf(&b, "type %s enum {", d.Name.Text)
+				for i, variant := range d.Enum.Variants {
+					if i > 0 {
+						b.WriteByte(',')
+					}
+					b.WriteByte(' ')
+					b.WriteString(variant.Name.Text)
+					if variant.Type != nil {
+						b.WriteString(": ")
+						b.WriteString(astTypeString(variant.Type))
+					}
+					if variant.Assign.Kind == token.Assign {
+						fmt.Fprintf(&b, " = %s", variant.Discriminant.Text)
+					}
+				}
+				b.WriteString(" }")
 			} else if d.Assign.Kind == 0 {
 				fmt.Fprintf(&b, "type %s %s", d.Name.Text, astTypeString(d.Underlying))
 			} else {

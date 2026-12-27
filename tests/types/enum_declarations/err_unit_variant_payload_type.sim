@@ -1,0 +1,8 @@
+// 测试内容：unit 不能作为 enum 变体负载类型
+// 期望：编译错误 unit-not-return-type，位置覆盖 `unit`
+//@ error unit-not-return-type
+type Bad enum {
+    None: ⟦unit⟧,
+}
+
+fn main() {}

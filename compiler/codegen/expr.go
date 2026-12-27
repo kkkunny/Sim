@@ -31,7 +31,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if !ok {
 			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
 		}
-		t, err := llvmTypeOf(g.ctx, e.Local.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, e.Local.Type)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -106,7 +106,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if !ok {
 			return value{}, false, fmt.Errorf("array literal has non-array type %s", e.Type)
 		}
-		elemLLVM, err := llvmTypeOf(g.ctx, arrType.Elem)
+		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, arrType.Elem)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -168,7 +168,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if err := g.branchOnTrap(outOfBounds); err != nil {
 			return value{}, false, err
 		}
-		elemLLVM, err := llvmTypeOf(g.ctx, arrayType.Elem)
+		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, arrayType.Elem)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -184,7 +184,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if !ok {
 			return value{}, false, fmt.Errorf("tuple literal has non-tuple type %s", e.Type)
 		}
-		elemTypes, err := llvmTypes(g.ctx, tt.Elems)
+		elemTypes, err := llvmTypes(g.ctx, g.layout, tt.Elems)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -216,7 +216,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			return value{}, false, fmt.Errorf("struct literal %s has %d field value(s), want %d",
 				e.Type, len(e.Fields), len(st.Fields))
 		}
-		fieldTypes, err := llvmTypes(g.ctx, structFieldTypes(st))
+		fieldTypes, err := llvmTypes(g.ctx, g.layout, structFieldTypes(st))
 		if err != nil {
 			return value{}, false, err
 		}
@@ -239,6 +239,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
 		}
 		return agg, true, nil
+	case *hir.EnumLit:
+		return g.enumLit(e)
 	case *hir.FieldExpr:
 		base, hasBase, err := g.expr(e.Base)
 		if err != nil {

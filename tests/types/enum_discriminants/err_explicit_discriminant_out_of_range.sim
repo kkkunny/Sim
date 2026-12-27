@@ -1,0 +1,9 @@
+// 测试内容：显式判别值必须能被按变体数量选出的最小整数宽度表示
+// 期望：编译错误 discriminant-out-of-range，位置覆盖超范围的判别值字面量
+//@ error discriminant-out-of-range
+type Bad enum {
+    First = ⟦256⟧,
+    Second,
+}
+
+fn main() {}

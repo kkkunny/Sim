@@ -113,6 +113,8 @@ func exprFlow(expr hir.Expr) flowInfo {
 			cur = seqFlow(cur, exprFlow(field))
 		}
 		return cur
+	case *hir.EnumLit:
+		return exprFlow(e.Payload)
 	case *hir.FieldExpr:
 		return exprFlow(e.Base)
 	case *hir.IndexExpr:

@@ -1,0 +1,12 @@
+// 测试内容：元组负载变体只接受一个位置参数，多值负载必须写成 `((a, b))`
+// 期望：编译错误 variant-arg-count，位置覆盖整个构造调用
+//@ error variant-arg-count
+type Shape enum {
+    Rect: (i32, i32),
+}
+
+fn main() {
+    let x = ⟦Shape::Rect(1, 2)⟧
+    x;
+    {}
+}

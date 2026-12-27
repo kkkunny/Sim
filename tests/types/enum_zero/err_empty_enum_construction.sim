@@ -1,0 +1,10 @@
+// 测试内容：空 enum 不可构造，不存在任何可引用的变体
+// 期望：编译错误 unknown-variant，位置覆盖变体名
+//@ error unknown-variant
+type Empty enum {}
+
+fn main() {
+    let x = Empty::⟦None⟧
+    x;
+    {}
+}

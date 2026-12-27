@@ -1,0 +1,9 @@
+// 测试内容：显式判别值在 enum 内必须唯一
+// 期望：编译错误 duplicate-discriminant，位置覆盖重复的判别值字面量
+//@ error duplicate-discriminant
+type Bad enum {
+    First = 5,
+    Second = ⟦5⟧,
+}
+
+fn main() {}

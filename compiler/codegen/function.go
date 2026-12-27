@@ -174,7 +174,7 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		g.term = true
 		return nil
 	case *hir.LetStmt:
-		llvmType, err := llvmTypeOf(g.ctx, s.Local.Type)
+		llvmType, err := llvmTypeOf(g.ctx, g.layout, s.Local.Type)
 		if err != nil {
 			return err
 		}

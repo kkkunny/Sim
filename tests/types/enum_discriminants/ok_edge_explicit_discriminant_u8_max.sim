@@ -1,0 +1,14 @@
+// 测试内容：变体数量较少时判别值宽度按最小字节宽选择，8 位最大值可显式指定
+// 期望：编译并运行成功
+//@ run
+type Edge enum {
+    Max = 255,
+    Zero,
+}
+
+fn main() {
+    let a = Edge::Max
+    let b = Edge::Zero
+    a; b;
+    {}
+}

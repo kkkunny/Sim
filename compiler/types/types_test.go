@@ -28,6 +28,44 @@ func TestBuiltinNames(t *testing.T) {
 	}
 }
 
+func TestEnumTagBitsByVariantCount(t *testing.T) {
+	cases := []struct {
+		count int
+		want  uint32
+	}{
+		{0, 0},
+		{1, 8},
+		{256, 8},
+		{257, 16},
+		{65536, 16},
+		{65537, 32},
+	}
+	for _, tc := range cases {
+		if got := types.TagBitsForVariantCount(tc.count); got != tc.want {
+			t.Errorf("TagBitsForVariantCount(%d) = %d, want %d", tc.count, got, tc.want)
+		}
+	}
+}
+
+func TestEnumZeroValueFollowsFirstVariant(t *testing.T) {
+	empty := &types.Enum{TagBits: 0}
+	if types.HasZero(empty) {
+		t.Fatal("empty enum must not have a zero value")
+	}
+	unitFirst := &types.Enum{Variants: []types.EnumVariant{{Discriminant: 0}}}
+	if !types.HasZero(unitFirst) {
+		t.Fatal("enum with unit first variant must have a zero value")
+	}
+	payloadFirst := &types.Enum{Variants: []types.EnumVariant{{Type: types.I32, Discriminant: 0}}}
+	if !types.HasZero(payloadFirst) {
+		t.Fatal("enum with zeroable payload first variant must have a zero value")
+	}
+	noZeroPayload := &types.Enum{Variants: []types.EnumVariant{{Type: empty, Discriminant: 0}}}
+	if types.HasZero(noZeroPayload) {
+		t.Fatal("enum whose first payload has no zero value must not have a zero value")
+	}
+}
+
 func TestNominalTypeEqualityAndZero(t *testing.T) {
 	a := &types.Nominal{Name: "A", Underlying: types.I32}
 	b := &types.Nominal{Name: "B", Underlying: types.I32}

@@ -1,0 +1,9 @@
+// 测试内容：enum 变体名在同一 enum 内必须唯一
+// 期望：编译错误 duplicate-variant，位置覆盖重复的变体名
+//@ error duplicate-variant
+type Color enum {
+    Red,
+    ⟦Red⟧,
+}
+
+fn main() {}

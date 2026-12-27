@@ -1,0 +1,29 @@
+// 测试内容：enum 声明支持单元变体、带负载变体、元组/结构体负载、空 enum 与尾随逗号
+// 期望：编译并运行成功
+//@ run
+type Color enum {
+    Red,
+    Green,
+    Blue,
+}
+
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+type Shape enum {
+    Circle: f64,
+    Rect: (f64, f64),
+    At: Point,
+}
+
+type Empty enum {}
+
+fn main() {
+    let c: Color = Color::Red
+    let s: Shape = Shape::Circle(1.0)
+    let e: Shape = Shape::At(Point { x: 1, y: 2 })
+    c; s; e;
+    {}
+}

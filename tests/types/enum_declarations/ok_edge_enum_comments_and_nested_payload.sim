@@ -1,0 +1,14 @@
+// 测试内容：enum 声明可包含注释、嵌套数组/元组/字符串负载与尾随逗号
+// 期望：编译并运行成功
+//@ run
+type Nested enum {
+    // 带复合负载的变体
+    First: ([2]i32, str),
+    Second,
+}
+
+fn main() {
+    let n: Nested = Nested::First(([1, 2], "ok"))
+    n;
+    {}
+}
