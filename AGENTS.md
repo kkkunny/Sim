@@ -45,10 +45,13 @@ pass.
 `compile`, orchestrated by `driver` and invoked from `cmd/sim`.
 
 - `compiler/reader` owns source bytes, UTF-8 offsets, and line/column lookup.
-- `compiler/report` collects source-spanned diagnostics; compiler library
-  layers return errors/diagnostics instead of exiting. `Reporter.Mark` records
-  a diagnostic position so analysis phases can detect whether a nested
-  operation added diagnostics.
+- `compiler/report` collects source-spanned diagnostics with severity, G1–G15
+  category, secondary labels, notes, help, and structured fixes; compiler
+  library layers return errors/diagnostics instead of exiting. `Reporter.Mark`
+  records a diagnostic position so analysis phases can detect whether a nested
+  operation added diagnostics. Diagnostics are deduplicated and sorted by
+  source position; `Print` renders text with Unicode/tab-aware snippets, and
+  `PrintJSON` emits one JSON object per diagnostic (`--error-format=json`).
 - `compiler/config` holds compiler constants and `Options` (currently the
   project root passed to a `driver.Session`).
 - `compiler/lex` recognizes implemented keywords (`fn`, `let`, `mut`) and

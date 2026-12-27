@@ -141,14 +141,20 @@ func (p *Parser) parseEq() ast.Expr {
 			return nil
 		}
 		if isUngroupedComparison(left) || isUngroupedComparison(right) {
-			p.reporter.Error(op.Pos, report.ChainedComparison,
-				"comparison operators cannot be chained without grouping")
-			p.failed = true
+			p.chainedComparison(op)
 			return nil
 		}
 		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
 	}
 	return left
+}
+
+func (p *Parser) chainedComparison(op token.Token) {
+	p.reporter.Report(report.NewError(
+		op.Pos, report.ChainedComparison,
+		"comparison operators cannot be chained without grouping",
+	).WithHelp("group each comparison separately, for example `(a < b) && (b < c)`"))
+	p.failed = true
 }
 
 // parseRel 解析大小关系比较（< <= > >=），低于加减且不允许未分组的比较链。
@@ -166,9 +172,7 @@ func (p *Parser) parseRel() ast.Expr {
 			return nil
 		}
 		if isUngroupedComparison(left) || isUngroupedComparison(right) {
-			p.reporter.Error(op.Pos, report.ChainedComparison,
-				"comparison operators cannot be chained without grouping")
-			p.failed = true
+			p.chainedComparison(op)
 			return nil
 		}
 		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
@@ -285,7 +289,7 @@ func (p *Parser) parsePostfix() ast.Expr {
 			}
 			if p.current.Kind != token.RBracket {
 				p.reporter.Error(p.current.Pos, report.ExpectedToken,
-					"expected ']', found %s", p.current)
+					"expected `]`, found %s", describeToken(p.current))
 				p.failed = true
 				p.parenDepth--
 				return nil
@@ -329,7 +333,7 @@ func (p *Parser) parseStructLit(path []token.Token) ast.Expr {
 			p.parenDepth--
 			return nil
 		}
-		colon := p.expect(token.Colon, "':'")
+		colon := p.expect(token.Colon, "`:`")
 		if p.failed {
 			p.parenDepth--
 			return nil
@@ -356,7 +360,7 @@ func (p *Parser) parseStructLit(path []token.Token) ast.Expr {
 	}
 	if p.current.Kind != token.RBrace {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected '}', found %s", p.current)
+			"expected `}`, found %s", describeToken(p.current))
 		p.parenDepth--
 		p.failed = true
 		return nil
@@ -446,7 +450,7 @@ func (p *Parser) parsePrimary() ast.Expr {
 }
 
 func (p *Parser) parseIf() ast.Expr {
-	ifTok := p.expect(token.If, "'if'")
+	ifTok := p.expect(token.If, "`if`")
 	prevNoStruct := p.noStructLit
 	p.noStructLit = true
 	cond := p.parseExpr()
@@ -456,7 +460,7 @@ func (p *Parser) parseIf() ast.Expr {
 	}
 	if p.current.Kind != token.LBrace {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected '{', found %s", p.current)
+			"expected `{`, found %s", describeToken(p.current))
 		p.failed = true
 		return nil
 	}
@@ -481,7 +485,7 @@ func (p *Parser) parseIf() ast.Expr {
 			elseExpr = &ast.BlockExpr{Block: block}
 		} else {
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected 'if' or '{' after else, found %s", p.current)
+				"expected `if` or `{` after else, found %s", describeToken(p.current))
 			p.failed = true
 			return nil
 		}
@@ -523,7 +527,7 @@ func (p *Parser) parseArrayLit() ast.Expr {
 	}
 	if p.current.Kind != token.RBracket {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected ']', found %s", p.current)
+			"expected `]`, found %s", describeToken(p.current))
 		p.failed = true
 		p.parenDepth--
 		return nil
@@ -564,7 +568,7 @@ func (p *Parser) parseCall(path []token.Token) ast.Expr {
 	}
 	if p.current.Kind != token.RParen {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected ')', found %s", p.current)
+			"expected `)`, found %s", describeToken(p.current))
 		p.failed = true
 		p.parenDepth--
 		return nil
@@ -603,7 +607,7 @@ func (p *Parser) parseGroup() ast.Expr {
 	}
 	if p.current.Kind != token.Comma {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected ')' or ',' in tuple literal, found %s", p.current)
+			"expected `)` or `,` in tuple literal, found %s", describeToken(p.current))
 		p.failed = true
 		p.parenDepth--
 		return nil
@@ -628,7 +632,7 @@ func (p *Parser) parseGroup() ast.Expr {
 	}
 	if p.current.Kind != token.RParen {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected ')' in tuple literal, found %s", p.current)
+			"expected `)` in tuple literal, found %s", describeToken(p.current))
 		p.failed = true
 		p.parenDepth--
 		return nil

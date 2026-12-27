@@ -1,0 +1,8 @@
+// 测试内容：同一函数体内多个独立语句错误会一次性报告
+// 期望：按源码顺序报告两个 unexpected-token
+//@ error unexpected-token
+//@ error unexpected-token
+fn main() {
+    let x = ⟦;⟧
+    let y = ⟦;⟧
+}

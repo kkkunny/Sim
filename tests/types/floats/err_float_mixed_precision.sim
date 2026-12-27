@@ -1,6 +1,6 @@
 // 测试内容：f32 与 f64 不能直接混合运算
-// 期望：编译错误 type-mismatch，位置覆盖混合运算表达式
-//@ error type-mismatch
+// 期望：编译错误 operator-type-mismatch，位置覆盖混合运算表达式
+//@ error operator-type-mismatch
 fn main() {
     let a: f32
     let b: f64

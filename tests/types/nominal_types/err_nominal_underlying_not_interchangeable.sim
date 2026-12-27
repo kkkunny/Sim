@@ -1,6 +1,6 @@
 // 测试内容：底层类型值不能直接传给名义类型参数
-// 期望：编译错误 type-mismatch，位置覆盖实参标识符
-//@ error type-mismatch
+// 期望：编译错误 argument-type-mismatch，位置覆盖实参标识符
+//@ error argument-type-mismatch
 type UserId u64
 
 fn take(x: UserId) {

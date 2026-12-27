@@ -1,6 +1,6 @@
 // 测试内容：unit 函数中 return Expr 仅接受 unit 表达式
-// 期望：编译错误 type-mismatch，位置覆盖非 unit 表达式
-//@ error type-mismatch
+// 期望：编译错误 return-type-mismatch，位置覆盖非 unit 表达式
+//@ error return-type-mismatch
 fn main() {
     return ⟦1⟧
 

@@ -1,6 +1,6 @@
 // 测试内容：数组下标类型必须是 usize，不能直接用其他整数类型
-// 期望：编译错误 type-mismatch，位置覆盖非 usize 下标
-//@ error type-mismatch
+// 期望：编译错误 index-type-mismatch，位置覆盖非 usize 下标
+//@ error index-type-mismatch
 fn main() {
     let a: [2]i32 = [1, 2]
     let i: i32 = 0

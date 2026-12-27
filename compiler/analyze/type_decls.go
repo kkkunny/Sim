@@ -36,19 +36,32 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	case *ast.TypePath:
 		exp, nameTok, ok := a.resolveExternalPackage(t.Segments)
 		if !ok {
-			a.reporter.Error(pathPosition(t.Segments), report.UnknownPath,
-				"unknown type path %q", strings.Join(tokenTexts(t.Segments), "::"))
+			path := strings.Join(tokenTexts(t.Segments[:len(t.Segments)-1]), "::")
+			diag := report.NewError(
+				pathPosition(t.Segments), report.UnknownPath,
+				"unknown package path `%s`", path,
+			)
+			a.addDidYouMean(diag, path, a.packageCandidates())
+			a.reporter.Report(diag)
 			return nil
 		}
 		decl, ok := exp.Types[nameTok.Text]
 		if !ok {
-			a.reporter.Error(pathPosition(t.Segments), report.UnknownPath,
-				"package %q has no type %q", exp.Path, nameTok.Text)
+			diag := report.NewError(
+				pathPosition(t.Segments), report.UnknownPath,
+				"package `%s` has no type `%s`", exp.Path, nameTok.Text,
+			)
+			names := mapKeys(exp.Types)
+			a.addDidYouMean(diag, nameTok.Text, names)
+			addAvailableNames(diag, "types in this package", names)
+			a.reporter.Report(diag)
 			return nil
 		}
 		if !decl.Pub {
-			a.reporter.Error(pathPosition(t.Segments), report.PrivateItem,
-				"type %q in package %q is private", nameTok.Text, exp.Path)
+			a.reporter.Report(report.NewError(
+				pathPosition(t.Segments), report.PrivateItem,
+				"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
 			return nil
 		}
 		return decl.Type
@@ -62,8 +75,10 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 			return nil
 		}
 		if types.Equal(elem, types.UnitType) {
-			a.reporter.Error(t.Elem.Position(), report.UnitNotReturnType,
-				"unit is only allowed as a function return type")
+			a.reporter.Report(report.NewError(
+				t.Elem.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("use a value type for array elements"))
 			return nil
 		}
 		return types.NewArray(length, elem)
@@ -75,8 +90,10 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 				return nil
 			}
 			if types.Equal(elemType, types.UnitType) {
-				a.reporter.Error(elemExpr.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type")
+				a.reporter.Report(report.NewError(
+					elemExpr.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("use a value type for tuple elements"))
 				return nil
 			}
 			elems[i] = elemType
@@ -101,19 +118,25 @@ func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 	}
 	intType, ok := typ.(types.Int)
 	if !ok {
-		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
-			"array length must be a compile-time integer expression, found %s", typ)
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidArrayLength,
+			"array length must be a compile-time integer expression, found `%s`", typ,
+		).WithHelp("use an integer constant expression as the array length"))
 		return 0, false
 	}
 	value, err := consteval.Eval(h)
 	if err != nil || value.Kind != hir.ConstInt {
-		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
-			"array length must be a compile-time integer expression")
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidArrayLength,
+			"array length must be a compile-time integer expression",
+		).WithHelp("use an integer constant expression as the array length"))
 		return 0, false
 	}
 	if intType.Signed && consteval.IsNegative(value.Int, intType) {
-		a.reporter.Error(expr.Position(), report.InvalidArrayLength,
-			"array length must not be negative")
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidArrayLength,
+			"array length must not be negative",
+		).WithHelp("use a non-negative integer for the array length"))
 		return 0, false
 	}
 	return value.Int, true
@@ -128,33 +151,44 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 	}
 	sym, ok := a.typeSymbols[name.Text]
 	if !ok {
-		a.reporter.Error(name.Pos, report.UnknownType, "unknown type %q", name.Text)
+		diag := report.NewError(name.Pos, report.UnknownType, "unknown type `%s`", name.Text)
+		a.addDidYouMean(diag, name.Text, a.typeCandidates())
+		diag.WithHelp("declare a type with `type` or check the spelling")
+		a.reporter.Report(diag)
 		return nil
 	}
 	return a.resolveTypeSymbol(sym, name.Pos)
 }
 
 func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool) {
-	seen := make(map[string]bool, len(decl.Struct.Fields))
+	seen := make(map[string]reader.Position, len(decl.Struct.Fields))
 	fields := make([]types.StructField, 0, len(decl.Struct.Fields))
 	ok := true
 	for _, field := range decl.Struct.Fields {
 		name := field.Name.Text
-		if seen[name] {
-			a.reporter.Error(field.Name.Pos, report.DuplicateField,
-				"struct field %q is already defined", name)
+		if prev, exists := seen[name]; exists {
+			diag := report.NewError(
+				field.Name.Pos, report.DuplicateField,
+				"struct field `%s` is already defined", name,
+			)
+			if prev.Source != nil {
+				diag.WithLabel(prev, "previous field is here")
+			}
+			a.reporter.Report(diag)
 			ok = false
 			continue
 		}
-		seen[name] = true
+		seen[name] = field.Name.Pos
 		fieldType := a.resolveTypeExpr(field.Type)
 		if fieldType == nil {
 			ok = false
 			continue
 		}
 		if types.Equal(fieldType, types.UnitType) {
-			a.reporter.Error(field.Type.Position(), report.UnitNotReturnType,
-				"unit is only allowed as a function return type")
+			a.reporter.Report(report.NewError(
+				field.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("use a value type for struct fields"))
 			ok = false
 			continue
 		}
@@ -162,6 +196,7 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 			Name: name,
 			Type: fieldType,
 			Pub:  field.Pub,
+			Pos:  field.Name.Pos,
 		})
 	}
 	if !ok {
@@ -177,8 +212,14 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 	case typeFailed:
 		return nil
 	case typeResolving:
-		a.reporter.Error(refPos, report.RecursiveType,
-			"type %q is defined recursively", sym.decl.Name.Text)
+		diag := report.NewError(
+			refPos, report.RecursiveType,
+			"type `%s` is defined recursively", sym.decl.Name.Text,
+		).WithHelp("remove the by-value recursive reference; recursive types have infinite size")
+		if sym.decl.Name.Pos.Source != nil && sym.decl.Name.Pos.Begin != refPos.Begin {
+			diag.WithLabel(sym.decl.Name.Pos, "type declared here")
+		}
+		a.reporter.Report(diag)
 		sym.state = typeFailed
 		return nil
 	}

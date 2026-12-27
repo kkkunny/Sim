@@ -111,17 +111,25 @@ func defaultLiteralArrayElemType(elems []ast.Expr) types.Type {
 	return types.I64
 }
 
-func (a *Analyzer) analyzeArrayLit(expr *ast.ArrayLit, expected types.Type) (hir.Expr, types.Type) {
-	expectedArray, _ := expected.(*types.Array)
+func (a *Analyzer) analyzeArrayLit(expr *ast.ArrayLit, expected expectation) (hir.Expr, types.Type) {
+	expectedArray, _ := expected.typ.(*types.Array)
 	if expectedArray != nil && expectedArray.Length != uint64(len(expr.Elems)) {
-		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"array literal has %d element(s), but expected type %s requires %d",
-			len(expr.Elems), expectedArray, expectedArray.Length)
+		diag := report.NewError(
+			expr.Position(), report.TypeMismatch,
+			"array literal has %d element(s), but expected type `%s` requires %d",
+			len(expr.Elems), expectedArray, expectedArray.Length,
+		).WithHelp("adjust the literal to contain exactly %d element(s), or change the array type", expectedArray.Length)
+		if expected.pos.Source != nil && expected.reason != "" {
+			diag.WithLabel(expected.pos, "%s", expected.reason)
+		}
+		a.reporter.Report(diag)
 		return nil, nil
 	}
 	if expectedArray == nil && len(expr.Elems) == 0 {
-		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"cannot infer the element type of an empty array literal")
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.TypeMismatch,
+			"cannot infer the element type of an empty array literal",
+		).WithHelp("annotate the binding with an array type, for example `let x: [N]i32 = []`"))
 		return nil, nil
 	}
 
@@ -156,8 +164,10 @@ func (a *Analyzer) analyzeArrayLit(expr *ast.ArrayLit, expected types.Type) (hir
 		}
 	}
 	if types.Equal(elemType, types.UnitType) {
-		a.reporter.Error(expr.Position(), report.UnitNotReturnType,
-			"array element cannot have type unit")
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.UnitNotReturnType,
+			"array element cannot have type `unit`",
+		).WithHelp("array elements must have a storable value type"))
 		return nil, nil
 	}
 
@@ -168,14 +178,18 @@ func (a *Analyzer) analyzeArrayLit(expr *ast.ArrayLit, expected types.Type) (hir
 			continue
 		}
 		mark := a.reporter.Mark()
-		value, valueType := a.analyzeExpr(elemExpr, elemType)
+		elemExpected := expectation{typ: elemType}
+		if expected.pos.Source != nil {
+			elemExpected.pos = expected.pos
+			elemExpected.reason = expected.reason
+		}
+		value, valueType := a.analyzeExprWith(elemExpr, elemExpected)
 		if value == nil || valueType == nil {
 			return nil, nil
 		}
 		if !types.Equal(valueType, elemType) {
 			if !mark.Changed() {
-				a.reporter.Error(elemExpr.Position(), report.TypeMismatch,
-					"expected type %s, found %s", elemType, valueType)
+				a.reportTypeMismatch(elemExpr.Position(), expectation{typ: elemType}, valueType)
 			}
 			return nil, nil
 		}
@@ -194,11 +208,25 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 		return nil, nil
 	}
 	if arrayType, ok := baseType.(*types.Array); ok {
-		index, indexType := a.analyzeExpr(expr.Index, types.Usize)
+		var index hir.Expr
+		var indexType types.Type
+		if isLiteralOnlyNumericExpr(expr.Index) {
+			index, indexType = a.analyzeExprWith(expr.Index, expectation{typ: types.Usize})
+		} else {
+			index, indexType = a.analyzeExpr(expr.Index, nil)
+		}
 		if index == nil || indexType == nil {
 			return nil, nil
 		}
 		if !types.Equal(indexType, types.Usize) {
+			diag := report.NewError(
+				expr.Index.Position(), report.IndexTypeMismatch,
+				"array index must have type `usize`, found `%s`", indexType,
+			)
+			if help := typeMismatchHelp(types.Usize, indexType); help != "" {
+				diag.WithHelp("%s", help)
+			}
+			a.reporter.Report(diag)
 			return nil, nil
 		}
 		return &hir.IndexExpr{
@@ -211,20 +239,32 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 	}
 	tupleType, ok := baseType.(*types.Tuple)
 	if !ok {
-		a.reporter.Error(expr.Position(), report.InvalidIndex,
-			"cannot index value of type %s", baseType)
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidIndex,
+			"cannot index value of type `%s`", baseType,
+		).WithHelp("only arrays and tuples can be indexed"))
 		return nil, nil
 	}
 	lit, ok := expr.Index.(*ast.IntegerLit)
 	if !ok {
-		a.reporter.Error(expr.Index.Position(), report.InvalidIndex,
-			"tuple index must be a compile-time integer literal")
+		a.reporter.Report(report.NewError(
+			expr.Index.Position(), report.InvalidIndex,
+			"tuple index must be a compile-time integer literal",
+		).WithHelp("write the tuple element position as an integer literal such as `0`"))
 		return nil, nil
 	}
 	index := lit.Value.Lit.Int
 	if lit.Value.Lit.IntOverflow || index >= uint64(len(tupleType.Elems)) {
-		a.reporter.Error(expr.Index.Position(), report.InvalidIndex,
-			"tuple index %s is out of bounds for %s", lit.Value.Text, tupleType)
+		diag := report.NewError(
+			expr.Index.Position(), report.InvalidIndex,
+			"tuple index `%s` is out of bounds for `%s`", lit.Value.Text, tupleType,
+		)
+		if len(tupleType.Elems) == 0 {
+			diag.WithHelp("this tuple has no elements")
+		} else {
+			diag.WithHelp("valid tuple indices are `0` to `%d`", len(tupleType.Elems)-1)
+		}
+		a.reporter.Report(diag)
 		return nil, nil
 	}
 	elemType := tupleType.Elems[index]
@@ -238,26 +278,36 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 	}, elemType
 }
 
-func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected types.Type) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected expectation) (hir.Expr, types.Type) {
 	var expectedTuple *types.Tuple
-	if expected != nil {
-		if t, ok := types.Underlying(expected).(*types.Tuple); ok {
+	if expected.typ != nil {
+		if t, ok := types.Underlying(expected.typ).(*types.Tuple); ok {
 			expectedTuple = t
 		}
 	}
 	if expectedTuple != nil && len(expectedTuple.Elems) != len(expr.Elems) {
-		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"expected tuple with %d element(s), found %d", len(expectedTuple.Elems), len(expr.Elems))
+		diag := report.NewError(
+			expr.Position(), report.TypeMismatch,
+			"expected tuple with %d element(s), found %d", len(expectedTuple.Elems), len(expr.Elems),
+		)
+		if expected.pos.Source != nil && expected.reason != "" {
+			diag.WithLabel(expected.pos, "%s", expected.reason)
+		}
+		a.reporter.Report(diag)
 		return nil, nil
 	}
 	elems := make([]hir.Expr, len(expr.Elems))
 	elemTypes := make([]types.Type, len(expr.Elems))
 	for i, elemExpr := range expr.Elems {
-		var elemExpected types.Type
+		elemExpected := expectation{}
 		if expectedTuple != nil {
-			elemExpected = expectedTuple.Elems[i]
+			elemExpected.typ = expectedTuple.Elems[i]
+			if expected.pos.Source != nil {
+				elemExpected.pos = expected.pos
+				elemExpected.reason = expected.reason
+			}
 		}
-		value, valueType := a.analyzeExpr(elemExpr, elemExpected)
+		value, valueType := a.analyzeExprWith(elemExpr, elemExpected)
 		if value == nil || valueType == nil {
 			return nil, nil
 		}

@@ -1,6 +1,8 @@
 package analyze
 
 import (
+	"fmt"
+
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -16,11 +18,22 @@ func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 	var value hir.Expr
 	if stmt.Value == nil {
 		if !types.Equal(fn.Result, types.UnitType) {
-			a.reporter.Error(stmt.Return.Pos, report.ReturnTypeMismatch,
-				"return without a value in function returning %s", fn.Result)
+			diag := report.NewError(
+				stmt.Return.Pos, report.ReturnTypeMismatch,
+				"return without a value in function returning `%s`", fn.Result,
+			).WithHelp("return a value of type `%s`", fn.Result)
+			if fn.NamePos.Source != nil {
+				diag.WithLabel(fn.NamePos, "function `%s` is declared to return `%s` here", fn.Name, fn.Result)
+			}
+			a.reporter.Report(diag)
 		}
 	} else {
-		value, _ = a.analyzeExpr(stmt.Value, fn.Result)
+		value, _ = a.analyzeExprWith(stmt.Value, expectation{
+			typ:    fn.Result,
+			pos:    fn.NamePos,
+			reason: fmt.Sprintf("function `%s` is declared to return `%s` here", fn.Name, fn.Result),
+			code:   report.ReturnTypeMismatch,
+		})
 	}
 	return &hir.ReturnStmt{Value: value, Pos: stmt.Position()}
 }
@@ -32,17 +45,29 @@ func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr,
 	if infinite {
 		loop.expected = expected
 	} else {
-		analyzedCond, condType := a.analyzeExpr(expr.Cond, types.BoolType)
+		analyzedCond, condType := a.analyzeExpr(expr.Cond, nil)
 		if analyzedCond == nil || condType == nil {
 			return nil, nil
 		}
 		if !types.Equal(condType, types.BoolType) {
+			diag := report.NewError(
+				expr.Cond.Position(), report.ConditionTypeMismatch,
+				"`for` condition must have type `bool`, found `%s`", condType,
+			)
+			if help := typeMismatchHelp(types.BoolType, condType); help != "" {
+				diag.WithHelp("%s", help)
+			}
+			a.reporter.Report(diag)
 			return nil, nil
 		}
 		cond = analyzedCond
 	}
 	a.loops = append(a.loops, loop)
-	body := a.analyzeBlock(expr.Body, newLocalScope(a.scope), types.UnitType)
+	body := a.analyzeBlock(expr.Body, newLocalScope(a.scope), expectation{
+		typ:    types.UnitType,
+		pos:    expr.Body.Position(),
+		reason: "loop body must evaluate to `unit` here",
+	})
 	a.loops = a.loops[:len(a.loops)-1]
 	var resultType types.Type = types.UnitType
 	if infinite && loop.hasBreak && loop.breakType != nil {
@@ -60,8 +85,10 @@ func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr,
 
 func (a *Analyzer) analyzeBreak(stmt *ast.BreakStmt) *hir.BreakStmt {
 	if len(a.loops) == 0 {
-		a.reporter.Error(stmt.Break.Pos, report.BreakOutsideLoop,
-			"break is only allowed inside a loop")
+		a.reporter.Report(report.NewError(
+			stmt.Break.Pos, report.BreakOutsideLoop,
+			"`break` is only allowed inside a loop",
+		).WithHelp("move `break` into the body of a `for` loop"))
 		return nil
 	}
 	loop := a.loops[len(a.loops)-1]
@@ -72,8 +99,10 @@ func (a *Analyzer) analyzeBreak(stmt *ast.BreakStmt) *hir.BreakStmt {
 		return &hir.BreakStmt{Pos: stmt.Position()}
 	}
 	if !loop.infinite {
-		a.reporter.Error(stmt.Break.Pos, report.InvalidBreakValue,
-			"break with a value is only allowed in an infinite loop")
+		a.reporter.Report(report.NewError(
+			stmt.Break.Pos, report.InvalidBreakValue,
+			"`break` with a value is only allowed in an infinite loop",
+		).WithHelp("use `for { ... }` when a loop yields a value with `break value`"))
 		return &hir.BreakStmt{Pos: stmt.Position()}
 	}
 	mark := a.reporter.Mark()
@@ -83,7 +112,10 @@ func (a *Analyzer) analyzeBreak(stmt *ast.BreakStmt) *hir.BreakStmt {
 	} else if loop.expected != nil {
 		expected = loop.expected
 	}
-	value, valueType := a.analyzeExpr(stmt.Value, expected)
+	value, valueType := a.analyzeExprWith(stmt.Value, expectation{
+		typ:  expected,
+		code: report.BreakTypeMismatch,
+	})
 	if value == nil || valueType == nil {
 		return &hir.BreakStmt{Pos: stmt.Position()}
 	}
@@ -97,11 +129,18 @@ func (a *Analyzer) recordBreakType(loop *loopInfo, typ types.Type, pos reader.Po
 	if !loop.hasBreak {
 		loop.hasBreak = true
 		loop.breakType = typ
+		loop.breakPos = pos
 		return
 	}
 	if !types.Equal(loop.breakType, typ) {
-		a.reporter.Error(pos, report.TypeMismatch,
-			"break value has type %s, but previous break values have type %s", typ, loop.breakType)
+		diag := report.NewError(
+			pos, report.BreakTypeMismatch,
+			"break value has type `%s`, but previous break values have type `%s`", typ, loop.breakType,
+		).WithHelp("all `break` values in the loop must have the same type")
+		if loop.breakPos.Source != nil {
+			diag.WithLabel(loop.breakPos, "previous break value has type `%s` here", loop.breakType)
+		}
+		a.reporter.Report(diag)
 	}
 }
 
@@ -122,11 +161,19 @@ func unifyIfTypes(thenType, elseType types.Type) types.Type {
 }
 
 func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, types.Type) {
-	cond, condType := a.analyzeExpr(expr.Cond, types.BoolType)
+	cond, condType := a.analyzeExpr(expr.Cond, nil)
 	if cond == nil || condType == nil {
 		return nil, nil
 	}
 	if !types.Equal(condType, types.BoolType) {
+		diag := report.NewError(
+			expr.Cond.Position(), report.ConditionTypeMismatch,
+			"`if` condition must have type `bool`, found `%s`", condType,
+		)
+		if help := typeMismatchHelp(types.BoolType, condType); help != "" {
+			diag.WithHelp("%s", help)
+		}
+		a.reporter.Report(diag)
 		return nil, nil
 	}
 	thenExpected := expected
@@ -134,7 +181,7 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 		thenExpected = nil
 	}
 	branchesMark := a.reporter.Mark()
-	thenBlock := a.analyzeBlock(expr.Then, newLocalScope(a.scope), thenExpected)
+	thenBlock := a.analyzeBlock(expr.Then, newLocalScope(a.scope), expectation{typ: thenExpected})
 	if expr.Else == nil {
 		return &hir.IfExpr{
 			Pos:  expr.Position(),
@@ -153,8 +200,15 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 	resultType := unifyIfTypes(thenBlock.Type, elseType)
 	if resultType == nil {
 		if !branchesMark.Changed() {
-			a.reporter.Error(expr.Else.Position(), report.TypeMismatch,
-				"if branches have different types: %s and %s", thenBlock.Type, elseType)
+			diag := report.NewError(
+				expr.Else.Position(), report.TypeMismatch,
+				"`if` branches have different types: `%s` and `%s`", thenBlock.Type, elseType,
+			).WithHelp("give both branches the same type")
+			diag.WithLabel(expr.Then.Position(), "`then` branch has type `%s` here", thenBlock.Type)
+			if help := typeMismatchHelp(thenBlock.Type, elseType); help != "" {
+				diag.WithHelp("%s", help)
+			}
+			a.reporter.Report(diag)
 		}
 		return nil, nil
 	}

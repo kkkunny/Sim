@@ -14,6 +14,7 @@ type loopInfo struct {
 	expected  types.Type
 	hasBreak  bool
 	breakType types.Type
+	breakPos  reader.Position
 }
 
 type Analyzer struct {
@@ -51,6 +52,7 @@ func New(reporter *report.Reporter) *Analyzer {
 func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	pkg := &hir.Package{}
 	defined := make(map[string]bool)
+	declPositions := make(map[string]reader.Position)
 	hasMain := false
 	type pendingFn struct {
 		decl *ast.FnDecl
@@ -67,11 +69,18 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		case *ast.FnDecl:
 			name := decl.Name.Text
 			if defined[name] {
-				a.reporter.Error(decl.Name.Pos, report.DuplicateFunction,
-					"function %q is already defined", name)
+				diag := report.NewError(
+					decl.Name.Pos, report.DuplicateFunction,
+					"function `%s` is already defined", name,
+				)
+				if prev, ok := declPositions[name]; ok && prev.Source != nil {
+					diag.WithLabel(prev, "previous definition is here")
+				}
+				a.reporter.Report(diag)
 				continue
 			}
 			defined[name] = true
+			declPositions[name] = decl.Name.Pos
 			if name == "main" && a.packagePath == "" {
 				hasMain = true
 			}
@@ -90,11 +99,18 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		case *ast.ConstDecl:
 			name := decl.Name.Text
 			if defined[name] {
-				a.reporter.Error(decl.Name.Pos, report.DuplicateDeclaration,
-					"top-level declaration %q is already defined", name)
+				diag := report.NewError(
+					decl.Name.Pos, report.DuplicateDeclaration,
+					"top-level declaration `%s` is already defined", name,
+				)
+				if prev, ok := declPositions[name]; ok && prev.Source != nil {
+					diag.WithLabel(prev, "previous definition is here")
+				}
+				a.reporter.Report(diag)
 				continue
 			}
 			defined[name] = true
+			declPositions[name] = decl.Name.Pos
 			hirConst := &hir.Const{
 				Name:    name,
 				NamePos: decl.Name.Pos,
@@ -108,11 +124,18 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		case *ast.TypeDecl:
 			name := decl.Name.Text
 			if defined[name] {
-				a.reporter.Error(decl.Name.Pos, report.DuplicateDeclaration,
-					"top-level declaration %q is already defined", name)
+				diag := report.NewError(
+					decl.Name.Pos, report.DuplicateDeclaration,
+					"top-level declaration `%s` is already defined", name,
+				)
+				if prev, ok := declPositions[name]; ok && prev.Source != nil {
+					diag.WithLabel(prev, "previous definition is here")
+				}
+				a.reporter.Report(diag)
 				continue
 			}
 			defined[name] = true
+			declPositions[name] = decl.Name.Pos
 			hirDecl := &hir.TypeDecl{
 				Name:    name,
 				NamePos: decl.Name.Pos,
@@ -155,23 +178,31 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				fn.Result = nil
 			}
 		}
-		seenParams := make(map[string]bool, len(decl.Params))
+		seenParams := make(map[string]reader.Position, len(decl.Params))
 		for _, param := range decl.Params {
 			paramType := a.resolveTypeExpr(param.Type)
 			if paramType == nil {
 				continue
 			}
 			if types.Equal(paramType, types.UnitType) {
-				a.reporter.Error(param.Type.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type")
+				a.reporter.Report(report.NewError(
+					param.Type.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("remove `unit` from this parameter; parameters must have a value type"))
 				continue
 			}
-			if seenParams[param.Name.Text] {
-				a.reporter.Error(param.Name.Pos, report.DuplicateParameter,
-					"parameter %q is already defined", param.Name.Text)
+			if prev, exists := seenParams[param.Name.Text]; exists {
+				diag := report.NewError(
+					param.Name.Pos, report.DuplicateParameter,
+					"parameter `%s` is already defined", param.Name.Text,
+				)
+				if prev.Source != nil {
+					diag.WithLabel(prev, "previous parameter is here")
+				}
+				a.reporter.Report(diag)
 				continue
 			}
-			seenParams[param.Name.Text] = true
+			seenParams[param.Name.Text] = param.Name.Pos
 			fn.Params = append(fn.Params, &hir.Param{
 				Local: &hir.Local{
 					Name:    param.Name.Text,
@@ -183,8 +214,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			})
 		}
 		if a.packagePath == "" && fn.Name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
-			a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
-				"main must have signature fn main()")
+			a.reporter.Report(report.NewError(
+				decl.Name.Pos, report.InvalidMainSignature,
+				"`main` must have signature `fn main()`",
+			).WithHelp("remove parameters and the explicit return type from `main`"))
 		}
 	}
 
@@ -195,7 +228,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 
 	if !hasMain && a.packagePath == "" {
-		a.reporter.Error(file.EOF.Pos, report.MissingMain, "program has no 'main' function")
+		a.reporter.Report(report.NewError(
+			file.EOF.Pos, report.MissingMain,
+			"program has no `main` function",
+		).WithHelp("define a top-level `fn main() {}` entry point"))
 	}
 
 	for _, sym := range a.constsOrder {
@@ -223,11 +259,17 @@ func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.
 	a.loops = nil
 	defer func() { a.loops = prevLoops }()
 	mark := a.reporter.Mark()
-	body := a.analyzeBlock(decl.Body, scope, nil)
+	body := a.analyzeBlock(decl.Body, scope, expectation{})
 	if decl.Result != nil && fn.Result != nil && !mark.Changed() {
 		if blockFlow(body).canFallthrough {
-			a.reporter.Error(tailPosition(decl.Body), report.MissingReturn,
-				"function %q with return type %s must return on all paths", fn.Name, fn.Result)
+			diag := report.NewError(
+				tailPosition(decl.Body), report.MissingReturn,
+				"function `%s` with return type `%s` must return on all paths", fn.Name, fn.Result,
+			).WithHelp("ensure every path ends with an explicit `return` statement")
+			if fn.NamePos.Source != nil {
+				diag.WithLabel(fn.NamePos, "function declared to return `%s` here", fn.Result)
+			}
+			a.reporter.Report(diag)
 		}
 	}
 	return body
@@ -248,7 +290,7 @@ func tailPosition(block *ast.Block) reader.Position {
 	}
 }
 
-func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected types.Type) *hir.Block {
+func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected expectation) *hir.Block {
 	prev := a.scope
 	a.scope = scope
 	defer func() { a.scope = prev }()
@@ -256,7 +298,7 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ty
 	result := &hir.Block{Pos: block.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
 	terminated := false
 	for i, stmt := range block.Stmts {
-		var tailExpected types.Type
+		var tailExpected expectation
 		if i == len(block.Stmts)-1 && !terminated {
 			tailExpected = expected
 		}
@@ -294,15 +336,17 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ty
 			terminated = true
 		case *ast.ContinueStmt:
 			if len(a.loops) == 0 {
-				a.reporter.Error(s.Continue.Pos, report.ContinueOutsideLoop,
-					"continue is only allowed inside a loop")
+				a.reporter.Report(report.NewError(
+					s.Continue.Pos, report.ContinueOutsideLoop,
+					"`continue` is only allowed inside a loop",
+				).WithHelp("move `continue` into the body of a `for` loop"))
 			} else {
 				result.Stmts = append(result.Stmts, &hir.ContinueStmt{Pos: s.Position()})
 			}
 			result.Type = types.NeverType
 			terminated = true
 		case *ast.ExprStmt:
-			value, typ := a.analyzeExpr(s.Value, tailExpected)
+			value, typ := a.analyzeExprWith(s.Value, tailExpected)
 			if value != nil {
 				result.Stmts = append(result.Stmts, &hir.ExprStmt{Value: value, Pos: s.Position()})
 			}

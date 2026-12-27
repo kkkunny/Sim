@@ -24,7 +24,14 @@ func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
 
 		stmt := p.parseStmt()
 		if p.failed {
-			return block
+			if p.current.Kind == token.Eof || p.current.Kind == token.Illegal {
+				return block
+			}
+			p.recoverStatement()
+			if p.failed {
+				return block
+			}
+			continue
 		}
 		if stmt != nil {
 			block.Stmts = append(block.Stmts, stmt)
@@ -42,10 +49,16 @@ func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
 			return block
 		}
 		if !isSeparator(p.current.Kind) {
-			p.reporter.Error(p.current.Pos, report.ExpectedSeparator,
-				"expected a statement separator, found %s", p.current)
+			p.reporter.Report(report.NewError(
+				p.current.Pos, report.ExpectedSeparator,
+				"expected a statement separator, found %s", describeToken(p.current),
+			).WithHelp("separate statements with a newline or `;`"))
 			p.failed = true
-			return block
+			p.recoverStatement()
+			if p.failed {
+				return block
+			}
+			continue
 		}
 		p.skipSeparators()
 	}
@@ -67,7 +80,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 	case token.Break:
 		return p.parseBreak()
 	case token.Continue:
-		tok := p.expect(token.Continue, "'continue'")
+		tok := p.expect(token.Continue, "`continue`")
 		if p.failed {
 			return nil
 		}
@@ -86,7 +99,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 }
 
 func (p *Parser) parseBreak() *ast.BreakStmt {
-	breakTok := p.expect(token.Break, "'break'")
+	breakTok := p.expect(token.Break, "`break`")
 	if p.failed {
 		return nil
 	}
@@ -101,7 +114,7 @@ func (p *Parser) parseBreak() *ast.BreakStmt {
 }
 
 func (p *Parser) parseFor() ast.Expr {
-	forTok := p.expect(token.For, "'for'")
+	forTok := p.expect(token.For, "`for`")
 	if p.current.Kind != token.LBrace {
 		forIn := false
 		inTok := token.Token{}
@@ -115,8 +128,10 @@ func (p *Parser) parseFor() ast.Expr {
 			inTok = p.peekToken(1)
 		}
 		if forIn {
-			p.reporter.Error(inTok.Pos, report.UnsupportedForIn,
-				"for-in loops are not supported until the iterator feature")
+			p.reporter.Report(report.NewError(
+				inTok.Pos, report.UnsupportedForIn,
+				"`for ... in ...` loops are not supported yet",
+			).WithHelp("use a condition loop such as `for condition { ... }` for now"))
 			p.failed = true
 			return nil
 		}
@@ -133,7 +148,7 @@ func (p *Parser) parseFor() ast.Expr {
 	}
 	if p.current.Kind != token.LBrace {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected '{', found %s", p.current)
+			"expected `{`, found %s", describeToken(p.current))
 		p.failed = true
 		return nil
 	}
@@ -147,7 +162,7 @@ func (p *Parser) parseFor() ast.Expr {
 }
 
 func (p *Parser) parseReturn() *ast.ReturnStmt {
-	ret := p.expect(token.Return, "'return'")
+	ret := p.expect(token.Return, "`return`")
 	if p.failed {
 		return nil
 	}
@@ -162,7 +177,7 @@ func (p *Parser) parseReturn() *ast.ReturnStmt {
 }
 
 func (p *Parser) parseLet() *ast.LetStmt {
-	letTok := p.expect(token.Let, "'let'")
+	letTok := p.expect(token.Let, "`let`")
 	mut := false
 	if p.current.Kind == token.Mut {
 		mut = true
@@ -192,8 +207,10 @@ func (p *Parser) parseLet() *ast.LetStmt {
 	}
 
 	if typeName == nil && value == nil {
-		p.reporter.Error(name.Pos, report.MissingLetTypeOrValue,
-			"let binding %q requires a type annotation or an initializer", name.Text)
+		p.reporter.Report(report.NewError(
+			name.Pos, report.MissingLetTypeOrValue,
+			"let binding `%s` requires a type annotation or an initializer", name.Text,
+		).WithHelp("add `: type` after the name or initialize it with `= value`"))
 		p.failed = true
 		return nil
 	}

@@ -1,6 +1,9 @@
 package analyze
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -21,8 +24,10 @@ func (a *Analyzer) resolveStructType(path []token.Token, pos reader.Position) (t
 	}
 	_, st, ok := types.AsStruct(typ)
 	if !ok {
-		a.reporter.Error(pos, report.NotStruct,
-			"type %s is not a struct", typ)
+		a.reporter.Report(report.NewError(
+			pos, report.NotStruct,
+			"type `%s` is not a struct", typ,
+		).WithHelp("struct literals and field access require a struct type"))
 		return nil, nil, false
 	}
 	return typ, st, true
@@ -39,31 +44,50 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 	for _, init := range expr.Fields {
 		idx := st.FieldIndex(init.Name.Text)
 		if idx < 0 {
-			a.reporter.Error(init.Name.Pos, report.UnknownField,
-				"struct %s has no field %q", structType, init.Name.Text)
+			diag := report.NewError(
+				init.Name.Pos, report.UnknownField,
+				"struct `%s` has no field `%s`", structType, init.Name.Text,
+			)
+			candidates := a.structFieldCandidates(st)
+			a.addDidYouMean(diag, init.Name.Text, candidates)
+			addAvailableNames(diag, "fields of this struct", candidates)
+			a.reporter.Report(diag)
 			okFields = false
 			continue
 		}
-		if provided[idx] != nil {
-			a.reporter.Error(init.Name.Pos, report.DuplicateField,
-				"field %q is initialized more than once", init.Name.Text)
+		if prev := provided[idx]; prev != nil {
+			diag := report.NewError(
+				init.Name.Pos, report.DuplicateField,
+				"field `%s` is initialized more than once", init.Name.Text,
+			)
+			diag.WithLabel(prev.Name.Pos, "first initialized here")
+			a.reporter.Report(diag)
 			okFields = false
 			continue
 		}
 		provided[idx] = init
 		field := st.Fields[idx]
 		if !field.Pub && st.PackagePath != a.packagePath {
-			a.reporter.Error(init.Name.Pos, report.PrivateField,
-				"field %q of struct %s is private", field.Name, structType)
+			a.reporter.Report(report.NewError(
+				init.Name.Pos, report.PrivateField,
+				"field `%s` of struct `%s` is private", field.Name, structType,
+			).WithHelp("mark the field with `pub` or construct the struct inside its declaring package"))
 			okFields = false
 		}
 	}
+	var missing []string
 	for i, field := range st.Fields {
 		if provided[i] == nil {
-			a.reporter.Error(expr.Position(), report.MissingField,
-				"struct literal %s is missing field %q", structType, field.Name)
+			missing = append(missing, field.Name)
 			okFields = false
 		}
+	}
+	if len(missing) > 0 {
+		diag := report.NewError(
+			expr.Position(), report.MissingField,
+			"struct literal `%s` is missing %s", structType, missingFieldText(missing),
+		).WithHelp("initialize every field of the struct in the literal")
+		a.reporter.Report(diag)
 	}
 
 	values := make([]hir.Expr, len(st.Fields))
@@ -73,16 +97,29 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 			continue
 		}
 		mark := a.reporter.Mark()
-		value, valueType := a.analyzeExpr(init.Value, field.Type)
+		value, valueType := a.analyzeExprWith(init.Value, expectation{
+			typ:    field.Type,
+			pos:    field.Pos,
+			reason: fmt.Sprintf("field `%s` is declared with type `%s` here", field.Name, field.Type),
+		})
 		if value == nil || valueType == nil {
 			okFields = false
 			continue
 		}
 		if !types.Equal(valueType, field.Type) {
 			if !mark.Changed() {
-				a.reporter.Error(init.Value.Position(), report.TypeMismatch,
-					"expected field %q to have type %s, found %s",
-					field.Name, field.Type, valueType)
+				diag := report.NewError(
+					init.Value.Position(), report.TypeMismatch,
+					"expected field `%s` to have type `%s`, found `%s`",
+					field.Name, field.Type, valueType,
+				)
+				if field.Pos.Source != nil {
+					diag.WithLabel(field.Pos, "field `%s` is declared with type `%s` here", field.Name, field.Type)
+				}
+				if help := typeMismatchHelp(field.Type, valueType); help != "" {
+					diag.WithHelp("%s", help)
+				}
+				a.reporter.Report(diag)
 			}
 			okFields = false
 			continue
@@ -103,6 +140,17 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 	}, structType
 }
 
+func missingFieldText(names []string) string {
+	if len(names) == 1 {
+		return fmt.Sprintf("field `%s`", names[0])
+	}
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = "`" + name + "`"
+	}
+	return "fields " + strings.Join(quoted, ", ")
+}
+
 func (a *Analyzer) analyzeFieldExpr(expr *ast.FieldExpr) (hir.Expr, types.Type) {
 	base, baseType := a.analyzeExpr(expr.Base, nil)
 	if base == nil || baseType == nil {
@@ -112,22 +160,35 @@ func (a *Analyzer) analyzeFieldExpr(expr *ast.FieldExpr) (hir.Expr, types.Type) 
 }
 
 func (a *Analyzer) resolveField(base hir.Expr, baseType types.Type, fieldTok token.Token, pos reader.Position) (hir.Expr, types.Type) {
+	if baseType == nil {
+		return nil, nil
+	}
 	_, st, ok := types.AsStruct(baseType)
 	if !ok {
-		a.reporter.Error(pos, report.InvalidFieldAccess,
-			"cannot access field %q on non-struct type %s", fieldTok.Text, baseType)
+		a.reporter.Report(report.NewError(
+			pos, report.InvalidFieldAccess,
+			"cannot access field `%s` on non-struct type `%s`", fieldTok.Text, baseType,
+		).WithHelp("field access requires a struct type"))
 		return nil, nil
 	}
 	idx := st.FieldIndex(fieldTok.Text)
 	if idx < 0 {
-		a.reporter.Error(fieldTok.Pos, report.UnknownField,
-			"struct %s has no field %q", baseType, fieldTok.Text)
+		diag := report.NewError(
+			fieldTok.Pos, report.UnknownField,
+			"struct `%s` has no field `%s`", baseType, fieldTok.Text,
+		)
+		candidates := a.structFieldCandidates(st)
+		a.addDidYouMean(diag, fieldTok.Text, candidates)
+		addAvailableNames(diag, "fields of this struct", candidates)
+		a.reporter.Report(diag)
 		return nil, nil
 	}
 	field := st.Fields[idx]
 	if !field.Pub && st.PackagePath != a.packagePath {
-		a.reporter.Error(fieldTok.Pos, report.PrivateField,
-			"field %q of struct %s is private", field.Name, baseType)
+		a.reporter.Report(report.NewError(
+			fieldTok.Pos, report.PrivateField,
+			"field `%s` of struct `%s` is private", field.Name, baseType,
+		).WithHelp("mark the field with `pub` or access it from its declaring package"))
 		return nil, nil
 	}
 	return &hir.FieldExpr{
@@ -147,16 +208,26 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 	case *ast.IdentExpr:
 		b, ok := a.scope.lookup(e.Name.Text)
 		if !ok {
-			a.reporter.Error(e.Name.Pos, report.UnknownIdentifier,
-				"unknown identifier %q", e.Name.Text)
+			diag := report.NewError(
+				e.Name.Pos, report.UnknownIdentifier,
+				"unknown identifier `%s`", e.Name.Text,
+			)
+			a.addDidYouMean(diag, e.Name.Text, a.identifierCandidates())
+			a.reporter.Report(diag)
 			return nil, nil, nil, false
 		}
 		b.local.Used = true
+		if b.local.Type == nil {
+			return &hir.LocalRef{Pos: e.Position(), Local: b.local}, nil, nil, true
+		}
 		return &hir.LocalRef{Pos: e.Position(), Local: b.local}, b.local.Type, b.local, true
 	case *ast.FieldExpr:
 		base, baseType, root, ok := a.analyzePlace(e.Base)
 		if !ok {
 			return nil, nil, nil, false
+		}
+		if baseType == nil {
+			return nil, nil, nil, true
 		}
 		target, typ := a.resolveField(base, baseType, e.Field, e.Position())
 		if target == nil || typ == nil {

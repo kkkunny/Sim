@@ -54,9 +54,23 @@ func (p *Parser) Parse() *ast.File {
 	p.skipSeparators()
 	file := &ast.File{}
 	for p.current.Kind != token.Eof {
-		if p.failed || p.current.Kind == token.Illegal {
+		if p.current.Kind == token.Illegal {
 			p.failed = true
 			break
+		}
+		if p.current.Kind == token.RBrace && p.reporter.HasErrors() {
+			p.advance()
+			p.skipSeparators()
+			continue
+		}
+		if p.failed {
+			if p.current.Kind == token.Eof {
+				break
+			}
+			p.synchronizeDeclaration()
+			if p.current.Kind == token.Eof {
+				break
+			}
 		}
 		pub := false
 		if p.current.Kind == token.Pub {
@@ -77,7 +91,14 @@ func (p *Parser) Parse() *ast.File {
 			p.unexpected("a top-level declaration")
 		}
 		if p.failed {
-			break
+			if p.current.Kind == token.Eof || p.current.Kind == token.Illegal {
+				break
+			}
+			p.synchronizeDeclaration()
+			if p.current.Kind == token.Eof {
+				break
+			}
+			continue
 		}
 		switch d := decl.(type) {
 		case *ast.FnDecl:
@@ -99,10 +120,16 @@ func (p *Parser) Parse() *ast.File {
 			break
 		}
 		if !isSeparator(p.current.Kind) {
-			p.reporter.Error(p.current.Pos, report.ExpectedSeparator,
-				"expected a statement separator, found %s", p.current)
+			p.reporter.Report(report.NewError(
+				p.current.Pos, report.ExpectedSeparator,
+				"expected a statement separator, found %s", describeToken(p.current),
+			).WithHelp("separate declarations with a newline or `;`"))
 			p.failed = true
-			break
+			p.synchronizeDeclaration()
+			if p.current.Kind == token.Eof {
+				break
+			}
+			continue
 		}
 		p.skipSeparators()
 	}
@@ -122,20 +149,112 @@ func (p *Parser) expect(kind token.Kind, what string) token.Token {
 		p.failed = true
 		return p.current
 	}
-	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected %s, found %s", what, p.current)
+	p.reporter.Error(p.current.Pos, report.ExpectedToken,
+		"expected %s, found %s", what, describeToken(p.current))
 	p.failed = true
 	return p.current
 }
 
 func (p *Parser) unexpected(expected string) {
 	p.reporter.Error(p.current.Pos, report.UnexpectedToken,
-		"expected %s, found %s", expected, p.current)
+		"expected %s, found %s", expected, describeToken(p.current))
 	p.failed = true
 }
 
 func (p *Parser) unclosedBlock(lbrace token.Token) {
-	p.reporter.Error(lbrace.Pos, report.UnclosedBlock, "unclosed block: expected '}'")
+	p.reporter.Report(report.NewError(
+		lbrace.Pos, report.UnclosedBlock,
+		"unclosed block: expected `}`",
+	).WithHelp("add a matching `}` to close this block"))
 	p.failed = true
+}
+
+// synchronizeDeclaration 在顶层声明解析失败后跳到下一个可能的顶层声明
+func (p *Parser) synchronizeDeclaration() {
+	p.failed = false
+	p.parenDepth = 0
+	depth := 0
+	for {
+		if depth == 0 && startsDeclaration(p.current.Kind) {
+			return
+		}
+		switch p.current.Kind {
+		case token.Eof:
+			return
+		case token.LParen, token.LBracket, token.LBrace:
+			depth++
+			p.current = p.nextToken()
+		case token.RParen, token.RBracket, token.RBrace:
+			if depth > 0 {
+				depth--
+			}
+			p.current = p.nextToken()
+		default:
+			p.current = p.nextToken()
+		}
+	}
+}
+
+// recoverStatement 在当前块内跳过出错语句，停在分隔符之后或块的 `}` 前
+func (p *Parser) recoverStatement() {
+	p.parenDepth = 0
+	depth := 0
+	for {
+		switch p.current.Kind {
+		case token.Eof, token.Illegal:
+			p.failed = true
+			return
+		case token.LParen, token.LBracket, token.LBrace:
+			depth++
+			p.current = p.nextToken()
+		case token.RParen, token.RBracket:
+			if depth > 0 {
+				depth--
+			}
+			p.current = p.nextToken()
+		case token.RBrace:
+			if depth == 0 {
+				p.failed = false
+				return
+			}
+			depth--
+			p.current = p.nextToken()
+		case token.Newline, token.Semicolon:
+			if depth == 0 {
+				p.current = p.nextToken()
+				p.failed = false
+				p.skipSeparators()
+				return
+			}
+			p.current = p.nextToken()
+		default:
+			p.current = p.nextToken()
+		}
+	}
+}
+
+func startsDeclaration(kind token.Kind) bool {
+	switch kind {
+	case token.Fn, token.Const, token.Type, token.Use, token.Pub:
+		return true
+	default:
+		return false
+	}
+}
+
+func describeToken(tok token.Token) string {
+	switch tok.Kind {
+	case token.Eof:
+		return "end of file"
+	case token.Newline:
+		return "newline"
+	case token.Illegal:
+		return "invalid token"
+	}
+	if tok.Text != "" {
+		return "`" + tok.Text + "`"
+	}
+	return tok.Kind.String()
 }
 
 func (p *Parser) skipSeparators() {

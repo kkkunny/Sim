@@ -100,30 +100,49 @@ func (a *Analyzer) resolveExternalPackage(segments []token.Token) (*packageExpor
 func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Position) (hir.Expr, types.Type) {
 	exp, nameTok, ok := a.resolveExternalPackage(segments)
 	if !ok {
-		a.reporter.Error(pathPosition(segments), report.UnknownPath,
-			"unknown package path %q", strings.Join(tokenTexts(segments[:len(segments)-1]), "::"))
+		path := strings.Join(tokenTexts(segments[:len(segments)-1]), "::")
+		diag := report.NewError(
+			pathPosition(segments), report.UnknownPath,
+			"unknown package path `%s`", path,
+		)
+		a.addDidYouMean(diag, path, a.packageCandidates())
+		a.reporter.Report(diag)
 		return nil, nil
 	}
 	if c, ok := exp.Consts[nameTok.Text]; ok {
 		if !c.Pub {
-			a.reporter.Error(pathPosition(segments), report.PrivateItem,
-				"constant %q in package %q is private", nameTok.Text, exp.Path)
+			a.reporter.Report(report.NewError(
+				pathPosition(segments), report.PrivateItem,
+				"constant `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the constant with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
 		return &hir.ConstRef{Pos: pos, Const: c}, c.Type
 	}
 	if fn, ok := exp.Functions[nameTok.Text]; ok {
 		if !fn.Pub {
-			a.reporter.Error(pathPosition(segments), report.PrivateItem,
-				"function %q in package %q is private", nameTok.Text, exp.Path)
+			a.reporter.Report(report.NewError(
+				pathPosition(segments), report.PrivateItem,
+				"function `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the function with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
-		a.reporter.Error(pos, report.UnknownIdentifier,
-			"function %q must be called", nameTok.Text)
+		a.reporter.Report(report.NewError(
+			pos, report.UnknownIdentifier,
+			"function `%s` must be called", nameTok.Text,
+		).WithHelp("add `(...)` after the function name to call it"))
 		return nil, nil
 	}
-	a.reporter.Error(pathPosition(segments), report.UnknownPath,
-		"package %q has no declaration %q", exp.Path, nameTok.Text)
+	diag := report.NewError(
+		pathPosition(segments), report.UnknownPath,
+		"package `%s` has no declaration `%s`", exp.Path, nameTok.Text,
+	)
+	names := mapKeys(exp.Consts)
+	names = append(names, mapKeys(exp.Functions)...)
+	names = append(names, mapKeys(exp.Types)...)
+	a.addDidYouMean(diag, nameTok.Text, names)
+	addAvailableNames(diag, "declarations in this package", names)
+	a.reporter.Report(diag)
 	return nil, nil
 }
 
@@ -151,8 +170,13 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 	pkgPath := strings.Join(parts, "/")
 	exp, ok := a.projectPackages[pkgPath]
 	if !ok {
-		a.reporter.Error(pathPosition(use.Path), report.UnknownPath,
-			"unknown package path %q", strings.Join(parts, "::"))
+		displayPath := strings.Join(parts, "::")
+		diag := report.NewError(
+			pathPosition(use.Path), report.UnknownPath,
+			"unknown package path `%s`", displayPath,
+		)
+		a.addDidYouMean(diag, displayPath, a.packageCandidates())
+		a.reporter.Report(diag)
 		return
 	}
 	if use.Glob {
@@ -188,8 +212,10 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				_, conflict = a.globTypes[item.name]
 			}
 			if conflict {
-				a.reporter.Error(use.Position(), report.ImportConflict,
-					"imported name %q conflicts with an existing name", item.name)
+				a.reporter.Report(report.NewError(
+					use.Position(), report.ImportConflict,
+					"imported name `%s` conflicts with an existing name", item.name,
+				).WithHelp("rename the local declaration or import the package with an explicit `as` alias"))
 				continue
 			}
 			switch item.kind {
@@ -222,8 +248,10 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 		_, conflict = a.globTypes[alias]
 	}
 	if conflict {
-		a.reporter.Error(aliasTok.Pos, report.ImportConflict,
-			"import alias %q conflicts with an existing name", alias)
+		a.reporter.Report(report.NewError(
+			aliasTok.Pos, report.ImportConflict,
+			"import alias `%s` conflicts with an existing name", alias,
+		).WithHelp("choose a different alias with `as`, for example `use %s as other`", strings.Join(parts, "::")))
 		return
 	}
 	a.imports[alias] = exp

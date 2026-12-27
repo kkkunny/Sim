@@ -1,6 +1,6 @@
 // 测试内容：不同位宽整数之间不能直接比较
-// 期望：编译错误 type-mismatch，位置覆盖比较表达式
-//@ error type-mismatch
+// 期望：编译错误 operator-type-mismatch，位置覆盖比较表达式
+//@ error operator-type-mismatch
 fn main() {
     let a: i8 = 1
     let b: i32 = 2

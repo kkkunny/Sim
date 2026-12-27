@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/kkkunny/go-llvm"
 
@@ -19,7 +20,10 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
-const usageText = `usage: sim <stage> <file.sim>
+const usageText = `usage: sim [--error-format=text|json] <stage> <file.sim>
+
+options:
+  --error-format=text|json  format diagnostics (default: text)
 
 stages:
   lex      print tokens
@@ -30,28 +34,66 @@ stages:
   debug    compile and run examples/main.sim (or the given file) from a temporary directory
 `
 
+type errorFormat string
+
+const (
+	formatText errorFormat = "text"
+	formatJSON errorFormat = "json"
+)
+
 func main() {
-	if len(os.Args) < 2 {
-		usage()
-	}
-	stage := os.Args[1]
-	args := os.Args[2:]
+	stage, format, args := parseArgs(os.Args[1:])
 	switch stage {
 	case "lex":
-		lexSource(sourcePath(args))
+		lexSource(sourcePath(args), format)
 	case "parse":
-		parseSource(sourcePath(args))
+		parseSource(sourcePath(args), format)
 	case "analyze":
-		analyzeSource(sourcePath(args))
+		analyzeSource(sourcePath(args), format)
 	case "codegen":
-		codegenSource(sourcePath(args))
+		codegenSource(sourcePath(args), format)
 	case "compile":
-		compileSource(sourcePath(args))
+		compileSource(sourcePath(args), format)
 	case "debug":
-		debugSource(args)
+		debugSource(args, format)
 	default:
 		fmt.Fprintf(os.Stderr, "error: unknown stage %q\n", stage)
 		usage()
+	}
+}
+
+func parseArgs(raw []string) (stage string, format errorFormat, args []string) {
+	format = formatText
+	for i := 0; i < len(raw); i++ {
+		arg := raw[i]
+		switch {
+		case arg == "--error-format":
+			if i+1 >= len(raw) {
+				fatalf("--error-format requires a value (text or json)")
+			}
+			i++
+			format = parseErrorFormat(raw[i])
+		case strings.HasPrefix(arg, "--error-format="):
+			format = parseErrorFormat(strings.TrimPrefix(arg, "--error-format="))
+		case strings.HasPrefix(arg, "-") && arg != "-":
+			fatalf("unknown option %q", arg)
+		default:
+			args = append(args, arg)
+		}
+	}
+	if len(args) == 0 {
+		usage()
+	}
+	return args[0], format, args[1:]
+}
+
+func parseErrorFormat(value string) errorFormat {
+	switch errorFormat(value) {
+	case formatText, formatJSON:
+		return errorFormat(value)
+	default:
+		fatalf("unknown error format %q (expected text or json)", value)
+		return formatText
 	}
 }
 
@@ -85,9 +127,15 @@ func readSource(path string) *reader.Source {
 	return src
 }
 
-func printDiagnosticsOrExit(reporter *report.Reporter) {
+func printDiagnosticsOrExit(reporter *report.Reporter, format errorFormat) {
 	if reporter.HasErrors() {
-		reporter.Print(os.Stderr)
+		if format == formatJSON {
+			if err := reporter.PrintJSON(os.Stderr); err != nil {
+				fatalf("write diagnostics: %v", err)
+			}
+		} else {
+			reporter.Print(os.Stderr)
+		}
 		os.Exit(1)
 	}
 }
@@ -100,7 +148,7 @@ func newSession(path string) *driver.Session {
 	return driver.New(config.Options{ProjectRoot: filepath.Dir(abs)})
 }
 
-func lexSource(path string) {
+func lexSource(path string, format errorFormat) {
 	src := readSource(path)
 	reporter := report.NewReporter()
 	lexer := lex.New(src, reporter)
@@ -114,28 +162,28 @@ func lexSource(path string) {
 			break
 		}
 	}
-	printDiagnosticsOrExit(reporter)
+	printDiagnosticsOrExit(reporter, format)
 }
 
-func parseSource(path string) {
+func parseSource(path string, format errorFormat) {
 	src := readSource(path)
 	session := driver.New(config.Options{})
 	file := session.ParseSource(path, src.Bytes())
-	printDiagnosticsOrExit(session.Reporter())
+	printDiagnosticsOrExit(session.Reporter(), format)
 	dump.AST(os.Stdout, file)
 }
 
-func analyzeSource(path string) {
+func analyzeSource(path string, format errorFormat) {
 	session := newSession(path)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter())
+	printDiagnosticsOrExit(session.Reporter(), format)
 	dump.HIR(os.Stdout, program)
 }
 
-func codegenSource(path string) {
+func codegenSource(path string, format errorFormat) {
 	session := newSession(path)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter())
+	printDiagnosticsOrExit(session.Reporter(), format)
 
 	backend, err := compiler.NewBackend()
 	if err != nil {
@@ -153,10 +201,10 @@ func codegenSource(path string) {
 	fmt.Print(module.String())
 }
 
-func compileSource(path string) {
+func compileSource(path string, format errorFormat) {
 	session := newSession(path)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter())
+	printDiagnosticsOrExit(session.Reporter(), format)
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -168,7 +216,7 @@ func compileSource(path string) {
 	}
 }
 
-func debugSource(args []string) {
+func debugSource(args []string, format errorFormat) {
 	if len(args) > 1 {
 		usage()
 	}
@@ -178,7 +226,7 @@ func debugSource(args []string) {
 	}
 	session := newSession(path)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter())
+	printDiagnosticsOrExit(session.Reporter(), format)
 
 	dir, err := os.MkdirTemp("", "sim-debug-*")
 	if err != nil {

@@ -1,6 +1,8 @@
 package analyze
 
 import (
+	"fmt"
+
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -11,8 +13,10 @@ import (
 func (a *Analyzer) finishScope(scope *localScope) {
 	for _, b := range scope.order {
 		if !b.exempt && !b.local.Used {
-			a.reporter.Error(b.local.Pos, report.UnusedLocal,
-				"local variable %q is never used", b.local.Name)
+			a.reporter.Report(report.NewError(
+				b.local.Pos, report.UnusedLocal,
+				"local variable `%s` is never used", b.local.Name,
+			).WithHelp("remove this binding or use its value"))
 		}
 	}
 }
@@ -25,8 +29,11 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 	if hasAnnotation {
 		declared = a.resolveTypeExpr(stmt.Type)
 		if declared != nil && types.Equal(declared, types.UnitType) {
-			a.reporter.Error(stmt.Type.Position(), report.UnitNotReturnType,
-				"unit is only allowed as a function return type")
+			a.reporter.Report(report.NewError(
+				stmt.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("remove the `unit` annotation; local bindings must have a value type"))
+			a.bindErroredLocal(scope, stmt)
 			return nil
 		}
 	}
@@ -34,27 +41,40 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 	var init hir.Expr
 	var initType types.Type
 	if stmt.Value != nil {
-		init, initType = a.analyzeExpr(stmt.Value, declared)
+		expected := expectation{typ: declared}
+		if hasAnnotation && declared != nil {
+			expected.pos = stmt.Type.Position()
+			expected.reason = fmt.Sprintf("`%s` is declared with type `%s` here", stmt.Name.Text, declared)
+		}
+		init, initType = a.analyzeExprWith(stmt.Value, expected)
 	}
 
 	if hasAnnotation && declared == nil {
+		a.bindErroredLocal(scope, stmt)
 		return nil
 	}
 	if !hasAnnotation {
 		if initType == nil {
+			a.bindErroredLocal(scope, stmt)
 			return nil
 		}
 		if types.Equal(initType, types.UnitType) {
-			a.reporter.Error(stmt.Value.Position(), report.UnitNotStorable,
-				"unit value cannot be stored in a local binding")
+			a.reporter.Report(report.NewError(
+				stmt.Value.Position(), report.UnitNotStorable,
+				"unit value cannot be stored in a local binding",
+			).WithHelp("unit is the result of statements such as assignments; store an expression with a value instead"))
+			a.bindErroredLocal(scope, stmt)
 			return nil
 		}
 		declared = initType
 	}
 	if stmt.Value == nil {
 		if !types.HasZero(declared) {
-			a.reporter.Error(stmt.Type.Position(), report.MissingZeroValue,
-				"type %s has no zero value; provide an initializer", declared)
+			a.reporter.Report(report.NewError(
+				stmt.Type.Position(), report.MissingZeroValue,
+				"type `%s` has no zero value; provide an initializer", declared,
+			).WithHelp("initialize the binding explicitly, for example `let %s: %s = ...`", stmt.Name.Text, declared))
+			a.bindErroredLocal(scope, stmt)
 			return nil
 		}
 		init = zeroExpr(declared, stmt.Name.Pos)
@@ -67,8 +87,14 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 		Mutable: stmt.Mut,
 	}
 	if existing, exists := scope.bindings[local.Name]; exists {
-		a.reporter.Error(stmt.Name.Pos, report.DuplicateLocal,
-			"local variable %q is already defined in this scope", local.Name)
+		diag := report.NewError(
+			stmt.Name.Pos, report.DuplicateLocal,
+			"local variable `%s` is already defined in this scope", local.Name,
+		)
+		if existing.local.Pos.Source != nil {
+			diag.WithLabel(existing.local.Pos, "first declaration is here")
+		}
+		a.reporter.Report(diag)
 		existing.exempt = true
 		return nil
 	}
@@ -77,6 +103,24 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 	scope.bindings[local.Name] = b
 	scope.order = append(scope.order, b)
 	return &hir.LetStmt{Local: local, Init: init, Pos: stmt.Position()}
+}
+
+// bindErroredLocal 为初始化失败的绑定保留占位，避免后续引用产生级联错误
+func (a *Analyzer) bindErroredLocal(scope *localScope, stmt *ast.LetStmt) {
+	name := stmt.Name.Text
+	if _, exists := scope.bindings[name]; exists {
+		return
+	}
+	b := &binding{
+		local: &hir.Local{
+			Name:    name,
+			Pos:     stmt.Name.Pos,
+			Mutable: stmt.Mut,
+		},
+		exempt: true,
+	}
+	scope.bindings[name] = b
+	scope.order = append(scope.order, b)
 }
 
 func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
@@ -134,14 +178,24 @@ func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) (hir.Expr, types.Type) {
 	target, typ, root, ok := a.analyzePlace(expr)
 	if !ok {
 		if !mark.Changed() {
-			a.reporter.Error(expr.Position(), report.InvalidAssignmentTarget,
-				"left side of assignment is not assignable")
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.InvalidAssignmentTarget,
+				"left side of assignment is not assignable",
+			).WithHelp("only local variables and their fields can be assigned to"))
 		}
 		return nil, nil
 	}
 	if root != nil && !root.Mutable {
-		a.reporter.Error(expr.Position(), report.ImmutableAssignment,
-			"cannot assign to immutable variable %q", root.Name)
+		diag := report.NewError(
+			expr.Position(), report.ImmutableAssignment,
+			"cannot assign to immutable variable `%s`", root.Name,
+		)
+		if root.Pos.Source != nil {
+			diag.WithLabel(root.Pos, "`%s` is declared immutable here", root.Name)
+			insertPos := reader.Position{Source: root.Pos.Source, Begin: root.Pos.Begin, End: root.Pos.Begin}
+			diag.WithFix(insertPos, "mut ", "declare `%s` as mutable with `mut`", root.Name)
+		}
+		a.reporter.Report(diag)
 	}
 	return target, typ
 }

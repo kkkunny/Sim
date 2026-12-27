@@ -333,3 +333,32 @@ func TestParseStopsAfterLexicalError(t *testing.T) {
 		t.Fatalf("diagnostics = %+v", diags)
 	}
 }
+
+func TestParseRecoversAfterStatementError(t *testing.T) {
+	source := "fn main() {\n    let x = ;\n    let y = ;\n}\n"
+	_, diags := parseSource(source)
+	if len(diags) != 2 {
+		t.Fatalf("diagnostic count = %d, want 2: %+v", len(diags), diags)
+	}
+	for i, diag := range diags {
+		if diag.Code != report.UnexpectedToken {
+			t.Fatalf("diagnostic %d code = %s, want unexpected-token", i, diag.Code)
+		}
+		if diag.Message != "expected an expression, found `;`" {
+			t.Fatalf("diagnostic %d message = %q", i, diag.Message)
+		}
+	}
+	if diags[0].Position.Begin >= diags[1].Position.Begin {
+		t.Fatalf("diagnostics not in source order: %+v", diags)
+	}
+}
+
+func TestParseMissingSeparatorHasHelp(t *testing.T) {
+	_, diags := parseSource("fn main() { {} {} }")
+	if len(diags) != 1 || diags[0].Code != report.ExpectedSeparator {
+		t.Fatalf("diagnostics = %+v", diags)
+	}
+	if len(diags[0].Helps) == 0 {
+		t.Fatalf("missing separator diagnostic has no help: %+v", diags[0])
+	}
+}

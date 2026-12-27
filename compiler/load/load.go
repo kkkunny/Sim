@@ -88,8 +88,10 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 		}
 		if dep, exists := l.nodes[ref.pkgPath]; exists {
 			if dep.state == pkgLoading {
-				l.reporter.Error(ref.pos, report.DependencyCycle,
-					"package dependency cycle involving %q", ref.pkgPath)
+				l.reporter.Report(report.NewError(
+					ref.pos, report.DependencyCycle,
+					"package dependency cycle involving `%s`", ref.pkgPath,
+				).WithHelp("remove one of the `use` edges so package dependencies form a DAG"))
 			}
 			continue
 		}
@@ -104,8 +106,10 @@ func (l *loader) parsePackage(dir string) *ast.File {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		src := reader.New(filepath.Join(dir, "<unreadable>"), nil)
-		l.reporter.Error(src.Position(0, 0), report.UnknownPath,
-			"cannot read package directory %s", dir)
+		l.reporter.Report(report.NewError(
+			src.Position(0, 0), report.UnknownPath,
+			"cannot read package directory `%s`", dir,
+		).WithHelp("check that the package directory exists and is readable"))
 		return &ast.File{EOF: token.Token{Kind: token.Eof, Pos: src.Position(0, 0)}}
 	}
 	var names []string
@@ -124,8 +128,10 @@ func (l *loader) parsePackage(dir string) *ast.File {
 		data, err := os.ReadFile(full)
 		if err != nil {
 			src := reader.New(full, nil)
-			l.reporter.Error(src.Position(0, 0), report.UnknownPath,
-				"cannot read source file %s", full)
+			l.reporter.Report(report.NewError(
+				src.Position(0, 0), report.UnknownPath,
+				"cannot read source file `%s`", full,
+			).WithHelp("check that the file exists and is readable"))
 			continue
 		}
 		src := reader.New(full, data)

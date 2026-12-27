@@ -9,9 +9,9 @@ import (
 )
 
 func (a *Analyzer) analyzeLogical(expr *ast.BinaryExpr) (hir.Expr, types.Type) {
-	left, leftType := a.analyzeExpr(expr.Left, types.BoolType)
-	right, rightType := a.analyzeExpr(expr.Right, types.BoolType)
-	if left == nil || right == nil {
+	left, leftType := a.analyzeExprWith(expr.Left, expectation{typ: types.BoolType, code: report.OperatorTypeMismatch})
+	right, rightType := a.analyzeExprWith(expr.Right, expectation{typ: types.BoolType, code: report.OperatorTypeMismatch})
+	if left == nil || right == nil || leftType == nil || rightType == nil {
 		return nil, nil
 	}
 	if !types.Equal(leftType, types.BoolType) || !types.Equal(rightType, types.BoolType) {
@@ -89,7 +89,7 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		right, rightType = a.analyzeExpr(expr.Right, nil)
 	}
 
-	if left == nil || right == nil {
+	if left == nil || right == nil || leftType == nil || rightType == nil {
 		return nil, nil
 	}
 
@@ -97,15 +97,19 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		leftInt, leftOK := leftType.(types.Int)
 		rightInt, rightOK := rightType.(types.Int)
 		if !leftOK || !rightOK {
-			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator %s requires integer operands, found %s and %s",
-				expr.Op.Text, leftType, rightType)
+			a.reportBinaryTypeMismatch(
+				expr, leftType, rightType,
+				"operator `%s` requires integer operands, found `%s` and `%s`",
+				expr.Op.Text, leftType, rightType,
+			)
 			return nil, nil
 		}
 		if !types.Equal(leftInt, rightInt) {
-			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator %s requires operands of the same type, found %s and %s",
-				expr.Op.Text, leftInt, rightInt)
+			a.reportBinaryTypeMismatch(
+				expr, leftInt, rightInt,
+				"operator `%s` requires operands of the same type, found `%s` and `%s`",
+				expr.Op.Text, leftInt, rightInt,
+			)
 			return nil, nil
 		}
 		return &hir.BinaryExpr{
@@ -120,16 +124,20 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 
 	if comparison {
 		if !types.Equal(leftType, rightType) {
-			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator %s requires operands of the same type, found %s and %s",
-				expr.Op.Text, leftType, rightType)
+			a.reportBinaryTypeMismatch(
+				expr, leftType, rightType,
+				"operator `%s` requires operands of the same type, found `%s` and `%s`",
+				expr.Op.Text, leftType, rightType,
+			)
 			return nil, nil
 		}
 		switch leftType.(type) {
 		case types.Int, types.Bool, types.Float:
 		default:
-			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator %s is not supported for type %s", expr.Op.Text, leftType)
+			a.reportBinaryTypeMismatch(
+				expr, leftType, rightType,
+				"operator `%s` is not supported for type `%s`", expr.Op.Text, leftType,
+			)
 			return nil, nil
 		}
 		return &hir.BinaryExpr{
@@ -143,17 +151,21 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 	}
 
 	if !types.Equal(leftType, rightType) {
-		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"operator %s requires operands of the same type, found %s and %s",
-			expr.Op.Text, leftType, rightType)
+		a.reportBinaryTypeMismatch(
+			expr, leftType, rightType,
+			"operator `%s` requires operands of the same type, found `%s` and `%s`",
+			expr.Op.Text, leftType, rightType,
+		)
 		return nil, nil
 	}
 	switch leftType.(type) {
 	case types.Int, types.Float:
 	default:
-		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"operator %s requires numeric operands, found %s and %s",
-			expr.Op.Text, leftType, rightType)
+		a.reportBinaryTypeMismatch(
+			expr, leftType, rightType,
+			"operator `%s` requires numeric operands, found `%s` and `%s`",
+			expr.Op.Text, leftType, rightType,
+		)
 		return nil, nil
 	}
 	return &hir.BinaryExpr{
@@ -173,8 +185,10 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 		if lit, ok := expr.Operand.(*ast.IntegerLit); ok {
 			if floatType, ok := expected.(types.Float); ok {
 				if lit.Value.Lit.IntOverflow {
-					a.reporter.Error(expr.Position(), report.IntegerLiteralOutOfRange,
-						"negative integer literal -%s does not fit in %s", lit.Value.Text, floatType)
+					a.reporter.Report(report.NewError(
+						expr.Position(), report.IntegerLiteralOutOfRange,
+						"negative integer literal `-%s` does not fit in `%s`", lit.Value.Text, floatType,
+					).WithHelp("choose a wider target type or adjust the literal value"))
 				}
 				return &hir.FloatLit{Pos: expr.Position(), Type: floatType, Value: -float64(lit.Value.Lit.Int)}, floatType
 			}
@@ -184,8 +198,10 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 			}
 			value, ok := negativeIntegerLiteralValue(lit.Value, target)
 			if !ok {
-				a.reporter.Error(expr.Position(), report.IntegerLiteralOutOfRange,
-					"negative integer literal -%s does not fit in %s", lit.Value.Text, target)
+				a.reporter.Report(report.NewError(
+					expr.Position(), report.IntegerLiteralOutOfRange,
+					"negative integer literal `-%s` does not fit in `%s`", lit.Value.Text, target,
+				).WithHelp("choose a wider target type or adjust the literal value"))
 			}
 			return &hir.IntLit{Pos: expr.Position(), Type: target, Value: value}, target
 		}
@@ -205,15 +221,15 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 		}
 	}
 	operand, operandType := a.analyzeExpr(expr.Operand, operandExpected)
-	if operand == nil {
+	if operand == nil || operandType == nil {
 		return nil, nil
 	}
 
 	switch expr.Op.Kind {
 	case token.Bang:
 		if !types.Equal(operandType, types.BoolType) {
-			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator ! requires a bool operand, found %s", operandType)
+			a.reportUnaryTypeMismatch(expr, operandType,
+				"operator `!` requires a `bool` operand, found `%s`", operandType)
 			return nil, nil
 		}
 		return &hir.UnaryExpr{
@@ -226,8 +242,8 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 		switch operandType.(type) {
 		case types.Int, types.Float:
 		default:
-			a.reporter.Error(expr.Position(), report.TypeMismatch,
-				"operator %s requires a numeric operand, found %s", expr.Op.Text, operandType)
+			a.reportUnaryTypeMismatch(expr, operandType,
+				"operator `%s` requires a numeric operand, found `%s`", expr.Op.Text, operandType)
 			return nil, nil
 		}
 		op := hir.Neg
@@ -243,6 +259,30 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 	default:
 		panic("parser produced an unsupported unary operator " + expr.Op.String())
 	}
+}
+
+func (a *Analyzer) reportBinaryTypeMismatch(expr *ast.BinaryExpr, leftType, rightType types.Type, format string, args ...any) {
+	diag := report.NewError(expr.Position(), report.OperatorTypeMismatch, format, args...)
+	if leftType != nil && expr.Left.Position().Source != nil {
+		diag.WithLabel(expr.Left.Position(), "left operand has type `%s` here", leftType)
+	}
+	if rightType != nil && expr.Right.Position().Source != nil {
+		diag.WithLabel(expr.Right.Position(), "right operand has type `%s` here", rightType)
+	}
+	if leftType != nil && rightType != nil &&
+		isNumericType(types.Underlying(leftType)) && isNumericType(types.Underlying(rightType)) &&
+		!types.Equal(leftType, rightType) {
+		diag.WithHelp("use an explicit `as` cast so both operands have the same type")
+	}
+	a.reporter.Report(diag)
+}
+
+func (a *Analyzer) reportUnaryTypeMismatch(expr *ast.UnaryExpr, operandType types.Type, format string, args ...any) {
+	diag := report.NewError(expr.Position(), report.OperatorTypeMismatch, format, args...)
+	if operandType != nil && expr.Operand.Position().Source != nil {
+		diag.WithLabel(expr.Operand.Position(), "operand has type `%s` here", operandType)
+	}
+	a.reporter.Report(diag)
 }
 
 // isLiteralOnlyNumericExpr 报告表达式是否完全由数值字面量与算术运算构成，

@@ -22,7 +22,10 @@ func New(src *reader.Source, reporter *report.Reporter) *Lexer {
 	l := &Lexer{src: src, reporter: reporter, invalidAt: -1}
 	if offset := src.FirstInvalidUTF8(); offset >= 0 {
 		l.invalidAt = offset
-		reporter.Error(src.Position(offset, offset+1), report.InvalidUTF8, "source file is not valid UTF-8")
+		reporter.Report(report.NewError(
+			src.Position(offset, offset+1), report.InvalidUTF8,
+			"source file is not valid UTF-8",
+		).WithHelp("encode source files as UTF-8"))
 	}
 	return l
 }
@@ -285,8 +288,10 @@ func (l *Lexer) scanInteger() token.Token {
 			}
 			if !valid || digits == 0 {
 				pos := l.src.Position(start, l.pos)
-				l.reporter.Error(pos, report.InvalidIntegerLiteral,
-					"invalid integer literal %q", string(data[start:l.pos]))
+				l.reporter.Report(report.NewError(
+					pos, report.InvalidIntegerLiteral,
+					"invalid integer literal %q", string(data[start:l.pos]),
+				).WithHelp("use valid digits for the base after the `0x`, `0o` or `0b` prefix"))
 				return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 			}
 			return l.integerToken(start, l.pos)
@@ -382,8 +387,10 @@ func (l *Lexer) scanExponent() bool {
 func (l *Lexer) invalidFloat(start int) token.Token {
 	data := l.src.Bytes()
 	pos := l.src.Position(start, l.pos)
-	l.reporter.Error(pos, report.InvalidFloatLiteral,
-		"invalid floating-point literal %q", string(data[start:l.pos]))
+	l.reporter.Report(report.NewError(
+		pos, report.InvalidFloatLiteral,
+		"invalid floating-point literal %q", string(data[start:l.pos]),
+	).WithHelp("floating-point literals require digits after `.` and at least one digit in an exponent"))
 	return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 }
 
@@ -402,20 +409,25 @@ func (l *Lexer) scanCharLiteral() token.Token {
 	}
 	if l.pos >= len(data) || data[l.pos] != '\'' {
 		pos := l.src.Position(start, l.pos)
-		l.reporter.Error(pos, report.UnterminatedChar, "unterminated character literal")
+		l.reporter.Report(report.NewError(
+			pos, report.UnterminatedChar,
+			"unterminated character literal",
+		).WithHelp("add a closing `'` on the same line"))
 		return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 	}
 	l.pos++
 	raw := string(data[start:l.pos])
 	r, valid, escErr := decodeCharLiteral(raw)
 	if escErr != nil {
-		l.reporter.Error(l.escapePosition(start, escErr), report.InvalidEscape,
-			"invalid escape sequence in character literal")
+		l.reportInvalidEscape(raw, start, escErr, "character")
 		return token.Token{Kind: token.Illegal, Text: raw, Pos: l.src.Position(start, l.pos)}
 	}
 	if !valid {
 		pos := l.src.Position(start, l.pos)
-		l.reporter.Error(pos, report.InvalidCharLiteral, "invalid character literal %q", raw)
+		l.reporter.Report(report.NewError(
+			pos, report.InvalidCharLiteral,
+			"invalid character literal %q", raw,
+		).WithHelp("a character literal must contain exactly one Unicode scalar value"))
 		return token.Token{Kind: token.Illegal, Text: raw, Pos: pos}
 	}
 	tok := l.makeToken(token.Char, start, l.pos)
@@ -438,15 +450,17 @@ func (l *Lexer) scanStringLiteral() token.Token {
 	}
 	if l.pos >= len(data) || data[l.pos] != '"' {
 		pos := l.src.Position(start, l.pos)
-		l.reporter.Error(pos, report.UnterminatedString, "unterminated string literal")
+		l.reporter.Report(report.NewError(
+			pos, report.UnterminatedString,
+			"unterminated string literal",
+		).WithHelp("add a closing `\"` on the same line"))
 		return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 	}
 	l.pos++
 	raw := string(data[start:l.pos])
 	value, escErr := decodeStringLiteral(raw)
 	if escErr != nil {
-		l.reporter.Error(l.escapePosition(start, escErr), report.InvalidEscape,
-			"invalid escape sequence in string literal")
+		l.reportInvalidEscape(raw, start, escErr, "string")
 		return token.Token{Kind: token.Illegal, Text: raw, Pos: l.src.Position(start, l.pos)}
 	}
 	tok := l.makeToken(token.String, start, l.pos)
@@ -459,6 +473,27 @@ func (l *Lexer) escapePosition(start int, escErr *escapeError) reader.Position {
 	return l.src.Position(begin, begin+escErr.length)
 }
 
+func (l *Lexer) reportInvalidEscape(raw string, start int, escErr *escapeError, kind string) {
+	begin := clampEscOffset(escErr.offset, len(raw))
+	end := clampEscOffset(escErr.offset+escErr.length, len(raw))
+	sequence := raw[begin:end]
+	d := report.NewError(
+		l.escapePosition(start, escErr), report.InvalidEscape,
+		"invalid escape sequence %q in %s literal", sequence, kind,
+	).WithHelp("valid escapes are `\\0`, `\\t`, `\\n`, `\\r`, `\\\\`, `\\\"`, `\\'`, `\\e`, `\\xHH`, and `\\u{...}`")
+	l.reporter.Report(d)
+}
+
+func clampEscOffset(offset, length int) int {
+	if offset < 0 {
+		return 0
+	}
+	if offset > length {
+		return length
+	}
+	return offset
+}
+
 func (l *Lexer) illegalCharacter() token.Token {
 	start := l.pos
 	data := l.src.Bytes()
@@ -468,7 +503,10 @@ func (l *Lexer) illegalCharacter() token.Token {
 	}
 	l.pos += size
 	pos := l.src.Position(start, l.pos)
-	l.reporter.Error(pos, report.InvalidCharacter, "unexpected character %q", string(data[start:l.pos]))
+	l.reporter.Report(report.NewError(
+		pos, report.InvalidCharacter,
+		"unexpected character %q", string(data[start:l.pos]),
+	).WithHelp("identifiers and punctuation must be ASCII; Unicode is only allowed in literals and comments"))
 	return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
 }
 
@@ -507,7 +545,10 @@ func (l *Lexer) scanBlockComment() bool {
 	}
 
 	open := l.src.Position(start, start+2)
-	l.reporter.Error(open, report.UnterminatedBlockComment, "unterminated block comment")
+	l.reporter.Report(report.NewError(
+		open, report.UnterminatedBlockComment,
+		"unterminated block comment",
+	).WithHelp("close this comment with `*/`"))
 	l.pos = start
 	return false
 }

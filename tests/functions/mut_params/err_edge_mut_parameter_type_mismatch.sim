@@ -1,6 +1,6 @@
 // 测试内容：可变参数赋值仍须满足类型一致
-// 期望：编译错误 type-mismatch，位置覆盖不匹配右值
-//@ error type-mismatch
+// 期望：编译错误 assignment-type-mismatch，位置覆盖不匹配右值
+//@ error assignment-type-mismatch
 fn helper(mut x: i32) {
     x = ⟦true⟧
 }

@@ -27,6 +27,12 @@ const (
 	InvalidMainSignature     Code = "invalid-main-signature"
 	UnknownType              Code = "unknown-type"
 	TypeMismatch             Code = "type-mismatch"
+	ConditionTypeMismatch    Code = "condition-type-mismatch"
+	OperatorTypeMismatch     Code = "operator-type-mismatch"
+	AssignmentTypeMismatch   Code = "assignment-type-mismatch"
+	ArgumentTypeMismatch     Code = "argument-type-mismatch"
+	BreakTypeMismatch        Code = "break-type-mismatch"
+	IndexTypeMismatch        Code = "index-type-mismatch"
 	IntegerLiteralOutOfRange Code = "integer-literal-out-of-range"
 	InvalidIntegerLiteral    Code = "invalid-integer-literal"
 	InvalidFloatLiteral      Code = "invalid-float-literal"
@@ -60,3 +66,65 @@ const (
 	InvalidFieldAccess       Code = "invalid-field-access"
 	NotStruct                Code = "not-struct"
 )
+
+// Category 对应 docs/guarantees.md 中的编译期保证编号
+type Category string
+
+const (
+	CategoryG1  Category = "G1"
+	CategoryG2  Category = "G2"
+	CategoryG3  Category = "G3"
+	CategoryG4  Category = "G4"
+	CategoryG5  Category = "G5"
+	CategoryG6  Category = "G6"
+	CategoryG7  Category = "G7"
+	CategoryG8  Category = "G8"
+	CategoryG9  Category = "G9"
+	CategoryG10 Category = "G10"
+	CategoryG11 Category = "G11"
+	CategoryG12 Category = "G12"
+	CategoryG13 Category = "G13"
+	CategoryG14 Category = "G14"
+	CategoryG15 Category = "G15"
+)
+
+// CategoryFor 返回错误码所属的语言保证类别
+func CategoryFor(code Code) Category {
+	switch code {
+	case InvalidUTF8, InvalidCharacter, UnterminatedBlockComment,
+		UnexpectedToken, ExpectedToken, ExpectedSeparator, UnclosedBlock,
+		ChainedComparison, UnsupportedForIn,
+		InvalidIntegerLiteral, InvalidFloatLiteral, InvalidCharLiteral,
+		UnterminatedChar, UnterminatedString, InvalidEscape,
+		MissingLetTypeOrValue:
+		return CategoryG1
+	case TypeMismatch, ConditionTypeMismatch, OperatorTypeMismatch,
+		AssignmentTypeMismatch, ArgumentTypeMismatch, BreakTypeMismatch,
+		IndexTypeMismatch, IntegerLiteralOutOfRange, FloatLiteralOutOfRange,
+		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
+		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature:
+		return CategoryG2
+	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
+		DuplicateLocal, DuplicateField, UnusedLocal:
+		return CategoryG3
+	case ImmutableAssignment, InvalidAssignmentTarget:
+		return CategoryG4
+	case ReturnTypeMismatch, MissingReturn, MissingMain,
+		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:
+		return CategoryG7
+	case PrivateItem, PrivateField, MissingField, UnknownField,
+		InvalidFieldAccess, NotStruct:
+		return CategoryG8
+	case MissingZeroValue:
+		return CategoryG9
+	case RecursiveType:
+		return CategoryG11
+	case ConstEvalError, MissingConstInitializer:
+		return CategoryG12
+	case UnknownPath, DependencyCycle, ImportConflict,
+		UnknownType, UnknownIdentifier:
+		return CategoryG15
+	default:
+		return CategoryG1
+	}
+}

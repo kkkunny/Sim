@@ -3,6 +3,8 @@ package types
 import (
 	"fmt"
 	"math/bits"
+
+	"github.com/kkkunny/Sim/compiler/reader"
 )
 
 type Type interface {
@@ -100,6 +102,7 @@ type StructField struct {
 	Name string
 	Type Type
 	Pub  bool
+	Pos  reader.Position
 }
 
 type Struct struct {

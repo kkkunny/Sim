@@ -544,7 +544,7 @@
 
 - [ ] 426. 跨包引用改为显式符号引用（包路径 + 名字），替代直接持有其他包的 `*hir.Function`/`*hir.Const` 等节点；codegen 经程序符号表解析，为 trait/impl 一致性、孤儿规则与泛型单态化做准备
 - [ ] 427. 引入类型上下文（`TypeContext` 驻留与规范化），统一泛型实参与 `std::meta::struct_of`/`enum_of` 的类型身份判定，替代 `*types.Nominal` 指针相等
-- [ ] 428. 诊断增加 severity（error/warning）、类别（G1–G15）与 notes/suggestions 输出，在出现 warning 类诊断前完成分类
+- [x] 428. 诊断增加 severity（error/warning）、类别（G1–G15）与 notes/suggestions 输出，在出现 warning 类诊断前完成分类
 - [ ] 429. 编译开关（`--unchecked`/`--no-panic`）经 `config.Options` → `driver.Session` → analyzer/codegen/`compile.Backend` 贯通，CLI 支持对应 flag
 - [ ] 430. 标准库根目录与项目根解耦：`Options` 区分项目根、std 根与预导入路径，支持标准库随编译器分发而非依赖项目目录下的 `std/`
 - [ ] 431. 按包保留独立分析与符号边界，支持分包目标文件与增量编译；当前 `hir.Program` 仍合并为单一 LLVM module

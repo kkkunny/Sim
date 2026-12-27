@@ -1,6 +1,6 @@
 // 测试内容：unit 与空元组 () 严格区分，unit 函数中 return (); 类型错误
-// 期望：编译错误 type-mismatch，位置覆盖空元组字面量
-//@ error type-mismatch
+// 期望：编译错误 return-type-mismatch，位置覆盖空元组字面量
+//@ error return-type-mismatch
 fn main() {
     return ⟦()⟧
 }

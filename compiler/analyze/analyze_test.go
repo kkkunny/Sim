@@ -177,7 +177,7 @@ func TestAnalyzeIntegerLiteralOutOfRange(t *testing.T) {
 func TestAnalyzeNoImplicitIntegerConversion(t *testing.T) {
 	expectDiagnostic(t, "fn main() { let x: i32 = 1; let y: i64 = x; y; ;{}}", report.TypeMismatch)
 	expectDiagnostic(t, "fn main() { let x: bool = 1; x; ;{}}", report.TypeMismatch)
-	expectDiagnostic(t, "fn main() { let mut x: i32 = 1; x = true; ;{}}", report.TypeMismatch)
+	expectDiagnostic(t, "fn main() { let mut x: i32 = 1; x = true; ;{}}", report.AssignmentTypeMismatch)
 }
 
 func TestAnalyzeAssignmentRules(t *testing.T) {
@@ -188,7 +188,7 @@ func TestAnalyzeAssignmentRules(t *testing.T) {
 		expectDiagnostic(t, "fn main() { 1 = 2 ;{}}", report.InvalidAssignmentTarget)
 	})
 	t.Run("right associative chain", func(t *testing.T) {
-		expectDiagnostic(t, "fn main() { let mut x = 1; let mut y = 2; x = y = 3 ;{}}", report.TypeMismatch)
+		expectDiagnostic(t, "fn main() { let mut x = 1; let mut y = 2; x = y = 3 ;{}}", report.AssignmentTypeMismatch)
 	})
 	t.Run("unknown target", func(t *testing.T) {
 		expectDiagnostic(t, "fn main() { x = 1 ;{}}", report.UnknownIdentifier)
@@ -263,19 +263,20 @@ func TestAnalyzeArithmeticErrors(t *testing.T) {
 	tests := []struct {
 		name   string
 		source string
+		code   report.Code
 	}{
-		{"bool plus bool", "fn main() { let x = true + false ;{}}"},
-		{"bool times int", "fn main() { let x = true * 1 ;{}}"},
-		{"mixed widths", "fn main() { let a: i8 = 1; let b: i32 = 2; let c = a + b ;{}}"},
-		{"mixed signedness", "fn main() { let a: i8 = 1; let b: u8 = 2; let c = a - b ;{}}"},
-		{"operator precedence mixed widths", "fn main() { let a: i8 = 1; let x: i32 = a + 1 ;{}}"},
-		{"result annotation mismatch", "fn main() { let x: bool = 1 + 2; x; ;{}}"},
+		{"bool plus bool", "fn main() { let x = true + false ;{}}", report.OperatorTypeMismatch},
+		{"bool times int", "fn main() { let x = true * 1 ;{}}", report.OperatorTypeMismatch},
+		{"mixed widths", "fn main() { let a: i8 = 1; let b: i32 = 2; let c = a + b ;{}}", report.OperatorTypeMismatch},
+		{"mixed signedness", "fn main() { let a: i8 = 1; let b: u8 = 2; let c = a - b ;{}}", report.OperatorTypeMismatch},
+		{"operator precedence mixed widths", "fn main() { let a: i8 = 1; let x: i32 = a + 1 ;{}}", report.OperatorTypeMismatch},
+		{"result annotation mismatch", "fn main() { let x: bool = 1 + 2; x; ;{}}", report.TypeMismatch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, diags := analyzeSource(tt.source)
-			if len(diags) != 1 || diags[0].Code != report.TypeMismatch {
-				t.Fatalf("diagnostics = %+v, want exactly one type-mismatch", diags)
+			if len(diags) != 1 || diags[0].Code != tt.code {
+				t.Fatalf("diagnostics = %+v, want exactly one %s", diags, tt.code)
 			}
 		})
 	}
@@ -355,9 +356,9 @@ func TestAnalyzeUnaryErrors(t *testing.T) {
 		source string
 		code   report.Code
 	}{
-		{"neg bool", "fn main() { let x = -true ;{}}", report.TypeMismatch},
-		{"pos bool", "fn main() { let x = +true ;{}}", report.TypeMismatch},
-		{"not integer", "fn main() { let x = !1 ;{}}", report.TypeMismatch},
+		{"neg bool", "fn main() { let x = -true ;{}}", report.OperatorTypeMismatch},
+		{"pos bool", "fn main() { let x = +true ;{}}", report.OperatorTypeMismatch},
+		{"not integer", "fn main() { let x = !1 ;{}}", report.OperatorTypeMismatch},
 		{"negative literal overflow", "fn main() { let x: i8 = -129 ;{}}", report.IntegerLiteralOutOfRange},
 		{"negative literal unsigned", "fn main() { let x: u8 = -1; x; ;{}}", report.IntegerLiteralOutOfRange},
 		{"unary result annotation mismatch", "fn main() { let a: i32 = 1; let b: i8 = -a; b; ;{}}", report.TypeMismatch},

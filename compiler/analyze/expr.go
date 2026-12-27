@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/ast"
@@ -11,72 +12,87 @@ import (
 )
 
 func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, types.Type) {
+	return a.analyzeExprWith(expr, expectation{typ: expected})
+}
+
+func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Expr, types.Type) {
 	var result hir.Expr
 	var actual types.Type
 	mark := a.reporter.Mark()
+	expectedType := expected.typ
 	if a.constMode {
 		switch expr.(type) {
 		case *ast.IntegerLit, *ast.FloatLit, *ast.CharLit, *ast.StringLit, *ast.BoolLit,
 			*ast.IdentExpr, *ast.UnaryExpr, *ast.BinaryExpr, *ast.GroupExpr:
 		default:
-			a.reporter.Error(expr.Position(), report.ConstEvalError,
-				"expression cannot be evaluated at compile time")
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.ConstEvalError,
+				"expression cannot be evaluated at compile time",
+			).WithNote("only literals, constants, and pure operator expressions are allowed in `const` values"))
 			return nil, nil
 		}
 	}
 
 	switch e := expr.(type) {
 	case *ast.IntegerLit:
-		if floatType, ok := expected.(types.Float); ok {
+		if floatType, ok := expectedType.(types.Float); ok {
 			if e.Value.Lit.IntOverflow {
-				a.reporter.Error(e.Value.Pos, report.IntegerLiteralOutOfRange,
-					"integer literal %q does not fit in %s", e.Value.Text, floatType)
+				a.reporter.Report(report.NewError(
+					e.Value.Pos, report.IntegerLiteralOutOfRange,
+					"integer literal `%s` does not fit in `%s`", e.Value.Text, floatType,
+				).WithHelp("choose a wider target type or adjust the literal value"))
 			}
 			result = &hir.FloatLit{Pos: e.Position(), Type: floatType, Value: float64(e.Value.Lit.Int)}
 			actual = floatType
 			break
 		}
 		target := types.I64
-		if intType, ok := expected.(types.Int); ok {
+		if intType, ok := expectedType.(types.Int); ok {
 			target = intType
 		}
 		value, ok := integerLiteralValue(e.Value, target)
 		if !ok {
-			a.reporter.Error(e.Value.Pos, report.IntegerLiteralOutOfRange,
-				"integer literal %q does not fit in %s", e.Value.Text, target)
+			a.reporter.Report(report.NewError(
+				e.Value.Pos, report.IntegerLiteralOutOfRange,
+				"integer literal `%s` does not fit in `%s`", e.Value.Text, target,
+			).WithHelp("choose a wider target type or adjust the literal value"))
 		}
 		result = &hir.IntLit{Pos: e.Position(), Type: target, Value: value}
 		actual = target
 	case *ast.FloatLit:
 		target := types.F64
-		if floatType, ok := expected.(types.Float); ok {
+		if floatType, ok := expectedType.(types.Float); ok {
 			target = floatType
 		}
 		value, ok := floatLiteralValue(e.Value, target)
 		if !ok {
-			a.reporter.Error(e.Value.Pos, report.FloatLiteralOutOfRange,
-				"float literal %q is out of range for %s", e.Value.Text, target)
+			a.reporter.Report(report.NewError(
+				e.Value.Pos, report.FloatLiteralOutOfRange,
+				"float literal `%s` is out of range for `%s`", e.Value.Text, target,
+			).WithHelp("choose a wider floating-point type or adjust the literal value"))
 		}
 		result = &hir.FloatLit{Pos: e.Position(), Type: target, Value: value}
 		actual = target
 	case *ast.CharLit:
 		target := types.I32
-		if intType, ok := expected.(types.Int); ok {
+		if intType, ok := expectedType.(types.Int); ok {
 			target = intType
 		}
 		r := e.Value.Lit.Char
 		if !intValueFits(uint64(r), target) {
-			a.reporter.Error(e.Value.Pos, report.IntegerLiteralOutOfRange,
-				"character literal %q does not fit in %s", e.Value.Text, target)
+			a.reporter.Report(report.NewError(
+				e.Value.Pos, report.IntegerLiteralOutOfRange,
+				"character literal `%s` does not fit in `%s`", e.Value.Text, target,
+			).WithHelp("choose an integer type that can represent this character value"))
 		}
 		result = &hir.IntLit{Pos: e.Position(), Type: target, Value: uint64(r)}
 		actual = target
 	case *ast.StringLit:
 		value := e.Value.Lit.Str
 		var target types.Type = types.StrType
-		if expected != nil {
-			if _, ok := types.Underlying(expected).(types.Str); ok {
-				target = expected
+		if expectedType != nil {
+			if _, ok := types.Underlying(expectedType).(types.Str); ok {
+				target = expectedType
 			}
 		}
 		result = &hir.StrLit{Pos: e.Position(), Type: target, Value: value}
@@ -108,28 +124,37 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 			actual = c.Type
 			break
 		}
-		a.reporter.Error(e.Name.Pos, report.UnknownIdentifier,
-			"unknown identifier %q", e.Name.Text)
+		diag := report.NewError(
+			e.Name.Pos, report.UnknownIdentifier,
+			"unknown identifier `%s`", e.Name.Text,
+		)
+		a.addDidYouMean(diag, e.Name.Text, a.identifierCandidates())
+		a.reporter.Report(diag)
 		return nil, nil
 	case *ast.CallExpr:
 		result, actual = a.analyzeCall(e)
 	case *ast.AssignExpr:
 		target, targetType := a.analyzeAssignTarget(e.Target)
-		var rhsExpected types.Type
+		rhs := expectation{}
 		if target != nil {
-			rhsExpected = targetType
+			rhs = expectation{
+				typ:    targetType,
+				pos:    e.Target.Position(),
+				reason: fmt.Sprintf("assignment target has type `%s` here", targetType),
+				code:   report.AssignmentTypeMismatch,
+			}
 		}
-		value, _ := a.analyzeExpr(e.Value, rhsExpected)
+		value, _ := a.analyzeExprWith(e.Value, rhs)
 		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value}
 		actual = types.UnitType
 	case *ast.BinaryExpr:
 		if e.Op.Kind == token.AndAnd || e.Op.Kind == token.OrOr {
 			result, actual = a.analyzeLogical(e)
 		} else {
-			result, actual = a.analyzeBinary(e, expected)
+			result, actual = a.analyzeBinary(e, expectedType)
 		}
 	case *ast.UnaryExpr:
-		result, actual = a.analyzeUnary(e, expected)
+		result, actual = a.analyzeUnary(e, expectedType)
 	case *ast.CastExpr:
 		result, actual = a.analyzeCast(e)
 	case *ast.TupleLit:
@@ -139,28 +164,27 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 	case *ast.ArrayLit:
 		result, actual = a.analyzeArrayLit(e, expected)
 	case *ast.StructLit:
-		result, actual = a.analyzeStructLit(e, expected)
+		result, actual = a.analyzeStructLit(e, expectedType)
 	case *ast.FieldExpr:
 		result, actual = a.analyzeFieldExpr(e)
 	case *ast.IfExpr:
-		result, actual = a.analyzeIf(e, expected)
+		result, actual = a.analyzeIf(e, expectedType)
 	case *ast.ForExpr:
-		result, actual = a.analyzeFor(e, expected)
+		result, actual = a.analyzeFor(e, expectedType)
 	case *ast.BlockExpr:
 		result, actual = a.analyzeBlockExpr(e, expected)
 	case *ast.GroupExpr:
-		return a.analyzeExpr(e.Value, expected)
+		return a.analyzeExprWith(e.Value, expected)
 	}
 
-	if expected != nil && actual != nil && !types.Equal(actual, expected) &&
+	if expectedType != nil && actual != nil && !types.Equal(actual, expectedType) &&
 		!types.IsNever(actual) && !mark.Changed() {
-		a.reporter.Error(expr.Position(), report.TypeMismatch,
-			"expected type %s, found %s", expected, actual)
+		a.reportTypeMismatch(expr.Position(), expected, actual)
 	}
 	return result, actual
 }
 
-func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected types.Type) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected expectation) (hir.Expr, types.Type) {
 	block := a.analyzeBlock(expr.Block, newLocalScope(a.scope), expected)
 	if block.Type == nil {
 		return nil, nil
@@ -197,8 +221,10 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 		}
 	}
 	if !allowed {
-		a.reporter.Error(expr.Position(), report.InvalidCast,
-			"cannot convert %s to %s with 'as'", source, target)
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidCast,
+			"cannot convert `%s` to `%s` with `as`", source, target,
+		).WithHelp("`as` only allows numeric conversions and conversions between identical underlying types"))
 		return nil, nil
 	}
 	return &hir.CastExpr{
@@ -217,34 +243,55 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
 	if len(path) > 1 {
 		exp, nameTok, ok := a.resolveExternalPackage(path)
 		if !ok {
-			a.reporter.Error(pathPosition(path), report.UnknownPath,
-				"unknown package path %q", strings.Join(tokenTexts(path[:len(path)-1]), "::"))
+			pkgPath := strings.Join(tokenTexts(path[:len(path)-1]), "::")
+			diag := report.NewError(
+				pathPosition(path), report.UnknownPath,
+				"unknown package path `%s`", pkgPath,
+			)
+			a.addDidYouMean(diag, pkgPath, a.packageCandidates())
+			a.reporter.Report(diag)
 			return nil, nil
 		}
 		fn, ok := exp.Functions[nameTok.Text]
 		if !ok {
-			a.reporter.Error(pathPosition(path), report.UnknownPath,
-				"package %q has no function %q", exp.Path, nameTok.Text)
+			diag := report.NewError(
+				pathPosition(path), report.UnknownPath,
+				"package `%s` has no function `%s`", exp.Path, nameTok.Text,
+			)
+			a.addDidYouMean(diag, nameTok.Text, mapKeys(exp.Functions))
+			addAvailableNames(diag, "functions in this package", mapKeys(exp.Functions))
+			a.reporter.Report(diag)
 			return nil, nil
 		}
 		if !fn.Pub {
-			a.reporter.Error(pathPosition(path), report.PrivateItem,
-				"function %q in package %q is private", nameTok.Text, exp.Path)
+			a.reporter.Report(report.NewError(
+				pathPosition(path), report.PrivateItem,
+				"function `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the function with `pub` or move the call into its package"))
 			return nil, nil
 		}
 		return a.analyzeCallTarget(expr, fn, strings.Join(tokenTexts(path), "::"))
 	}
 	if b, ok := a.scope.lookup(expr.Callee.Text); ok {
 		b.local.Used = true
-		a.reporter.Error(expr.Callee.Pos, report.NotCallable,
-			"%q is not callable", expr.Callee.Text)
+		if b.local.Type == nil {
+			return nil, nil
+		}
+		a.reporter.Report(report.NewError(
+			expr.Callee.Pos, report.NotCallable,
+			"`%s` is a local variable of type `%s`, not a function", expr.Callee.Text, b.local.Type,
+		).WithHelp("only functions can be called"))
 		return nil, nil
 	}
 	fn, ok := a.functions[expr.Callee.Text]
 	if !ok {
 		if fn, ok = a.globFunctions[expr.Callee.Text]; !ok {
-			a.reporter.Error(expr.Callee.Pos, report.UnknownIdentifier,
-				"unknown function %q", expr.Callee.Text)
+			diag := report.NewError(
+				expr.Callee.Pos, report.UnknownIdentifier,
+				"unknown function `%s`", expr.Callee.Text,
+			)
+			a.addDidYouMean(diag, expr.Callee.Text, a.functionCandidates())
+			a.reporter.Report(diag)
 			return nil, nil
 		}
 	}
@@ -253,18 +300,26 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
 
 func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displayName string) (hir.Expr, types.Type) {
 	if len(expr.Args) != len(fn.Params) {
-		a.reporter.Error(expr.Position(), report.ArgumentCount,
-			"function %q expects %d argument(s), found %d",
-			displayName, len(fn.Params), len(expr.Args))
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"function `%s` expects %d argument(s), found %d",
+			displayName, len(fn.Params), len(expr.Args),
+		).WithHelp("signature: `%s`", functionSignature(fn, displayName)))
 	}
 	args := make([]hir.Expr, len(expr.Args))
 	for i, argExpr := range expr.Args {
-		var expected types.Type
+		arg := expectation{}
 		if i < len(fn.Params) {
-			expected = fn.Params[i].Local.Type
+			param := fn.Params[i]
+			arg = expectation{
+				typ:    param.Local.Type,
+				pos:    param.Pos,
+				reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", param.Local.Name, displayName, param.Local.Type),
+				code:   report.ArgumentTypeMismatch,
+			}
 		}
-		arg, _ := a.analyzeExpr(argExpr, expected)
-		args[i] = arg
+		value, _ := a.analyzeExprWith(argExpr, arg)
+		args[i] = value
 	}
 	if len(expr.Args) != len(fn.Params) {
 		return nil, nil

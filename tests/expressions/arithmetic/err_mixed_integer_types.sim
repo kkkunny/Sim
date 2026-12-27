@@ -1,6 +1,6 @@
 // 测试内容：二元算术运算两侧必须是同一整数类型，不允许隐式宽度或符号转换
-// 期望：编译错误 type-mismatch，位置覆盖整个算术表达式
-//@ error type-mismatch
+// 期望：编译错误 operator-type-mismatch，位置覆盖整个算术表达式
+//@ error operator-type-mismatch
 fn main() {
     let a: i8 = 1
     let b: i32 = 2

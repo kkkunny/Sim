@@ -7,9 +7,9 @@ import (
 )
 
 func (p *Parser) parseFn() *ast.FnDecl {
-	fn := p.expect(token.Fn, "'fn'")
+	fn := p.expect(token.Fn, "`fn`")
 	name := p.expect(token.Ident, "function name")
-	lparen := p.expect(token.LParen, "'('")
+	lparen := p.expect(token.LParen, "`(`")
 	if p.failed {
 		return nil
 	}
@@ -31,7 +31,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 				p.advance()
 			}
 			paramName := p.expect(token.Ident, "parameter name")
-			p.expect(token.Colon, "':'")
+			p.expect(token.Colon, "`:`")
 			paramType := p.parseType()
 			if p.failed {
 				p.parenDepth--
@@ -59,7 +59,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	}
 	if p.current.Kind != token.RParen {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected ')', found %s", p.current)
+			"expected `)`, found %s", describeToken(p.current))
 		p.parenDepth--
 		p.failed = true
 		return nil
@@ -79,7 +79,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 		}
 	}
 
-	lbrace := p.expect(token.LBrace, "'{'")
+	lbrace := p.expect(token.LBrace, "`{`")
 	if p.failed {
 		return nil
 	}
@@ -91,7 +91,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 }
 
 func (p *Parser) parseUse() *ast.UseDecl {
-	useTok := p.expect(token.Use, "'use'")
+	useTok := p.expect(token.Use, "`use`")
 	first := p.expect(token.Ident, "package path segment")
 	if p.failed {
 		return nil
@@ -115,7 +115,7 @@ func (p *Parser) parseUse() *ast.UseDecl {
 			p.advance()
 		default:
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected alias identifier or '.', found %s", p.current)
+				"expected alias identifier or `.`, found %s", describeToken(p.current))
 			p.failed = true
 			return nil
 		}
@@ -130,7 +130,7 @@ func (p *Parser) parseUse() *ast.UseDecl {
 }
 
 func (p *Parser) parseTypeDecl() *ast.TypeDecl {
-	typeTok := p.expect(token.Type, "'type'")
+	typeTok := p.expect(token.Type, "`type`")
 	name := p.expect(token.Ident, "type name")
 	if p.failed {
 		return nil
@@ -164,11 +164,11 @@ func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 }
 
 func (p *Parser) parseStructBody() *ast.StructBody {
-	structTok := p.expect(token.Struct, "'struct'")
+	structTok := p.expect(token.Struct, "`struct`")
 	if p.failed {
 		return nil
 	}
-	lbrace := p.expect(token.LBrace, "'{'")
+	lbrace := p.expect(token.LBrace, "`{`")
 	if p.failed {
 		return nil
 	}
@@ -196,7 +196,7 @@ func (p *Parser) parseStructBody() *ast.StructBody {
 			p.parenDepth--
 			return nil
 		}
-		colon := p.expect(token.Colon, "':'")
+		colon := p.expect(token.Colon, "`:`")
 		if p.failed {
 			p.parenDepth--
 			return nil
@@ -223,7 +223,7 @@ func (p *Parser) parseStructBody() *ast.StructBody {
 	}
 	if p.current.Kind != token.RBrace {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected '}', found %s", p.current)
+			"expected `}`, found %s", describeToken(p.current))
 		p.parenDepth--
 		p.failed = true
 		return nil
@@ -235,9 +235,9 @@ func (p *Parser) parseStructBody() *ast.StructBody {
 }
 
 func (p *Parser) parseConst() *ast.ConstDecl {
-	constTok := p.expect(token.Const, "'const'")
+	constTok := p.expect(token.Const, "`const`")
 	name := p.expect(token.Ident, "constant name")
-	p.expect(token.Colon, "':'")
+	p.expect(token.Colon, "`:`")
 	constType := p.parseType()
 	if p.failed {
 		return nil
@@ -273,7 +273,7 @@ func (p *Parser) parseType() ast.TypeExpr {
 		}
 		if p.current.Kind != token.RBracket {
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected ']' in array type, found %s", p.current)
+				"expected `]` in array type, found %s", describeToken(p.current))
 			p.failed = true
 			p.parenDepth--
 			return nil
@@ -326,7 +326,7 @@ func (p *Parser) parseType() ast.TypeExpr {
 		}
 		if p.current.Kind != token.Comma {
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected ',' or ')' in tuple type, found %s", p.current)
+				"expected `,` or `)` in tuple type, found %s", describeToken(p.current))
 			p.failed = true
 			p.parenDepth--
 			return nil
@@ -351,7 +351,7 @@ func (p *Parser) parseType() ast.TypeExpr {
 		}
 		if p.current.Kind != token.RParen {
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected ')' in tuple type, found %s", p.current)
+				"expected `)` in tuple type, found %s", describeToken(p.current))
 			p.failed = true
 			p.parenDepth--
 			return nil
@@ -361,7 +361,7 @@ func (p *Parser) parseType() ast.TypeExpr {
 		p.advance()
 		return &ast.TupleType{LParen: lparen, Elems: elems, RParen: rparen}
 	}
-	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected a type, found %s", p.current)
+	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected a type, found %s", describeToken(p.current))
 	p.failed = true
 	return nil
 }
