@@ -1,0 +1,14 @@
+// 测试内容：有返回类型的函数中 else 分支不能省略 return 用尾表达式代替
+// 期望：编译错误 missing-return，位置覆盖缺少返回的 if 表达式
+//@ error missing-return
+fn one(flag: bool) -> i32 {
+    ⟦if flag {
+        return 1
+    } else {
+        2
+    }⟧
+}
+
+fn main() {
+    {}
+}

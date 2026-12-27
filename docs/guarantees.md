@@ -12,7 +12,7 @@
 | G4 | 所有权错误：使用已移动的值、借用冲突、`Drop` 类型实现 `Copy`、给不可变 place 赋值 |
 | G5 | 引用逃逸 E1–E7（[ownership.md](./ownership.md) 第 4 节） |
 | G6 | `match` 非穷尽；enum 变体构造参数不匹配；模式绑定非法 |
-| G7 | 控制流与返回：函数体尾表达式或 `return Expr` 类型与返回类型不匹配；`return;` 仅允许在返回 `unit` 的函数中；unit 函数中 `return Expr` 的 `Expr` 必须为 unit；`?` 所在函数返回类型不匹配；`break`/`continue` 不在循环内；`break Expr` 仅允许在无限循环 `for { ... }` 中且各 `break Expr` 类型一致；循环体块值必须为 unit |
+| G7 | 控制流与返回：显式声明返回类型的函数所有可达路径必须显式 `return`（禁止尾表达式隐式返回）；`return Expr` 类型必须等于返回类型；`return;` 仅允许在返回 `unit` 的函数中；unit 函数中 `return Expr` 的 `Expr` 必须为 unit；`?` 所在函数返回类型不匹配；`break`/`continue` 不在循环内；`break Expr` 仅允许在无限循环 `for { ... }` 中且各 `break Expr` 类型一致；循环体块值必须为 unit |
 | G8 | 结构体构造缺字段/多字段/未知字段；字段可见性 `pub` 违规；跨包访问私有项 |
 | G9 | `let x: T` 但 `T` 无零值；零值递归中遇到无零值类型（见 [types.md](./types.md) 第 7 节） |
 | G10 | trait 违规：未实现全部必需项、实现了 trait 未声明的项、父子 trait 缺失、孤儿规则/重叠实现、泛型约束不满足、方法调用歧义 |

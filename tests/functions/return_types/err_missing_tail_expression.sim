@@ -1,9 +1,0 @@
-// 测试内容：非 unit 返回函数不能缺少尾表达式
-// 期望：编译错误 return-type-mismatch，位置覆盖空函数体
-//@ error return-type-mismatch
-fn value() -> i32 ⟦{
-}⟧
-
-fn main() {
-
-{}}

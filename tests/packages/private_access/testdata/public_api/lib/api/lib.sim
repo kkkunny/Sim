@@ -3,9 +3,9 @@ type Hidden = i32
 const SECRET: Hidden = 1
 
 fn helper(x: i32) -> i32 {
-    x + SECRET
+    return x + SECRET
 }
 
 pub fn public_api(x: i32) -> i32 {
-    helper(x)
+    return helper(x)
 }

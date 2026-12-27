@@ -114,7 +114,7 @@ fn main() {
 fn demo() {
     let mut arena: Arena<i32> = Arena::new(4)
     let h = arena.alloc(10)
-    let v: i32 = arena.with(&h, fn(x: &i32) -> i32 { *x })
+    let v: i32 = arena.with(&h, fn(x: &i32) -> i32 { return *x })
     let h2 = arena.alloc(v)
     let _ = h2                   // 显式放弃未使用的句柄
 }
@@ -154,7 +154,7 @@ fn apply(f: (i32) -> i32, x: i32) -> i32 {
 
 fn demo() -> i32 {
     let k: i32 = 10
-    return apply(fn(x: i32) -> i32 { x + k }, 5)    // k 为 Copy 且只读，按值复制捕获
+    return apply(fn(x: i32) -> i32 { return x + k }, 5)    // k 为 Copy 且只读，按值复制捕获
 }
 ```
 

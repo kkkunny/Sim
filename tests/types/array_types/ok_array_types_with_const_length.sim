@@ -6,7 +6,7 @@ type Row = [N]i32
 type Matrix = [2]Row
 
 fn first(a: [N]i32) -> [N]i32 {
-    a
+    return a
 }
 
 fn main() {

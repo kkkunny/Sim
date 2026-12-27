@@ -5,7 +5,7 @@ type Count = i32
 type Other = Count
 
 fn add(a: Count, b: Other) -> i32 {
-    a + b
+    return a + b
 }
 
 fn main() {

@@ -1,5 +1,5 @@
 pub const BASE: i32 = 3
 
 pub fn base() -> i32 {
-    BASE
+    return BASE
 }

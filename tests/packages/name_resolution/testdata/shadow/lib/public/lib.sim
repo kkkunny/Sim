@@ -1,5 +1,5 @@
 pub const VALUE: i32 = 5
 
 pub fn get() -> i32 {
-    VALUE
+    return VALUE
 }

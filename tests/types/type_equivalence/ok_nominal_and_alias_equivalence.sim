@@ -6,11 +6,11 @@ type B i32
 type AliasA = A
 
 fn take(x: A) -> A {
-    x
+    return x
 }
 
 fn via_alias(x: AliasA) -> AliasA {
-    x
+    return x
 }
 
 fn main() {

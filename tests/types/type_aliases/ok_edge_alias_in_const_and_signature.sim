@@ -6,7 +6,7 @@ type Num = i32
 const BASE: Num = 4
 
 fn double(x: Num) -> Num {
-    x + x
+    return x + x
 }
 
 fn main() {

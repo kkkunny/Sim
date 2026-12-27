@@ -1,5 +1,5 @@
 use pkg_b
 
 pub fn value() -> i32 {
-    pkg_b::value()
+    return pkg_b::value()
 }

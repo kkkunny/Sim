@@ -2,7 +2,7 @@
 // 期望：编译错误 unknown-type，位置覆盖未知类型名
 //@ error unknown-type
 fn value() -> ⟦missing⟧ {
-    1
+    return 1
 }
 
 fn main() {

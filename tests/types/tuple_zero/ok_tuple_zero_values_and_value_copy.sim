@@ -5,7 +5,7 @@ type Pair = (i32, bool)
 type Label str
 
 fn echo(x: (Pair, (f32, Label))) -> (Pair, (f32, Label)) {
-    x
+    return x
 }
 
 fn main() {

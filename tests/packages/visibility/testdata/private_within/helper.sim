@@ -1,5 +1,5 @@
 const SECRET: i32 = 5
 
 fn helper(x: i32) -> i32 {
-    x + SECRET
+    return x + SECRET
 }

@@ -50,14 +50,15 @@ type Const struct {
 }
 
 type Function struct {
-	Name        string
-	NamePos     reader.Position
-	PackagePath string
-	Pub         bool
-	Params      []*Param
-	Result      types.Type
-	Pos         reader.Position
-	Body        *Block
+	Name           string
+	NamePos        reader.Position
+	PackagePath    string
+	Pub            bool
+	ExplicitResult bool
+	Params         []*Param
+	Result         types.Type
+	Pos            reader.Position
+	Body           *Block
 }
 
 type Param struct {

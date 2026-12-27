@@ -264,18 +264,14 @@ func (g *functionGenerator) asFloat(v value) (llvm.Value[llvm.FloatT], error) {
 }
 
 func (g *functionGenerator) functionBody(block *hir.Block) error {
-	v, hasValue, err := g.blockValue(block)
-	if err != nil {
+	if err := g.block(block); err != nil {
 		return err
 	}
 	if g.term {
 		return nil
 	}
-	if !types.Equal(g.resultType, types.UnitType) {
-		if !hasValue {
-			return fmt.Errorf("function body does not return %s", g.resultType)
-		}
-		g.builder.Ret(v)
+	if g.fnHir != nil && g.fnHir.ExplicitResult {
+		g.builder.Unreachable()
 		g.term = true
 		return nil
 	}

@@ -1,5 +1,5 @@
 use ⟦pkg_a⟧
 
 pub fn value() -> i32 {
-    0
+    return 0
 }

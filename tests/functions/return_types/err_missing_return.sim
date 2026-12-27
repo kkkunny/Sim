@@ -1,0 +1,9 @@
+// 测试内容：有返回类型的函数所有路径必须显式 return
+// 期望：编译错误 missing-return，位置覆盖空函数体
+//@ error missing-return
+fn value() -> i32 ⟦{
+}⟧
+
+fn main() {
+    {}
+}

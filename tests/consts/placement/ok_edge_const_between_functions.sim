@@ -2,7 +2,7 @@
 // 期望：编译并运行成功
 //@ run
 fn first() -> i32 {
-    VALUE
+    return VALUE
 }
 
 const VALUE: i32 = 9

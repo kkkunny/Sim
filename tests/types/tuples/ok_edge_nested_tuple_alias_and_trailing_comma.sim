@@ -4,7 +4,7 @@
 type Pair = (i32, bool)
 
 fn keep(p: Pair) -> Pair {
-    p
+    return p
 }
 
 fn main() {

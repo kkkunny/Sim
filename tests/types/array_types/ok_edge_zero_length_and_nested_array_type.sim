@@ -6,7 +6,7 @@ type Empty = [0]i32
 type Nested = [TWO + 1][1 + 1]bool
 
 fn take(a: Empty, b: Nested) -> [0]i32 {
-    a
+    return a
 }
 
 fn main() {

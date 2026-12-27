@@ -5,7 +5,7 @@ type Name str
 type Flag bool
 
 fn take(s: str) -> str {
-    s
+    return s
 }
 
 fn main() {

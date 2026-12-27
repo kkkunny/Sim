@@ -2,7 +2,7 @@
 // 期望：编译并运行成功
 //@ run
 fn less(x: i32, limit: i32) -> bool {
-    x < limit
+    return x < limit
 }
 
 fn main() {

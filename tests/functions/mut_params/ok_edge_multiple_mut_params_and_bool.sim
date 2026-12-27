@@ -5,7 +5,7 @@ fn flip(mut flag: bool, mut n: i8,) -> bool {
     flag = !flag
     n = n + 1
     n;
-    flag
+    return flag
 }
 
 fn main() {

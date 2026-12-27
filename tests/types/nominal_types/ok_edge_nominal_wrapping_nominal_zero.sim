@@ -5,7 +5,7 @@ type Base i32
 type Wrap Base
 
 fn pass(x: Wrap) -> Wrap {
-    x
+    return x
 }
 
 fn main() {

@@ -2,11 +2,11 @@
 // 期望：编译并运行成功
 //@ run
 fn scale(x: f64) -> f64 {
-    x + x
+    return x + x
 }
 
 fn choose(flag: bool, a: f32, b: f32) -> f32 {
-    if flag { a } else { b }
+    return if flag { a } else { b }
 }
 
 fn main() {

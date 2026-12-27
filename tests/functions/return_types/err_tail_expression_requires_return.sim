@@ -1,0 +1,10 @@
+// 测试内容：有返回类型的函数不能省略 return 用尾表达式返回
+// 期望：编译错误 missing-return，位置覆盖尾表达式
+//@ error missing-return
+fn value() -> i32 {
+    ⟦true⟧
+}
+
+fn main() {
+    {}
+}

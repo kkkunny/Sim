@@ -2,7 +2,7 @@
 // 期望：编译并运行成功
 //@ run
 fn pair(x: i32) -> [2]i32 {
-    [x, 2]
+    return [x, 2]
 }
 
 fn main() {

@@ -39,6 +39,7 @@ const (
 	NotCallable              Code = "not-callable"
 	ArgumentCount            Code = "argument-count"
 	ReturnTypeMismatch       Code = "return-type-mismatch"
+	MissingReturn            Code = "missing-return"
 	UnitNotReturnType        Code = "unit-not-return-type"
 	ChainedComparison        Code = "chained-comparison"
 	BreakOutsideLoop         Code = "break-outside-loop"

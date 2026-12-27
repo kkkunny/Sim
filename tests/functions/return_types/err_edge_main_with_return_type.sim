@@ -2,5 +2,5 @@
 // 期望：编译错误 invalid-main-signature，位置覆盖 main 名字
 //@ error invalid-main-signature
 fn ⟦main⟧() -> i32 {
-    1
+    return 1
 }

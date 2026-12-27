@@ -2,7 +2,7 @@
 // 期望：编译并运行成功
 //@ run
 fn identity(s: str) -> str {
-    s
+    return s
 }
 
 fn main() {

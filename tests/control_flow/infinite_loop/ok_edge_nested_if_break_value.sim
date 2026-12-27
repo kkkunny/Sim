@@ -1,11 +1,11 @@
-// 测试内容：无限循环内嵌套 if 中 break Expr 退出循环并产生值
+// 测试内容：无限循环内嵌套 if 中显式 return 退出函数并返回值
 // 期望：编译并运行成功
 //@ run
 fn find() -> i32 {
     let mut i: i32 = 0
     for {
         if i == 3 {
-            break i
+            return i
         }
         i = i + 1
     }

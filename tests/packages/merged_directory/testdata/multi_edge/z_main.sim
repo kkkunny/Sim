@@ -1,5 +1,5 @@
 fn make(v: Number) -> i32 {
-    v as i32
+    return v as i32
 }
 
 fn main() {

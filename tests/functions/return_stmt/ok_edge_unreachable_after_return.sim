@@ -1,4 +1,4 @@
-// 测试内容：尾表达式与 return Expr 等价，return 后可跟不可达语句
+// 测试内容：显式 return 后可跟不可达语句
 // 期望：编译并运行成功
 //@ run
 fn early(flag: bool) -> i32 {
@@ -9,5 +9,5 @@ fn early(flag: bool) -> i32 {
 fn main() {
     let x: i32 = early(true)
     x;
-
-{}}
+    {}
+}

@@ -1,9 +1,0 @@
-// 测试内容：显式 -> unit 的函数体尾表达式必须是 unit
-// 期望：编译错误 type-mismatch，位置覆盖尾表达式
-//@ error type-mismatch
-fn value() -> unit {
-    ⟦true⟧
-}
-
-fn main() {
-}

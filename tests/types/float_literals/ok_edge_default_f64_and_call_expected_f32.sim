@@ -2,7 +2,7 @@
 // 期望：编译并运行成功
 //@ run
 fn take(x: f32) -> f32 {
-    x
+    return x
 }
 
 fn main() {

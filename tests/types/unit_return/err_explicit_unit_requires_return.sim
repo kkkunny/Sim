@@ -1,0 +1,10 @@
+// 测试内容：显式 -> unit 的函数也必须显式 return，不能省略返回
+// 期望：编译错误 missing-return，位置覆盖函数体尾表达式
+//@ error missing-return
+fn value() -> unit {
+    ⟦true⟧
+}
+
+fn main() {
+    {}
+}

@@ -1,5 +1,5 @@
 use base
 
 pub fn left_value() -> i32 {
-    base::base_value() + 1
+    return base::base_value() + 1
 }

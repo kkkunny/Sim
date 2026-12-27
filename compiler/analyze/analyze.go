@@ -81,12 +81,13 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				hasMain = true
 			}
 			fn := &hir.Function{
-				Name:        name,
-				NamePos:     decl.Name.Pos,
-				PackagePath: a.packagePath,
-				Pub:         decl.Pub,
-				Result:      types.UnitType,
-				Pos:         decl.Position(),
+				Name:           name,
+				NamePos:        decl.Name.Pos,
+				PackagePath:    a.packagePath,
+				Pub:            decl.Pub,
+				ExplicitResult: decl.Result != nil,
+				Result:         types.UnitType,
+				Pos:            decl.Position(),
 			}
 			pkg.Functions = append(pkg.Functions, fn)
 			a.functions[name] = fn
@@ -227,15 +228,12 @@ func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.
 	a.loops = nil
 	defer func() { a.loops = prevLoops }()
 	errorsBefore := len(a.reporter.Diagnostics())
-	var expected types.Type
-	if fn.Result != nil {
-		expected = fn.Result
-	}
-	body := a.analyzeBlock(decl.Body, scope, expected)
-	if fn.Result != nil && body.Type != nil && !types.Equal(body.Type, fn.Result) &&
-		!types.IsNever(body.Type) && len(a.reporter.Diagnostics()) == errorsBefore {
-		a.reporter.Error(tailPosition(decl.Body), report.ReturnTypeMismatch,
-			"function %q returns %s, but its body has type %s", fn.Name, fn.Result, body.Type)
+	body := a.analyzeBlock(decl.Body, scope, nil)
+	if decl.Result != nil && fn.Result != nil && len(a.reporter.Diagnostics()) == errorsBefore {
+		if blockFlow(body).canFallthrough {
+			a.reporter.Error(tailPosition(decl.Body), report.MissingReturn,
+				"function %q with return type %s must return on all paths", fn.Name, fn.Result)
+		}
 	}
 	return body
 }

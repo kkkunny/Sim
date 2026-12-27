@@ -1,0 +1,12 @@
+// 测试内容：有返回类型的函数中 if 无 else 时存在落入末尾的路径，必须报错
+// 期望：编译错误 missing-return，位置覆盖缺少返回的 if 表达式
+//@ error missing-return
+fn value(flag: bool) -> i32 {
+    ⟦if flag {
+        return 1
+    }⟧
+}
+
+fn main() {
+    {}
+}
