@@ -24,6 +24,10 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 	if !names["main"] {
 		return fmt.Errorf("missing main function reached codegen")
 	}
+	trapIntrinsic, ok := ir.FindIntrinsic("llvm.trap")
+	if !ok {
+		return fmt.Errorf("LLVM intrinsic llvm.trap not found")
+	}
 
 	builder := ir.NewBuilder(ctx)
 	voidFnType := ctx.Fn(ctx.Void(), nil, false)
@@ -35,9 +39,12 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
 
 		gen := &functionGenerator{
-			ctx:     ctx,
-			builder: builder,
-			slots:   make(map[*hir.Local]ir.Alloca),
+			ctx:           ctx,
+			builder:       builder,
+			module:        module,
+			fn:            llvmFn,
+			trapIntrinsic: trapIntrinsic,
+			slots:         make(map[*hir.Local]ir.Alloca),
 		}
 		if err := gen.block(fn.Body); err != nil {
 			_ = builder.Close()
@@ -63,9 +70,15 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 }
 
 type functionGenerator struct {
-	ctx     *llvm.Context
-	builder *ir.Builder
-	slots   map[*hir.Local]ir.Alloca
+	ctx           *llvm.Context
+	builder       *ir.Builder
+	module        *ir.Module
+	fn            ir.Function
+	trapIntrinsic ir.Intrinsic
+	slots         map[*hir.Local]ir.Alloca
+
+	trapBlock    ir.Block
+	hasTrapBlock bool
 }
 
 func (g *functionGenerator) block(block *hir.Block) error {
@@ -160,33 +173,161 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		if !hasRight {
 			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression right operand has no value")
 		}
-		return g.binary(e, left, right), true, nil
+		result, err := g.binary(e, left, right)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		return result, true, nil
 	default:
 		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
 	}
 }
 
-func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) llvm.Value[llvm.IntT] {
+func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+	t := expr.Type
 	switch expr.Op {
 	case hir.Add:
-		return g.builder.Add(left, right, "")
+		result := g.builder.Add(left, right, "")
+		var overflow llvm.Value[llvm.IntT]
+		if t.Signed {
+			overflow = g.signedAddOverflow(t, left, right, result)
+		} else {
+			overflow = g.builder.ICmp(llvm.IntULT, result, left, "")
+		}
+		if err := g.branchOnTrap(overflow); err != nil {
+			return llvm.Value[llvm.IntT]{}, err
+		}
+		return result, nil
 	case hir.Sub:
-		return g.builder.Sub(left, right, "")
+		result := g.builder.Sub(left, right, "")
+		var overflow llvm.Value[llvm.IntT]
+		if t.Signed {
+			overflow = g.signedSubOverflow(t, left, right, result)
+		} else {
+			overflow = g.builder.ICmp(llvm.IntULT, left, right, "")
+		}
+		if err := g.branchOnTrap(overflow); err != nil {
+			return llvm.Value[llvm.IntT]{}, err
+		}
+		return result, nil
 	case hir.Mul:
-		return g.builder.Mul(left, right, "")
-	case hir.Div:
-		if expr.Type.Signed {
-			return g.builder.SDiv(left, right, "")
+		result, overflow, err := g.mulWithOverflow(t, left, right)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, err
 		}
-		return g.builder.UDiv(left, right, "")
-	case hir.Rem:
-		if expr.Type.Signed {
-			return g.builder.SRem(left, right, "")
+		if err := g.branchOnTrap(overflow); err != nil {
+			return llvm.Value[llvm.IntT]{}, err
 		}
-		return g.builder.URem(left, right, "")
+		return result, nil
+	case hir.Div, hir.Rem:
+		return g.divRem(expr, left, right)
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
 	}
+}
+
+func (g *functionGenerator) signedAddOverflow(t types.Int, a, b, result llvm.Value[llvm.IntT]) llvm.Value[llvm.IntT] {
+	zero := g.intConst(t, 0)
+	aNeg := g.builder.ICmp(llvm.IntSLT, a, zero, "")
+	bNeg := g.builder.ICmp(llvm.IntSLT, b, zero, "")
+	resultNeg := g.builder.ICmp(llvm.IntSLT, result, zero, "")
+	sameSign := g.builder.Not(g.builder.Xor(aNeg, bNeg, ""), "")
+	signDiff := g.builder.Xor(aNeg, resultNeg, "")
+	return g.builder.And(sameSign, signDiff, "")
+}
+
+func (g *functionGenerator) signedSubOverflow(t types.Int, a, b, result llvm.Value[llvm.IntT]) llvm.Value[llvm.IntT] {
+	zero := g.intConst(t, 0)
+	aNeg := g.builder.ICmp(llvm.IntSLT, a, zero, "")
+	bNeg := g.builder.ICmp(llvm.IntSLT, b, zero, "")
+	resultNeg := g.builder.ICmp(llvm.IntSLT, result, zero, "")
+	operandSignDiff := g.builder.Xor(aNeg, bNeg, "")
+	resultSignDiff := g.builder.Xor(aNeg, resultNeg, "")
+	return g.builder.And(operandSignDiff, resultSignDiff, "")
+}
+
+func (g *functionGenerator) mulWithOverflow(t types.Int, a, b llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], llvm.Value[llvm.IntT], error) {
+	op := "umul"
+	if t.Signed {
+		op = "smul"
+	}
+	name := fmt.Sprintf("llvm.%s.with.overflow.i%d", op, t.Bits)
+	intrinsic, ok := ir.FindIntrinsic(name)
+	if !ok {
+		return llvm.Value[llvm.IntT]{}, llvm.Value[llvm.IntT]{}, fmt.Errorf("LLVM intrinsic %s not found", name)
+	}
+	intType := g.ctx.Int(t.Bits)
+	fn, ok := intrinsic.Declaration(g.module, []llvm.AnyType{intType})
+	if !ok {
+		return llvm.Value[llvm.IntT]{}, llvm.Value[llvm.IntT]{}, fmt.Errorf("declare LLVM intrinsic %s", name)
+	}
+	call := g.builder.Call[llvm.StructT](fn, []llvm.AnyValue{a.Dyn(), b.Dyn()}, "")
+	result := g.builder.ExtractValue[llvm.IntT](call.Value, []uint32{0}, "")
+	overflow := g.builder.ExtractValue[llvm.IntT](call.Value, []uint32{1}, "")
+	return result, overflow, nil
+}
+
+func (g *functionGenerator) divRem(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+	t := expr.Type
+	zero := g.intConst(t, 0)
+	rightZero := g.builder.ICmp(llvm.IntEQ, right, zero, "")
+	if !t.Signed {
+		if err := g.branchOnTrap(rightZero); err != nil {
+			return llvm.Value[llvm.IntT]{}, err
+		}
+		if expr.Op == hir.Div {
+			return g.builder.UDiv(left, right, ""), nil
+		}
+		return g.builder.URem(left, right, ""), nil
+	}
+
+	minValue := g.intConst(t, uint64(1)<<(t.Bits-1))
+	negOne := g.intConst(t, ^uint64(0))
+	leftMin := g.builder.ICmp(llvm.IntEQ, left, minValue, "")
+	rightNegOne := g.builder.ICmp(llvm.IntEQ, right, negOne, "")
+	overflowPair := g.builder.And(leftMin, rightNegOne, "")
+	if expr.Op == hir.Div {
+		cond := g.builder.Or(rightZero, overflowPair, "")
+		if err := g.branchOnTrap(cond); err != nil {
+			return llvm.Value[llvm.IntT]{}, err
+		}
+		return g.builder.SDiv(left, right, ""), nil
+	}
+
+	if err := g.branchOnTrap(rightZero); err != nil {
+		return llvm.Value[llvm.IntT]{}, err
+	}
+	// LLVM 的 srem 对最小值 % -1 是未定义行为；数学结果为 0，单独规避该组合。
+	safeRight := g.builder.Select(overflowPair, g.intConst(t, 1), right, "")
+	rem := g.builder.SRem(left, safeRight, "")
+	return g.builder.Select(overflowPair, zero, rem, ""), nil
+}
+
+func (g *functionGenerator) branchOnTrap(cond llvm.ValueRef[llvm.IntT]) error {
+	var trapFn ir.Function
+	first := !g.hasTrapBlock
+	if first {
+		fn, ok := g.trapIntrinsic.Declaration(g.module, nil)
+		if !ok {
+			return fmt.Errorf("declare llvm.trap intrinsic")
+		}
+		trapFn = fn
+		g.trapBlock = g.fn.NewBlock("trap")
+		g.hasTrapBlock = true
+	}
+	cont := g.fn.NewBlock("cont")
+	g.builder.CondBr(cond, g.trapBlock, cont)
+	if first {
+		g.builder.MoveToEnd(g.trapBlock)
+		g.builder.Call[llvm.VoidT](trapFn, nil, "")
+		g.builder.Unreachable()
+	}
+	g.builder.MoveToEnd(cont)
+	return nil
+}
+
+func (g *functionGenerator) intConst(t types.Int, value uint64) llvm.Value[llvm.IntT] {
+	return g.ctx.ConstInt(g.ctx.Int(t.Bits), value).Value
 }
 
 func (g *functionGenerator) scalarType(t types.Type) (llvm.IntType, error) {

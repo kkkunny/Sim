@@ -2,12 +2,14 @@ package tests
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/analyze"
@@ -34,6 +36,7 @@ type testCase struct {
 	source []byte
 	spans  []sourceSpan
 	run    bool
+	trap   bool
 	codes  []report.Code
 }
 
@@ -51,9 +54,15 @@ func TestSpec(t *testing.T) {
 			}
 
 			pkg, diags := check(path, tc.source)
-			if tc.run {
+			if tc.run || tc.trap {
 				if len(diags) != 0 {
 					t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
+				}
+				if tc.trap {
+					if err := compileAndExpectTrap(t, pkg); err != nil {
+						t.Fatal(err)
+					}
+					return
 				}
 				if err := compileAndRun(t, pkg); err != nil {
 					t.Fatal(err)
@@ -169,6 +178,14 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 				return testCase{}, fmt.Errorf("duplicate //@ run")
 			}
 			tc.run = true
+		case "trap":
+			if len(fields) != 1 {
+				return testCase{}, fmt.Errorf("//@ trap does not take arguments")
+			}
+			if tc.trap {
+				return testCase{}, fmt.Errorf("duplicate //@ trap")
+			}
+			tc.trap = true
 		case "error":
 			if len(fields) != 2 {
 				return testCase{}, fmt.Errorf("//@ error requires exactly one diagnostic code")
@@ -179,18 +196,21 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 		}
 	}
 
-	if tc.run && len(tc.codes) != 0 {
-		return testCase{}, fmt.Errorf("//@ run cannot be combined with //@ error")
+	if tc.run && tc.trap {
+		return testCase{}, fmt.Errorf("//@ run cannot be combined with //@ trap")
 	}
-	if !tc.run && len(tc.codes) == 0 {
-		return testCase{}, fmt.Errorf("missing //@ run or //@ error directive")
+	if (tc.run || tc.trap) && len(tc.codes) != 0 {
+		return testCase{}, fmt.Errorf("//@ run/trap cannot be combined with //@ error")
+	}
+	if !tc.run && !tc.trap && len(tc.codes) == 0 {
+		return testCase{}, fmt.Errorf("missing //@ run, //@ trap or //@ error directive")
 	}
 
 	base := filepath.Base(path)
 	switch {
 	case strings.HasPrefix(base, "ok_"):
-		if !tc.run {
-			return testCase{}, fmt.Errorf("%s must use //@ run", base)
+		if !tc.run && !tc.trap {
+			return testCase{}, fmt.Errorf("%s must use //@ run or //@ trap", base)
 		}
 	case strings.HasPrefix(base, "err_"):
 		if len(tc.codes) == 0 {
@@ -204,7 +224,7 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 	if err != nil {
 		return testCase{}, err
 	}
-	if tc.run {
+	if tc.run || tc.trap {
 		if len(spans) != 0 {
 			return testCase{}, fmt.Errorf("ok_* test must not contain span markers")
 		}
@@ -287,14 +307,24 @@ func check(path string, source []byte) (*hir.Package, []report.Diagnostic) {
 	return pkg, reporter.Diagnostics()
 }
 
-func compileAndRun(t *testing.T, pkg *hir.Package) error {
+func compileTestExecutable(t *testing.T, pkg *hir.Package) (string, error) {
 	t.Helper()
 	if _, err := util.LookupLinker(); err != nil {
 		t.Skipf("native execution unavailable: %v", err)
+		return "", nil
 	}
 	output := filepath.Join(t.TempDir(), "main.out")
 	if err := compile.Compile(pkg, output); err != nil {
-		return fmt.Errorf("compile native executable: %w", err)
+		return "", fmt.Errorf("compile native executable: %w", err)
+	}
+	return output, nil
+}
+
+func compileAndRun(t *testing.T, pkg *hir.Package) error {
+	t.Helper()
+	output, err := compileTestExecutable(t, pkg)
+	if err != nil {
+		return err
 	}
 	cmd := exec.Command(output)
 	out, err := cmd.CombinedOutput()
@@ -303,6 +333,31 @@ func compileAndRun(t *testing.T, pkg *hir.Package) error {
 			return fmt.Errorf("run executable: %w\n%s", err, out)
 		}
 		return fmt.Errorf("run executable: %w", err)
+	}
+	return nil
+}
+
+func compileAndExpectTrap(t *testing.T, pkg *hir.Package) error {
+	t.Helper()
+	output, err := compileTestExecutable(t, pkg)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(output)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return fmt.Errorf("expected trap, but executable exited successfully")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return fmt.Errorf("run executable: %w", err)
+	}
+	status, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		if len(out) != 0 {
+			return fmt.Errorf("expected trap signal, got exit status %d\n%s", exitErr.ExitCode(), out)
+		}
+		return fmt.Errorf("expected trap signal, got exit status %d", exitErr.ExitCode())
 	}
 	return nil
 }

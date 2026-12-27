@@ -50,6 +50,15 @@ func Compile(pkg *hir.Package, output string) error {
 		return fmt.Errorf("generate LLVM IR: %w", err)
 	}
 
+	// 重新解析模块，规范化构建器直接生成的内存模块后再交给后端代码生成。
+	bitcode := module.Bitcode()
+	defer bitcode.Close()
+	emissionModule, err := ir.ParseBitcode(ctx, bitcode)
+	if err != nil {
+		return fmt.Errorf("canonicalize LLVM module: %w", err)
+	}
+	defer emissionModule.Close()
+
 	workDir, err := os.MkdirTemp("", "sim-compile-*")
 	if err != nil {
 		return fmt.Errorf("create compiler temp directory: %w", err)
@@ -57,7 +66,7 @@ func Compile(pkg *hir.Package, output string) error {
 	defer os.RemoveAll(workDir)
 
 	objPath := filepath.Join(workDir, "module.o")
-	if err := tm.EmitToFile(module, objPath, target.ObjectFile); err != nil {
+	if err := tm.EmitToFile(emissionModule, objPath, target.ObjectFile); err != nil {
 		return fmt.Errorf("emit native object: %w", err)
 	}
 

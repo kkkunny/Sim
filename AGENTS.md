@@ -29,12 +29,12 @@ go run -tags <stage> . <file.sim>
 
 After `compile`, run the result with `./main.out`.
 
-The implemented language subset is section 1.2 plus item 18 of `todo.md`.
+The implemented language subset is section 1.2 plus items 18–19 of `todo.md`.
 Expressions cover literals, local identifiers, right-associative `=`
-assignments, and integer arithmetic `+ - * / %` with multiplication/division/
-remainder binding tighter than addition/subtraction. There are no packages,
-imports, comparison operators, control flow, function parameters, return
-values, or runtime library yet.
+assignments, and integer arithmetic `+ - * / %` with precedence and
+deterministic overflow/divide/remainder traps. There are no packages, imports,
+comparison operators, control flow, function parameters, return values, or
+runtime library yet.
 
 ## Specs & TODO
 
@@ -64,7 +64,9 @@ values, or runtime library yet.
 - `compiler/codegen` lowers HIR into a caller-owned go-llvm context/module and
   verifies the module. Sim functions receive internal hex-encoded symbols; a
   native `main(i32, ptr, ptr) -> i32` wrapper returns 0. Scalars use LLVM iN
-  (bool is i1); locals are stack slots with loads/stores.
+  (bool is i1); locals are stack slots with loads/stores. Checked integer
+  arithmetic branches to an `llvm.trap` block on overflow or invalid
+  division/remainder.
 - `compiler/compile` owns target-machine, LLVM context/module, and object
   lifetime. `TargetMachine.ApplyTo` must run before IR generation, and final
   linking invokes only the system linker driver on the emitted object.
@@ -84,6 +86,8 @@ Run the full suite with `go test ./...`.
 - Every `.sim` test starts with `// 测试内容：...` and `// 期望：...` comments
   explaining what it checks, followed by `//@` directives:
   - `//@ run` — compilation must succeed and the executable must exit 0.
+  - `//@ trap` — compilation must succeed and the executable must terminate
+    via a trap signal.
   - `//@ error <code>` — compilation must fail with exactly the listed
     diagnostics in order. Use one directive per expected diagnostic.
   - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips

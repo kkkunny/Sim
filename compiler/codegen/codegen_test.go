@@ -81,7 +81,8 @@ func TestGenerateArithmeticInstructions(t *testing.T) {
     let s: i32 = a + b * 3 - a / b % 2
     let u: u8 = 7
     let w: u8 = u / 2 % 3
-    s; w;
+    let m: u16 = 3 * 4
+    s; w; m;
 }`)
 	ctx := llvm.NewContext()
 	defer ctx.Close()
@@ -95,11 +96,13 @@ func TestGenerateArithmeticInstructions(t *testing.T) {
 	for _, want := range []string{
 		"add i32",
 		"sub i32",
-		"mul i32",
+		"llvm.smul.with.overflow.i32",
+		"llvm.umul.with.overflow.i16",
 		"sdiv i32",
 		"srem i32",
 		"udiv i8",
 		"urem i8",
+		"llvm.trap",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("module does not contain %q:\n%s", want, text)
