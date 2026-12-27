@@ -26,6 +26,30 @@ type typeSymbol struct {
 	nominal  *types.Nominal
 }
 
+func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
+	switch t := expr.(type) {
+	case *ast.TypeName:
+		return a.resolveType(t.Name)
+	case *ast.TupleType:
+		elems := make([]types.Type, len(t.Elems))
+		for i, elemExpr := range t.Elems {
+			elemType := a.resolveTypeExpr(elemExpr)
+			if elemType == nil {
+				return nil
+			}
+			if types.Equal(elemType, types.UnitType) {
+				a.reporter.Error(elemExpr.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type")
+				return nil
+			}
+			elems[i] = elemType
+		}
+		return types.NewTuple(elems)
+	default:
+		return nil
+	}
+}
+
 func (a *Analyzer) resolveType(name token.Token) types.Type {
 	if t, ok := types.Builtin(name.Text); ok {
 		return t
@@ -51,7 +75,7 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		return nil
 	}
 	sym.state = typeResolving
-	underlying := a.resolveType(sym.decl.Underlying.Name)
+	underlying := a.resolveTypeExpr(sym.decl.Underlying)
 	if underlying == nil {
 		sym.state = typeFailed
 		return nil

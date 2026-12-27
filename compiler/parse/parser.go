@@ -120,7 +120,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 			}
 			paramName := p.expect(token.Ident, "parameter name")
 			p.expect(token.Colon, "':'")
-			typeTok := p.expect(token.Ident, "type name")
+			paramType := p.parseType()
 			if p.failed {
 				p.parenDepth--
 				return nil
@@ -128,7 +128,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 			params = append(params, &ast.Param{
 				Mut:  mut,
 				Name: paramName,
-				Type: &ast.TypeName{Name: typeTok},
+				Type: paramType,
 			})
 			if p.current.Kind == token.Comma {
 				p.advance()
@@ -157,15 +157,14 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	p.advance()
 
 	var arrow token.Token
-	var result *ast.TypeName
+	var result ast.TypeExpr
 	if p.current.Kind == token.Arrow {
 		arrow = p.current
 		p.advance()
-		typeTok := p.expect(token.Ident, "return type")
+		result = p.parseType()
 		if p.failed {
 			return nil
 		}
-		result = &ast.TypeName{Name: typeTok}
 	}
 
 	lbrace := p.expect(token.LBrace, "'{'")
@@ -336,7 +335,7 @@ func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 		assign = p.current
 		p.advance()
 	}
-	underlying := p.expect(token.Ident, "underlying type name")
+	underlying := p.parseType()
 	if p.failed {
 		return nil
 	}
@@ -344,7 +343,7 @@ func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 		Type:       typeTok,
 		Name:       name,
 		Assign:     assign,
-		Underlying: &ast.TypeName{Name: underlying},
+		Underlying: underlying,
 	}
 }
 
@@ -352,7 +351,7 @@ func (p *Parser) parseConst() *ast.ConstDecl {
 	constTok := p.expect(token.Const, "'const'")
 	name := p.expect(token.Ident, "constant name")
 	p.expect(token.Colon, "':'")
-	typeTok := p.expect(token.Ident, "type name")
+	constType := p.parseType()
 	if p.failed {
 		return nil
 	}
@@ -369,7 +368,7 @@ func (p *Parser) parseConst() *ast.ConstDecl {
 	return &ast.ConstDecl{
 		Const:  constTok,
 		Name:   name,
-		Type:   &ast.TypeName{Name: typeTok},
+		Type:   constType,
 		Assign: assign,
 		Value:  value,
 	}
@@ -387,14 +386,13 @@ func (p *Parser) parseLet() *ast.LetStmt {
 		return nil
 	}
 
-	var typeName *ast.TypeName
+	var typeName ast.TypeExpr
 	if p.current.Kind == token.Colon {
 		p.advance()
-		typeTok := p.expect(token.Ident, "type name")
+		typeName = p.parseType()
 		if p.failed {
 			return nil
 		}
-		typeName = &ast.TypeName{Name: typeTok}
 	}
 
 	var value ast.Expr
@@ -668,11 +666,11 @@ func (p *Parser) parsePostfix() ast.Expr {
 	for p.current.Kind == token.As {
 		asTok := p.current
 		p.advance()
-		typeTok := p.expect(token.Ident, "type name")
+		targetType := p.parseType()
 		if p.failed {
 			return nil
 		}
-		expr = &ast.CastExpr{Value: expr, As: asTok, Type: &ast.TypeName{Name: typeTok}}
+		expr = &ast.CastExpr{Value: expr, As: asTok, Type: targetType}
 	}
 	return expr
 }
@@ -814,7 +812,80 @@ func (p *Parser) parseCall(callee token.Token) ast.Expr {
 	return &ast.CallExpr{Callee: callee, LParen: lparen, Args: args, RParen: rparen}
 }
 
-// parseGroup 解析分组表达式 (Expr)；圆括号内的换行由 parenDepth 忽略。
+func (p *Parser) parseType() ast.TypeExpr {
+	if p.current.Kind == token.Ident {
+		tok := p.current
+		p.advance()
+		return &ast.TypeName{Name: tok}
+	}
+	if p.current.Kind == token.LParen {
+		lparen := p.current
+		p.parenDepth++
+		p.advance()
+		if p.failed || p.current.Kind == token.Illegal {
+			p.parenDepth--
+			p.failed = true
+			return nil
+		}
+		if p.current.Kind == token.RParen {
+			rparen := p.current
+			p.parenDepth--
+			p.advance()
+			return &ast.TupleType{LParen: lparen, Elems: nil, RParen: rparen}
+		}
+		first := p.parseType()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		if p.current.Kind == token.RParen {
+			p.parenDepth--
+			p.advance()
+			return first
+		}
+		if p.current.Kind != token.Comma {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected ',' or ')' in tuple type, found %s", p.current)
+			p.failed = true
+			p.parenDepth--
+			return nil
+		}
+		elems := []ast.TypeExpr{first}
+		for p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.RParen {
+				if len(elems) < 2 {
+					p.unexpected("another tuple element")
+					p.parenDepth--
+					return nil
+				}
+				break
+			}
+			elem := p.parseType()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			elems = append(elems, elem)
+		}
+		if p.current.Kind != token.RParen {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected ')' in tuple type, found %s", p.current)
+			p.failed = true
+			p.parenDepth--
+			return nil
+		}
+		rparen := p.current
+		p.parenDepth--
+		p.advance()
+		return &ast.TupleType{LParen: lparen, Elems: elems, RParen: rparen}
+	}
+	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected a type, found %s", p.current)
+	p.failed = true
+	return nil
+}
+
+// parseGroup 解析分组表达式 (Expr) 或元组字面量；圆括号内的换行由 parenDepth 忽略。
 func (p *Parser) parseGroup() ast.Expr {
 	lparen := p.current
 	p.parenDepth++
@@ -825,23 +896,50 @@ func (p *Parser) parseGroup() ast.Expr {
 		return nil
 	}
 	if p.current.Kind == token.RParen {
-		p.unexpected("an expression")
+		rparen := p.current
 		p.parenDepth--
-		return nil
+		p.advance()
+		return &ast.TupleLit{LParen: lparen, Elems: nil, RParen: rparen}
 	}
-	value := p.parseExpr()
+	first := p.parseExpr()
 	if p.failed {
 		p.parenDepth--
 		return nil
 	}
-	if p.current.Kind == token.Illegal {
+	if p.current.Kind == token.RParen {
+		rparen := p.current
+		p.parenDepth--
+		p.advance()
+		return &ast.GroupExpr{LParen: lparen, Value: first, RParen: rparen}
+	}
+	if p.current.Kind != token.Comma {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected ')' or ',' in tuple literal, found %s", p.current)
 		p.failed = true
 		p.parenDepth--
 		return nil
 	}
+	elems := []ast.Expr{first}
+	for p.current.Kind == token.Comma {
+		p.advance()
+		if p.current.Kind == token.RParen {
+			if len(elems) < 2 {
+				p.unexpected("another tuple element")
+				p.parenDepth--
+				return nil
+			}
+			break
+		}
+		elem := p.parseExpr()
+		if p.failed {
+			p.parenDepth--
+			return nil
+		}
+		elems = append(elems, elem)
+	}
 	if p.current.Kind != token.RParen {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected ')', found %s", p.current)
+			"expected ')' in tuple literal, found %s", p.current)
 		p.failed = true
 		p.parenDepth--
 		return nil
@@ -849,7 +947,7 @@ func (p *Parser) parseGroup() ast.Expr {
 	rparen := p.current
 	p.parenDepth--
 	p.advance()
-	return &ast.GroupExpr{LParen: lparen, Value: value, RParen: rparen}
+	return &ast.TupleLit{LParen: lparen, Elems: elems, RParen: rparen}
 }
 
 func (p *Parser) expect(kind token.Kind, what string) token.Token {

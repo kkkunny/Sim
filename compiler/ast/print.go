@@ -24,18 +24,27 @@ func Print(w io.Writer, file *File) {
 				}
 				b.WriteString(param.Name.Text)
 				b.WriteString(": ")
-				b.WriteString(param.Type.Name.Text)
+				b.WriteString(typeString(param.Type))
 			}
-			b.WriteString(") ")
+			b.WriteString(")")
+			if d.Result != nil {
+				b.WriteString(" -> ")
+				b.WriteString(typeString(d.Result))
+			}
+			b.WriteByte(' ')
 			printBlock(&b, d.Body, 0)
 		case *ConstDecl:
-			fmt.Fprintf(&b, "const %s: %s", d.Name.Text, d.Type.Name.Text)
+			fmt.Fprintf(&b, "const %s: %s", d.Name.Text, typeString(d.Type))
 			if d.Value != nil {
 				b.WriteString(" = ")
 				printExpr(&b, d.Value)
 			}
 		case *TypeDecl:
-			fmt.Fprintf(&b, "type %s = %s", d.Name.Text, d.Underlying.Name.Text)
+			if d.Assign.Kind == 0 {
+				fmt.Fprintf(&b, "type %s %s", d.Name.Text, typeString(d.Underlying))
+			} else {
+				fmt.Fprintf(&b, "type %s = %s", d.Name.Text, typeString(d.Underlying))
+			}
 		}
 	}
 	io.WriteString(w, b.String())
@@ -57,7 +66,7 @@ func printBlock(b *strings.Builder, block *Block, depth int) {
 			b.WriteString(s.Name.Text)
 			if s.Type != nil {
 				b.WriteString(": ")
-				b.WriteString(s.Type.Name.Text)
+				b.WriteString(typeString(s.Type))
 			}
 			if s.Value != nil {
 				b.WriteString(" = ")
@@ -147,11 +156,38 @@ func printExpr(b *strings.Builder, expr Expr) {
 		b.WriteByte('(')
 		printExpr(b, e.Value)
 		b.WriteString(" as ")
-		b.WriteString(e.Type.Name.Text)
+		b.WriteString(typeString(e.Type))
+		b.WriteByte(')')
+	case *TupleLit:
+		b.WriteByte('(')
+		for i, elem := range e.Elems {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printExpr(b, elem)
+		}
 		b.WriteByte(')')
 	case *GroupExpr:
 		b.WriteByte('(')
 		printExpr(b, e.Value)
 		b.WriteByte(')')
+	}
+}
+
+func typeString(t TypeExpr) string {
+	switch typ := t.(type) {
+	case *TypeName:
+		return typ.Name.Text
+	case *TupleType:
+		result := "("
+		for i, elem := range typ.Elems {
+			if i > 0 {
+				result += ", "
+			}
+			result += typeString(elem)
+		}
+		return result + ")"
+	default:
+		return "<type>"
 	}
 }

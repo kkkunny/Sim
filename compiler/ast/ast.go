@@ -19,7 +19,7 @@ type Decl interface {
 type Param struct {
 	Mut  bool
 	Name token.Token
-	Type *TypeName
+	Type TypeExpr
 }
 
 func (p *Param) Position() reader.Position {
@@ -33,7 +33,7 @@ type FnDecl struct {
 	Params []*Param
 	RParen token.Token
 	Arrow  token.Token
-	Result *TypeName
+	Result TypeExpr
 	Body   *Block
 }
 
@@ -51,7 +51,7 @@ type ConstDecl struct {
 	Const  token.Token
 	Name   token.Token
 	Colon  token.Token
-	Type   *TypeName
+	Type   TypeExpr
 	Assign token.Token
 	Value  Expr
 }
@@ -74,7 +74,7 @@ type TypeDecl struct {
 	Type       token.Token
 	Name       token.Token
 	Assign     token.Token
-	Underlying *TypeName
+	Underlying TypeExpr
 }
 
 func (*TypeDecl) declNode() {}
@@ -112,19 +112,38 @@ func (s *BlockStmt) Position() reader.Position {
 	return s.Block.Position()
 }
 
+type TypeExpr interface {
+	typeNode()
+	Position() reader.Position
+}
+
 type TypeName struct {
 	Name token.Token
 }
 
+func (*TypeName) typeNode() {}
+
 func (t *TypeName) Position() reader.Position {
 	return t.Name.Pos
+}
+
+type TupleType struct {
+	LParen token.Token
+	Elems  []TypeExpr
+	RParen token.Token
+}
+
+func (*TupleType) typeNode() {}
+
+func (t *TupleType) Position() reader.Position {
+	return reader.Mix(t.LParen.Pos, t.RParen.Pos)
 }
 
 type LetStmt struct {
 	Let   token.Token
 	Mut   bool
 	Name  token.Token
-	Type  *TypeName
+	Type  TypeExpr
 	Value Expr
 }
 
@@ -348,13 +367,25 @@ func (e *ForExpr) Position() reader.Position {
 type CastExpr struct {
 	Value Expr
 	As    token.Token
-	Type  *TypeName
+	Type  TypeExpr
 }
 
 func (*CastExpr) exprNode() {}
 
 func (e *CastExpr) Position() reader.Position {
 	return reader.Mix(e.Value.Position(), e.Type.Position())
+}
+
+type TupleLit struct {
+	LParen token.Token
+	Elems  []Expr
+	RParen token.Token
+}
+
+func (*TupleLit) exprNode() {}
+
+func (e *TupleLit) Position() reader.Position {
+	return reader.Mix(e.LParen.Pos, e.RParen.Pos)
 }
 
 type GroupExpr struct {

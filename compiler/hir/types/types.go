@@ -59,6 +59,29 @@ func Underlying(t Type) Type {
 	}
 }
 
+type Tuple struct {
+	Elems []Type
+}
+
+func (*Tuple) typeNode() {}
+func (t *Tuple) String() string {
+	if len(t.Elems) == 0 {
+		return "()"
+	}
+	result := "("
+	for i, elem := range t.Elems {
+		if i > 0 {
+			result += ", "
+		}
+		result += elem.String()
+	}
+	return result + ")"
+}
+
+func NewTuple(elems []Type) *Tuple {
+	return &Tuple{Elems: elems}
+}
+
 type Str struct{}
 
 func (Str) typeNode()      {}
@@ -148,6 +171,18 @@ func Equal(a, b Type) bool {
 		nb, ok := b.(*Nominal)
 		return ok && na == nb
 	}
+	if ta, ok := a.(*Tuple); ok {
+		tb, ok := b.(*Tuple)
+		if !ok || len(ta.Elems) != len(tb.Elems) {
+			return false
+		}
+		for i := range ta.Elems {
+			if !Equal(ta.Elems[i], tb.Elems[i]) {
+				return false
+			}
+		}
+		return true
+	}
 	return a == b
 }
 
@@ -159,8 +194,15 @@ func IsNever(t Type) bool {
 // HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。
 func HasZero(t Type) bool {
 	t = Underlying(t)
-	switch t.(type) {
+	switch t := t.(type) {
 	case Bool, Int, Float, Str:
+		return true
+	case *Tuple:
+		for _, elem := range t.Elems {
+			if !HasZero(elem) {
+				return false
+			}
+		}
 		return true
 	default:
 		return false

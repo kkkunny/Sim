@@ -132,7 +132,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		decl := item.decl
 		fn := item.fn
 		if decl.Result != nil {
-			if resultType := a.resolveType(decl.Result.Name); resultType != nil {
+			if resultType := a.resolveTypeExpr(decl.Result); resultType != nil {
 				fn.Result = resultType
 			} else {
 				fn.Result = nil
@@ -140,7 +140,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 		seenParams := make(map[string]bool, len(decl.Params))
 		for _, param := range decl.Params {
-			paramType := a.resolveType(param.Type.Name)
+			paramType := a.resolveTypeExpr(param.Type)
 			if paramType == nil {
 				continue
 			}
@@ -172,7 +172,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 
 	for _, sym := range a.constsOrder {
-		declared := a.resolveType(sym.decl.Type.Name)
+		declared := a.resolveTypeExpr(sym.decl.Type)
 		if declared != nil && types.Equal(declared, types.UnitType) {
 			a.reporter.Error(sym.decl.Type.Position(), report.UnitNotReturnType,
 				"unit is only allowed as a function return type")
@@ -348,7 +348,7 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 	var declared types.Type
 	hasAnnotation := stmt.Type != nil
 	if hasAnnotation {
-		declared = a.resolveType(stmt.Type.Name)
+		declared = a.resolveTypeExpr(stmt.Type)
 		if declared != nil && types.Equal(declared, types.UnitType) {
 			a.reporter.Error(stmt.Type.Position(), report.UnitNotReturnType,
 				"unit is only allowed as a function return type")
@@ -409,6 +409,12 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 		return zeroExpr(n.Underlying, pos)
 	}
 	switch t := t.(type) {
+	case *types.Tuple:
+		elems := make([]hir.Expr, len(t.Elems))
+		for i, elem := range t.Elems {
+			elems[i] = zeroExpr(elem, pos)
+		}
+		return &hir.TupleLit{Pos: pos, Elems: elems, Type: t}
 	case types.Bool:
 		return &hir.BoolLit{Pos: pos, Value: false}
 	case types.Int:
@@ -554,6 +560,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result, actual = a.analyzeUnary(e, expected)
 	case *ast.CastExpr:
 		result, actual = a.analyzeCast(e)
+	case *ast.TupleLit:
+		result, actual = a.analyzeTuple(e, expected)
 	case *ast.IfExpr:
 		result, actual = a.analyzeIf(e, expected)
 	case *ast.ForExpr:
@@ -722,6 +730,36 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 	}, resultType
 }
 
+func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected types.Type) (hir.Expr, types.Type) {
+	var expectedTuple *types.Tuple
+	if expected != nil {
+		if t, ok := types.Underlying(expected).(*types.Tuple); ok {
+			expectedTuple = t
+		}
+	}
+	if expectedTuple != nil && len(expectedTuple.Elems) != len(expr.Elems) {
+		a.reporter.Error(expr.Position(), report.TypeMismatch,
+			"expected tuple with %d element(s), found %d", len(expectedTuple.Elems), len(expr.Elems))
+		return nil, nil
+	}
+	elems := make([]hir.Expr, len(expr.Elems))
+	elemTypes := make([]types.Type, len(expr.Elems))
+	for i, elemExpr := range expr.Elems {
+		var elemExpected types.Type
+		if expectedTuple != nil {
+			elemExpected = expectedTuple.Elems[i]
+		}
+		value, valueType := a.analyzeExpr(elemExpr, elemExpected)
+		if value == nil || valueType == nil {
+			return nil, nil
+		}
+		elems[i] = value
+		elemTypes[i] = valueType
+	}
+	tupleType := types.NewTuple(elemTypes)
+	return &hir.TupleLit{Pos: expr.Position(), Elems: elems, Type: tupleType}, tupleType
+}
+
 func isNumericType(t types.Type) bool {
 	switch t.(type) {
 	case types.Int, types.Float:
@@ -732,7 +770,7 @@ func isNumericType(t types.Type) bool {
 }
 
 func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
-	target := a.resolveType(expr.Type.Name)
+	target := a.resolveTypeExpr(expr.Type)
 	if target == nil {
 		return nil, nil
 	}

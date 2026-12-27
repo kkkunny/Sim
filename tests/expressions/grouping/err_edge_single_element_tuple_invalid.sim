@@ -1,0 +1,6 @@
+// 测试内容：空括号已是空元组而非分组报错，但单元素元组 (1,) 仍不合法
+// 期望：编译错误 unexpected-token，位置覆盖逗号后的右圆括号
+//@ error unexpected-token
+fn main() { let x = (1,⟦)⟧
+{}
+}

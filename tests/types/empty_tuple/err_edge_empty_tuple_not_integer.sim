@@ -1,0 +1,8 @@
+// 测试内容：空元组类型不能由整数初始化
+// 期望：编译错误 type-mismatch，位置覆盖整数字面量
+//@ error type-mismatch
+fn main() {
+    let x: () = ⟦1⟧
+    x;
+    {}
+}

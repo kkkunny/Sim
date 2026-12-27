@@ -124,10 +124,10 @@ type functionGenerator struct {
 	trapIntrinsic ir.Intrinsic
 	slots         map[*hir.Local]ir.Alloca
 
-	trapBlock    ir.Block
-	hasTrapBlock bool
-	term         bool
-	loops        []loopContext
+	trapBlock     ir.Block
+	hasTrapBlock  bool
+	term          bool
+	loops         []loopContext
 	stringCounter *int
 }
 
@@ -155,6 +155,16 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 		return floatLLVMType(ctx, t), nil
 	case types.Str:
 		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}, false), nil
+	case *types.Tuple:
+		elems := make([]llvm.AnyType, len(t.Elems))
+		for i, elem := range t.Elems {
+			elemType, err := llvmTypeOf(ctx, elem)
+			if err != nil {
+				return nil, err
+			}
+			elems[i] = elemType
+		}
+		return ctx.Struct(elems, false), nil
 	case *types.Nominal:
 		return llvmTypeOf(ctx, t.Underlying)
 	case types.Unit:
@@ -162,6 +172,20 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 	default:
 		return nil, fmt.Errorf("unsupported value type %s", t)
 	}
+}
+
+func mustLLVMTypes(ctx *llvm.Context, ts []types.Type) []llvm.AnyType {
+	result := make([]llvm.AnyType, len(ts))
+	for i, t := range ts {
+		// llvmTypeOf has already been validated for tuple literals by the analyzer;
+		// this helper is only used for simple element types.
+		v, err := llvmTypeOf(ctx, t)
+		if err != nil {
+			panic(err)
+		}
+		result[i] = v
+	}
+	return result
 }
 
 func (g *functionGenerator) constValue(c *hir.Const) (value, bool, error) {
@@ -445,6 +469,30 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.ifExpr(e)
 	case *hir.ForExpr:
 		return g.forExpr(e)
+	case *hir.TupleLit:
+		tt, ok := e.Type.(*types.Tuple)
+		if !ok {
+			return value{}, false, fmt.Errorf("tuple literal has non-tuple type %s", e.Type)
+		}
+		structType := g.ctx.Struct(mustLLVMTypes(g.ctx, tt.Elems), false)
+		if len(e.Elems) == 0 {
+			return g.ctx.ConstStruct(false).Dyn(), true, nil
+		}
+		agg := g.ctx.ConstZero(structType).Dyn()
+		for i, elem := range e.Elems {
+			v, hasValue, err := g.expr(elem)
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			if !hasValue {
+				return value{}, false, fmt.Errorf("tuple element %d has no value", i)
+			}
+			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
+		}
+		return agg, true, nil
 	case *hir.CastExpr:
 		operand, hasOperand, err := g.expr(e.Value)
 		if err != nil {

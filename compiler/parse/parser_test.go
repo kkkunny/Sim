@@ -86,7 +86,7 @@ func TestParseBindingsAndAssignment(t *testing.T) {
 		t.Fatalf("first statement = %#v", stmts[0])
 	}
 	second, ok := stmts[1].(*ast.LetStmt)
-	if !ok || !second.Mut || second.Name.Text != "y" || second.Type == nil || second.Type.Name.Text != "i8" || second.Value == nil {
+	if !ok || !second.Mut || second.Name.Text != "y" || second.Type == nil || second.Type.(*ast.TypeName).Name.Text != "i8" || second.Value == nil {
 		t.Fatalf("second statement = %#v", stmts[1])
 	}
 
@@ -311,7 +311,7 @@ func TestParseDiagnostics(t *testing.T) {
 		{"invalid hex literal", "fn main() { let x = 0xG; x; }", report.InvalidIntegerLiteral},
 		{"binary operator missing right operand", "fn main() { 1 + }", report.UnexpectedToken},
 		{"unary operator missing operand", "fn main() { - }", report.UnexpectedToken},
-		{"empty parentheses are not a grouping", "fn main() { () }", report.UnexpectedToken},
+		{"single-element tuple is not allowed", "fn main() { let x = (1,) }", report.UnexpectedToken},
 		{"unclosed grouping", "fn main() { let x = (1 + 2; x; }", report.ExpectedToken},
 	}
 	for _, tt := range tests {

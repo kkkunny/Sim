@@ -1,0 +1,18 @@
+// 测试内容：() 是空元组类型/字面量，可作为返回类型与返回值
+// 期望：编译并运行成功
+//@ run
+fn make() -> () {
+    ()
+}
+
+fn explicit() -> () {
+    return ();
+}
+
+fn main() {
+    let x: () = ()
+    let y: () = make()
+    let z: () = explicit()
+    x; y; z;
+    {}
+}

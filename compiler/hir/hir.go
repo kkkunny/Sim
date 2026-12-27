@@ -332,6 +332,15 @@ type LogicalExpr struct {
 func (*LogicalExpr) exprNode()                   {}
 func (e *LogicalExpr) Position() reader.Position { return e.Pos }
 
+type TupleLit struct {
+	Pos   reader.Position
+	Elems []Expr
+	Type  types.Type
+}
+
+func (*TupleLit) exprNode()                   {}
+func (e *TupleLit) Position() reader.Position { return e.Pos }
+
 type CastExpr struct {
 	Pos    reader.Position
 	Value  Expr
