@@ -100,6 +100,14 @@ func printExpr(b *strings.Builder, expr Expr) {
 		b.WriteByte(' ')
 		printExpr(b, e.Right)
 		b.WriteByte(')')
+	case *LogicalExpr:
+		b.WriteByte('(')
+		printExpr(b, e.Left)
+		b.WriteByte(' ')
+		b.WriteString(e.Op.String())
+		b.WriteByte(' ')
+		printExpr(b, e.Right)
+		b.WriteByte(')')
 	case *UnaryExpr:
 		b.WriteByte('(')
 		b.WriteString(e.Op.String())

@@ -272,6 +272,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		}
 		g.builder.Store(value, slot)
 		return llvm.Value[llvm.IntT]{}, false, nil
+	case *hir.LogicalExpr:
+		return g.logical(e)
 	case *hir.BinaryExpr:
 		left, hasLeft, err := g.expr(e.Left)
 		if err != nil {
@@ -383,6 +385,42 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
 	}
+}
+
+func (g *functionGenerator) logical(expr *hir.LogicalExpr) (llvm.Value[llvm.IntT], bool, error) {
+	left, hasLeft, err := g.expr(expr.Left)
+	if err != nil {
+		return llvm.Value[llvm.IntT]{}, false, err
+	}
+	if !hasLeft {
+		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("logical left operand has no value")
+	}
+	i1 := g.ctx.Int(1)
+	slot := g.builder.Alloca(i1, "logical")
+	g.builder.Store(left, slot)
+
+	rhsBlock := g.fn.NewBlock("logical.rhs")
+	mergeBlock := g.fn.NewBlock("logical.merge")
+	if expr.Op == hir.LogicalAnd {
+		g.builder.CondBr(left, rhsBlock, mergeBlock)
+	} else {
+		g.builder.CondBr(left, mergeBlock, rhsBlock)
+	}
+
+	g.builder.MoveToEnd(rhsBlock)
+	right, hasRight, err := g.expr(expr.Right)
+	if err != nil {
+		return llvm.Value[llvm.IntT]{}, false, err
+	}
+	if !hasRight {
+		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("logical right operand has no value")
+	}
+	g.builder.Store(right, slot)
+	g.builder.Br(mergeBlock)
+
+	g.builder.MoveToEnd(mergeBlock)
+	result := g.builder.Load(slot, i1, "logical.result")
+	return result.Value, true, nil
 }
 
 func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {

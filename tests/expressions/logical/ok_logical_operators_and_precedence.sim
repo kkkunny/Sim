@@ -1,0 +1,10 @@
+// 测试内容：逻辑运算符 && || 产生 bool 且 && 优先级高于 ||
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: bool = true && false || true
+    let b: bool = false || true && true
+    let c: bool = !false && !!true
+    a; b; c;
+    {}
+}

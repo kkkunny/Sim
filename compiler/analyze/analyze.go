@@ -347,7 +347,11 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value}
 		actual = types.UnitType
 	case *ast.BinaryExpr:
-		result, actual = a.analyzeBinary(e, expected)
+		if e.Op.Kind == token.AndAnd || e.Op.Kind == token.OrOr {
+			result, actual = a.analyzeLogical(e)
+		} else {
+			result, actual = a.analyzeBinary(e, expected)
+		}
 	case *ast.UnaryExpr:
 		result, actual = a.analyzeUnary(e, expected)
 	case *ast.GroupExpr:
@@ -359,6 +363,28 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 			"expected type %s, found %s", expected, actual)
 	}
 	return result, actual
+}
+
+func (a *Analyzer) analyzeLogical(expr *ast.BinaryExpr) (hir.Expr, types.Type) {
+	left, leftType := a.analyzeExpr(expr.Left, types.BoolType)
+	right, rightType := a.analyzeExpr(expr.Right, types.BoolType)
+	if left == nil || right == nil {
+		return nil, nil
+	}
+	if !types.Equal(leftType, types.BoolType) || !types.Equal(rightType, types.BoolType) {
+		return nil, nil
+	}
+	op := hir.LogicalAnd
+	if expr.Op.Kind == token.OrOr {
+		op = hir.LogicalOr
+	}
+	return &hir.LogicalExpr{
+		Pos:   expr.Position(),
+		Op:    op,
+		Left:  left,
+		Right: right,
+		Type:  types.BoolType,
+	}, types.BoolType
 }
 
 // analyzeBinary 分析整数算术表达式。整数字面量按期望类型或其他操作数类型适配；

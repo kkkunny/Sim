@@ -180,6 +180,35 @@ type BinaryExpr struct {
 func (*BinaryExpr) exprNode()                   {}
 func (e *BinaryExpr) Position() reader.Position { return e.Pos }
 
+type LogicalOp uint8
+
+const (
+	LogicalAnd LogicalOp = iota + 1
+	LogicalOr
+)
+
+func (op LogicalOp) String() string {
+	switch op {
+	case LogicalAnd:
+		return "&&"
+	case LogicalOr:
+		return "||"
+	default:
+		panic("invalid logical operator")
+	}
+}
+
+type LogicalExpr struct {
+	Pos   reader.Position
+	Op    LogicalOp
+	Left  Expr
+	Right Expr
+	Type  types.Type
+}
+
+func (*LogicalExpr) exprNode()                   {}
+func (e *LogicalExpr) Position() reader.Position { return e.Pos }
+
 type UnaryOp uint8
 
 const (

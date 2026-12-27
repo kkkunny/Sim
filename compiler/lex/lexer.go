@@ -121,6 +121,20 @@ func (l *Lexer) Scan() token.Token {
 				return l.makeToken(token.Ge, start, l.pos)
 			}
 			return l.single(token.Gt)
+		case '&':
+			if l.pos+1 < len(data) && data[l.pos+1] == '&' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.AndAnd, start, l.pos)
+			}
+			return l.illegalCharacter()
+		case '|':
+			if l.pos+1 < len(data) && data[l.pos+1] == '|' {
+				start := l.pos
+				l.pos += 2
+				return l.makeToken(token.OrOr, start, l.pos)
+			}
+			return l.illegalCharacter()
 		case '(':
 			return l.single(token.LParen)
 		case ')':

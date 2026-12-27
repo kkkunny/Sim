@@ -1,0 +1,8 @@
+// 测试内容：单个 & 尚未引入，不得被当作逻辑与的一元/二元形式
+// 期望：编译错误 invalid-character，位置覆盖 & 字符
+//@ error invalid-character
+fn main() {
+    let b: bool = true ⟦&⟧ false
+    b;
+    {}
+}

@@ -26,6 +26,8 @@ const (
 	Le
 	Gt
 	Ge
+	AndAnd
+	OrOr
 	Plus
 	Minus
 	Arrow
@@ -83,6 +85,10 @@ func (k Kind) String() string {
 		return "'>'"
 	case Ge:
 		return "'>='"
+	case AndAnd:
+		return "'&&'"
+	case OrOr:
+		return "'||'"
 	case Plus:
 		return "'+'"
 	case Minus:

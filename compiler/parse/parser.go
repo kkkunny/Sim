@@ -278,7 +278,7 @@ func (p *Parser) parseLet() *ast.LetStmt {
 
 // parseExpr 解析赋值表达式；赋值右结合。
 func (p *Parser) parseExpr() ast.Expr {
-	left := p.parseEq()
+	left := p.parseOr()
 	if p.failed {
 		return nil
 	}
@@ -292,6 +292,42 @@ func (p *Parser) parseExpr() ast.Expr {
 		return nil
 	}
 	return &ast.AssignExpr{Target: left, Op: op, Value: right}
+}
+
+// parseOr 解析逻辑或（||），低于逻辑与且左结合。
+func (p *Parser) parseOr() ast.Expr {
+	left := p.parseAnd()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.OrOr {
+		op := p.current
+		p.advance()
+		right := p.parseAnd()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseAnd 解析逻辑与（&&），低于比较且左结合。
+func (p *Parser) parseAnd() ast.Expr {
+	left := p.parseEq()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.AndAnd {
+		op := p.current
+		p.advance()
+		right := p.parseEq()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
 }
 
 func isComparisonKind(kind token.Kind) bool {

@@ -1,0 +1,8 @@
+// 测试内容：逻辑运算符操作数必须是 bool
+// 期望：编译错误 type-mismatch，位置覆盖非 bool 操作数
+//@ error type-mismatch
+fn main() {
+    let b: bool = true && ⟦1⟧
+    b;
+    {}
+}
