@@ -1,0 +1,8 @@
+// 测试内容：条件循环头部表达式必须是 bool
+// 期望：编译错误 type-mismatch，位置覆盖条件表达式
+//@ error type-mismatch
+fn main() {
+    for ⟦1⟧ {
+    }
+    {}
+}

@@ -24,6 +24,8 @@ func LookupIdent(s string) Kind {
 		return If
 	case "else":
 		return Else
+	case "for":
+		return For
 	case "return":
 		return Return
 	case "true":

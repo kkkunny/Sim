@@ -107,6 +107,13 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 	return module.Verify()
 }
 
+type loopContext struct {
+	breakBlock    ir.Block
+	continueBlock ir.Block
+	resultSlot    ir.Alloca
+	resultType    types.Type
+}
+
 type functionGenerator struct {
 	ctx           *llvm.Context
 	builder       *ir.Builder
@@ -121,6 +128,7 @@ type functionGenerator struct {
 	trapBlock    ir.Block
 	hasTrapBlock bool
 	term         bool
+	loops        []loopContext
 }
 
 func functionResult(fn *hir.Function) types.Type {
@@ -284,6 +292,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		return g.blockValue(e.Block)
 	case *hir.IfExpr:
 		return g.ifExpr(e)
+	case *hir.ForExpr:
+		return g.forExpr(e)
 	case *hir.BinaryExpr:
 		left, hasLeft, err := g.expr(e.Left)
 		if err != nil {
@@ -415,6 +425,84 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
 	}
+}
+
+func (g *functionGenerator) forExpr(expr *hir.ForExpr) (llvm.Value[llvm.IntT], bool, error) {
+	if !expr.Infinite {
+		endBlock := g.fn.NewBlock("for.end")
+		condBlock := g.fn.NewBlock("for.cond")
+		bodyBlock := g.fn.NewBlock("for.body")
+		g.builder.Br(condBlock)
+
+		g.builder.MoveToEnd(condBlock)
+		g.term = false
+		cond, hasCond, err := g.expr(expr.Cond)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if !hasCond {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("for condition has no value")
+		}
+		g.builder.CondBr(cond, bodyBlock, endBlock)
+
+		g.builder.MoveToEnd(bodyBlock)
+		g.term = false
+		g.loops = append(g.loops, loopContext{
+			breakBlock:    endBlock,
+			continueBlock: condBlock,
+		})
+		err = g.block(expr.Body)
+		g.loops = g.loops[:len(g.loops)-1]
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if !g.term {
+			g.builder.Br(condBlock)
+		}
+
+		g.builder.MoveToEnd(endBlock)
+		g.term = false
+		return llvm.Value[llvm.IntT]{}, false, nil
+	}
+
+	endBlock := g.fn.NewBlock("for.end")
+	bodyBlock := g.fn.NewBlock("for.body")
+	var resultSlot ir.Alloca
+	var resultLLVMType llvm.IntType
+	var err error
+	if !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type) {
+		resultLLVMType, err = g.scalarType(expr.Type)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		resultSlot = g.builder.Alloca(resultLLVMType, "for.result")
+	}
+	g.builder.Br(bodyBlock)
+
+	g.builder.MoveToEnd(bodyBlock)
+	g.term = false
+	g.loops = append(g.loops, loopContext{
+		breakBlock:    endBlock,
+		continueBlock: bodyBlock,
+		resultSlot:    resultSlot,
+		resultType:    expr.Type,
+	})
+	err = g.block(expr.Body)
+	g.loops = g.loops[:len(g.loops)-1]
+	if err != nil {
+		return llvm.Value[llvm.IntT]{}, false, err
+	}
+	if !g.term {
+		g.builder.Br(bodyBlock)
+	}
+
+	g.builder.MoveToEnd(endBlock)
+	g.term = false
+	if !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type) {
+		loaded := g.builder.Load(resultSlot, resultLLVMType, "for.value")
+		return loaded.Value, true, nil
+	}
+	return llvm.Value[llvm.IntT]{}, false, nil
 }
 
 func (g *functionGenerator) ifExpr(expr *hir.IfExpr) (llvm.Value[llvm.IntT], bool, error) {

@@ -357,6 +357,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result, actual = a.analyzeUnary(e, expected)
 	case *ast.IfExpr:
 		result, actual = a.analyzeIf(e, expected)
+	case *ast.ForExpr:
+		result, actual = a.analyzeFor(e, expected)
 	case *ast.BlockExpr:
 		result, actual = a.analyzeBlockExpr(e, expected)
 	case *ast.GroupExpr:
@@ -377,6 +379,29 @@ func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected types.Type) (h
 		return nil, nil
 	}
 	return &hir.BlockExpr{Pos: expr.Position(), Block: block, Type: block.Type}, block.Type
+}
+
+func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr, types.Type) {
+	var cond hir.Expr
+	if expr.Cond != nil {
+		analyzedCond, condType := a.analyzeExpr(expr.Cond, types.BoolType)
+		if analyzedCond == nil || condType == nil {
+			return nil, nil
+		}
+		if !types.Equal(condType, types.BoolType) {
+			return nil, nil
+		}
+		cond = analyzedCond
+	}
+	body := a.analyzeBlock(expr.Body, newLocalScope(a.scope), types.UnitType)
+	forExpr := &hir.ForExpr{
+		Pos:      expr.Position(),
+		Cond:     cond,
+		Body:     body,
+		Infinite: expr.Cond == nil,
+		Type:     types.UnitType,
+	}
+	return forExpr, forExpr.Type
 }
 
 func unifyIfTypes(thenType, elseType types.Type) types.Type {

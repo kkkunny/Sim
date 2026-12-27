@@ -111,6 +111,13 @@ func printExpr(b *strings.Builder, expr Expr) {
 			b.WriteString(" else ")
 			printExpr(b, e.Else)
 		}
+	case *ForExpr:
+		b.WriteString("for ")
+		if e.Cond != nil {
+			printExpr(b, e.Cond)
+			b.WriteByte(' ')
+		}
+		printBlock(b, e.Body, 1)
 	case *GroupExpr:
 		b.WriteByte('(')
 		printExpr(b, e.Value)

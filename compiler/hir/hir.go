@@ -215,6 +215,17 @@ type BinaryExpr struct {
 func (*BinaryExpr) exprNode()                   {}
 func (e *BinaryExpr) Position() reader.Position { return e.Pos }
 
+type ForExpr struct {
+	Pos      reader.Position
+	Cond     Expr
+	Body     *Block
+	Type     types.Type
+	Infinite bool
+}
+
+func (*ForExpr) exprNode()                   {}
+func (e *ForExpr) Position() reader.Position { return e.Pos }
+
 type LogicalOp uint8
 
 const (

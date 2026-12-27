@@ -209,7 +209,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 	case token.Return:
 		return p.parseReturn()
 	case token.Ident, token.Integer, token.True, token.False,
-		token.Bang, token.Minus, token.Plus, token.LParen, token.If:
+		token.Bang, token.Minus, token.Plus, token.LParen, token.If, token.For:
 		value := p.parseExpr()
 		if p.failed {
 			return nil
@@ -552,6 +552,8 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return &ast.BlockExpr{Block: block}
 	case token.If:
 		return p.parseIf()
+	case token.For:
+		return p.parseFor()
 	default:
 		p.unexpected("an expression")
 		return nil
@@ -600,6 +602,27 @@ func (p *Parser) parseIf() ast.Expr {
 		}
 	}
 	return &ast.IfExpr{If: ifTok, Cond: cond, Then: thenBlock, Else: elseExpr}
+}
+
+func (p *Parser) parseFor() ast.Expr {
+	forTok := p.expect(token.For, "'for'")
+	cond := p.parseExpr()
+	if p.failed {
+		return nil
+	}
+	if p.current.Kind != token.LBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected '{', found %s", p.current)
+		p.failed = true
+		return nil
+	}
+	lbrace := p.current
+	p.advance()
+	body := p.parseBlock(lbrace)
+	if p.failed {
+		return nil
+	}
+	return &ast.ForExpr{For: forTok, Cond: cond, Body: body}
 }
 
 // parseCall 解析位置实参函数调用 callee(args...)。

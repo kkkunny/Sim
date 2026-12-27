@@ -1,0 +1,6 @@
+// 测试内容：条件循环缺少循环体块时报语法错误
+// 期望：编译错误 expected-token，位置覆盖 else? 此处为右花括号
+//@ error expected-token
+fn main() {
+    for true ⟦}⟧
+}

@@ -223,6 +223,22 @@ func (e *IfExpr) Position() reader.Position {
 	return reader.Mix(e.If.Pos, end)
 }
 
+type ForExpr struct {
+	For  token.Token
+	Cond Expr
+	Body *Block
+}
+
+func (*ForExpr) exprNode() {}
+
+func (e *ForExpr) Position() reader.Position {
+	end := e.Body.Position()
+	if e.Cond != nil {
+		end = e.Body.Position()
+	}
+	return reader.Mix(e.For.Pos, end)
+}
+
 type GroupExpr struct {
 	LParen token.Token
 	Value  Expr

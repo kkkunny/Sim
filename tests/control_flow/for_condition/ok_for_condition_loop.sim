@@ -1,0 +1,13 @@
+// 测试内容：条件循环 for Expr { ... } 每轮判断 bool 条件并执行循环体
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut i: i32 = 0
+    let mut sum: i32 = 0
+    for i < 3 {
+        sum = sum + i
+        i = i + 1
+    }
+    i; sum;
+    {}
+}
