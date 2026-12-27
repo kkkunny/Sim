@@ -12,7 +12,14 @@ func Print(w io.Writer, pkg *Package) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "fn %s() ", fn.Name)
+		fmt.Fprintf(&b, "fn %s(", fn.Name)
+		for i, param := range fn.Params {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "%s: %s", param.Local.Name, param.Local.Type)
+		}
+		b.WriteString(") ")
 		printBlock(&b, fn.Body, 0)
 	}
 	io.WriteString(w, b.String())
@@ -58,6 +65,16 @@ func printExpr(b *strings.Builder, expr Expr) {
 		}
 	case *LocalRef:
 		b.WriteString(e.Local.Name)
+	case *CallExpr:
+		b.WriteString(e.Callee.Name)
+		b.WriteByte('(')
+		for i, arg := range e.Args {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printExpr(b, arg)
+		}
+		b.WriteByte(')')
 	case *AssignExpr:
 		if e.Target != nil {
 			b.WriteString(e.Target.Name)

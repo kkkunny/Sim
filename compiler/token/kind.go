@@ -17,6 +17,7 @@ const (
 	Mut
 	Semicolon
 	Colon
+	Comma
 	Assign
 	Plus
 	Minus
@@ -56,6 +57,8 @@ func (k Kind) String() string {
 		return "';'"
 	case Colon:
 		return "':'"
+	case Comma:
+		return "','"
 	case Assign:
 		return "'='"
 	case Plus:

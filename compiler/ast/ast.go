@@ -10,10 +10,20 @@ type File struct {
 	EOF   token.Token
 }
 
+type Param struct {
+	Name  token.Token
+	Type  *TypeName
+}
+
+func (p *Param) Position() reader.Position {
+	return reader.Mix(p.Name.Pos, p.Type.Position())
+}
+
 type FnDecl struct {
 	Fn     token.Token
 	Name   token.Token
 	LParen token.Token
+	Params []*Param
 	RParen token.Token
 	Body   *Block
 }
@@ -99,6 +109,19 @@ func (*IdentExpr) exprNode() {}
 
 func (e *IdentExpr) Position() reader.Position {
 	return e.Name.Pos
+}
+
+type CallExpr struct {
+	Callee token.Token
+	LParen token.Token
+	Args   []Expr
+	RParen token.Token
+}
+
+func (*CallExpr) exprNode() {}
+
+func (e *CallExpr) Position() reader.Position {
+	return reader.Mix(e.Callee.Pos, e.RParen.Pos)
 }
 
 type IntegerLit struct {

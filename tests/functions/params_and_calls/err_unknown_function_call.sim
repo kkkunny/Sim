@@ -1,0 +1,6 @@
+// 测试内容：调用未知函数名报错
+// 期望：编译错误 unknown-identifier，位置覆盖被调名字
+//@ error unknown-identifier
+fn main() {
+    ⟦missing⟧(1)
+}

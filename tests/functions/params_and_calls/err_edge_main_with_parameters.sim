@@ -1,0 +1,6 @@
+// 测试内容：main 固定不能声明参数
+// 期望：编译错误 invalid-main-signature，位置覆盖 main 名字
+//@ error invalid-main-signature
+fn ⟦main⟧(x: i32) {
+    x;
+}

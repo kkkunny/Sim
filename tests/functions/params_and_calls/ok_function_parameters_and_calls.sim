@@ -1,0 +1,11 @@
+// 测试内容：函数可声明位置参数并按位置传参调用
+// 期望：编译并运行成功
+//@ run
+fn compute(a: i8, b: i16, flag: bool) {
+    let c: i8 = a + a
+    c;
+}
+
+fn main() {
+    compute(1, 2, true)
+}

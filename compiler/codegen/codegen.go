@@ -32,10 +32,31 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 	builder := ir.NewBuilder(ctx)
 	voidFnType := ctx.Fn(ctx.Void(), nil, false)
 	functions := make(map[string]ir.Function, len(pkg.Functions))
+	llvmFunctions := make(map[string]ir.Function, len(pkg.Functions))
+
+	// 先声明全部函数，支持任意顺序的前向调用。
+	for _, fn := range pkg.Functions {
+		paramTypes := make([]llvm.AnyType, len(fn.Params))
+		for i, param := range fn.Params {
+			t, err := scalarTypeOf(ctx, param.Local.Type)
+			if err != nil {
+				_ = builder.Close()
+				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+			}
+			paramTypes[i] = t
+		}
+		fnType := voidFnType
+		if len(paramTypes) != 0 {
+			fnType = ctx.Fn(ctx.Void(), paramTypes, false)
+		}
+		llvmFn := module.NewFunction(symbolName(fn.Name), fnType)
+		llvmFn.SetLinkage(llvm.LinkageInternal)
+		functions[fn.Name] = llvmFn
+		llvmFunctions[fn.Name] = llvmFn
+	}
 
 	for _, fn := range pkg.Functions {
-		llvmFn := module.NewFunction(symbolName(fn.Name), voidFnType)
-		llvmFn.SetLinkage(llvm.LinkageInternal)
+		llvmFn := functions[fn.Name]
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
 
 		gen := &functionGenerator{
@@ -43,15 +64,26 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			builder:       builder,
 			module:        module,
 			fn:            llvmFn,
+			fnHir:         fn,
+			functions:     llvmFunctions,
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
+		}
+		for i, param := range fn.Params {
+			llvmType, err := scalarTypeOf(ctx, param.Local.Type)
+			if err != nil {
+				_ = builder.Close()
+				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+			}
+			slot := builder.Alloca(llvmType, param.Local.Name)
+			gen.slots[param.Local] = slot
+			builder.Store(llvmFn.ParamAs[llvm.IntT](uint(i)), slot)
 		}
 		if err := gen.block(fn.Body); err != nil {
 			_ = builder.Close()
 			return fmt.Errorf("function %s: %w", fn.Name, err)
 		}
 		builder.RetVoid()
-		functions[fn.Name] = llvmFn
 	}
 
 	mainFn := functions["main"]
@@ -74,6 +106,8 @@ type functionGenerator struct {
 	builder       *ir.Builder
 	module        *ir.Module
 	fn            ir.Function
+	fnHir         *hir.Function
+	functions     map[string]ir.Function
 	trapIntrinsic ir.Intrinsic
 	slots         map[*hir.Local]ir.Alloca
 
@@ -191,6 +225,30 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 			return llvm.Value[llvm.IntT]{}, false, err
 		}
 		return result, true, nil
+	case *hir.CallExpr:
+		if e.Type == nil {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
+		}
+		if !types.Equal(e.Type, types.UnitType) {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("non-unit return values are not supported yet")
+		}
+		args := make([]llvm.AnyValue, len(e.Args))
+		for i, arg := range e.Args {
+			value, hasValue, err := g.expr(arg)
+			if err != nil {
+				return llvm.Value[llvm.IntT]{}, false, err
+			}
+			if !hasValue {
+				return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("call argument %d has no value", i)
+			}
+			args[i] = value
+		}
+		callee, ok := g.functions[e.Callee.Name]
+		if !ok {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
+		}
+		g.builder.Call[llvm.VoidT](callee, args, "")
+		return llvm.Value[llvm.IntT]{}, false, nil
 	default:
 		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
 	}
@@ -371,11 +429,15 @@ func (g *functionGenerator) intConst(t types.Int, value uint64) llvm.Value[llvm.
 }
 
 func (g *functionGenerator) scalarType(t types.Type) (llvm.IntType, error) {
+	return scalarTypeOf(g.ctx, t)
+}
+
+func scalarTypeOf(ctx *llvm.Context, t types.Type) (llvm.IntType, error) {
 	switch t := t.(type) {
 	case types.Bool:
-		return g.ctx.Int(1), nil
+		return ctx.Int(1), nil
 	case types.Int:
-		return g.ctx.Int(t.Bits), nil
+		return ctx.Int(t.Bits), nil
 	default:
 		return llvm.IntType{}, fmt.Errorf("type %s is not a scalar value type", t)
 	}

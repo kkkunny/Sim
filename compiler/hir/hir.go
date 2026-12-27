@@ -12,8 +12,15 @@ type Package struct {
 type Function struct {
 	Name    string
 	NamePos reader.Position
+	Params  []*Param
+	Result  types.Type
 	Pos     reader.Position
 	Body    *Block
+}
+
+type Param struct {
+	Local *Local
+	Pos   reader.Position
 }
 
 type Block struct {
@@ -87,6 +94,16 @@ type LocalRef struct {
 
 func (*LocalRef) exprNode()                   {}
 func (e *LocalRef) Position() reader.Position { return e.Pos }
+
+type CallExpr struct {
+	Pos    reader.Position
+	Callee *Function
+	Args   []Expr
+	Type   types.Type
+}
+
+func (*CallExpr) exprNode()                   {}
+func (e *CallExpr) Position() reader.Position { return e.Pos }
 
 type AssignExpr struct {
 	Pos    reader.Position

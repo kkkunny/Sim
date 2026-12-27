@@ -13,18 +13,24 @@ import (
 )
 
 type Analyzer struct {
-	reporter *report.Reporter
-	scope    *localScope
+	reporter  *report.Reporter
+	scope     *localScope
+	functions map[string]*hir.Function
 }
 
 func New(reporter *report.Reporter) *Analyzer {
-	return &Analyzer{reporter: reporter}
+	return &Analyzer{reporter: reporter, functions: make(map[string]*hir.Function)}
 }
 
 func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	pkg := &hir.Package{}
 	defined := make(map[string]bool)
 	hasMain := false
+	type pendingFn struct {
+		decl *ast.FnDecl
+		fn   *hir.Function
+	}
+	pending := make([]pendingFn, 0, len(file.Decls))
 
 	for _, decl := range file.Decls {
 		name := decl.Name.Text
@@ -37,23 +43,59 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		if name == "main" {
 			hasMain = true
 		}
-		pkg.Functions = append(pkg.Functions, &hir.Function{
+		fn := &hir.Function{
 			Name:    name,
 			NamePos: decl.Name.Pos,
+			Result:  types.UnitType,
 			Pos:     decl.Position(),
-			Body:    a.analyzeFunctionBody(decl.Body),
-		})
+		}
+		seenParams := make(map[string]bool, len(decl.Params))
+		for _, param := range decl.Params {
+			paramType := a.resolveType(param.Type.Name)
+			if paramType == nil {
+				continue
+			}
+			if seenParams[param.Name.Text] {
+				a.reporter.Error(param.Name.Pos, report.DuplicateParameter,
+					"parameter %q is already defined", param.Name.Text)
+				continue
+			}
+			seenParams[param.Name.Text] = true
+			fn.Params = append(fn.Params, &hir.Param{
+				Local: &hir.Local{
+					Name: param.Name.Text,
+					Pos:  param.Name.Pos,
+					Type: paramType,
+				},
+				Pos: param.Position(),
+			})
+		}
+		if name == "main" && len(decl.Params) != 0 {
+			a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
+				"main must not take parameters")
+		}
+		pkg.Functions = append(pkg.Functions, fn)
+		a.functions[name] = fn
+		pending = append(pending, pendingFn{decl: decl, fn: fn})
 	}
 
 	if !hasMain {
 		a.reporter.Error(file.EOF.Pos, report.MissingMain, "program has no 'main' function")
 	}
+
+	for _, item := range pending {
+		item.fn.Body = a.analyzeFunctionBody(item.decl, item.fn)
+	}
 	return pkg
 }
 
-func (a *Analyzer) analyzeFunctionBody(block *ast.Block) *hir.Block {
+func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {
 	scope := newLocalScope(nil)
-	return a.analyzeBlock(block, scope)
+	for _, param := range fn.Params {
+		scope.bindings[param.Local.Name] = &binding{local: param.Local, exempt: true}
+		scope.order = append(scope.order, scope.bindings[param.Local.Name])
+	}
+	return a.analyzeBlock(decl.Body, scope)
 }
 
 func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope) *hir.Block {
@@ -200,6 +242,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		b.local.Used = true
 		result = &hir.LocalRef{Pos: e.Position(), Local: b.local}
 		actual = b.local.Type
+	case *ast.CallExpr:
+		result, actual = a.analyzeCall(e)
 	case *ast.AssignExpr:
 		target := a.analyzeAssignTarget(e.Target)
 		var rhsExpected types.Type
@@ -392,6 +436,44 @@ func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
+	if b, ok := a.scope.lookup(expr.Callee.Text); ok {
+		b.local.Used = true
+		a.reporter.Error(expr.Callee.Pos, report.NotCallable,
+			"%q is not callable", expr.Callee.Text)
+		return nil, nil
+	}
+	fn, ok := a.functions[expr.Callee.Text]
+	if !ok {
+		a.reporter.Error(expr.Callee.Pos, report.UnknownIdentifier,
+			"unknown function %q", expr.Callee.Text)
+		return nil, nil
+	}
+	if len(expr.Args) != len(fn.Params) {
+		a.reporter.Error(expr.Position(), report.ArgumentCount,
+			"function %q expects %d argument(s), found %d",
+			expr.Callee.Text, len(fn.Params), len(expr.Args))
+	}
+	args := make([]hir.Expr, len(expr.Args))
+	for i, argExpr := range expr.Args {
+		var expected types.Type
+		if i < len(fn.Params) {
+			expected = fn.Params[i].Local.Type
+		}
+		arg, _ := a.analyzeExpr(argExpr, expected)
+		args[i] = arg
+	}
+	if len(expr.Args) != len(fn.Params) {
+		return nil, nil
+	}
+	return &hir.CallExpr{
+		Pos:    expr.Position(),
+		Callee: fn,
+		Args:   args,
+		Type:   fn.Result,
+	}, fn.Result
 }
 
 func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) *hir.Local {

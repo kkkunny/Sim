@@ -1,0 +1,11 @@
+// 测试内容：前向调用及多参数函数按声明顺序绑定
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    later(1, true, 3)
+}
+
+fn later(x: i32, flag: bool, y: i32) {
+    let z: i32 = x + y
+    z;
+}

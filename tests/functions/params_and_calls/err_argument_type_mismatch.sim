@@ -1,0 +1,10 @@
+// 测试内容：实参必须匹配对应形参类型
+// 期望：编译错误 type-mismatch，位置覆盖错误实参
+//@ error type-mismatch
+fn helper(x: i32) {
+    x;
+}
+
+fn main() {
+    helper(⟦true⟧)
+}

@@ -1,0 +1,11 @@
+// 测试内容：不允许连续逗号
+// 期望：编译错误 unexpected-token，位置覆盖第二个逗号
+//@ error unexpected-token
+fn helper(a: i32, b: i32) {
+    a;
+    b;
+}
+
+fn main() {
+    helper(1, ⟦,⟧ 2)
+}

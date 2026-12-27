@@ -77,15 +77,52 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	}
 
 	// 圆括号内部换行按空白处理。
+	p.parenDepth++
 	p.skipNewlines()
 	if p.current.Kind == token.Illegal {
+		p.parenDepth--
 		p.failed = true
 		return nil
 	}
-	rparen := p.expect(token.RParen, "')'")
-	if p.failed {
+	var params []*ast.Param
+	if p.current.Kind != token.RParen {
+		for {
+			paramName := p.expect(token.Ident, "parameter name")
+			p.expect(token.Colon, "':'")
+			typeTok := p.expect(token.Ident, "type name")
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			params = append(params, &ast.Param{
+				Name: paramName,
+				Type: &ast.TypeName{Name: typeTok},
+			})
+			if p.current.Kind == token.Comma {
+				p.advance()
+				if p.current.Kind == token.RParen {
+					break
+				}
+				continue
+			}
+			break
+		}
+	}
+	if p.current.Kind == token.Illegal {
+		p.parenDepth--
+		p.failed = true
 		return nil
 	}
+	if p.current.Kind != token.RParen {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected ')', found %s", p.current)
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	rparen := p.current
+	p.parenDepth--
+	p.advance()
 
 	lbrace := p.expect(token.LBrace, "'{'")
 	if p.failed {
@@ -95,7 +132,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	if p.failed {
 		return nil
 	}
-	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, RParen: rparen, Body: body}
+	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Body: body}
 }
 
 func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
@@ -287,6 +324,9 @@ func (p *Parser) parsePrimary() ast.Expr {
 	case token.Ident:
 		tok := p.current
 		p.advance()
+		if !p.failed && p.current.Kind == token.LParen {
+			return p.parseCall(tok)
+		}
 		return &ast.IdentExpr{Name: tok}
 	case token.Integer:
 		tok := p.current
@@ -302,6 +342,48 @@ func (p *Parser) parsePrimary() ast.Expr {
 		p.unexpected("an expression")
 		return nil
 	}
+}
+
+// parseCall 解析位置实参函数调用 callee(args...)。
+func (p *Parser) parseCall(callee token.Token) ast.Expr {
+	lparen := p.current
+	p.parenDepth++
+	p.advance()
+	var args []ast.Expr
+	if p.current.Kind != token.RParen {
+		for {
+			if p.current.Kind == token.Illegal {
+				p.failed = true
+				p.parenDepth--
+				return nil
+			}
+			arg := p.parseExpr()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			args = append(args, arg)
+			if p.current.Kind == token.Comma {
+				p.advance()
+				if p.current.Kind == token.RParen {
+					break
+				}
+				continue
+			}
+			break
+		}
+	}
+	if p.current.Kind != token.RParen {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected ')', found %s", p.current)
+		p.failed = true
+		p.parenDepth--
+		return nil
+	}
+	rparen := p.current
+	p.parenDepth--
+	p.advance()
+	return &ast.CallExpr{Callee: callee, LParen: lparen, Args: args, RParen: rparen}
 }
 
 // parseGroup 解析分组表达式 (Expr)；圆括号内的换行由 parenDepth 忽略。

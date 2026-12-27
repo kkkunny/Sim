@@ -12,7 +12,16 @@ func Print(w io.Writer, file *File) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "fn %s() ", decl.Name.Text)
+		fmt.Fprintf(&b, "fn %s(", decl.Name.Text)
+		for i, param := range decl.Params {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(param.Name.Text)
+			b.WriteString(": ")
+			b.WriteString(param.Type.Name.Text)
+		}
+		b.WriteString(") ")
 		printBlock(&b, decl.Body, 0)
 	}
 	io.WriteString(w, b.String())
@@ -53,6 +62,16 @@ func printExpr(b *strings.Builder, expr Expr) {
 	switch e := expr.(type) {
 	case *IdentExpr:
 		b.WriteString(e.Name.Text)
+	case *CallExpr:
+		b.WriteString(e.Callee.Text)
+		b.WriteByte('(')
+		for i, arg := range e.Args {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printExpr(b, arg)
+		}
+		b.WriteByte(')')
 	case *IntegerLit:
 		b.WriteString(e.Value.Text)
 	case *BoolLit:

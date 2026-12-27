@@ -1,0 +1,10 @@
+// 测试内容：调用实参数量必须与形参数量一致
+// 期望：编译错误 argument-count，位置覆盖调用表达式
+//@ error argument-count
+fn helper(x: i32) {
+    x;
+}
+
+fn main() {
+    ⟦helper()⟧
+}

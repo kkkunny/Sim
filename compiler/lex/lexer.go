@@ -78,6 +78,8 @@ func (l *Lexer) Scan() token.Token {
 			return l.single(token.Semicolon)
 		case ':':
 			return l.single(token.Colon)
+		case ',':
+			return l.single(token.Comma)
 		case '=':
 			return l.single(token.Assign)
 		case '+':
