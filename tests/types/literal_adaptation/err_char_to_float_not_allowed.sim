@@ -1,0 +1,8 @@
+// 测试内容：字符字面量只能适配整数类型，不能适配浮点
+// 期望：编译错误 type-mismatch，位置覆盖字符字面量
+//@ error type-mismatch
+fn main() {
+    let x: f32 = ⟦'A'⟧
+    x;
+    {}
+}

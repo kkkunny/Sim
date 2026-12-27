@@ -344,6 +344,16 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 
 	switch e := expr.(type) {
 	case *ast.IntegerLit:
+		if floatType, ok := expected.(types.Float); ok {
+			mag, err := parseIntegerLiteralText(e.Value.Text)
+			if err != nil {
+				a.reporter.Error(e.Value.Pos, report.IntegerLiteralOutOfRange,
+					"integer literal %q does not fit in %s", e.Value.Text, floatType)
+			}
+			result = &hir.FloatLit{Pos: e.Position(), Type: floatType, Value: float64(mag)}
+			actual = floatType
+			break
+		}
 		target := types.I64
 		if intType, ok := expected.(types.Int); ok {
 			target = intType
@@ -762,6 +772,14 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.Expr, types.Type) {
 	if expr.Op.Kind == token.Minus {
 		if lit, ok := expr.Operand.(*ast.IntegerLit); ok {
+			if floatType, ok := expected.(types.Float); ok {
+				mag, err := parseIntegerLiteralText(lit.Value.Text)
+				if err != nil {
+					a.reporter.Error(expr.Position(), report.IntegerLiteralOutOfRange,
+						"negative integer literal -%s does not fit in %s", lit.Value.Text, floatType)
+				}
+				return &hir.FloatLit{Pos: expr.Position(), Type: floatType, Value: -float64(mag)}, floatType
+			}
 			target := types.I64
 			if intType, ok := expected.(types.Int); ok {
 				target = intType

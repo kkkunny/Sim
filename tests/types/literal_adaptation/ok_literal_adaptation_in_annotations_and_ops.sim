@@ -1,0 +1,16 @@
+// 测试内容：整数字面量适配整数/浮点，字符适配整数，字符串适配 str，布尔适配 bool
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: f32 = 1
+    let b: f64 = -2
+    let c: f32 = a + 3
+    let d: bool = b < 0
+    let ch: u8 = 'A'
+    let s: str = "ok"
+    let flag: bool = true
+    let e: f64 = 1 + 2
+    let ok: bool = c > 0 && d && ch == 65 && flag && e == 3
+    ok; s;
+    {}
+}
