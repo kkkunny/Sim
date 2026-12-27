@@ -1,0 +1,16 @@
+// 测试内容：mut 参数可在函数体内重新赋值，且按值传递不影响调用方
+// 期望：编译并运行成功
+//@ run
+fn bump(mut x: i32) -> i32 {
+    x = x + 1
+    x
+}
+
+fn main() {
+    let mut y: i32 = 1
+    let z: i32 = bump(y)
+    y = y + 1
+    y;
+    z;
+    {}
+}

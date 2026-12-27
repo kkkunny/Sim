@@ -11,8 +11,9 @@ type File struct {
 }
 
 type Param struct {
-	Name  token.Token
-	Type  *TypeName
+	Mut  bool
+	Name token.Token
+	Type *TypeName
 }
 
 func (p *Param) Position() reader.Position {

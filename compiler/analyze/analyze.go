@@ -76,9 +76,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			seenParams[param.Name.Text] = true
 			fn.Params = append(fn.Params, &hir.Param{
 				Local: &hir.Local{
-					Name: param.Name.Text,
-					Pos:  param.Name.Pos,
-					Type: paramType,
+					Name:    param.Name.Text,
+					Pos:     param.Name.Pos,
+					Type:    paramType,
+					Mutable: param.Mut,
 				},
 				Pos: param.Position(),
 			})

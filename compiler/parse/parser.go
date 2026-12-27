@@ -87,6 +87,11 @@ func (p *Parser) parseFn() *ast.FnDecl {
 	var params []*ast.Param
 	if p.current.Kind != token.RParen {
 		for {
+			mut := false
+			if p.current.Kind == token.Mut {
+				mut = true
+				p.advance()
+			}
 			paramName := p.expect(token.Ident, "parameter name")
 			p.expect(token.Colon, "':'")
 			typeTok := p.expect(token.Ident, "type name")
@@ -95,6 +100,7 @@ func (p *Parser) parseFn() *ast.FnDecl {
 				return nil
 			}
 			params = append(params, &ast.Param{
+				Mut:  mut,
 				Name: paramName,
 				Type: &ast.TypeName{Name: typeTok},
 			})

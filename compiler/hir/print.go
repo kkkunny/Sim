@@ -17,6 +17,9 @@ func Print(w io.Writer, pkg *Package) {
 			if i > 0 {
 				b.WriteString(", ")
 			}
+			if param.Local.Mutable {
+				b.WriteString("mut ")
+			}
 			fmt.Fprintf(&b, "%s: %s", param.Local.Name, param.Local.Type)
 		}
 		b.WriteString(") ")

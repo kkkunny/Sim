@@ -1,0 +1,15 @@
+// 测试内容：多个可变参数（含 bool）可分别修改并支持尾随逗号
+// 期望：编译并运行成功
+//@ run
+fn flip(mut flag: bool, mut n: i8,) -> bool {
+    flag = !flag
+    n = n + 1
+    n;
+    flag
+}
+
+fn main() {
+    let result: bool = flip(false, 1)
+    result;
+    {}
+}

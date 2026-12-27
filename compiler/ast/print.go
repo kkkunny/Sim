@@ -17,6 +17,9 @@ func Print(w io.Writer, file *File) {
 			if i > 0 {
 				b.WriteString(", ")
 			}
+			if param.Mut {
+				b.WriteString("mut ")
+			}
 			b.WriteString(param.Name.Text)
 			b.WriteString(": ")
 			b.WriteString(param.Type.Name.Text)

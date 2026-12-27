@@ -1,0 +1,9 @@
+// 测试内容：未声明 mut 的参数不可赋值
+// 期望：编译错误 immutable-assignment，位置覆盖赋值目标
+//@ error immutable-assignment
+fn helper(x: i32) {
+    ⟦x⟧ = 1
+}
+
+fn main() {
+}
