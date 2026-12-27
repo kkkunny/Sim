@@ -562,6 +562,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result, actual = a.analyzeCast(e)
 	case *ast.TupleLit:
 		result, actual = a.analyzeTuple(e, expected)
+	case *ast.IndexExpr:
+		result, actual = a.analyzeIndex(e)
 	case *ast.IfExpr:
 		result, actual = a.analyzeIf(e, expected)
 	case *ast.ForExpr:
@@ -728,6 +730,39 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 		Else: elseExpr,
 		Type: resultType,
 	}, resultType
+}
+
+func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
+	base, baseType := a.analyzeExpr(expr.Base, nil)
+	if base == nil || baseType == nil {
+		return nil, nil
+	}
+	tupleType, ok := baseType.(*types.Tuple)
+	if !ok {
+		a.reporter.Error(expr.Position(), report.InvalidIndex,
+			"cannot index value of type %s with tuple constant index", baseType)
+		return nil, nil
+	}
+	lit, ok := expr.Index.(*ast.IntegerLit)
+	if !ok {
+		a.reporter.Error(expr.Index.Position(), report.InvalidIndex,
+			"tuple index must be a compile-time integer literal")
+		return nil, nil
+	}
+	index, err := parseIntegerLiteralText(lit.Value.Text)
+	if err != nil || index >= uint64(len(tupleType.Elems)) {
+		a.reporter.Error(expr.Index.Position(), report.InvalidIndex,
+			"tuple index %s is out of bounds for %s", lit.Value.Text, tupleType)
+		return nil, nil
+	}
+	elemType := tupleType.Elems[index]
+	return &hir.IndexExpr{
+		Pos:        expr.Position(),
+		Base:       base,
+		Type:       elemType,
+		IsTuple:    true,
+		TupleIndex: int(index),
+	}, elemType
 }
 
 func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected types.Type) (hir.Expr, types.Type) {

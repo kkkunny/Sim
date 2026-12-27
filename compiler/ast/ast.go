@@ -376,6 +376,19 @@ func (e *CastExpr) Position() reader.Position {
 	return reader.Mix(e.Value.Position(), e.Type.Position())
 }
 
+type IndexExpr struct {
+	Base     Expr
+	LBracket token.Token
+	Index    Expr
+	RBracket token.Token
+}
+
+func (*IndexExpr) exprNode() {}
+
+func (e *IndexExpr) Position() reader.Position {
+	return reader.Mix(e.Base.Position(), e.RBracket.Pos)
+}
+
 type TupleLit struct {
 	LParen token.Token
 	Elems  []Expr

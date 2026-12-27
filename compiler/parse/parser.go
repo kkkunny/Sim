@@ -663,16 +663,40 @@ func (p *Parser) parsePostfix() ast.Expr {
 	if p.failed {
 		return nil
 	}
-	for p.current.Kind == token.As {
-		asTok := p.current
-		p.advance()
-		targetType := p.parseType()
-		if p.failed {
-			return nil
+	for {
+		switch p.current.Kind {
+		case token.As:
+			asTok := p.current
+			p.advance()
+			targetType := p.parseType()
+			if p.failed {
+				return nil
+			}
+			expr = &ast.CastExpr{Value: expr, As: asTok, Type: targetType}
+		case token.LBracket:
+			lbracket := p.current
+			p.parenDepth++
+			p.advance()
+			index := p.parseExpr()
+			if p.failed {
+				p.parenDepth--
+				return nil
+			}
+			if p.current.Kind != token.RBracket {
+				p.reporter.Error(p.current.Pos, report.ExpectedToken,
+					"expected ']', found %s", p.current)
+				p.failed = true
+				p.parenDepth--
+				return nil
+			}
+			rbracket := p.current
+			p.parenDepth--
+			p.advance()
+			expr = &ast.IndexExpr{Base: expr, LBracket: lbracket, Index: index, RBracket: rbracket}
+		default:
+			return expr
 		}
-		expr = &ast.CastExpr{Value: expr, As: asTok, Type: targetType}
 	}
-	return expr
 }
 
 func (p *Parser) parsePrimary() ast.Expr {

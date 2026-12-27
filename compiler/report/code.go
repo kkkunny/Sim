@@ -16,6 +16,7 @@ const (
 	ConstEvalError           Code = "const-eval-error"
 	RecursiveType            Code = "recursive-type"
 	InvalidCast              Code = "invalid-cast"
+	InvalidIndex             Code = "invalid-index"
 	DuplicateParameter       Code = "duplicate-parameter"
 	MissingMain              Code = "missing-main"
 	InvalidMainSignature     Code = "invalid-main-signature"

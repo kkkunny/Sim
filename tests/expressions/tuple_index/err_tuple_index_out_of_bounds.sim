@@ -1,0 +1,8 @@
+// 测试内容：元组常量下标越界是编译错误
+// 期望：编译错误 invalid-index，位置覆盖下标字面量
+//@ error invalid-index
+fn main() {
+    let pair: (i32, i32) = (1, 2)
+    let x = pair[⟦2⟧]
+    {}
+}

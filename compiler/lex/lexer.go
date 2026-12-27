@@ -187,6 +187,10 @@ func (l *Lexer) scanToken() token.Token {
 			return l.scanCharLiteral()
 		case '"':
 			return l.scanStringLiteral()
+		case '[':
+			return l.single(token.LBracket)
+		case ']':
+			return l.single(token.RBracket)
 		case '(':
 			return l.single(token.LParen)
 		case ')':

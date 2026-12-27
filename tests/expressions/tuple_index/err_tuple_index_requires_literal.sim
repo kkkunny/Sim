@@ -1,0 +1,10 @@
+// 测试内容：元组下标仅允许编译期整数字面量，不能是变量
+// 期望：编译错误 invalid-index，位置覆盖下标表达式
+//@ error invalid-index
+fn main() {
+    let pair: (i32, i32) = (1, 2)
+    let i: i32 = 0
+    let x = pair[⟦i⟧]
+    i;
+    {}
+}

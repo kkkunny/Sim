@@ -1,0 +1,8 @@
+// 测试内容：非元组类型不能使用元组常量下标访问
+// 期望：编译错误 invalid-index，位置覆盖整个索引表达式
+//@ error invalid-index
+fn main() {
+    let n: i32 = 0
+    let x = ⟦n[0]⟧
+    {}
+}

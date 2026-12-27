@@ -469,6 +469,22 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.ifExpr(e)
 	case *hir.ForExpr:
 		return g.forExpr(e)
+	case *hir.IndexExpr:
+		base, hasBase, err := g.expr(e.Base)
+		if err != nil {
+			return value{}, false, err
+		}
+		if g.term {
+			return value{}, false, nil
+		}
+		if !hasBase {
+			return value{}, false, fmt.Errorf("index base has no value")
+		}
+		if e.IsTuple {
+			result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.TupleIndex)}, "")
+			return result, true, nil
+		}
+		return value{}, false, fmt.Errorf("unsupported index expression")
 	case *hir.TupleLit:
 		tt, ok := e.Type.(*types.Tuple)
 		if !ok {

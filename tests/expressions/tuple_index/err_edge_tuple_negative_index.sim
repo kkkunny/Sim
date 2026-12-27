@@ -1,0 +1,8 @@
+// 测试内容：负号表达式不是整数字面量，不能作为元组下标
+// 期望：编译错误 invalid-index，位置覆盖负索引表达式
+//@ error invalid-index
+fn main() {
+    let pair: (i32, i32) = (1, 2)
+    let x = pair[⟦-1⟧]
+    {}
+}

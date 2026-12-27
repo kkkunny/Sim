@@ -1,0 +1,14 @@
+// 测试内容：元组常量下标访问 t[0]、嵌套元组链式访问与字面量直接索引
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let pair: (i32, bool) = (7, true)
+    let x: i32 = pair[0]
+    let flag: bool = pair[1]
+    let nested: ((i32, i32), bool) = ((1, 2), false)
+    let n: i32 = nested[0][1]
+    let g: i64 = (1, true)[0]
+    let ok: bool = x == 7 && flag && n == 2 && g == 1
+    ok; x; flag; n; g;
+    {}
+}
