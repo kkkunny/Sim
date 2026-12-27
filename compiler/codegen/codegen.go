@@ -145,8 +145,47 @@ func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, er
 		}
 		g.builder.Store(value, slot)
 		return llvm.Value[llvm.IntT]{}, false, nil
+	case *hir.BinaryExpr:
+		left, hasLeft, err := g.expr(e.Left)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if !hasLeft {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression left operand has no value")
+		}
+		right, hasRight, err := g.expr(e.Right)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if !hasRight {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("binary expression right operand has no value")
+		}
+		return g.binary(e, left, right), true, nil
 	default:
 		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
+	}
+}
+
+func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[llvm.IntT]) llvm.Value[llvm.IntT] {
+	switch expr.Op {
+	case hir.Add:
+		return g.builder.Add(left, right, "")
+	case hir.Sub:
+		return g.builder.Sub(left, right, "")
+	case hir.Mul:
+		return g.builder.Mul(left, right, "")
+	case hir.Div:
+		if expr.Type.Signed {
+			return g.builder.SDiv(left, right, "")
+		}
+		return g.builder.UDiv(left, right, "")
+	case hir.Rem:
+		if expr.Type.Signed {
+			return g.builder.SRem(left, right, "")
+		}
+		return g.builder.URem(left, right, "")
+	default:
+		panic("unsupported binary operator " + expr.Op.String())
 	}
 }
 

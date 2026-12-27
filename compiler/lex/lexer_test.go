@@ -79,6 +79,37 @@ func TestIntegerAndPunctuationTokens(t *testing.T) {
 	}
 }
 
+func TestArithmeticOperatorTokens(t *testing.T) {
+	tokens, diags := scan("a+b-c*d/e%f")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	want := []token.Kind{
+		token.Ident, token.Plus, token.Ident,
+		token.Minus, token.Ident,
+		token.Star, token.Ident,
+		token.Slash, token.Ident,
+		token.Percent, token.Ident,
+	}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("kinds = %v, want %v", got, want)
+	}
+}
+
+func TestSlashOperatorAndComments(t *testing.T) {
+	tokens, diags := scan("a/b// c\nd/*e*/f")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	want := []token.Kind{
+		token.Ident, token.Slash, token.Ident,
+		token.Newline, token.Ident, token.Ident,
+	}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("kinds = %v, want %v", got, want)
+	}
+}
+
 func TestWhitespaceAndNewlines(t *testing.T) {
 	tokens, diags := scan("fn\rmain\r\n()")
 	if len(diags) != 0 {
@@ -120,7 +151,7 @@ func TestUnterminatedBlockComment(t *testing.T) {
 }
 
 func TestInvalidCharacters(t *testing.T) {
-	for _, source := range []string{"fn /", "fn 名称", "fn \x00"} {
+	for _, source := range []string{"fn #", "fn 名称", "fn \x00"} {
 		tokens, diags := scan(source)
 		if len(diags) != 1 || diags[0].Code != report.InvalidCharacter {
 			t.Fatalf("%q: diagnostics = %+v", source, diags)

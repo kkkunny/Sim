@@ -96,3 +96,41 @@ type AssignExpr struct {
 
 func (*AssignExpr) exprNode()                   {}
 func (e *AssignExpr) Position() reader.Position { return e.Pos }
+
+type BinaryOp uint8
+
+const (
+	Add BinaryOp = iota + 1
+	Sub
+	Mul
+	Div
+	Rem
+)
+
+func (op BinaryOp) String() string {
+	switch op {
+	case Add:
+		return "+"
+	case Sub:
+		return "-"
+	case Mul:
+		return "*"
+	case Div:
+		return "/"
+	case Rem:
+		return "%"
+	default:
+		panic("invalid binary operator")
+	}
+}
+
+type BinaryExpr struct {
+	Pos   reader.Position
+	Op    BinaryOp
+	Left  Expr
+	Right Expr
+	Type  types.Int
+}
+
+func (*BinaryExpr) exprNode()                   {}
+func (e *BinaryExpr) Position() reader.Position { return e.Pos }

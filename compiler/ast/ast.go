@@ -132,3 +132,15 @@ func (*AssignExpr) exprNode() {}
 func (e *AssignExpr) Position() reader.Position {
 	return reader.Mix(e.Target.Position(), e.Value.Position())
 }
+
+type BinaryExpr struct {
+	Left  Expr
+	Op    token.Token
+	Right Expr
+}
+
+func (*BinaryExpr) exprNode() {}
+
+func (e *BinaryExpr) Position() reader.Position {
+	return reader.Mix(e.Left.Position(), e.Right.Position())
+}

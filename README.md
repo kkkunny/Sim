@@ -5,10 +5,11 @@ lowers Sim through `reader → lex → parse → analyze → codegen` to LLVM IR
 [`github.com/kkkunny/go-llvm`](https://github.com/kkkunny/go-llvm), then emits a
 native object and links an executable.
 
-The current implementation covers **TODO 1.2**: UTF-8 `.sim` files,
+The current implementation covers **TODO 1.2 and item 18**: UTF-8 `.sim` files,
 ASCII identifiers, functions and blocks, separators, comments, `bool` and
 fixed-width integers, integer literals, `let`/`let mut` bindings, shadowing,
-assignments, zero initialization, and unused/same-scope/type diagnostics.
+assignments, integer arithmetic `+ - * / %` with precedence, zero
+initialization, and unused/same-scope/type diagnostics.
 Language design lives in `docs/`; the incremental implementation plan is
 `todo.md`.
 

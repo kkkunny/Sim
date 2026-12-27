@@ -74,6 +74,39 @@ func TestGenerateScalarBindings(t *testing.T) {
 	}
 }
 
+func TestGenerateArithmeticInstructions(t *testing.T) {
+	pkg := frontendPackage(t, `fn main() {
+    let a: i32 = 5
+    let b: i32 = 2
+    let s: i32 = a + b * 3 - a / b % 2
+    let u: u8 = 7
+    let w: u8 = u / 2 % 3
+    s; w;
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "arithmetic")
+	defer module.Close()
+
+	if err := codegen.Generate(ctx, module, pkg); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, want := range []string{
+		"add i32",
+		"sub i32",
+		"mul i32",
+		"sdiv i32",
+		"srem i32",
+		"udiv i8",
+		"urem i8",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("module does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGenerateModule(t *testing.T) {
 	pkg := &hir.Package{Functions: []*hir.Function{
 		{Name: "main", Body: &hir.Block{}},

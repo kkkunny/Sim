@@ -205,6 +205,77 @@ func TestAnalyzeAssignmentRules(t *testing.T) {
 	})
 }
 
+func TestAnalyzeArithmeticTypesAndLiteralAdaptation(t *testing.T) {
+	source := `fn main() {
+    let a: i8 = 1 + 2 * 3
+    let b: u16 = 400 / 2 % 7
+    let x: i32 = 10
+    let c = x + 2 * 3
+    let d = 2 + x
+    a; b; c; d;
+}`
+	pkg, diags := analyzeSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	body := pkg.Functions[0].Body
+
+	a := body.Stmts[0].(*hir.LetStmt)
+	if !types.Equal(a.Local.Type, types.I8) {
+		t.Fatalf("a type = %s, want i8", a.Local.Type)
+	}
+	aAdd := a.Init.(*hir.BinaryExpr)
+	if aAdd.Op != hir.Add || aAdd.Type != types.I8 {
+		t.Fatalf("a init = %+v, want i8 add", aAdd)
+	}
+	if mul, ok := aAdd.Right.(*hir.BinaryExpr); !ok || mul.Op != hir.Mul || mul.Type != types.I8 {
+		t.Fatalf("a add right = %#v, want i8 mul", aAdd.Right)
+	}
+
+	b := body.Stmts[1].(*hir.LetStmt)
+	if !types.Equal(b.Local.Type, types.U16) {
+		t.Fatalf("b type = %s, want u16", b.Local.Type)
+	}
+	if rem, ok := b.Init.(*hir.BinaryExpr); !ok || rem.Op != hir.Rem || rem.Type != types.U16 {
+		t.Fatalf("b init = %#v, want u16 rem", b.Init)
+	}
+
+	c := body.Stmts[3].(*hir.LetStmt)
+	if !types.Equal(c.Local.Type, types.I32) {
+		t.Fatalf("c type = %s, want i32", c.Local.Type)
+	}
+	d := body.Stmts[4].(*hir.LetStmt)
+	if !types.Equal(d.Local.Type, types.I32) {
+		t.Fatalf("d type = %s, want i32", d.Local.Type)
+	}
+	dAdd := d.Init.(*hir.BinaryExpr)
+	if lit, ok := dAdd.Left.(*hir.IntLit); !ok || lit.Type != types.I32 {
+		t.Fatalf("d add left = %#v, want i32 literal", dAdd.Left)
+	}
+}
+
+func TestAnalyzeArithmeticErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+	}{
+		{"bool plus bool", "fn main() { let x = true + false }"},
+		{"bool times int", "fn main() { let x = true * 1 }"},
+		{"mixed widths", "fn main() { let a: i8 = 1; let b: i32 = 2; let c = a + b }"},
+		{"mixed signedness", "fn main() { let a: i8 = 1; let b: u8 = 2; let c = a - b }"},
+		{"operator precedence mixed widths", "fn main() { let a: i8 = 1; let x: i32 = a + 1 }"},
+		{"result annotation mismatch", "fn main() { let x: bool = 1 + 2; x; }"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, diags := analyzeSource(tt.source)
+			if len(diags) != 1 || diags[0].Code != report.TypeMismatch {
+				t.Fatalf("diagnostics = %+v, want exactly one type-mismatch", diags)
+			}
+		})
+	}
+}
+
 func TestAnalyzeUnitIsNotStorable(t *testing.T) {
 	expectDiagnostic(t, "fn main() { let mut x = 1; let y = x = 2 }", report.UnitNotStorable)
 	expectDiagnostic(t, "fn main() { let mut x = 1; let y: i32 = x = 2; y; }", report.TypeMismatch)

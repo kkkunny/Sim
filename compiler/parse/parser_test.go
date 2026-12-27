@@ -8,6 +8,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
 )
 
 func parseSource(source string) (*ast.File, []report.Diagnostic) {
@@ -112,6 +113,69 @@ func TestParseBindingsAndAssignment(t *testing.T) {
 	}
 }
 
+func TestParseArithmeticPrecedenceAndAssociativity(t *testing.T) {
+	source := `fn main() {
+    let x = 1 + 2 * 3 - 4 / 5 % 6
+    let y = 1 - 2 - 3
+    let mut z = 0
+    z = 1 + 2 * 3
+    x; y;
+}`
+	file, diags := parseSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	stmts := file.Decls[0].Body.Stmts
+	if len(stmts) != 6 {
+		t.Fatalf("statement count = %d, want 6", len(stmts))
+	}
+
+	xExpr := stmts[0].(*ast.LetStmt).Value.(*ast.BinaryExpr)
+	if xExpr.Op.Kind != token.Minus {
+		t.Fatalf("x root op = %s, want '-'", xExpr.Op)
+	}
+	xLeft := xExpr.Left.(*ast.BinaryExpr)
+	if xLeft.Op.Kind != token.Plus {
+		t.Fatalf("x left op = %s, want '+'", xLeft.Op)
+	}
+	if lit, ok := xLeft.Left.(*ast.IntegerLit); !ok || lit.Value.Text != "1" {
+		t.Fatalf("x left-left = %#v, want 1", xLeft.Left)
+	}
+	xMul := xLeft.Right.(*ast.BinaryExpr)
+	if xMul.Op.Kind != token.Star {
+		t.Fatalf("x mul op = %s, want '*'", xMul.Op)
+	}
+	xRight := xExpr.Right.(*ast.BinaryExpr)
+	if xRight.Op.Kind != token.Percent {
+		t.Fatalf("x right op = %s, want '%%'", xRight.Op)
+	}
+	xDiv := xRight.Left.(*ast.BinaryExpr)
+	if xDiv.Op.Kind != token.Slash {
+		t.Fatalf("x div op = %s, want '/'", xDiv.Op)
+	}
+
+	yExpr := stmts[1].(*ast.LetStmt).Value.(*ast.BinaryExpr)
+	if yExpr.Op.Kind != token.Minus {
+		t.Fatalf("y root op = %s, want '-'", yExpr.Op)
+	}
+	yLeft := yExpr.Left.(*ast.BinaryExpr)
+	if yLeft.Op.Kind != token.Minus {
+		t.Fatalf("y left op = %s, want '-'", yLeft.Op)
+	}
+	if _, ok := yLeft.Left.(*ast.IntegerLit); !ok {
+		t.Fatalf("y left-left = %T, want integer literal", yLeft.Left)
+	}
+
+	assign := stmts[3].(*ast.ExprStmt).Value.(*ast.AssignExpr)
+	assignValue := assign.Value.(*ast.BinaryExpr)
+	if assignValue.Op.Kind != token.Plus {
+		t.Fatalf("assignment value op = %s, want '+'", assignValue.Op)
+	}
+	if mul, ok := assignValue.Right.(*ast.BinaryExpr); !ok || mul.Op.Kind != token.Star {
+		t.Fatalf("assignment value right = %#v, want multiplication", assignValue.Right)
+	}
+}
+
 func TestParseBoolAndIntegerLiterals(t *testing.T) {
 	file, diags := parseSource("fn main() { true; false; 42; }")
 	if len(diags) != 0 {
@@ -153,6 +217,7 @@ func TestParseDiagnostics(t *testing.T) {
 		{"reserved true as variable", "fn main() { let true = 1 }", report.ExpectedToken},
 		{"hex literal not introduced", "fn main() { let x = 0x10; x; }", report.ExpectedSeparator},
 		{"digit separator not introduced", "fn main() { let x = 1_000; x; }", report.ExpectedSeparator},
+		{"binary operator missing right operand", "fn main() { 1 + }", report.UnexpectedToken},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

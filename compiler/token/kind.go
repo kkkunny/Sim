@@ -18,6 +18,11 @@ const (
 	Semicolon
 	Colon
 	Assign
+	Plus
+	Minus
+	Star
+	Slash
+	Percent
 	LParen
 	RParen
 	LBrace
@@ -52,6 +57,16 @@ func (k Kind) String() string {
 		return "':'"
 	case Assign:
 		return "'='"
+	case Plus:
+		return "'+'"
+	case Minus:
+		return "'-'"
+	case Star:
+		return "'*'"
+	case Slash:
+		return "'/'"
+	case Percent:
+		return "'%'"
 	case LParen:
 		return "'('"
 	case RParen:

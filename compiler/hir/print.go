@@ -62,5 +62,13 @@ func printExpr(b *strings.Builder, expr Expr) {
 		}
 		b.WriteString(" = ")
 		printExpr(b, e.Value)
+	case *BinaryExpr:
+		b.WriteByte('(')
+		printExpr(b, e.Left)
+		b.WriteByte(' ')
+		b.WriteString(e.Op.String())
+		b.WriteByte(' ')
+		printExpr(b, e.Right)
+		b.WriteByte(')')
 	}
 }

@@ -63,7 +63,7 @@ func (l *Lexer) Scan() token.Token {
 					continue
 				}
 			}
-			return l.illegalCharacter()
+			return l.single(token.Slash)
 		}
 
 		c := data[l.pos]
@@ -80,6 +80,14 @@ func (l *Lexer) Scan() token.Token {
 			return l.single(token.Colon)
 		case '=':
 			return l.single(token.Assign)
+		case '+':
+			return l.single(token.Plus)
+		case '-':
+			return l.single(token.Minus)
+		case '*':
+			return l.single(token.Star)
+		case '%':
+			return l.single(token.Percent)
 		case '(':
 			return l.single(token.LParen)
 		case ')':

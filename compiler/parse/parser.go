@@ -198,7 +198,7 @@ func (p *Parser) parseLet() *ast.LetStmt {
 
 // parseExpr 解析赋值表达式；赋值右结合。
 func (p *Parser) parseExpr() ast.Expr {
-	left := p.parsePrimary()
+	left := p.parseAdd()
 	if p.failed {
 		return nil
 	}
@@ -212,6 +212,42 @@ func (p *Parser) parseExpr() ast.Expr {
 		return nil
 	}
 	return &ast.AssignExpr{Target: left, Op: op, Value: right}
+}
+
+// parseAdd 解析加减表达式；左结合，优先级低于乘除余。
+func (p *Parser) parseAdd() ast.Expr {
+	left := p.parseMul()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.Plus || p.current.Kind == token.Minus {
+		op := p.current
+		p.advance()
+		right := p.parseMul()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseMul 解析乘除余表达式；左结合。
+func (p *Parser) parseMul() ast.Expr {
+	left := p.parsePrimary()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.Star || p.current.Kind == token.Slash || p.current.Kind == token.Percent {
+		op := p.current
+		p.advance()
+		right := p.parsePrimary()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
 }
 
 func (p *Parser) parsePrimary() ast.Expr {

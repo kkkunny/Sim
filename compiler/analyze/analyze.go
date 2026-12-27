@@ -209,6 +209,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		value, _ := a.analyzeExpr(e.Value, rhsExpected)
 		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value}
 		actual = types.UnitType
+	case *ast.BinaryExpr:
+		result, actual = a.analyzeBinary(e, expected)
 	}
 
 	if expected != nil && actual != nil && !types.Equal(actual, expected) {
@@ -216,6 +218,108 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 			"expected type %s, found %s", expected, actual)
 	}
 	return result, actual
+}
+
+// analyzeBinary 分析整数算术表达式。整数字面量按期望类型或其他操作数类型适配；
+// 两侧最终必须为同一整数类型，结果类型与操作数相同。
+func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir.Expr, types.Type) {
+	context := expected
+	if _, ok := context.(types.Int); !ok {
+		context = nil
+	}
+
+	var left, right hir.Expr
+	var leftType, rightType types.Type
+	leftLiteral := isLiteralOnlyIntExpr(expr.Left)
+	rightLiteral := isLiteralOnlyIntExpr(expr.Right)
+
+	switch {
+	case leftLiteral && rightLiteral:
+		left, leftType = a.analyzeExpr(expr.Left, context)
+		right, rightType = a.analyzeExpr(expr.Right, context)
+	case leftLiteral:
+		right, rightType = a.analyzeExpr(expr.Right, nil)
+		leftContext := context
+		if leftContext == nil {
+			if rightInt, ok := rightType.(types.Int); ok {
+				leftContext = rightInt
+			}
+		}
+		left, leftType = a.analyzeExpr(expr.Left, leftContext)
+	case rightLiteral:
+		left, leftType = a.analyzeExpr(expr.Left, nil)
+		rightContext := context
+		if rightContext == nil {
+			if leftInt, ok := leftType.(types.Int); ok {
+				rightContext = leftInt
+			}
+		}
+		right, rightType = a.analyzeExpr(expr.Right, rightContext)
+	default:
+		left, leftType = a.analyzeExpr(expr.Left, nil)
+		right, rightType = a.analyzeExpr(expr.Right, nil)
+	}
+
+	if left == nil || right == nil {
+		return nil, nil
+	}
+
+	leftInt, leftOK := leftType.(types.Int)
+	rightInt, rightOK := rightType.(types.Int)
+	if !leftOK || !rightOK {
+		a.reporter.Error(expr.Position(), report.TypeMismatch,
+			"operator %s requires integer operands, found %s and %s",
+			expr.Op.Text, leftType, rightType)
+		return nil, nil
+	}
+	if !types.Equal(leftInt, rightInt) {
+		a.reporter.Error(expr.Position(), report.TypeMismatch,
+			"operator %s requires operands of the same type, found %s and %s",
+			expr.Op.Text, leftInt, rightInt)
+		return nil, nil
+	}
+
+	op, ok := binaryOp(expr.Op.Kind)
+	if !ok {
+		panic("parser produced an unsupported binary operator " + expr.Op.String())
+	}
+	return &hir.BinaryExpr{
+		Pos:   expr.Position(),
+		Op:    op,
+		Left:  left,
+		Right: right,
+		Type:  leftInt,
+	}, leftInt
+}
+
+// isLiteralOnlyIntExpr 报告表达式是否完全由整数字面量与算术运算构成，
+// 此类表达式可以按上下文期望类型统一适配。
+func isLiteralOnlyIntExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.IntegerLit:
+		return true
+	case *ast.BinaryExpr:
+		return isLiteralOnlyIntExpr(e.Left) && isLiteralOnlyIntExpr(e.Right)
+	default:
+		return false
+	}
+}
+
+func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
+	switch kind {
+	case token.Plus:
+		return hir.Add, true
+	case token.Minus:
+		return hir.Sub, true
+	case token.Star:
+		return hir.Mul, true
+	case token.Slash:
+		return hir.Div, true
+	case token.Percent:
+		return hir.Rem, true
+	default:
+		return 0, false
+	}
 }
 
 func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) *hir.Local {
