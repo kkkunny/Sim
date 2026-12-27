@@ -57,6 +57,11 @@ func (p *Parser) Parse() *ast.File {
 			p.failed = true
 			break
 		}
+		pub := false
+		if p.current.Kind == token.Pub {
+			pub = true
+			p.advance()
+		}
 		var decl ast.Decl
 		switch p.current.Kind {
 		case token.Fn:
@@ -70,6 +75,14 @@ func (p *Parser) Parse() *ast.File {
 		}
 		if p.failed {
 			break
+		}
+		switch d := decl.(type) {
+		case *ast.FnDecl:
+			d.Pub = pub
+		case *ast.ConstDecl:
+			d.Pub = pub
+		case *ast.TypeDecl:
+			d.Pub = pub
 		}
 		file.Decls = append(file.Decls, decl)
 

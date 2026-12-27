@@ -1,2 +1,2 @@
-type Number i32
-const OFFSET: i32 = 4
+pub type Number i32
+pub const OFFSET: i32 = 4

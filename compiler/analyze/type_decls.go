@@ -45,6 +45,11 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 				"package %q has no type %q", exp.Path, nameTok.Text)
 			return nil
 		}
+		if !decl.Pub {
+			a.reporter.Error(pathPosition(t.Segments), report.PrivateItem,
+				"type %q in package %q is private", nameTok.Text, exp.Path)
+			return nil
+		}
 		return decl.Type
 	case *ast.ArrayType:
 		length, ok := a.evalArrayLength(t.Length)

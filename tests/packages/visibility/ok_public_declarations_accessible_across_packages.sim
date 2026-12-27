@@ -1,0 +1,4 @@
+// 测试内容：pub 顶层函数、常量和类型可被其他包访问
+// 期望：编译并运行成功
+//@ project testdata/public
+//@ run

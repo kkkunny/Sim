@@ -23,6 +23,7 @@ const (
 	Else
 	For
 	Type
+	Pub
 	As
 	Break
 	Continue
@@ -99,6 +100,8 @@ func (k Kind) String() string {
 		return "'for'"
 	case Type:
 		return "'type'"
+	case Pub:
+		return "'pub'"
 	case As:
 		return "'as'"
 	case Break:

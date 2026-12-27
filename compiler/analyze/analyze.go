@@ -82,6 +82,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Name:        name,
 				NamePos:     decl.Name.Pos,
 				PackagePath: a.packagePath,
+				Pub:         decl.Pub,
 				Result:      types.UnitType,
 				Pos:         decl.Position(),
 			}
@@ -100,6 +101,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Name:    name,
 				NamePos: decl.Name.Pos,
 				Pos:     decl.Position(),
+				Pub:     decl.Pub,
 			}
 			sym := &constSymbol{decl: decl, hir: hirConst}
 			a.consts[name] = sym
@@ -117,6 +119,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Name:    name,
 				NamePos: decl.Name.Pos,
 				Pos:     decl.Position(),
+				Pub:     decl.Pub,
 				Aliased: decl.Assign.Kind == token.Assign,
 			}
 			sym := &typeSymbol{decl: decl, hir: hirDecl}
@@ -1356,6 +1359,11 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
 		if !ok {
 			a.reporter.Error(pathPosition(path), report.UnknownPath,
 				"package %q has no function %q", exp.Path, nameTok.Text)
+			return nil, nil
+		}
+		if !fn.Pub {
+			a.reporter.Error(pathPosition(path), report.PrivateItem,
+				"function %q in package %q is private", nameTok.Text, exp.Path)
 			return nil, nil
 		}
 		return a.analyzeCallTarget(expr, fn, strings.Join(tokenTexts(path), "::"))

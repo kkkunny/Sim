@@ -1,0 +1,4 @@
+// 测试内容：pub 只能用于顶层声明，不能出现在块内
+// 期望：编译错误 unexpected-token，位置覆盖 pub 关键字
+//@ project testdata/pub_in_block
+//@ error unexpected-token

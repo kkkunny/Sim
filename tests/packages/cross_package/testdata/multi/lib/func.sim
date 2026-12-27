@@ -1,3 +1,3 @@
-fn bump(x: Number) -> Number {
+pub fn bump(x: Number) -> Number {
     x
 }

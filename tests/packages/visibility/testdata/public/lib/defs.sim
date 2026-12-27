@@ -1,0 +1,6 @@
+pub type PubType = i32
+pub const PUB_CONST: PubType = 7
+
+pub fn pub_fn(x: PubType) -> PubType {
+    x + PUB_CONST
+}

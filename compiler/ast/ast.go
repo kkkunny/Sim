@@ -27,6 +27,7 @@ func (p *Param) Position() reader.Position {
 }
 
 type FnDecl struct {
+	Pub    bool
 	Fn     token.Token
 	Name   token.Token
 	LParen token.Token
@@ -48,6 +49,7 @@ func (f *FnDecl) Position() reader.Position {
 }
 
 type ConstDecl struct {
+	Pub    bool
 	Const  token.Token
 	Name   token.Token
 	Colon  token.Token
@@ -71,6 +73,7 @@ func (d *ConstDecl) Position() reader.Position {
 }
 
 type TypeDecl struct {
+	Pub        bool
 	Type       token.Token
 	Name       token.Token
 	Assign     token.Token
