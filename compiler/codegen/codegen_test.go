@@ -142,6 +142,32 @@ func TestGenerateUnaryInstructions(t *testing.T) {
 	}
 }
 
+func TestGenerateGroupingPrecedence(t *testing.T) {
+	pkg := frontendPackage(t, `fn main() {
+    let x: i32 = 5
+    let d: i32 = (x + 1) * 2
+    x; d;
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "grouping")
+	defer module.Close()
+
+	if err := codegen.Generate(ctx, module, pkg); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, want := range []string{
+		"add i32",
+		"llvm.smul.with.overflow.i32",
+		"llvm.trap",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("module does not contain %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGenerateModule(t *testing.T) {
 	pkg := &hir.Package{Functions: []*hir.Function{
 		{Name: "main", Body: &hir.Block{}},

@@ -29,10 +29,10 @@ go run -tags <stage> . <file.sim>
 
 After `compile`, run the result with `./main.out`.
 
-The implemented language subset is section 1.2 plus items 18–20 of `todo.md`.
+The implemented language subset is section 1.2 plus items 18–21 of `todo.md`.
 Expressions cover literals, local identifiers, right-associative `=`
 assignments, integer arithmetic `+ - * / %` with precedence and deterministic
-overflow/divide/remainder traps, and unary `! - +`.
+overflow/divide/remainder traps, unary `! - +`, and grouping `(Expr)`.
 There are no packages, imports, comparison operators, control flow, function
 parameters, return values, or runtime library yet.
 

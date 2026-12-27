@@ -314,6 +314,34 @@ func TestAnalyzeUnary(t *testing.T) {
 	}
 }
 
+func TestAnalyzeGrouping(t *testing.T) {
+	source := `fn main() {
+    let flag: bool = true
+    let e: bool = !(flag)
+    let f: i32 = (1 + 2) * 3
+    let mut h: i32 = 0
+    (h) = (f)
+    flag; e; f; h;
+}`
+	pkg, diags := analyzeSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	body := pkg.Functions[0].Body
+
+	e := body.Stmts[1].(*hir.LetStmt)
+	if un, ok := e.Init.(*hir.UnaryExpr); !ok || un.Op != hir.Not || !types.Equal(un.Type, types.BoolType) {
+		t.Fatalf("e init = %#v, want bool not", e.Init)
+	}
+	f := body.Stmts[2].(*hir.LetStmt)
+	if !types.Equal(f.Local.Type, types.I32) {
+		t.Fatalf("f type = %s, want i32", f.Local.Type)
+	}
+	if mul, ok := f.Init.(*hir.BinaryExpr); !ok || mul.Op != hir.Mul || mul.Type != types.I32 {
+		t.Fatalf("f init = %#v, want i32 mul", f.Init)
+	}
+}
+
 func TestAnalyzeUnaryErrors(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -334,6 +362,13 @@ func TestAnalyzeUnaryErrors(t *testing.T) {
 				t.Fatalf("diagnostics = %+v, want exactly one %s", diags, tt.code)
 			}
 		})
+	}
+}
+
+func TestAnalyzeGroupingErrors(t *testing.T) {
+	_, diags := analyzeSource("fn main() { let x: bool = (1 + 2); x; }")
+	if len(diags) != 1 || diags[0].Code != report.TypeMismatch {
+		t.Fatalf("diagnostics = %+v, want exactly one type-mismatch", diags)
 	}
 }
 

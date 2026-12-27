@@ -155,3 +155,15 @@ func (*UnaryExpr) exprNode() {}
 func (e *UnaryExpr) Position() reader.Position {
 	return reader.Mix(e.Op.Pos, e.Operand.Position())
 }
+
+type GroupExpr struct {
+	LParen token.Token
+	Value  Expr
+	RParen token.Token
+}
+
+func (*GroupExpr) exprNode() {}
+
+func (e *GroupExpr) Position() reader.Position {
+	return reader.Mix(e.LParen.Pos, e.RParen.Pos)
+}

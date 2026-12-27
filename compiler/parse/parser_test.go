@@ -219,6 +219,55 @@ func TestParseUnaryOperators(t *testing.T) {
 	}
 }
 
+func TestParseGrouping(t *testing.T) {
+	source := `fn main() {
+    let c = -(x + y) * 2
+    let d = ((x))
+    let e = (
+        x
+        + y
+    )
+}`
+	file, diags := parseSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	stmts := file.Decls[0].Body.Stmts
+	if len(stmts) != 3 {
+		t.Fatalf("statement count = %d, want 3", len(stmts))
+	}
+
+	c := stmts[0].(*ast.LetStmt).Value.(*ast.BinaryExpr)
+	if c.Op.Kind != token.Star {
+		t.Fatalf("c root op = %s, want '*'", c.Op)
+	}
+	cNeg, ok := c.Left.(*ast.UnaryExpr)
+	if !ok || cNeg.Op.Kind != token.Minus {
+		t.Fatalf("c left = %#v, want unary '-'", c.Left)
+	}
+	cGroup, ok := cNeg.Operand.(*ast.GroupExpr)
+	if !ok {
+		t.Fatalf("c unary operand = %T, want group", cNeg.Operand)
+	}
+	if inner, ok := cGroup.Value.(*ast.BinaryExpr); !ok || inner.Op.Kind != token.Plus {
+		t.Fatalf("c group value = %#v, want plus", cGroup.Value)
+	}
+
+	dGroup := stmts[1].(*ast.LetStmt).Value.(*ast.GroupExpr)
+	dInner, ok := dGroup.Value.(*ast.GroupExpr)
+	if !ok {
+		t.Fatalf("d inner = %T, want nested group", dGroup.Value)
+	}
+	if _, ok := dInner.Value.(*ast.IdentExpr); !ok {
+		t.Fatalf("d inner value = %T, want identifier", dInner.Value)
+	}
+
+	e := stmts[2].(*ast.LetStmt).Value.(*ast.GroupExpr)
+	if inner, ok := e.Value.(*ast.BinaryExpr); !ok || inner.Op.Kind != token.Plus {
+		t.Fatalf("e group value = %#v, want multiline plus", e.Value)
+	}
+}
+
 func TestParseBoolAndIntegerLiterals(t *testing.T) {
 	file, diags := parseSource("fn main() { true; false; 42; }")
 	if len(diags) != 0 {
@@ -262,6 +311,8 @@ func TestParseDiagnostics(t *testing.T) {
 		{"digit separator not introduced", "fn main() { let x = 1_000; x; }", report.ExpectedSeparator},
 		{"binary operator missing right operand", "fn main() { 1 + }", report.UnexpectedToken},
 		{"unary operator missing operand", "fn main() { - }", report.UnexpectedToken},
+		{"empty parentheses are not a grouping", "fn main() { () }", report.UnexpectedToken},
+		{"unclosed grouping", "fn main() { let x = (1 + 2; x; }", report.ExpectedToken},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

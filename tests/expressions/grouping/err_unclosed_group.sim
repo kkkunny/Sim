@@ -1,0 +1,4 @@
+// 测试内容：缺少右圆括号的分组表达式应报语法错误
+// 期望：编译错误 expected-token，位置覆盖意外的语句分隔符
+//@ error expected-token
+fn main() { let x = (1 + 2⟦;⟧ x; }

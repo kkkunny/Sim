@@ -72,5 +72,9 @@ func printExpr(b *strings.Builder, expr Expr) {
 	case *UnaryExpr:
 		b.WriteString(e.Op.Text)
 		printExpr(b, e.Operand)
+	case *GroupExpr:
+		b.WriteByte('(')
+		printExpr(b, e.Value)
+		b.WriteByte(')')
 	}
 }

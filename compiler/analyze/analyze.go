@@ -213,6 +213,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result, actual = a.analyzeBinary(e, expected)
 	case *ast.UnaryExpr:
 		result, actual = a.analyzeUnary(e, expected)
+	case *ast.GroupExpr:
+		return a.analyzeExpr(e.Value, expected)
 	}
 
 	if expected != nil && actual != nil && !types.Equal(actual, expected) {
@@ -368,6 +370,8 @@ func isLiteralOnlyIntExpr(expr ast.Expr) bool {
 		return isLiteralOnlyIntExpr(e.Left) && isLiteralOnlyIntExpr(e.Right)
 	case *ast.UnaryExpr:
 		return (e.Op.Kind == token.Minus || e.Op.Kind == token.Plus) && isLiteralOnlyIntExpr(e.Operand)
+	case *ast.GroupExpr:
+		return isLiteralOnlyIntExpr(e.Value)
 	default:
 		return false
 	}
@@ -391,6 +395,13 @@ func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
 }
 
 func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) *hir.Local {
+	for {
+		group, ok := expr.(*ast.GroupExpr)
+		if !ok {
+			break
+		}
+		expr = group.Value
+	}
 	ident, ok := expr.(*ast.IdentExpr)
 	if !ok {
 		a.reporter.Error(expr.Position(), report.InvalidAssignmentTarget,

@@ -1,0 +1,4 @@
+// 测试内容：空括号在当前阶段不能作为分组表达式解析（空元组尚未引入）
+// 期望：编译错误 unexpected-token，位置覆盖右圆括号
+//@ error unexpected-token
+fn main() { let x = (⟦)⟧ }

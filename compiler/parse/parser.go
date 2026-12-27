@@ -8,10 +8,11 @@ import (
 )
 
 type Parser struct {
-	lexer    *lex.Lexer
-	reporter *report.Reporter
-	current  token.Token
-	failed   bool
+	lexer      *lex.Lexer
+	reporter   *report.Reporter
+	current    token.Token
+	failed     bool
+	parenDepth int
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
@@ -19,7 +20,13 @@ func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
 }
 
 func (p *Parser) advance() {
-	p.current = p.lexer.Scan()
+	for {
+		p.current = p.lexer.Scan()
+		if p.parenDepth > 0 && p.current.Kind == token.Newline {
+			continue
+		}
+		return
+	}
 }
 
 func (p *Parser) Parse() *ast.File {
@@ -145,7 +152,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 	case token.Let:
 		return p.parseLet()
 	case token.Ident, token.Integer, token.True, token.False,
-		token.Bang, token.Minus, token.Plus:
+		token.Bang, token.Minus, token.Plus, token.LParen:
 		value := p.parseExpr()
 		if p.failed {
 			return nil
@@ -289,10 +296,50 @@ func (p *Parser) parsePrimary() ast.Expr {
 		tok := p.current
 		p.advance()
 		return &ast.BoolLit{Value: tok}
+	case token.LParen:
+		return p.parseGroup()
 	default:
 		p.unexpected("an expression")
 		return nil
 	}
+}
+
+// parseGroup 解析分组表达式 (Expr)；圆括号内的换行由 parenDepth 忽略。
+func (p *Parser) parseGroup() ast.Expr {
+	lparen := p.current
+	p.parenDepth++
+	p.advance()
+	if p.failed || p.current.Kind == token.Illegal {
+		p.parenDepth--
+		p.failed = true
+		return nil
+	}
+	if p.current.Kind == token.RParen {
+		p.unexpected("an expression")
+		p.parenDepth--
+		return nil
+	}
+	value := p.parseExpr()
+	if p.failed {
+		p.parenDepth--
+		return nil
+	}
+	if p.current.Kind == token.Illegal {
+		p.failed = true
+		p.parenDepth--
+		return nil
+	}
+	if p.current.Kind != token.RParen {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected ')', found %s", p.current)
+		p.failed = true
+		p.parenDepth--
+		return nil
+	}
+	rparen := p.current
+	p.parenDepth--
+	p.advance()
+	return &ast.GroupExpr{LParen: lparen, Value: value, RParen: rparen}
 }
 
 func (p *Parser) expect(kind token.Kind, what string) token.Token {
