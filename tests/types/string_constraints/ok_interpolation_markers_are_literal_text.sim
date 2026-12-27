@@ -1,0 +1,9 @@
+// 测试内容：字符串不支持插值，花括号与美元等标记只是普通字面字符
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let text: str = "hello {name} ${x} $1"
+    let other: str = "{1 + 2}"
+    text; other;
+    {}
+}

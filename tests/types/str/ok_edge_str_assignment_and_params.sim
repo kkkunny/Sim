@@ -1,0 +1,14 @@
+// 测试内容：str 值可赋值、经参数传递并返回，零值空串参与运算
+// 期望：编译并运行成功
+//@ run
+fn echo(s: str) -> str {
+    return s
+}
+
+fn main() {
+    let mut s: str = ""
+    s = "mutated"
+    let t: str = echo(s)
+    t;
+    {}
+}

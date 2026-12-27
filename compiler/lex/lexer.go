@@ -185,6 +185,8 @@ func (l *Lexer) scanToken() token.Token {
 			return l.single(token.Dot)
 		case '\'':
 			return l.scanCharLiteral()
+		case '"':
+			return l.scanStringLiteral()
 		case '(':
 			return l.single(token.LParen)
 		case ')':
@@ -363,6 +365,12 @@ func (l *Lexer) scanCharLiteral() token.Token {
 	start := l.pos
 	l.pos++
 	for l.pos < len(data) && data[l.pos] != '\'' && data[l.pos] != '\n' && data[l.pos] != '\r' {
+		if data[l.pos] == '\\' {
+			if l.pos+1 < len(data) && data[l.pos+1] != '\n' && data[l.pos+1] != '\r' {
+				l.pos += 2
+				continue
+			}
+		}
 		l.pos++
 	}
 	if l.pos >= len(data) || data[l.pos] != '\'' {
@@ -372,6 +380,28 @@ func (l *Lexer) scanCharLiteral() token.Token {
 	}
 	l.pos++
 	return l.makeToken(token.Char, start, l.pos)
+}
+
+func (l *Lexer) scanStringLiteral() token.Token {
+	data := l.src.Bytes()
+	start := l.pos
+	l.pos++
+	for l.pos < len(data) && data[l.pos] != '"' && data[l.pos] != '\n' && data[l.pos] != '\r' {
+		if data[l.pos] == '\\' {
+			if l.pos+1 < len(data) && data[l.pos+1] != '\n' && data[l.pos+1] != '\r' {
+				l.pos += 2
+				continue
+			}
+		}
+		l.pos++
+	}
+	if l.pos >= len(data) || data[l.pos] != '"' {
+		pos := l.src.Position(start, l.pos)
+		l.reporter.Error(pos, report.UnterminatedString, "unterminated string literal")
+		return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
+	}
+	l.pos++
+	return l.makeToken(token.String, start, l.pos)
 }
 
 func (l *Lexer) illegalCharacter() token.Token {

@@ -3,6 +3,7 @@ package analyze
 import (
 	"math"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/kkkunny/Sim/compiler/ast"
@@ -329,6 +330,8 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 		return &hir.IntLit{Pos: pos, Type: t, Value: 0}
 	case types.Float:
 		return &hir.FloatLit{Pos: pos, Type: t, Value: 0}
+	case types.Str:
+		return &hir.StrLit{Pos: pos, Type: t, Value: ""}
 	default:
 		panic("zero value requested for a type without a zero value")
 	}
@@ -375,8 +378,11 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		if intType, ok := expected.(types.Int); ok {
 			target = intType
 		}
-		r, ok := decodeCharLiteral(e.Value.Text)
-		if !ok {
+		r, valid, escErr := decodeCharLiteral(e.Value.Text)
+		if escErr != nil {
+			a.reporter.Error(escapePosition(e.Value.Pos, escErr), report.InvalidEscape,
+				"invalid escape sequence in character literal")
+		} else if !valid {
 			a.reporter.Error(e.Value.Pos, report.InvalidCharLiteral,
 				"invalid character literal %q", e.Value.Text)
 		} else if !intValueFits(uint64(r), target) {
@@ -385,6 +391,14 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		}
 		result = &hir.IntLit{Pos: e.Position(), Type: target, Value: uint64(r)}
 		actual = target
+	case *ast.StringLit:
+		value, escErr := decodeStringLiteral(e.Value.Text)
+		if escErr != nil {
+			a.reporter.Error(escapePosition(e.Value.Pos, escErr), report.InvalidEscape,
+				"invalid escape sequence in string literal")
+		}
+		result = &hir.StrLit{Pos: e.Position(), Type: types.StrType, Value: value}
+		actual = types.StrType
 	case *ast.BoolLit:
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
 		actual = types.BoolType
@@ -973,27 +987,162 @@ func intValueFits(value uint64, target types.Int) bool {
 		return value <= maxValue
 	}
 	if target.Bits < 64 {
-		return value <= (uint64(1) << target.Bits) - 1
+		return value <= (uint64(1)<<target.Bits)-1
 	}
 	return true
 }
 
-func decodeCharLiteral(raw string) (rune, bool) {
+type escapeError struct {
+	offset int
+	length int
+}
+
+func escapePosition(pos reader.Position, err *escapeError) reader.Position {
+	if pos.Source == nil {
+		return pos
+	}
+	begin := pos.Begin + err.offset
+	end := begin + err.length
+	if end < begin {
+		end = begin
+	}
+	return pos.Source.Position(begin, end)
+}
+
+func decodeCharLiteral(raw string) (rune, bool, *escapeError) {
 	if len(raw) < 2 || raw[0] != '\'' || raw[len(raw)-1] != '\'' {
+		return 0, false, nil
+	}
+	decoded, escErr := decodeEscapedContent(raw[1 : len(raw)-1])
+	if escErr != nil {
+		escErr.offset++
+		return 0, false, escErr
+	}
+	if !utf8.ValidString(decoded) {
+		return 0, false, nil
+	}
+	runes := []rune(decoded)
+	if len(runes) != 1 {
+		return 0, false, nil
+	}
+	return runes[0], true, nil
+}
+
+func decodeStringLiteral(raw string) (string, *escapeError) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", nil
+	}
+	decoded, escErr := decodeEscapedContent(raw[1 : len(raw)-1])
+	if escErr != nil {
+		escErr.offset++
+		return "", escErr
+	}
+	return decoded, nil
+}
+
+func hexDigitValue(c byte) (int, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10, true
+	default:
 		return 0, false
 	}
-	content := raw[1 : len(raw)-1]
-	if content == "" || !utf8.ValidString(content) {
-		return 0, false
+}
+
+func decodeEscapedContent(content string) (string, *escapeError) {
+	var b strings.Builder
+	for i := 0; i < len(content); {
+		if content[i] != '\\' {
+			r, size := utf8.DecodeRuneInString(content[i:])
+			if r == utf8.RuneError && size == 1 {
+				return "", &escapeError{offset: i, length: 1}
+			}
+			b.WriteString(content[i : i+size])
+			i += size
+			continue
+		}
+		start := i
+		i++
+		if i >= len(content) {
+			return "", &escapeError{offset: start, length: 1}
+		}
+		esc := content[i]
+		i++
+		switch esc {
+		case '0':
+			b.WriteByte(0)
+		case 't':
+			b.WriteByte('\t')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case '\\':
+			b.WriteByte('\\')
+		case '"':
+			b.WriteByte('"')
+		case '\'':
+			b.WriteByte('\'')
+		case 'e':
+			b.WriteByte(0x1b)
+		case 'x':
+			if i+2 > len(content) {
+				return "", &escapeError{offset: start, length: len(content) - start}
+			}
+			hi, ok1 := hexDigitValue(content[i])
+			lo, ok2 := hexDigitValue(content[i+1])
+			if !ok1 || !ok2 {
+				return "", &escapeError{offset: start, length: 4}
+			}
+			i += 2
+			val := hi*16 + lo
+			if val >= 0x80 {
+				return "", &escapeError{offset: start, length: 4}
+			}
+			b.WriteByte(byte(val))
+		case 'u':
+			if i >= len(content) || content[i] != '{' {
+				length := len(content) - start
+				if length > 2 {
+					length = 2
+				}
+				return "", &escapeError{offset: start, length: length}
+			}
+			i++
+			val := 0
+			digits := 0
+			valid := true
+			for i < len(content) && content[i] != '}' {
+				d, ok := hexDigitValue(content[i])
+				if !ok {
+					valid = false
+					break
+				}
+				digits++
+				if digits > 6 {
+					valid = false
+					break
+				}
+				val = val*16 + d
+				i++
+			}
+			if !valid || i >= len(content) || content[i] != '}' || digits == 0 {
+				return "", &escapeError{offset: start, length: len(content) - start}
+			}
+			i++
+			if val > 0x10FFFF || (val >= 0xD800 && val <= 0xDFFF) {
+				return "", &escapeError{offset: start, length: i - start}
+			}
+			b.WriteRune(rune(val))
+		default:
+			return "", &escapeError{offset: start, length: 2}
+		}
 	}
-	r, size := utf8.DecodeRuneInString(content)
-	if r == utf8.RuneError && size == 1 {
-		return 0, false
-	}
-	if size != len(content) {
-		return 0, false
-	}
-	return r, true
+	return b.String(), nil
 }
 
 func integerLiteralValue(text string, target types.Int) (uint64, bool) {

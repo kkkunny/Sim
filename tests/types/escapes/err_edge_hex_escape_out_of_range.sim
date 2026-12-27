@@ -1,0 +1,8 @@
+// 测试内容：\xHH 值必须小于 0x80
+// 期望：编译错误 invalid-escape，位置覆盖转义序列
+//@ error invalid-escape
+fn main() {
+    let s: str = "bad ⟦\x80⟧"
+    s;
+    {}
+}

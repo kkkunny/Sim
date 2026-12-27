@@ -1,0 +1,8 @@
+// 测试内容：不支持原始字符串前缀 r"..."
+// 期望：编译错误 expected-separator，位置覆盖紧跟标识符后的字符串字面量
+//@ error expected-separator
+fn main() {
+    let s: str = r⟦"abc"⟧
+    s;
+    {}
+}

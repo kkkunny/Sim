@@ -1,0 +1,8 @@
+// 测试内容：非法转义序列报错
+// 期望：编译错误 invalid-escape，位置覆盖非法转义序列
+//@ error invalid-escape
+fn main() {
+    let s: str = "bad ⟦\q⟧"
+    s;
+    {}
+}

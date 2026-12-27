@@ -57,6 +57,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 		functions[fn.Name] = llvmFn
 	}
 
+	stringCounter := 0
 	for _, fn := range pkg.Functions {
 		llvmFn := functions[fn.Name]
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
@@ -71,6 +72,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			resultType:    functionResult(fn),
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
+			stringCounter: &stringCounter,
 		}
 		for i, param := range fn.Params {
 			t, err := llvmTypeOf(ctx, param.Local.Type)
@@ -125,6 +127,7 @@ type functionGenerator struct {
 	hasTrapBlock bool
 	term         bool
 	loops        []loopContext
+	stringCounter *int
 }
 
 func functionResult(fn *hir.Function) types.Type {
@@ -149,11 +152,32 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 		return ctx.Int(t.Bits), nil
 	case types.Float:
 		return floatLLVMType(ctx, t), nil
+	case types.Str:
+		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}, false), nil
 	case types.Unit:
 		return ctx.Void(), nil
 	default:
 		return nil, fmt.Errorf("unsupported value type %s", t)
 	}
+}
+
+func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
+	ptrType := g.ctx.Ptr(0)
+	i64 := g.ctx.Int(64)
+	var ptr llvm.Value[llvm.PtrT]
+	if len(s) == 0 {
+		ptr = g.ctx.ConstNull(ptrType)
+	} else {
+		arr := g.ctx.ConstString(s, false)
+		id := *g.stringCounter
+		*g.stringCounter++
+		glob := g.module.NewGlobalConst(fmt.Sprintf("_sim_str_%d", id), arr)
+		glob.SetLinkage(llvm.LinkageInternal)
+		ptr = glob.Value
+	}
+	lenVal := g.ctx.ConstInt(i64, uint64(len(s)))
+	st := g.ctx.ConstStruct(false, ptr.Dyn(), lenVal.Dyn())
+	return st.Dyn(), true, nil
 }
 
 func (g *functionGenerator) asInt(v value) (llvm.Value[llvm.IntT], error) {
@@ -320,6 +344,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 	case *hir.FloatLit:
 		ft := floatLLVMType(g.ctx, e.Type)
 		return g.ctx.ConstFloat(ft, e.Value).Dyn(), true, nil
+	case *hir.StrLit:
+		return g.strLiteral(e.Value)
 	case *hir.LocalRef:
 		slot, ok := g.slots[e.Local]
 		if !ok {

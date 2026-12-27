@@ -1,0 +1,9 @@
+// 测试内容：字符串字面量不能跨行
+// 期望：编译错误 unterminated-string，位置覆盖行内未闭合部分
+//@ error unterminated-string
+fn main() {
+    let s: str = ⟦"line1⟧
+line2"
+    s;
+    {}
+}

@@ -23,6 +23,7 @@ const (
 	InvalidCharLiteral       Code = "invalid-char-literal"
 	UnterminatedChar         Code = "unterminated-char"
 	UnterminatedString       Code = "unterminated-string"
+	InvalidEscape            Code = "invalid-escape"
 	UnknownIdentifier        Code = "unknown-identifier"
 	NotCallable              Code = "not-callable"
 	ArgumentCount            Code = "argument-count"

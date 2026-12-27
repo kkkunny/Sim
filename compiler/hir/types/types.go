@@ -37,6 +37,11 @@ func (t Int) String() string {
 }
 
 // Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
+type Str struct{}
+
+func (Str) typeNode()      {}
+func (Str) String() string { return "str" }
+
 type Float struct {
 	Bits uint32
 }
@@ -71,6 +76,7 @@ var (
 	U64      = Int{Bits: 64, Signed: false}
 	F32      = Float{Bits: 32}
 	F64      = Float{Bits: 64}
+	StrType  = Str{}
 	Usize    = Int{Bits: uint32(bits.UintSize), Signed: false, Word: true}
 	Isize    = Int{Bits: uint32(bits.UintSize), Signed: true, Word: true}
 )
@@ -103,6 +109,8 @@ func Builtin(name string) (Type, bool) {
 		return F32, true
 	case "f64":
 		return F64, true
+	case "str":
+		return StrType, true
 	case "unit":
 		return UnitType, true
 	default:
@@ -122,7 +130,7 @@ func IsNever(t Type) bool {
 // HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。
 func HasZero(t Type) bool {
 	switch t.(type) {
-	case Bool, Int, Float:
+	case Bool, Int, Float, Str:
 		return true
 	default:
 		return false

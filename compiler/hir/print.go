@@ -76,6 +76,8 @@ func printExpr(b *strings.Builder, expr Expr) {
 		}
 	case *FloatLit:
 		fmt.Fprintf(b, "%g", e.Value)
+	case *StrLit:
+		fmt.Fprintf(b, "%q", e.Value)
 	case *BoolLit:
 		if e.Value {
 			b.WriteString("true")

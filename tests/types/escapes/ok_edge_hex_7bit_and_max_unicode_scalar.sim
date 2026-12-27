@@ -1,0 +1,11 @@
+// 测试内容：\xHH 仅接受 7 位单字节，\u{H...} 接受最大合法 Unicode 标量
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let s: str = "\x7F"
+    let c: i32 = '\x7f'
+    let max: i32 = '\u{10FFFF}'
+    let ok: bool = c == 127 && max == 1114111
+    ok; s;
+    {}
+}

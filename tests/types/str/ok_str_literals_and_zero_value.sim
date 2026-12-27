@@ -1,0 +1,17 @@
+// 测试内容：字符串字面量为 UTF-8 str 类型，空串为零值并支持传参和返回
+// 期望：编译并运行成功
+//@ run
+fn identity(s: str) -> str {
+    s
+}
+
+fn main() {
+    let a: str = "hello"
+    let b: str
+    let c = "世界"
+    let d: str = "a b"
+    let e: str = identity(c)
+    let empty: str = ""
+    a; b; c; d; e; empty;
+    {}
+}

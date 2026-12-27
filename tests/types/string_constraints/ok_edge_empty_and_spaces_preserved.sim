@@ -1,0 +1,10 @@
+// 测试内容：字符串字面量保留空白字符，空串与空格串可用于零值和普通值
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let empty: str = ""
+    let spaces: str = "  a  "
+    let tabs: str = "a	b"
+    empty; spaces; tabs;
+    {}
+}
