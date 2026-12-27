@@ -1,5 +1,0 @@
-// 测试内容：数字下划线分隔尚未引入，1_000 被拆成整数 1 与标识符 _000
-// 期望：编译错误 expected-separator，位置覆盖 _000 标识符
-//@ error expected-separator
-fn main() { let x = 1⟦_000⟧; x; 
-{}}

@@ -1,0 +1,8 @@
+// 测试内容：只有进制前缀而没有数字时报错
+// 期望：编译错误 invalid-integer-literal，位置覆盖 0x
+//@ error invalid-integer-literal
+fn main() {
+    let x: u8 = ⟦0x⟧
+    x;
+    {}
+}

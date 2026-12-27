@@ -17,6 +17,7 @@ const (
 	UnknownType              Code = "unknown-type"
 	TypeMismatch             Code = "type-mismatch"
 	IntegerLiteralOutOfRange Code = "integer-literal-out-of-range"
+	InvalidIntegerLiteral    Code = "invalid-integer-literal"
 	UnknownIdentifier        Code = "unknown-identifier"
 	NotCallable              Code = "not-callable"
 	ArgumentCount            Code = "argument-count"

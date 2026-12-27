@@ -231,9 +231,57 @@ func (l *Lexer) scanIdent() token.Token {
 func (l *Lexer) scanInteger() token.Token {
 	data := l.src.Bytes()
 	start := l.pos
+	if data[l.pos] == '0' && l.pos+1 < len(data) {
+		switch data[l.pos+1] {
+		case 'x', 'X', 'b', 'B', 'o', 'O':
+			base := data[l.pos+1]
+			l.pos += 2
+			digits := 0
+			valid := true
+			for l.pos < len(data) {
+				c := data[l.pos]
+				if c == '_' {
+					l.pos++
+					continue
+				}
+				isDigit := false
+				switch base {
+				case 'x', 'X':
+					isDigit = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+				case 'b', 'B':
+					isDigit = c == '0' || c == '1'
+				case 'o', 'O':
+					isDigit = c >= '0' && c <= '7'
+				}
+				if isDigit {
+					digits++
+					l.pos++
+					continue
+				}
+				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+					valid = false
+					l.pos++
+					continue
+				}
+				break
+			}
+			if !valid || digits == 0 {
+				pos := l.src.Position(start, l.pos)
+				l.reporter.Error(pos, report.InvalidIntegerLiteral,
+					"invalid integer literal %q", string(data[start:l.pos]))
+				return token.Token{Kind: token.Illegal, Text: string(data[start:l.pos]), Pos: pos}
+			}
+			return l.makeToken(token.Integer, start, l.pos)
+		}
+	}
 	l.pos++
-	for l.pos < len(data) && data[l.pos] >= '0' && data[l.pos] <= '9' {
-		l.pos++
+	for l.pos < len(data) {
+		c := data[l.pos]
+		if (c >= '0' && c <= '9') || c == '_' {
+			l.pos++
+			continue
+		}
+		break
 	}
 	return l.makeToken(token.Integer, start, l.pos)
 }

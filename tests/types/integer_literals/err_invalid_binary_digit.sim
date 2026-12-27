@@ -1,0 +1,8 @@
+// 测试内容：二进制字面量包含非法数字时报错
+// 期望：编译错误 invalid-integer-literal，位置覆盖整个字面量
+//@ error invalid-integer-literal
+fn main() {
+    let x: u8 = ⟦0b2⟧
+    x;
+    {}
+}

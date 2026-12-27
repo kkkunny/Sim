@@ -1,0 +1,13 @@
+// 测试内容：进制前缀大小写、前缀后下划线与 u64 最大值字面量
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    let b: u64 = 18_446_744_073_709_551_615
+    let c: u8 = 0X_AF
+    let d: u8 = 0B1_0
+    let e: u8 = 0O7_7
+    let ok: bool = a == b && c == 175 && d == 2 && e == 63
+    ok;
+    {}
+}

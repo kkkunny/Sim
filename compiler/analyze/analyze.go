@@ -882,8 +882,33 @@ func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) *hir.Local {
 	return b.local
 }
 
+func parseIntegerLiteralText(text string) (uint64, error) {
+	base := 10
+	digits := text
+	if len(text) >= 2 && text[0] == '0' {
+		switch text[1] {
+		case 'x', 'X':
+			base = 16
+			digits = text[2:]
+		case 'b', 'B':
+			base = 2
+			digits = text[2:]
+		case 'o', 'O':
+			base = 8
+			digits = text[2:]
+		}
+	}
+	cleaned := make([]byte, 0, len(digits))
+	for i := 0; i < len(digits); i++ {
+		if digits[i] != '_' {
+			cleaned = append(cleaned, digits[i])
+		}
+	}
+	return strconv.ParseUint(string(cleaned), base, 64)
+}
+
 func integerLiteralValue(text string, target types.Int) (uint64, bool) {
-	value, err := strconv.ParseUint(text, 10, 64)
+	value, err := parseIntegerLiteralText(text)
 	if err != nil {
 		return 0, false
 	}
@@ -909,7 +934,7 @@ func integerLiteralValue(text string, target types.Int) (uint64, bool) {
 // negativeIntegerLiteralValue 处理直接加负号的整数字面量，允许有符号类型的最小负数，
 // 返回按目标位宽截断后的二补码表示。
 func negativeIntegerLiteralValue(text string, target types.Int) (uint64, bool) {
-	magnitude, err := strconv.ParseUint(text, 10, 64)
+	magnitude, err := parseIntegerLiteralText(text)
 	if err != nil {
 		return 0, false
 	}
