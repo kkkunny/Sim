@@ -1,0 +1,5 @@
+use ⟦std::missing⟧
+
+fn main() {
+    {}
+}

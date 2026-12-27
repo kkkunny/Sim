@@ -1,0 +1,9 @@
+use std::math::ops
+
+fn main() {
+    let x: i32 = ops::twice(4)
+    let y: i32 = std::math::ops::base()
+    let ok: bool = x == 8 && y == 3
+    ok; x; y;
+    {}
+}

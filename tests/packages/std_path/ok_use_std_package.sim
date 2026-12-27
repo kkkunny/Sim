@@ -1,0 +1,4 @@
+// 测试内容：标准库包使用 std 下的包路径约定解析
+// 期望：编译并运行成功
+//@ project testdata/basic
+//@ run

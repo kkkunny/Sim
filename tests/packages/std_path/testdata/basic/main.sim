@@ -1,0 +1,8 @@
+use std::util
+
+fn main() {
+    let x: i32 = util::answer()
+    let ok: bool = x == 42
+    ok; x;
+    {}
+}

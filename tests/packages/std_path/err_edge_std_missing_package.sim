@@ -1,0 +1,4 @@
+// 测试内容：std 下不存在的包路径报未知路径错误
+// 期望：编译错误 unknown-path，位置覆盖完整 std 包路径
+//@ project testdata/missing
+//@ error unknown-path
