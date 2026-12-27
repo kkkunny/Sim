@@ -20,14 +20,47 @@ func Print(w io.Writer, pkg *Package) {
 
 func printBlock(b *strings.Builder, block *Block, depth int) {
 	b.WriteString("{\n")
+	indent := strings.Repeat("    ", depth+1)
 	for _, stmt := range block.Stmts {
-		b.WriteString(strings.Repeat("    ", depth+1))
+		b.WriteString(indent)
 		switch s := stmt.(type) {
 		case *BlockStmt:
 			printBlock(b, s.Block, depth+1)
+		case *LetStmt:
+			b.WriteString("let ")
+			if s.Local.Mutable {
+				b.WriteString("mut ")
+			}
+			fmt.Fprintf(b, "%s: %s = ", s.Local.Name, s.Local.Type)
+			printExpr(b, s.Init)
+		case *ExprStmt:
+			printExpr(b, s.Value)
 		}
 		b.WriteByte('\n')
 	}
 	b.WriteString(strings.Repeat("    ", depth))
 	b.WriteByte('}')
+}
+
+func printExpr(b *strings.Builder, expr Expr) {
+	switch e := expr.(type) {
+	case *IntLit:
+		fmt.Fprintf(b, "%d", e.Value)
+	case *BoolLit:
+		if e.Value {
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
+		}
+	case *LocalRef:
+		b.WriteString(e.Local.Name)
+	case *AssignExpr:
+		if e.Target != nil {
+			b.WriteString(e.Target.Name)
+		} else {
+			b.WriteString("<invalid>")
+		}
+		b.WriteString(" = ")
+		printExpr(b, e.Value)
+	}
 }

@@ -29,8 +29,10 @@ go run -tags <stage> . <file.sim>
 
 After `compile`, run the result with `./main.out`.
 
-The implemented language subset is section 1.1 of `todo.md` only. There are no
-packages, imports, variables, types, expressions, or runtime library yet.
+The implemented language subset is section 1.2 of `todo.md`. Expressions are
+limited to literals, local identifiers, and right-associative `=` assignments.
+There are no packages, imports, arithmetic/comparison operators, control flow,
+function parameters, return values, or runtime library yet.
 
 ## Specs & TODO
 
@@ -47,16 +49,20 @@ packages, imports, variables, types, expressions, or runtime library yet.
 - `compiler/reader` owns source bytes, UTF-8 offsets, and line/column lookup.
 - `compiler/report` collects source-spanned diagnostics; compiler library
   layers return errors/diagnostics instead of exiting.
-- `compiler/lex` only recognizes `fn` as a keyword; unimplemented constructs
-  remain identifiers. It emits newline tokens and skips nested block comments.
+- `compiler/lex` recognizes implemented keywords (`fn`, `let`, `mut`) and
+  reserves `true`/`false`; unimplemented keywords remain identifiers. It emits
+  newline/integer tokens and skips nested block comments.
 - `compiler/parse` separates statements/declarations with newline or `;`;
   newlines in grouping parentheses are ignored by the parser context, not by a
   global lexer filter.
-- `compiler/analyze` checks the package-level function table and requires
-  exactly one `main`.
+- `compiler/analyze` checks the function table, requires exactly one `main`,
+  resolves local scopes, enforces mutability/type/zero-value rules, and reports
+  duplicate or unused locals. Shadows are allowed only in nested scopes.
+- `compiler/hir/types` defines HIR types without depending on LLVM.
 - `compiler/codegen` lowers HIR into a caller-owned go-llvm context/module and
   verifies the module. Sim functions receive internal hex-encoded symbols; a
-  native `main(i32, ptr, ptr) -> i32` wrapper returns 0.
+  native `main(i32, ptr, ptr) -> i32` wrapper returns 0. Scalars use LLVM iN
+  (bool is i1); locals are stack slots with loads/stores.
 - `compiler/compile` owns target-machine, LLVM context/module, and object
   lifetime. `TargetMachine.ApplyTo` must run before IR generation, and final
   linking invokes only the system linker driver on the emitted object.

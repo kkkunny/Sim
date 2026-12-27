@@ -47,20 +47,35 @@ func equalKinds(got, want []token.Kind) bool {
 	return true
 }
 
-func TestOnlyFnIsKeyword(t *testing.T) {
-	tokens, diags := scan("fn let true _x f1() {}")
+func TestKeywordBoundaries(t *testing.T) {
+	tokens, diags := scan("fn let mut true false if return")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
 	want := []token.Kind{
-		token.Fn, token.Ident, token.Ident, token.Ident, token.Ident,
-		token.LParen, token.RParen, token.LBrace, token.RBrace,
+		token.Fn, token.Let, token.Mut, token.True, token.False, token.Ident, token.Ident,
 	}
 	if got := kinds(tokens); !equalKinds(got, want) {
 		t.Fatalf("kinds = %v, want %v", got, want)
 	}
-	if tokens[1].Text != "let" || tokens[2].Text != "true" {
+	if tokens[5].Text != "if" || tokens[6].Text != "return" {
 		t.Fatalf("unimplemented keywords must remain identifiers: %+v", tokens)
+	}
+}
+
+func TestIntegerAndPunctuationTokens(t *testing.T) {
+	tokens, diags := scan("123 007 :=_true")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	want := []token.Kind{
+		token.Integer, token.Integer, token.Colon, token.Assign, token.Ident,
+	}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("kinds = %v, want %v", got, want)
+	}
+	if tokens[0].Text != "123" || tokens[1].Text != "007" || tokens[4].Text != "_true" {
+		t.Fatalf("texts = %+v", tokens)
 	}
 }
 

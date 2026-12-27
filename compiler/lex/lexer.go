@@ -70,9 +70,16 @@ func (l *Lexer) Scan() token.Token {
 		if isIdentStart(c) {
 			return l.scanIdent()
 		}
+		if c >= '0' && c <= '9' {
+			return l.scanInteger()
+		}
 		switch c {
 		case ';':
 			return l.single(token.Semicolon)
+		case ':':
+			return l.single(token.Colon)
+		case '=':
+			return l.single(token.Assign)
 		case '(':
 			return l.single(token.LParen)
 		case ')':
@@ -121,6 +128,16 @@ func (l *Lexer) scanIdent() token.Token {
 		Text: text,
 		Pos:  l.src.Position(start, l.pos),
 	}
+}
+
+func (l *Lexer) scanInteger() token.Token {
+	data := l.src.Bytes()
+	start := l.pos
+	l.pos++
+	for l.pos < len(data) && data[l.pos] >= '0' && data[l.pos] <= '9' {
+		l.pos++
+	}
+	return l.makeToken(token.Integer, start, l.pos)
 }
 
 func (l *Lexer) illegalCharacter() token.Token {

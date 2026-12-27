@@ -13,15 +13,25 @@ type Token struct {
 }
 
 func LookupIdent(s string) Kind {
-	if s == "fn" {
+	switch s {
+	case "fn":
 		return Fn
+	case "let":
+		return Let
+	case "mut":
+		return Mut
+	case "true":
+		return True
+	case "false":
+		return False
+	default:
+		return Ident
 	}
-	return Ident
 }
 
 func (t Token) String() string {
 	switch t.Kind {
-	case Ident, Illegal:
+	case Ident, Illegal, Integer:
 		return fmt.Sprintf("%s %q", t.Kind, t.Text)
 	default:
 		return t.Kind.String()

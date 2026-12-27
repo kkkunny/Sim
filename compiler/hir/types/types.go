@@ -1,0 +1,85 @@
+package types
+
+import "fmt"
+
+type Type interface {
+	typeNode()
+	String() string
+}
+
+type Bool struct{}
+
+func (Bool) typeNode()      {}
+func (Bool) String() string { return "bool" }
+
+type Int struct {
+	Bits   uint32
+	Signed bool
+}
+
+func (Int) typeNode() {}
+func (t Int) String() string {
+	prefix := "u"
+	if t.Signed {
+		prefix = "i"
+	}
+	return fmt.Sprintf("%s%d", prefix, t.Bits)
+}
+
+// Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
+type Unit struct{}
+
+func (Unit) typeNode()      {}
+func (Unit) String() string { return "unit" }
+
+var (
+	BoolType = Bool{}
+	UnitType = Unit{}
+	I8       = Int{Bits: 8, Signed: true}
+	I16      = Int{Bits: 16, Signed: true}
+	I32      = Int{Bits: 32, Signed: true}
+	I64      = Int{Bits: 64, Signed: true}
+	U8       = Int{Bits: 8, Signed: false}
+	U16      = Int{Bits: 16, Signed: false}
+	U32      = Int{Bits: 32, Signed: false}
+	U64      = Int{Bits: 64, Signed: false}
+)
+
+func Builtin(name string) (Type, bool) {
+	switch name {
+	case "bool":
+		return BoolType, true
+	case "i8":
+		return I8, true
+	case "i16":
+		return I16, true
+	case "i32":
+		return I32, true
+	case "i64":
+		return I64, true
+	case "u8":
+		return U8, true
+	case "u16":
+		return U16, true
+	case "u32":
+		return U32, true
+	case "u64":
+		return U64, true
+	default:
+		return nil, false
+	}
+}
+
+func Equal(a, b Type) bool {
+	return a == b
+}
+
+// HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。
+func HasZero(t Type) bool {
+	switch t.(type) {
+	case Bool, Int:
+		return true
+	default:
+		return false
+	}
+}

@@ -7,9 +7,72 @@ import (
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 
+	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/codegen"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lex"
+	"github.com/kkkunny/Sim/compiler/parse"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
 )
+
+func frontendPackage(t *testing.T, source string) *hir.Package {
+	t.Helper()
+	src := reader.New("test.sim", []byte(source))
+	reporter := report.NewReporter()
+	file := parse.New(lex.New(src, reporter), reporter).Parse()
+	if reporter.HasErrors() {
+		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
+	}
+	pkg := analyze.New(reporter).Analyze(file)
+	if reporter.HasErrors() {
+		t.Fatalf("analyze diagnostics: %+v", reporter.Diagnostics())
+	}
+	return pkg
+}
+
+func TestGenerateScalarBindings(t *testing.T) {
+	pkg := frontendPackage(t, `fn main() {
+    let a: i8 = 7
+    let b: u64
+    let c: bool = true
+    let mut d: i16 = 1
+    d = 2
+    {
+        let a = false
+        a;
+    }
+    a; b; c; d;
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "bindings")
+	defer module.Close()
+
+	if err := codegen.Generate(ctx, module, pkg); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, want := range []string{
+		"alloca i8",
+		"store i8 7",
+		"alloca i64",
+		"store i64 0",
+		"alloca i1",
+		"store i1 true",
+		"alloca i16",
+		"store i16 1",
+		"store i16 2",
+		"load i8",
+		"load i64",
+		"load i1",
+		"load i16",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("module does not contain %q:\n%s", want, text)
+		}
+	}
+}
 
 func TestGenerateModule(t *testing.T) {
 	pkg := &hir.Package{Functions: []*hir.Function{

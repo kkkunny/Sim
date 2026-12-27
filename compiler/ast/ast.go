@@ -46,3 +46,89 @@ func (*BlockStmt) stmtNode() {}
 func (s *BlockStmt) Position() reader.Position {
 	return s.Block.Position()
 }
+
+type TypeName struct {
+	Name token.Token
+}
+
+func (t *TypeName) Position() reader.Position {
+	return t.Name.Pos
+}
+
+type LetStmt struct {
+	Let   token.Token
+	Mut   bool
+	Name  token.Token
+	Type  *TypeName
+	Value Expr
+}
+
+func (*LetStmt) stmtNode() {}
+
+func (s *LetStmt) Position() reader.Position {
+	end := s.Name.Pos
+	if s.Type != nil {
+		end = s.Type.Position()
+	}
+	if s.Value != nil {
+		end = s.Value.Position()
+	}
+	return reader.Mix(s.Let.Pos, end)
+}
+
+type ExprStmt struct {
+	Value Expr
+}
+
+func (*ExprStmt) stmtNode() {}
+
+func (s *ExprStmt) Position() reader.Position {
+	return s.Value.Position()
+}
+
+type Expr interface {
+	exprNode()
+	Position() reader.Position
+}
+
+type IdentExpr struct {
+	Name token.Token
+}
+
+func (*IdentExpr) exprNode() {}
+
+func (e *IdentExpr) Position() reader.Position {
+	return e.Name.Pos
+}
+
+type IntegerLit struct {
+	Value token.Token
+}
+
+func (*IntegerLit) exprNode() {}
+
+func (e *IntegerLit) Position() reader.Position {
+	return e.Value.Pos
+}
+
+type BoolLit struct {
+	Value token.Token
+}
+
+func (*BoolLit) exprNode() {}
+
+func (e *BoolLit) Position() reader.Position {
+	return e.Value.Pos
+}
+
+type AssignExpr struct {
+	Target Expr
+	Op     token.Token
+	Value  Expr
+}
+
+func (*AssignExpr) exprNode() {}
+
+func (e *AssignExpr) Position() reader.Position {
+	return reader.Mix(e.Target.Position(), e.Value.Position())
+}

@@ -9,8 +9,15 @@ const (
 	Illegal
 	Newline
 	Ident
+	Integer
+	True
+	False
 	Fn
+	Let
+	Mut
 	Semicolon
+	Colon
+	Assign
 	LParen
 	RParen
 	LBrace
@@ -27,10 +34,24 @@ func (k Kind) String() string {
 		return "newline"
 	case Ident:
 		return "identifier"
+	case Integer:
+		return "integer literal"
+	case True:
+		return "'true'"
+	case False:
+		return "'false'"
 	case Fn:
 		return "'fn'"
+	case Let:
+		return "'let'"
+	case Mut:
+		return "'mut'"
 	case Semicolon:
 		return "';'"
+	case Colon:
+		return "':'"
+	case Assign:
+		return "'='"
 	case LParen:
 		return "'('"
 	case RParen:

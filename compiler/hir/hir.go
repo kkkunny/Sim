@@ -1,6 +1,7 @@
 package hir
 
 import (
+	"github.com/kkkunny/Sim/compiler/hir/types"
 	"github.com/kkkunny/Sim/compiler/reader"
 )
 
@@ -29,6 +30,69 @@ type BlockStmt struct {
 	Block *Block
 }
 
-func (*BlockStmt) stmtNode() {}
-
+func (*BlockStmt) stmtNode()                   {}
 func (s *BlockStmt) Position() reader.Position { return s.Block.Pos }
+
+type Local struct {
+	Name    string
+	Pos     reader.Position
+	Type    types.Type
+	Mutable bool
+	Used    bool
+}
+
+type LetStmt struct {
+	Local *Local
+	Init  Expr
+	Pos   reader.Position
+}
+
+func (*LetStmt) stmtNode()                   {}
+func (s *LetStmt) Position() reader.Position { return s.Pos }
+
+type ExprStmt struct {
+	Value Expr
+	Pos   reader.Position
+}
+
+func (*ExprStmt) stmtNode()                   {}
+func (s *ExprStmt) Position() reader.Position { return s.Pos }
+
+type Expr interface {
+	exprNode()
+	Position() reader.Position
+}
+
+type IntLit struct {
+	Pos   reader.Position
+	Type  types.Int
+	Value uint64
+}
+
+func (*IntLit) exprNode()                   {}
+func (e *IntLit) Position() reader.Position { return e.Pos }
+
+type BoolLit struct {
+	Pos   reader.Position
+	Value bool
+}
+
+func (*BoolLit) exprNode()                   {}
+func (e *BoolLit) Position() reader.Position { return e.Pos }
+
+type LocalRef struct {
+	Pos   reader.Position
+	Local *Local
+}
+
+func (*LocalRef) exprNode()                   {}
+func (e *LocalRef) Position() reader.Position { return e.Pos }
+
+type AssignExpr struct {
+	Pos    reader.Position
+	Target *Local
+	Value  Expr
+}
+
+func (*AssignExpr) exprNode()                   {}
+func (e *AssignExpr) Position() reader.Position { return e.Pos }

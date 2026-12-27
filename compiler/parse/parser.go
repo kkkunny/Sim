@@ -103,18 +103,14 @@ func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
 			p.failed = true
 			return block
 		}
-		if p.current.Kind != token.LBrace {
-			p.unexpected("a block statement")
-			return block
-		}
 
-		innerLbrace := p.current
-		p.advance()
-		inner := p.parseBlock(innerLbrace)
+		stmt := p.parseStmt()
 		if p.failed {
 			return block
 		}
-		block.Stmts = append(block.Stmts, &ast.BlockStmt{Block: inner})
+		if stmt != nil {
+			block.Stmts = append(block.Stmts, stmt)
+		}
 
 		if p.current.Kind == token.RBrace {
 			break
@@ -138,6 +134,108 @@ func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
 	block.RBrace = p.current
 	p.advance()
 	return block
+}
+
+func (p *Parser) parseStmt() ast.Stmt {
+	switch p.current.Kind {
+	case token.LBrace:
+		lbrace := p.current
+		p.advance()
+		return &ast.BlockStmt{Block: p.parseBlock(lbrace)}
+	case token.Let:
+		return p.parseLet()
+	case token.Ident, token.Integer, token.True, token.False:
+		value := p.parseExpr()
+		if p.failed {
+			return nil
+		}
+		return &ast.ExprStmt{Value: value}
+	default:
+		p.unexpected("a statement")
+		return nil
+	}
+}
+
+func (p *Parser) parseLet() *ast.LetStmt {
+	letTok := p.expect(token.Let, "'let'")
+	mut := false
+	if p.current.Kind == token.Mut {
+		mut = true
+		p.advance()
+	}
+	name := p.expect(token.Ident, "variable name")
+	if p.failed {
+		return nil
+	}
+
+	var typeName *ast.TypeName
+	if p.current.Kind == token.Colon {
+		p.advance()
+		typeTok := p.expect(token.Ident, "type name")
+		if p.failed {
+			return nil
+		}
+		typeName = &ast.TypeName{Name: typeTok}
+	}
+
+	var value ast.Expr
+	if p.current.Kind == token.Assign {
+		p.advance()
+		value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+
+	if typeName == nil && value == nil {
+		p.reporter.Error(name.Pos, report.MissingLetTypeOrValue,
+			"let binding %q requires a type annotation or an initializer", name.Text)
+		p.failed = true
+		return nil
+	}
+	return &ast.LetStmt{Let: letTok, Mut: mut, Name: name, Type: typeName, Value: value}
+}
+
+// parseExpr 解析赋值表达式；赋值右结合。
+func (p *Parser) parseExpr() ast.Expr {
+	left := p.parsePrimary()
+	if p.failed {
+		return nil
+	}
+	if p.current.Kind != token.Assign {
+		return left
+	}
+	op := p.current
+	p.advance()
+	right := p.parseExpr()
+	if p.failed {
+		return nil
+	}
+	return &ast.AssignExpr{Target: left, Op: op, Value: right}
+}
+
+func (p *Parser) parsePrimary() ast.Expr {
+	if p.current.Kind == token.Illegal {
+		p.failed = true
+		return nil
+	}
+	switch p.current.Kind {
+	case token.Ident:
+		tok := p.current
+		p.advance()
+		return &ast.IdentExpr{Name: tok}
+	case token.Integer:
+		tok := p.current
+		p.advance()
+		return &ast.IntegerLit{Value: tok}
+	case token.True, token.False:
+		tok := p.current
+		p.advance()
+		return &ast.BoolLit{Value: tok}
+	default:
+		p.unexpected("an expression")
+		return nil
+	}
 }
 
 func (p *Parser) expect(kind token.Kind, what string) token.Token {

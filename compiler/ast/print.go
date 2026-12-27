@@ -20,14 +20,46 @@ func Print(w io.Writer, file *File) {
 
 func printBlock(b *strings.Builder, block *Block, depth int) {
 	b.WriteString("{\n")
+	indent := strings.Repeat("    ", depth+1)
 	for _, stmt := range block.Stmts {
-		b.WriteString(strings.Repeat("    ", depth+1))
+		b.WriteString(indent)
 		switch s := stmt.(type) {
 		case *BlockStmt:
 			printBlock(b, s.Block, depth+1)
+		case *LetStmt:
+			b.WriteString("let ")
+			if s.Mut {
+				b.WriteString("mut ")
+			}
+			b.WriteString(s.Name.Text)
+			if s.Type != nil {
+				b.WriteString(": ")
+				b.WriteString(s.Type.Name.Text)
+			}
+			if s.Value != nil {
+				b.WriteString(" = ")
+				printExpr(b, s.Value)
+			}
+		case *ExprStmt:
+			printExpr(b, s.Value)
 		}
 		b.WriteByte('\n')
 	}
 	b.WriteString(strings.Repeat("    ", depth))
 	b.WriteByte('}')
+}
+
+func printExpr(b *strings.Builder, expr Expr) {
+	switch e := expr.(type) {
+	case *IdentExpr:
+		b.WriteString(e.Name.Text)
+	case *IntegerLit:
+		b.WriteString(e.Value.Text)
+	case *BoolLit:
+		b.WriteString(e.Value.Text)
+	case *AssignExpr:
+		printExpr(b, e.Target)
+		b.WriteString(" = ")
+		printExpr(b, e.Value)
+	}
 }

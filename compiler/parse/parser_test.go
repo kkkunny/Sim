@@ -31,7 +31,7 @@ func TestParseMinimalProgram(t *testing.T) {
 }
 
 func TestParseNestedBlocksAndSeparators(t *testing.T) {
-	source := "; \n fn let(\n\n) {\n;\n{ {} }\n;\n{ }\n}\n;\nfn true() {}"
+	source := "; \n fn if(\n\n) {\n;\n{ {} }\n;\n{ }\n}\n;\nfn return() {}"
 	file, diags := parseSource(source)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -65,6 +65,73 @@ func TestParserSeparatesStatements(t *testing.T) {
 	}
 }
 
+func TestParseBindingsAndAssignment(t *testing.T) {
+	source := `fn main() {
+    let x = 1
+    let mut y: i8 = 2
+    x = y = 3
+}`
+	file, diags := parseSource(source)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	stmts := file.Decls[0].Body.Stmts
+	if len(stmts) != 3 {
+		t.Fatalf("statement count = %d, want 3", len(stmts))
+	}
+
+	first, ok := stmts[0].(*ast.LetStmt)
+	if !ok || first.Mut || first.Name.Text != "x" || first.Type != nil || first.Value == nil {
+		t.Fatalf("first statement = %#v", stmts[0])
+	}
+	second, ok := stmts[1].(*ast.LetStmt)
+	if !ok || !second.Mut || second.Name.Text != "y" || second.Type == nil || second.Type.Name.Text != "i8" || second.Value == nil {
+		t.Fatalf("second statement = %#v", stmts[1])
+	}
+
+	exprStmt, ok := stmts[2].(*ast.ExprStmt)
+	if !ok {
+		t.Fatalf("third statement = %T, want expression statement", stmts[2])
+	}
+	outer, ok := exprStmt.Value.(*ast.AssignExpr)
+	if !ok {
+		t.Fatalf("expression = %T, want assignment", exprStmt.Value)
+	}
+	if ident, ok := outer.Target.(*ast.IdentExpr); !ok || ident.Name.Text != "x" {
+		t.Fatalf("outer assignment target = %#v", outer.Target)
+	}
+	inner, ok := outer.Value.(*ast.AssignExpr)
+	if !ok {
+		t.Fatalf("outer assignment value = %T, want nested assignment", outer.Value)
+	}
+	if ident, ok := inner.Target.(*ast.IdentExpr); !ok || ident.Name.Text != "y" {
+		t.Fatalf("inner assignment target = %#v", inner.Target)
+	}
+	if lit, ok := inner.Value.(*ast.IntegerLit); !ok || lit.Value.Text != "3" {
+		t.Fatalf("inner assignment value = %#v", inner.Value)
+	}
+}
+
+func TestParseBoolAndIntegerLiterals(t *testing.T) {
+	file, diags := parseSource("fn main() { true; false; 42; }")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	stmts := file.Decls[0].Body.Stmts
+	if len(stmts) != 3 {
+		t.Fatalf("statement count = %d, want 3", len(stmts))
+	}
+	if _, ok := stmts[0].(*ast.ExprStmt).Value.(*ast.BoolLit); !ok {
+		t.Fatalf("first literal = %T", stmts[0].(*ast.ExprStmt).Value)
+	}
+	if _, ok := stmts[1].(*ast.ExprStmt).Value.(*ast.BoolLit); !ok {
+		t.Fatalf("second literal = %T", stmts[1].(*ast.ExprStmt).Value)
+	}
+	if _, ok := stmts[2].(*ast.ExprStmt).Value.(*ast.IntegerLit); !ok {
+		t.Fatalf("third literal = %T", stmts[2].(*ast.ExprStmt).Value)
+	}
+}
+
 func TestParseDiagnostics(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -78,8 +145,14 @@ func TestParseDiagnostics(t *testing.T) {
 		{"unclosed outer block", "fn main() { { }", report.UnclosedBlock},
 		{"unclosed block at eof", "fn main() {", report.UnclosedBlock},
 		{"semicolon in parameter list", "fn main(;) {}", report.ExpectedToken},
-		{"unsupported statement", "fn main() { let }", report.UnexpectedToken},
+		{"unsupported statement", "fn main() { mut x }", report.UnexpectedToken},
 		{"block comment hides its internal newline", "fn main() { {} /*\n*/ {} }", report.ExpectedSeparator},
+		{"let without type or initializer", "fn main() { let x }", report.MissingLetTypeOrValue},
+		{"let missing type name", "fn main() { let x: = 1 }", report.ExpectedToken},
+		{"let missing initializer", "fn main() { let x =\n1 }", report.UnexpectedToken},
+		{"reserved true as variable", "fn main() { let true = 1 }", report.ExpectedToken},
+		{"hex literal not introduced", "fn main() { let x = 0x10; x; }", report.ExpectedSeparator},
+		{"digit separator not introduced", "fn main() { let x = 1_000; x; }", report.ExpectedSeparator},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

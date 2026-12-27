@@ -8,6 +8,7 @@ import (
 	"github.com/kkkunny/go-llvm/ir"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/hir/types"
 )
 
 // Generate 将 HIR 降低到 module 中，并验证生成的 LLVM 模块。
@@ -32,6 +33,16 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 		llvmFn := module.NewFunction(symbolName(fn.Name), voidFnType)
 		llvmFn.SetLinkage(llvm.LinkageInternal)
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
+
+		gen := &functionGenerator{
+			ctx:     ctx,
+			builder: builder,
+			slots:   make(map[*hir.Local]ir.Alloca),
+		}
+		if err := gen.block(fn.Body); err != nil {
+			_ = builder.Close()
+			return fmt.Errorf("function %s: %w", fn.Name, err)
+		}
 		builder.RetVoid()
 		functions[fn.Name] = llvmFn
 	}
@@ -49,6 +60,105 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 		return err
 	}
 	return module.Verify()
+}
+
+type functionGenerator struct {
+	ctx     *llvm.Context
+	builder *ir.Builder
+	slots   map[*hir.Local]ir.Alloca
+}
+
+func (g *functionGenerator) block(block *hir.Block) error {
+	for _, stmt := range block.Stmts {
+		if err := g.stmt(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *functionGenerator) stmt(stmt hir.Stmt) error {
+	switch s := stmt.(type) {
+	case *hir.BlockStmt:
+		return g.block(s.Block)
+	case *hir.LetStmt:
+		llvmType, err := g.scalarType(s.Local.Type)
+		if err != nil {
+			return err
+		}
+		value, hasValue, err := g.expr(s.Init)
+		if err != nil {
+			return err
+		}
+		if !hasValue {
+			return fmt.Errorf("local %s initializer has no value", s.Local.Name)
+		}
+		slot := g.builder.Alloca(llvmType, s.Local.Name)
+		g.slots[s.Local] = slot
+		g.builder.Store(value, slot)
+		return nil
+	case *hir.ExprStmt:
+		_, _, err := g.expr(s.Value)
+		return err
+	default:
+		return fmt.Errorf("unsupported statement %T", stmt)
+	}
+}
+
+func (g *functionGenerator) expr(expr hir.Expr) (llvm.Value[llvm.IntT], bool, error) {
+	switch e := expr.(type) {
+	case *hir.IntLit:
+		i := g.ctx.Int(e.Type.Bits)
+		return g.ctx.ConstInt(i, e.Value).Value, true, nil
+	case *hir.BoolLit:
+		i1 := g.ctx.Int(1)
+		var value uint64
+		if e.Value {
+			value = 1
+		}
+		return g.ctx.ConstInt(i1, value).Value, true, nil
+	case *hir.LocalRef:
+		slot, ok := g.slots[e.Local]
+		if !ok {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
+		}
+		llvmType, err := g.scalarType(e.Local.Type)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		loaded := g.builder.Load(slot, llvmType, e.Local.Name)
+		return loaded.Value, true, nil
+	case *hir.AssignExpr:
+		value, hasValue, err := g.expr(e.Value)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		if !hasValue {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("assignment value has no value")
+		}
+		if e.Target == nil {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("assignment has no target")
+		}
+		slot, ok := g.slots[e.Target]
+		if !ok {
+			return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("local %s has no stack slot", e.Target.Name)
+		}
+		g.builder.Store(value, slot)
+		return llvm.Value[llvm.IntT]{}, false, nil
+	default:
+		return llvm.Value[llvm.IntT]{}, false, fmt.Errorf("unsupported expression %T", expr)
+	}
+}
+
+func (g *functionGenerator) scalarType(t types.Type) (llvm.IntType, error) {
+	switch t := t.(type) {
+	case types.Bool:
+		return g.ctx.Int(1), nil
+	case types.Int:
+		return g.ctx.Int(t.Bits), nil
+	default:
+		return llvm.IntType{}, fmt.Errorf("type %s is not a scalar value type", t)
+	}
 }
 
 // symbolName 为 Sim 顶层函数生成模块内部符号名，避免与入口或宿主符号冲突。
