@@ -1,0 +1,11 @@
+fn make(v: Number) -> i32 {
+    v as i32
+}
+
+fn main() {
+    let p: Pair = (make(1 as Number), true)
+    let x: i32 = p[0]
+    let ok: bool = x == 1 && p[1] && LIMIT == 2
+    ok; x;
+    {}
+}

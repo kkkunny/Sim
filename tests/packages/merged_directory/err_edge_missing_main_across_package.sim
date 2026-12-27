@@ -1,0 +1,4 @@
+// 测试内容：合并后的包缺少 main 函数报错，位置位于文件末尾
+// 期望：编译错误 missing-main，位置为零宽 EOF
+//@ project testdata/missing_main
+//@ error missing-main

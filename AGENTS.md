@@ -93,6 +93,12 @@ Run the full suite with `go test ./...`.
     via a trap signal.
   - `//@ error <code>` — compilation must fail with exactly the listed
     diagnostics in order. Use one directive per expected diagnostic.
+  - `//@ project <dir>` — compile the project fixture directory `<dir>`
+    (relative to the test file, usually `testdata/...`); all `.sim` files in
+    the fixture root form the main package (subdirectories are packages once
+    package imports exist). Expected diagnostic markers `⟦...⟧` go in the
+    fixture `.sim` files. The manifest itself contains only header comments
+    and directives.
   - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips
     them before compilation and checks the exact source span. Use `⟦⟧` for a
     zero-width position such as EOF.

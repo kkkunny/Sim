@@ -16,6 +16,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lex"
+	"github.com/kkkunny/Sim/compiler/load"
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
@@ -28,16 +29,18 @@ const (
 )
 
 type sourceSpan struct {
+	file  string
 	begin int
 	end   int
 }
 
 type testCase struct {
-	source []byte
-	spans  []sourceSpan
-	run    bool
-	trap   bool
-	codes  []report.Code
+	source     []byte
+	spans      []sourceSpan
+	run        bool
+	trap       bool
+	codes      []report.Code
+	projectDir string
 }
 
 func TestSpec(t *testing.T) {
@@ -51,6 +54,10 @@ func TestSpec(t *testing.T) {
 			tc, err := parseTestCase(path, raw)
 			if err != nil {
 				t.Fatalf("parse test file: %v", err)
+			}
+			if tc.projectDir != "" {
+				runProjectTest(t, path, tc)
+				return
 			}
 
 			pkg, diags := check(path, tc.source)
@@ -136,7 +143,13 @@ func discoverTests(t *testing.T) []string {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() || filepath.Ext(path) != ".sim" {
+		if entry.IsDir() {
+			if entry.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) != ".sim" {
 			return nil
 		}
 		paths = append(paths, path)
@@ -191,6 +204,14 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 				return testCase{}, fmt.Errorf("//@ error requires exactly one diagnostic code")
 			}
 			tc.codes = append(tc.codes, report.Code(fields[1]))
+		case "project":
+			if len(fields) != 2 {
+				return testCase{}, fmt.Errorf("//@ project requires exactly one fixture directory")
+			}
+			if tc.projectDir != "" {
+				return testCase{}, fmt.Errorf("duplicate //@ project")
+			}
+			tc.projectDir = fields[1]
 		default:
 			return testCase{}, fmt.Errorf("unknown directive %q", fields[0])
 		}
@@ -223,6 +244,13 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 	source, spans, err := stripSpans(raw)
 	if err != nil {
 		return testCase{}, err
+	}
+	if tc.projectDir != "" {
+		if len(spans) != 0 {
+			return testCase{}, fmt.Errorf("project test manifest must not contain span markers")
+		}
+		tc.source = source
+		return tc, nil
 	}
 	if tc.run || tc.trap {
 		if len(spans) != 0 {
@@ -360,6 +388,116 @@ func compileAndExpectTrap(t *testing.T, pkg *hir.Package) error {
 		return fmt.Errorf("expected trap signal, got exit status %d", exitErr.ExitCode())
 	}
 	return nil
+}
+
+func runProjectTest(t *testing.T, testPath string, tc testCase) {
+	t.Helper()
+	fixtureRoot := filepath.Join(filepath.Dir(testPath), tc.projectDir)
+	tempRoot := t.TempDir()
+	expectedByFile := make(map[string][]sourceSpan)
+	totalSpans := 0
+	err := filepath.WalkDir(fixtureRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if filepath.Ext(path) != ".sim" {
+			return nil
+		}
+		rel, err := filepath.Rel(fixtureRoot, path)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		clean, spans, err := stripSpans(raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
+		}
+		if tc.run || tc.trap {
+			if len(spans) != 0 {
+				return fmt.Errorf("%s: ok_* project test must not contain span markers", rel)
+			}
+		} else {
+			for _, sp := range spans {
+				expectedByFile[filepath.ToSlash(rel)] = append(expectedByFile[filepath.ToSlash(rel)], sourceSpan{
+					file:  filepath.ToSlash(rel),
+					begin: sp.begin,
+					end:   sp.end,
+				})
+			}
+			totalSpans += len(spans)
+		}
+		dst := filepath.Join(tempRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(dst, clean, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("prepare project fixture: %v", err)
+	}
+	if !tc.run && !tc.trap && totalSpans != len(tc.codes) {
+		t.Fatalf("expected one span marker per //@ error directive (%d), found %d", len(tc.codes), totalSpans)
+	}
+
+	reporter := report.NewReporter()
+	pkg, err := load.LoadProject(tempRoot, reporter)
+	if err != nil {
+		t.Fatalf("load project: %v", err)
+	}
+	diags := reporter.Diagnostics()
+	if tc.run || tc.trap {
+		if len(diags) != 0 {
+			t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
+		}
+		if tc.trap {
+			if err := compileAndExpectTrap(t, pkg); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if err := compileAndRun(t, pkg); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	if len(diags) != len(tc.codes) {
+		t.Fatalf("expected %d diagnostics, got %d:\n%s", len(tc.codes), len(diags), formatDiagnostics(diags))
+	}
+	usedByFile := make(map[string]int)
+	for i, code := range tc.codes {
+		diag := diags[i]
+		if diag.Code != code {
+			t.Fatalf("diagnostic %d code = %s, want %s:\n%s", i, diag.Code, code, formatDiagnostics(diags))
+		}
+		rel, err := filepath.Rel(tempRoot, diag.Position.Source.Path())
+		if err != nil {
+			t.Fatalf("diagnostic %d source path: %v", i, err)
+		}
+		rel = filepath.ToSlash(rel)
+		spans := expectedByFile[rel]
+		idx := usedByFile[rel]
+		if idx >= len(spans) {
+			t.Fatalf("diagnostic %d in %s has no remaining expected span", i, rel)
+		}
+		want := spans[idx]
+		usedByFile[rel] = idx + 1
+		if diag.Position.Begin != want.begin || diag.Position.End != want.end {
+			t.Fatalf("diagnostic %d %s in %s span = [%d,%d), want [%d,%d)",
+				i, diag.Code, rel, diag.Position.Begin, diag.Position.End, want.begin, want.end)
+		}
+	}
+	for rel, spans := range expectedByFile {
+		if usedByFile[rel] != len(spans) {
+			t.Fatalf("%s: used %d span markers, expected %d", rel, usedByFile[rel], len(spans))
+		}
+	}
 }
 
 func formatDiagnostics(diags []report.Diagnostic) string {

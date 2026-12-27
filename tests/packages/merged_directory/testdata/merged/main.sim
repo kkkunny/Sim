@@ -1,0 +1,5 @@
+fn main() {
+    let x: Alias = add_base(3)
+    x;
+    {}
+}

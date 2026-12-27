@@ -1,0 +1,2 @@
+type Pair = (i32, bool)
+type Number i32

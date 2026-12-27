@@ -1,0 +1,4 @@
+// 测试内容：同一包内跨文件重复定义顶层函数报错
+// 期望：编译错误 duplicate-function，位置覆盖第二个文件中的重复函数名
+//@ project testdata/duplicate
+//@ error duplicate-function
