@@ -1,0 +1,4 @@
+// 测试内容：跨包读取非 pub 常量报私有访问错误
+// 期望：编译错误 private-item，位置覆盖完整访问路径
+//@ project testdata/private_const
+//@ error private-item

@@ -1,0 +1,2 @@
+type Hidden = i32
+pub type Shown = Hidden

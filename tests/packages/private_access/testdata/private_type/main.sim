@@ -1,0 +1,3 @@
+fn main() {
+    let x: ⟦lib::api::Hidden⟧ = 1
+}

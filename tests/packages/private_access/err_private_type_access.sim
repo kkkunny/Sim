@@ -1,0 +1,4 @@
+// 测试内容：跨包引用非 pub 类型报私有访问错误
+// 期望：编译错误 private-item，位置覆盖完整类型路径
+//@ project testdata/private_type
+//@ error private-item

@@ -107,9 +107,19 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 		return nil, nil
 	}
 	if c, ok := exp.Consts[nameTok.Text]; ok {
+		if !c.Pub {
+			a.reporter.Error(pathPosition(segments), report.PrivateItem,
+				"constant %q in package %q is private", nameTok.Text, exp.Path)
+			return nil, nil
+		}
 		return &hir.ConstRef{Pos: pos, Const: c}, c.Type
 	}
-	if _, ok := exp.Functions[nameTok.Text]; ok {
+	if fn, ok := exp.Functions[nameTok.Text]; ok {
+		if !fn.Pub {
+			a.reporter.Error(pathPosition(segments), report.PrivateItem,
+				"function %q in package %q is private", nameTok.Text, exp.Path)
+			return nil, nil
+		}
 		a.reporter.Error(pos, report.UnknownIdentifier,
 			"function %q must be called", nameTok.Text)
 		return nil, nil

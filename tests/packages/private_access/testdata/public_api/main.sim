@@ -1,0 +1,8 @@
+use lib::api
+
+fn main() {
+    let x: i32 = api::public_api(1)
+    let ok: bool = x == 2
+    ok; x;
+    {}
+}

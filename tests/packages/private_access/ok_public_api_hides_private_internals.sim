@@ -1,0 +1,4 @@
+// 测试内容：公共函数内部可使用本包私有声明，外部只访问其 pub 接口
+// 期望：编译并运行成功
+//@ project testdata/public_api
+//@ run
