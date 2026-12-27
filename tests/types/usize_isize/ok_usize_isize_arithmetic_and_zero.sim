@@ -1,0 +1,14 @@
+// 测试内容：usize/isize 是平台字长整数类型，支持零值、字面量适配与算术
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: usize
+    let b: isize
+    let c: usize = 3
+    let d: isize = -4
+    let e: usize = a + c * 2
+    let f: isize = b + d - (-1)
+    let ok: bool = e >= 6 && f <= -3
+    ok;
+    {}
+}

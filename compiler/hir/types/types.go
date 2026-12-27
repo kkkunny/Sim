@@ -1,6 +1,9 @@
 package types
 
-import "fmt"
+import (
+	"fmt"
+	"math/bits"
+)
 
 type Type interface {
 	typeNode()
@@ -15,10 +18,17 @@ func (Bool) String() string { return "bool" }
 type Int struct {
 	Bits   uint32
 	Signed bool
+	Word   bool
 }
 
 func (Int) typeNode() {}
 func (t Int) String() string {
+	if t.Word {
+		if t.Signed {
+			return "isize"
+		}
+		return "usize"
+	}
 	prefix := "u"
 	if t.Signed {
 		prefix = "i"
@@ -50,6 +60,8 @@ var (
 	U16      = Int{Bits: 16, Signed: false}
 	U32      = Int{Bits: 32, Signed: false}
 	U64      = Int{Bits: 64, Signed: false}
+	Usize    = Int{Bits: uint32(bits.UintSize), Signed: false, Word: true}
+	Isize    = Int{Bits: uint32(bits.UintSize), Signed: true, Word: true}
 )
 
 func Builtin(name string) (Type, bool) {
@@ -72,6 +84,10 @@ func Builtin(name string) (Type, bool) {
 		return U32, true
 	case "u64":
 		return U64, true
+	case "usize":
+		return Usize, true
+	case "isize":
+		return Isize, true
 	case "unit":
 		return UnitType, true
 	default:

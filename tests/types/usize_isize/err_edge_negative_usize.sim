@@ -1,0 +1,8 @@
+// 测试内容：无符号 usize 不接受负整数字面量
+// 期望：编译错误 integer-literal-out-of-range，位置覆盖负字面量
+//@ error integer-literal-out-of-range
+fn main() {
+    let x: usize = ⟦-1⟧
+    x;
+    {}
+}

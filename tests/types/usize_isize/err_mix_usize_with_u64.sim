@@ -1,0 +1,10 @@
+// 测试内容：usize 与固定位宽 u64 是不同的整数类型，不能直接混用
+// 期望：编译错误 type-mismatch，位置覆盖加法表达式
+//@ error type-mismatch
+fn main() {
+    let a: usize = 1
+    let b: u64 = 2
+    let c: usize = ⟦a + b⟧
+    c;
+    {}
+}

@@ -1,0 +1,11 @@
+// 测试内容：usize/isize 使用目标字长二补码边界
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let u: usize = 18446744073709551615
+    let i: isize = -9223372036854775808
+    let uok: bool = u > 0
+    let iok: bool = i < 0
+    uok; iok;
+    {}
+}
