@@ -1,0 +1,9 @@
+// 测试内容：类型别名循环定义报错
+// 期望：编译错误 recursive-type，位置覆盖循环引用处
+//@ error recursive-type
+type A = B
+type B = ⟦A⟧
+
+fn main() {
+    {}
+}

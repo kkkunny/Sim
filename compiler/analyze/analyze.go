@@ -27,6 +27,8 @@ type Analyzer struct {
 	functions       map[string]*hir.Function
 	consts          map[string]*constSymbol
 	constsOrder     []*constSymbol
+	typeSymbols     map[string]*typeSymbol
+	typeOrder       []*typeSymbol
 	constMode       bool
 	currentFunction *hir.Function
 	loops           []*loopInfo
@@ -34,9 +36,10 @@ type Analyzer struct {
 
 func New(reporter *report.Reporter) *Analyzer {
 	return &Analyzer{
-		reporter:  reporter,
-		functions: make(map[string]*hir.Function),
-		consts:    make(map[string]*constSymbol),
+		reporter:    reporter,
+		functions:   make(map[string]*hir.Function),
+		consts:      make(map[string]*constSymbol),
+		typeSymbols: make(map[string]*typeSymbol),
 	}
 }
 
@@ -48,8 +51,12 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		decl *ast.FnDecl
 		fn   *hir.Function
 	}
-	pending := make([]pendingFn, 0, len(file.Decls))
+	pendingFns := make([]pendingFn, 0, len(file.Decls))
+	a.typeSymbols = make(map[string]*typeSymbol)
+	a.typeOrder = nil
+	a.constsOrder = nil
 
+	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
 		switch decl := fileDecl.(type) {
 		case *ast.FnDecl:
@@ -69,47 +76,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Result:  types.UnitType,
 				Pos:     decl.Position(),
 			}
-			if decl.Result != nil {
-				if resultType := a.resolveType(decl.Result.Name); resultType != nil {
-					fn.Result = resultType
-				} else {
-					fn.Result = nil
-				}
-			}
-			seenParams := make(map[string]bool, len(decl.Params))
-			for _, param := range decl.Params {
-				paramType := a.resolveType(param.Type.Name)
-				if paramType == nil {
-					continue
-				}
-				if types.Equal(paramType, types.UnitType) {
-					a.reporter.Error(param.Type.Position(), report.UnitNotReturnType,
-						"unit is only allowed as a function return type")
-					continue
-				}
-				if seenParams[param.Name.Text] {
-					a.reporter.Error(param.Name.Pos, report.DuplicateParameter,
-						"parameter %q is already defined", param.Name.Text)
-					continue
-				}
-				seenParams[param.Name.Text] = true
-				fn.Params = append(fn.Params, &hir.Param{
-					Local: &hir.Local{
-						Name:    param.Name.Text,
-						Pos:     param.Name.Pos,
-						Type:    paramType,
-						Mutable: param.Mut,
-					},
-					Pos: param.Position(),
-				})
-			}
-			if name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
-				a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
-					"main must have signature fn main()")
-			}
 			pkg.Functions = append(pkg.Functions, fn)
 			a.functions[name] = fn
-			pending = append(pending, pendingFn{decl: decl, fn: fn})
+			pendingFns = append(pendingFns, pendingFn{decl: decl, fn: fn})
 		case *ast.ConstDecl:
 			name := decl.Name.Text
 			if defined[name] {
@@ -118,29 +87,98 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				continue
 			}
 			defined[name] = true
-			declared := a.resolveType(decl.Type.Name)
-			if declared != nil && types.Equal(declared, types.UnitType) {
-				a.reporter.Error(decl.Type.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type")
-				declared = nil
-			}
 			hirConst := &hir.Const{
 				Name:    name,
 				NamePos: decl.Name.Pos,
 				Pos:     decl.Position(),
-				Type:    declared,
 			}
 			sym := &constSymbol{decl: decl, hir: hirConst}
-			if declared == nil {
-				sym.state = constFailed
-			} else if decl.Value == nil {
-				a.reporter.Error(decl.Name.Pos, report.MissingConstInitializer,
-					"constant %q requires an initializer", name)
-				sym.state = constFailed
-			}
 			a.consts[name] = sym
 			a.constsOrder = append(a.constsOrder, sym)
 			pkg.Consts = append(pkg.Consts, hirConst)
+		case *ast.TypeDecl:
+			name := decl.Name.Text
+			if defined[name] {
+				a.reporter.Error(decl.Name.Pos, report.DuplicateDeclaration,
+					"top-level declaration %q is already defined", name)
+				continue
+			}
+			defined[name] = true
+			hirDecl := &hir.TypeDecl{
+				Name:    name,
+				NamePos: decl.Name.Pos,
+				Pos:     decl.Position(),
+			}
+			sym := &typeSymbol{decl: decl, hir: hirDecl}
+			a.typeSymbols[name] = sym
+			a.typeOrder = append(a.typeOrder, sym)
+			pkg.Types = append(pkg.Types, hirDecl)
+		}
+	}
+
+	// 阶段二：解析所有类型声明（按需递归解析依赖）。
+	for _, sym := range a.typeOrder {
+		a.resolveTypeSymbol(sym, sym.decl.Name.Pos)
+	}
+
+	// 阶段三：解析函数签名与常量类型标注。
+	for _, item := range pendingFns {
+		decl := item.decl
+		fn := item.fn
+		if decl.Result != nil {
+			if resultType := a.resolveType(decl.Result.Name); resultType != nil {
+				fn.Result = resultType
+			} else {
+				fn.Result = nil
+			}
+		}
+		seenParams := make(map[string]bool, len(decl.Params))
+		for _, param := range decl.Params {
+			paramType := a.resolveType(param.Type.Name)
+			if paramType == nil {
+				continue
+			}
+			if types.Equal(paramType, types.UnitType) {
+				a.reporter.Error(param.Type.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type")
+				continue
+			}
+			if seenParams[param.Name.Text] {
+				a.reporter.Error(param.Name.Pos, report.DuplicateParameter,
+					"parameter %q is already defined", param.Name.Text)
+				continue
+			}
+			seenParams[param.Name.Text] = true
+			fn.Params = append(fn.Params, &hir.Param{
+				Local: &hir.Local{
+					Name:    param.Name.Text,
+					Pos:     param.Name.Pos,
+					Type:    paramType,
+					Mutable: param.Mut,
+				},
+				Pos: param.Position(),
+			})
+		}
+		if fn.Name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
+			a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
+				"main must have signature fn main()")
+		}
+	}
+
+	for _, sym := range a.constsOrder {
+		declared := a.resolveType(sym.decl.Type.Name)
+		if declared != nil && types.Equal(declared, types.UnitType) {
+			a.reporter.Error(sym.decl.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type")
+			declared = nil
+		}
+		sym.hir.Type = declared
+		if declared == nil {
+			sym.state = constFailed
+		} else if sym.decl.Value == nil {
+			a.reporter.Error(sym.decl.Name.Pos, report.MissingConstInitializer,
+				"constant %q requires an initializer", sym.decl.Name.Text)
+			sym.state = constFailed
 		}
 	}
 
@@ -154,7 +192,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 	}
 
-	for _, item := range pending {
+	for _, item := range pendingFns {
 		item.fn.Body = a.analyzeFunctionBody(item.decl, item.fn)
 	}
 	return pkg
@@ -358,15 +396,6 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 	scope.bindings[local.Name] = b
 	scope.order = append(scope.order, b)
 	return &hir.LetStmt{Local: local, Init: init, Pos: stmt.Position()}
-}
-
-func (a *Analyzer) resolveType(name token.Token) types.Type {
-	t, ok := types.Builtin(name.Text)
-	if !ok {
-		a.reporter.Error(name.Pos, report.UnknownType, "unknown type %q", name.Text)
-		return nil
-	}
-	return t
 }
 
 func zeroExpr(t types.Type, pos reader.Position) hir.Expr {

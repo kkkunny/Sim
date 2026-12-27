@@ -1,0 +1,18 @@
+// 测试内容：type Name = T 是透明类型别名，与底层类型完全等价并支持链式别名
+// 期望：编译并运行成功
+//@ run
+type Count = i32
+type Other = Count
+
+fn add(a: Count, b: Other) -> i32 {
+    a + b
+}
+
+fn main() {
+    let x: Count = 1
+    let y: i32 = x
+    let z: Other = y
+    let w: i32 = add(x, z)
+    w;
+    {}
+}

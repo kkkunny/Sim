@@ -28,6 +28,8 @@ func LookupIdent(s string) Kind {
 		return Else
 	case "for":
 		return For
+	case "type":
+		return Type
 	case "break":
 		return Break
 	case "continue":

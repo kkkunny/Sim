@@ -70,6 +70,23 @@ func (d *ConstDecl) Position() reader.Position {
 	return reader.Mix(d.Const.Pos, end)
 }
 
+type TypeDecl struct {
+	Type       token.Token
+	Name       token.Token
+	Assign     token.Token
+	Underlying *TypeName
+}
+
+func (*TypeDecl) declNode() {}
+
+func (d *TypeDecl) DeclName() token.Token {
+	return d.Name
+}
+
+func (d *TypeDecl) Position() reader.Position {
+	return reader.Mix(d.Type.Pos, d.Underlying.Position())
+}
+
 type Block struct {
 	LBrace token.Token
 	RBrace token.Token

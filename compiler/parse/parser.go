@@ -63,6 +63,8 @@ func (p *Parser) Parse() *ast.File {
 			decl = p.parseFn()
 		case token.Const:
 			decl = p.parseConst()
+		case token.Type:
+			decl = p.parseTypeDecl()
 		default:
 			p.unexpected("a top-level declaration")
 		}
@@ -324,6 +326,22 @@ func (p *Parser) parseReturn() *ast.ReturnStmt {
 		}
 	}
 	return &ast.ReturnStmt{Return: ret, Value: value}
+}
+
+func (p *Parser) parseTypeDecl() *ast.TypeDecl {
+	typeTok := p.expect(token.Type, "'type'")
+	name := p.expect(token.Ident, "type name")
+	assign := p.expect(token.Assign, "'='")
+	underlying := p.expect(token.Ident, "underlying type name")
+	if p.failed {
+		return nil
+	}
+	return &ast.TypeDecl{
+		Type:       typeTok,
+		Name:       name,
+		Assign:     assign,
+		Underlying: &ast.TypeName{Name: underlying},
+	}
 }
 
 func (p *Parser) parseConst() *ast.ConstDecl {

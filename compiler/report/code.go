@@ -14,6 +14,7 @@ const (
 	DuplicateDeclaration     Code = "duplicate-declaration"
 	MissingConstInitializer  Code = "missing-const-initializer"
 	ConstEvalError           Code = "const-eval-error"
+	RecursiveType            Code = "recursive-type"
 	DuplicateParameter       Code = "duplicate-parameter"
 	MissingMain              Code = "missing-main"
 	InvalidMainSignature     Code = "invalid-main-signature"

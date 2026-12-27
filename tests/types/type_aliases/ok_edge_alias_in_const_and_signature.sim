@@ -1,0 +1,16 @@
+// 测试内容：别名可用于 const 类型标注和函数参数/返回类型
+// 期望：编译并运行成功
+//@ run
+type Num = i32
+
+const BASE: Num = 4
+
+fn double(x: Num) -> Num {
+    x + x
+}
+
+fn main() {
+    let v: Num = double(BASE)
+    v;
+    {}
+}

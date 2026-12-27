@@ -22,6 +22,7 @@ const (
 	If
 	Else
 	For
+	Type
 	Break
 	Continue
 	Return
@@ -92,6 +93,8 @@ func (k Kind) String() string {
 		return "'else'"
 	case For:
 		return "'for'"
+	case Type:
+		return "'type'"
 	case Break:
 		return "'break'"
 	case Continue:

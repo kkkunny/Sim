@@ -8,6 +8,14 @@ import (
 
 func Print(w io.Writer, pkg *Package) {
 	var b strings.Builder
+	for _, td := range pkg.Types {
+		kind := "type"
+		if td.Aliased {
+			fmt.Fprintf(&b, "type %s = %s\n", td.Name, td.Type)
+		} else {
+			fmt.Fprintf(&b, "%s %s %s\n", kind, td.Name, td.Type)
+		}
+	}
 	for _, c := range pkg.Consts {
 		fmt.Fprintf(&b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
 	}

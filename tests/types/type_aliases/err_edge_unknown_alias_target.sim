@@ -1,0 +1,8 @@
+// 测试内容：类型别名右侧必须是已知类型
+// 期望：编译错误 unknown-type，位置覆盖未知类型名
+//@ error unknown-type
+type Bad = ⟦Missing⟧
+
+fn main() {
+    {}
+}

@@ -1,0 +1,10 @@
+// 测试内容：透明别名不能绕过底层类型检查
+// 期望：编译错误 type-mismatch，位置覆盖错误右值
+//@ error type-mismatch
+type Num = i32
+
+fn main() {
+    let x: Num = ⟦true⟧
+    x;
+    {}
+}

@@ -34,6 +34,8 @@ func Print(w io.Writer, file *File) {
 				b.WriteString(" = ")
 				printExpr(&b, d.Value)
 			}
+		case *TypeDecl:
+			fmt.Fprintf(&b, "type %s = %s", d.Name.Text, d.Underlying.Name.Text)
 		}
 	}
 	io.WriteString(w, b.String())

@@ -8,6 +8,16 @@ import (
 type Package struct {
 	Functions []*Function
 	Consts    []*Const
+	Types     []*TypeDecl
+}
+
+type TypeDecl struct {
+	Name       string
+	NamePos    reader.Position
+	Pos        reader.Position
+	Aliased    bool
+	Type       types.Type
+	Underlying types.Type
 }
 
 type ConstKind uint8
