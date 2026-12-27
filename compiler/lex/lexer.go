@@ -15,6 +15,7 @@ type Lexer struct {
 
 	invalidAt       int
 	invalidReturned bool
+	lastKind        token.Kind
 }
 
 func New(src *reader.Source, reporter *report.Reporter) *Lexer {
@@ -27,6 +28,32 @@ func New(src *reader.Source, reporter *report.Reporter) *Lexer {
 }
 
 func (l *Lexer) Scan() token.Token {
+	for {
+		tok := l.scanToken()
+		if tok.Kind == token.Newline && isLineContinuation(l.lastKind) {
+			l.lastKind = 0
+			continue
+		}
+		if tok.Kind != token.Newline && tok.Kind != token.Eof && tok.Kind != token.Illegal {
+			l.lastKind = tok.Kind
+		}
+		return tok
+	}
+}
+
+func isLineContinuation(kind token.Kind) bool {
+	switch kind {
+	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
+		token.BitAnd, token.BitOr, token.BitXor, token.Shl, token.Shr,
+		token.Eq, token.Ne, token.Lt, token.Le, token.Gt, token.Ge,
+		token.AndAnd, token.OrOr, token.Bang, token.Assign, token.Comma, token.Arrow:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *Lexer) scanToken() token.Token {
 	if l.invalidAt >= 0 {
 		if !l.invalidReturned {
 			l.invalidReturned = true

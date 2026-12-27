@@ -1,0 +1,8 @@
+// 测试内容：换行位于操作数后时不续行，下一行运算符不得连接上一语句
+// 期望：编译错误 unexpected-token，位置覆盖下一行行首星号
+//@ error unexpected-token
+fn main() {
+    let a: i32 = 1
+    ⟦*⟧ 2
+    a;
+}

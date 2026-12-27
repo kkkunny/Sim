@@ -1,0 +1,32 @@
+// 测试内容：行尾为已实现一元/二元运算符、赋值、逗号、-> 时自动续行
+// 期望：编译并运行成功
+//@ run
+fn value() ->
+    i32 {
+    return 1
+}
+
+fn main() {
+    let a: i32 = 1 +
+        2 *
+        3
+    let b: i32 = a -
+        1
+    let mut c: i32 = 0
+    c =
+        value()
+    let d: i32 =
+        - 
+        5
+    let e: bool = a == 7 &&
+        true ||
+        false
+    let f: i32 = 1 <<
+        2
+    let g: i32 = (
+        1 +
+        2
+    )
+    a; b; c; d; e; f; g;
+    {}
+}

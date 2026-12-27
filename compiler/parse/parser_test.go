@@ -305,7 +305,7 @@ func TestParseDiagnostics(t *testing.T) {
 		{"block comment hides its internal newline", "fn main() { {} /*\n*/ {} }", report.ExpectedSeparator},
 		{"let without type or initializer", "fn main() { let x }", report.MissingLetTypeOrValue},
 		{"let missing type name", "fn main() { let x: = 1 }", report.ExpectedToken},
-		{"let missing initializer", "fn main() { let x =\n1 }", report.UnexpectedToken},
+		{"let missing initializer", "fn main() { let x = }", report.UnexpectedToken},
 		{"reserved true as variable", "fn main() { let true = 1 }", report.ExpectedToken},
 		{"hex literal not introduced", "fn main() { let x = 0x10; x; }", report.ExpectedSeparator},
 		{"digit separator not introduced", "fn main() { let x = 1_000; x; }", report.ExpectedSeparator},
