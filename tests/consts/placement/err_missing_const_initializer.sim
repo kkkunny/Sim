@@ -1,0 +1,8 @@
+// 测试内容：顶层普通 const 缺少初始化器报编译错误
+// 期望：编译错误 missing-const-initializer，位置覆盖常量名
+//@ error missing-const-initializer
+const ⟦X⟧: i32
+
+fn main() {
+    {}
+}

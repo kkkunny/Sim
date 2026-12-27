@@ -6,8 +6,14 @@ import (
 )
 
 type File struct {
-	Decls []*FnDecl
+	Decls []Decl
 	EOF   token.Token
+}
+
+type Decl interface {
+	declNode()
+	Position() reader.Position
+	DeclName() token.Token
 }
 
 type Param struct {
@@ -31,8 +37,37 @@ type FnDecl struct {
 	Body   *Block
 }
 
+func (*FnDecl) declNode() {}
+
+func (f *FnDecl) DeclName() token.Token {
+	return f.Name
+}
+
 func (f *FnDecl) Position() reader.Position {
 	return reader.Mix(f.Fn.Pos, f.Body.Position())
+}
+
+type ConstDecl struct {
+	Const  token.Token
+	Name   token.Token
+	Colon  token.Token
+	Type   *TypeName
+	Assign token.Token
+	Value  Expr
+}
+
+func (*ConstDecl) declNode() {}
+
+func (d *ConstDecl) DeclName() token.Token {
+	return d.Name
+}
+
+func (d *ConstDecl) Position() reader.Position {
+	end := d.Type.Position()
+	if d.Value != nil {
+		end = d.Value.Position()
+	}
+	return reader.Mix(d.Const.Pos, end)
 }
 
 type Block struct {

@@ -23,10 +23,10 @@ func TestParseMinimalProgram(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	if len(file.Decls) != 1 || file.Decls[0].Name.Text != "main" {
+	if len(file.Decls) != 1 || file.Decls[0].(*ast.FnDecl).Name.Text != "main" {
 		t.Fatalf("decls = %+v", file.Decls)
 	}
-	if got := len(file.Decls[0].Body.Stmts); got != 0 {
+	if got := len(file.Decls[0].(*ast.FnDecl).Body.Stmts); got != 0 {
 		t.Fatalf("main body statement count = %d, want 0", got)
 	}
 }
@@ -40,7 +40,7 @@ func TestParseNestedBlocksAndSeparators(t *testing.T) {
 	if got := len(file.Decls); got != 2 {
 		t.Fatalf("declaration count = %d, want 2", got)
 	}
-	body := file.Decls[0].Body
+	body := file.Decls[0].(*ast.FnDecl).Body
 	if got := len(body.Stmts); got != 2 {
 		t.Fatalf("statement count = %d, want 2", got)
 	}
@@ -76,7 +76,7 @@ func TestParseBindingsAndAssignment(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	stmts := file.Decls[0].Body.Stmts
+	stmts := file.Decls[0].(*ast.FnDecl).Body.Stmts
 	if len(stmts) != 3 {
 		t.Fatalf("statement count = %d, want 3", len(stmts))
 	}
@@ -125,7 +125,7 @@ func TestParseArithmeticPrecedenceAndAssociativity(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	stmts := file.Decls[0].Body.Stmts
+	stmts := file.Decls[0].(*ast.FnDecl).Body.Stmts
 	if len(stmts) != 6 {
 		t.Fatalf("statement count = %d, want 6", len(stmts))
 	}
@@ -186,7 +186,7 @@ func TestParseUnaryOperators(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	stmts := file.Decls[0].Body.Stmts
+	stmts := file.Decls[0].(*ast.FnDecl).Body.Stmts
 	if len(stmts) != 3 {
 		t.Fatalf("statement count = %d, want 3", len(stmts))
 	}
@@ -232,7 +232,7 @@ func TestParseGrouping(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	stmts := file.Decls[0].Body.Stmts
+	stmts := file.Decls[0].(*ast.FnDecl).Body.Stmts
 	if len(stmts) != 3 {
 		t.Fatalf("statement count = %d, want 3", len(stmts))
 	}
@@ -273,7 +273,7 @@ func TestParseBoolAndIntegerLiterals(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	stmts := file.Decls[0].Body.Stmts
+	stmts := file.Decls[0].(*ast.FnDecl).Body.Stmts
 	if len(stmts) != 3 {
 		t.Fatalf("statement count = %d, want 3", len(stmts))
 	}

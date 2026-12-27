@@ -25,12 +25,19 @@ type Analyzer struct {
 	reporter        *report.Reporter
 	scope           *localScope
 	functions       map[string]*hir.Function
+	consts          map[string]*constSymbol
+	constsOrder     []*constSymbol
+	constMode       bool
 	currentFunction *hir.Function
 	loops           []*loopInfo
 }
 
 func New(reporter *report.Reporter) *Analyzer {
-	return &Analyzer{reporter: reporter, functions: make(map[string]*hir.Function)}
+	return &Analyzer{
+		reporter:  reporter,
+		functions: make(map[string]*hir.Function),
+		consts:    make(map[string]*constSymbol),
+	}
 }
 
 func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
@@ -43,68 +50,108 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 	pending := make([]pendingFn, 0, len(file.Decls))
 
-	for _, decl := range file.Decls {
-		name := decl.Name.Text
-		if defined[name] {
-			a.reporter.Error(decl.Name.Pos, report.DuplicateFunction,
-				"function %q is already defined", name)
-			continue
-		}
-		defined[name] = true
-		if name == "main" {
-			hasMain = true
-		}
-		fn := &hir.Function{
-			Name:    name,
-			NamePos: decl.Name.Pos,
-			Result:  types.UnitType,
-			Pos:     decl.Position(),
-		}
-		if decl.Result != nil {
-			if resultType := a.resolveType(decl.Result.Name); resultType != nil {
-				fn.Result = resultType
-			} else {
-				fn.Result = nil
-			}
-		}
-		seenParams := make(map[string]bool, len(decl.Params))
-		for _, param := range decl.Params {
-			paramType := a.resolveType(param.Type.Name)
-			if paramType == nil {
+	for _, fileDecl := range file.Decls {
+		switch decl := fileDecl.(type) {
+		case *ast.FnDecl:
+			name := decl.Name.Text
+			if defined[name] {
+				a.reporter.Error(decl.Name.Pos, report.DuplicateFunction,
+					"function %q is already defined", name)
 				continue
 			}
-			if types.Equal(paramType, types.UnitType) {
-				a.reporter.Error(param.Type.Position(), report.UnitNotReturnType,
+			defined[name] = true
+			if name == "main" {
+				hasMain = true
+			}
+			fn := &hir.Function{
+				Name:    name,
+				NamePos: decl.Name.Pos,
+				Result:  types.UnitType,
+				Pos:     decl.Position(),
+			}
+			if decl.Result != nil {
+				if resultType := a.resolveType(decl.Result.Name); resultType != nil {
+					fn.Result = resultType
+				} else {
+					fn.Result = nil
+				}
+			}
+			seenParams := make(map[string]bool, len(decl.Params))
+			for _, param := range decl.Params {
+				paramType := a.resolveType(param.Type.Name)
+				if paramType == nil {
+					continue
+				}
+				if types.Equal(paramType, types.UnitType) {
+					a.reporter.Error(param.Type.Position(), report.UnitNotReturnType,
+						"unit is only allowed as a function return type")
+					continue
+				}
+				if seenParams[param.Name.Text] {
+					a.reporter.Error(param.Name.Pos, report.DuplicateParameter,
+						"parameter %q is already defined", param.Name.Text)
+					continue
+				}
+				seenParams[param.Name.Text] = true
+				fn.Params = append(fn.Params, &hir.Param{
+					Local: &hir.Local{
+						Name:    param.Name.Text,
+						Pos:     param.Name.Pos,
+						Type:    paramType,
+						Mutable: param.Mut,
+					},
+					Pos: param.Position(),
+				})
+			}
+			if name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
+				a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
+					"main must have signature fn main()")
+			}
+			pkg.Functions = append(pkg.Functions, fn)
+			a.functions[name] = fn
+			pending = append(pending, pendingFn{decl: decl, fn: fn})
+		case *ast.ConstDecl:
+			name := decl.Name.Text
+			if defined[name] {
+				a.reporter.Error(decl.Name.Pos, report.DuplicateDeclaration,
+					"top-level declaration %q is already defined", name)
+				continue
+			}
+			defined[name] = true
+			declared := a.resolveType(decl.Type.Name)
+			if declared != nil && types.Equal(declared, types.UnitType) {
+				a.reporter.Error(decl.Type.Position(), report.UnitNotReturnType,
 					"unit is only allowed as a function return type")
-				continue
+				declared = nil
 			}
-			if seenParams[param.Name.Text] {
-				a.reporter.Error(param.Name.Pos, report.DuplicateParameter,
-					"parameter %q is already defined", param.Name.Text)
-				continue
+			hirConst := &hir.Const{
+				Name:    name,
+				NamePos: decl.Name.Pos,
+				Pos:     decl.Position(),
+				Type:    declared,
 			}
-			seenParams[param.Name.Text] = true
-			fn.Params = append(fn.Params, &hir.Param{
-				Local: &hir.Local{
-					Name:    param.Name.Text,
-					Pos:     param.Name.Pos,
-					Type:    paramType,
-					Mutable: param.Mut,
-				},
-				Pos: param.Position(),
-			})
+			sym := &constSymbol{decl: decl, hir: hirConst}
+			if declared == nil {
+				sym.state = constFailed
+			} else if decl.Value == nil {
+				a.reporter.Error(decl.Name.Pos, report.MissingConstInitializer,
+					"constant %q requires an initializer", name)
+				sym.state = constFailed
+			}
+			a.consts[name] = sym
+			a.constsOrder = append(a.constsOrder, sym)
+			pkg.Consts = append(pkg.Consts, hirConst)
 		}
-		if name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
-			a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
-				"main must have signature fn main()")
-		}
-		pkg.Functions = append(pkg.Functions, fn)
-		a.functions[name] = fn
-		pending = append(pending, pendingFn{decl: decl, fn: fn})
 	}
 
 	if !hasMain {
 		a.reporter.Error(file.EOF.Pos, report.MissingMain, "program has no 'main' function")
+	}
+
+	for _, sym := range a.constsOrder {
+		if sym.state == constUnvisited {
+			a.resolveConst(sym)
+		}
 	}
 
 	for _, item := range pending {
@@ -341,6 +388,16 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 	var result hir.Expr
 	var actual types.Type
 	errorsBefore := len(a.reporter.Diagnostics())
+	if a.constMode {
+		switch expr.(type) {
+		case *ast.IntegerLit, *ast.FloatLit, *ast.CharLit, *ast.StringLit, *ast.BoolLit,
+			*ast.IdentExpr, *ast.UnaryExpr, *ast.BinaryExpr, *ast.GroupExpr:
+		default:
+			a.reporter.Error(expr.Position(), report.ConstEvalError,
+				"expression cannot be evaluated at compile time")
+			return nil, nil
+		}
+	}
 
 	switch e := expr.(type) {
 	case *ast.IntegerLit:
@@ -413,15 +470,25 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
 		actual = types.BoolType
 	case *ast.IdentExpr:
-		b, ok := a.scope.lookup(e.Name.Text)
-		if !ok {
-			a.reporter.Error(e.Name.Pos, report.UnknownIdentifier,
-				"unknown identifier %q", e.Name.Text)
-			return nil, nil
+		if !a.constMode {
+			if b, ok := a.scope.lookup(e.Name.Text); ok {
+				b.local.Used = true
+				result = &hir.LocalRef{Pos: e.Position(), Local: b.local}
+				actual = b.local.Type
+				break
+			}
 		}
-		b.local.Used = true
-		result = &hir.LocalRef{Pos: e.Position(), Local: b.local}
-		actual = b.local.Type
+		if sym, ok := a.consts[e.Name.Text]; ok {
+			if !a.resolveConst(sym) {
+				return nil, nil
+			}
+			result = &hir.ConstRef{Pos: e.Position(), Const: sym.hir}
+			actual = sym.hir.Type
+			break
+		}
+		a.reporter.Error(e.Name.Pos, report.UnknownIdentifier,
+			"unknown identifier %q", e.Name.Text)
+		return nil, nil
 	case *ast.CallExpr:
 		result, actual = a.analyzeCall(e)
 	case *ast.AssignExpr:

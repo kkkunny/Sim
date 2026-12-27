@@ -8,6 +8,9 @@ import (
 
 func Print(w io.Writer, pkg *Package) {
 	var b strings.Builder
+	for _, c := range pkg.Consts {
+		fmt.Fprintf(&b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
+	}
 	for i, fn := range pkg.Functions {
 		if i > 0 {
 			b.WriteByte('\n')
@@ -84,6 +87,8 @@ func printExpr(b *strings.Builder, expr Expr) {
 		} else {
 			b.WriteString("false")
 		}
+	case *ConstRef:
+		b.WriteString(e.Const.Name)
 	case *LocalRef:
 		b.WriteString(e.Local.Name)
 	case *CallExpr:

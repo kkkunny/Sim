@@ -1,0 +1,15 @@
+// 测试内容：顶层 const 支持整型字面量、算术求值与常量引用
+// 期望：编译并运行成功
+//@ run
+const A: i32 = 1 + 2 * 3
+const B: i64 = 10 - 4 / 2
+const C: i8 = -128
+const D: i32 = A + 1
+
+fn main() {
+    let x: i32 = D
+    let y: i64 = B
+    let z: i8 = C
+    x; y; z;
+    {}
+}

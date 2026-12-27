@@ -7,6 +7,32 @@ import (
 
 type Package struct {
 	Functions []*Function
+	Consts    []*Const
+}
+
+type ConstKind uint8
+
+const (
+	ConstInt ConstKind = iota + 1
+	ConstBool
+	ConstFloat
+	ConstStr
+)
+
+type ConstValue struct {
+	Kind  ConstKind
+	Int   uint64
+	Bool  bool
+	Float float64
+	Str   string
+}
+
+type Const struct {
+	Name    string
+	NamePos reader.Position
+	Pos     reader.Position
+	Type    types.Type
+	Value   ConstValue
 }
 
 type Function struct {
@@ -148,6 +174,14 @@ type StrLit struct {
 
 func (*StrLit) exprNode()                   {}
 func (e *StrLit) Position() reader.Position { return e.Pos }
+
+type ConstRef struct {
+	Pos   reader.Position
+	Const *Const
+}
+
+func (*ConstRef) exprNode()                   {}
+func (e *ConstRef) Position() reader.Position { return e.Pos }
 
 type LocalRef struct {
 	Pos   reader.Position

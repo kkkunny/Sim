@@ -12,20 +12,29 @@ func Print(w io.Writer, file *File) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "fn %s(", decl.Name.Text)
-		for i, param := range decl.Params {
-			if i > 0 {
-				b.WriteString(", ")
+		switch d := decl.(type) {
+		case *FnDecl:
+			fmt.Fprintf(&b, "fn %s(", d.Name.Text)
+			for i, param := range d.Params {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				if param.Mut {
+					b.WriteString("mut ")
+				}
+				b.WriteString(param.Name.Text)
+				b.WriteString(": ")
+				b.WriteString(param.Type.Name.Text)
 			}
-			if param.Mut {
-				b.WriteString("mut ")
+			b.WriteString(") ")
+			printBlock(&b, d.Body, 0)
+		case *ConstDecl:
+			fmt.Fprintf(&b, "const %s: %s", d.Name.Text, d.Type.Name.Text)
+			if d.Value != nil {
+				b.WriteString(" = ")
+				printExpr(&b, d.Value)
 			}
-			b.WriteString(param.Name.Text)
-			b.WriteString(": ")
-			b.WriteString(param.Type.Name.Text)
 		}
-		b.WriteString(") ")
-		printBlock(&b, decl.Body, 0)
 	}
 	io.WriteString(w, b.String())
 }

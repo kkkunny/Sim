@@ -1,0 +1,8 @@
+// 测试内容：常量初始化引用未知名字报错
+// 期望：编译错误 unknown-identifier，位置覆盖未知标识符
+//@ error unknown-identifier
+const X: i32 = ⟦MISSING⟧
+
+fn main() {
+    {}
+}

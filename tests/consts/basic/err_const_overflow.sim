@@ -1,0 +1,8 @@
+// 测试内容：常量初始化中的整数溢出是编译期求值错误
+// 期望：编译错误 const-eval-error，位置覆盖求值表达式
+//@ error const-eval-error
+const X: i8 = ⟦127 + 1⟧
+
+fn main() {
+    {}
+}

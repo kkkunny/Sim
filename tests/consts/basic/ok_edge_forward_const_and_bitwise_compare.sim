@@ -1,0 +1,14 @@
+// 测试内容：常量可前向引用并使用位运算、比较与逻辑求值
+// 期望：编译并运行成功
+//@ run
+const FORWARD: i32 = LATER + 1
+const FLAG: i32 = 1 << 4 | 3
+const CHECK: bool = FLAG == 19 && true
+const LATER: i32 = 5
+
+fn main() {
+    let a: i32 = FORWARD
+    let b: bool = CHECK
+    a; b;
+    {}
+}

@@ -1,0 +1,12 @@
+// 测试内容：常量初始化不能包含运行期函数调用
+// 期望：编译错误 const-eval-error，位置覆盖调用表达式
+//@ error const-eval-error
+fn foo() -> i32 {
+    1
+}
+
+const X: i32 = ⟦foo()⟧
+
+fn main() {
+    {}
+}

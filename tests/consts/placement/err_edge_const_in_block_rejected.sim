@@ -1,0 +1,6 @@
+// 测试内容：块内不允许 const 声明
+// 期望：编译错误 unexpected-token，位置覆盖 const 关键字
+//@ error unexpected-token
+fn main() {
+    ⟦const⟧ X: i32 = 1
+}

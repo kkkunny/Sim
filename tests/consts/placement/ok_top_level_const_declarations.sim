@@ -1,0 +1,11 @@
+// 测试内容：const 可位于顶层且必须有初始化器
+// 期望：编译并运行成功
+//@ run
+const ZERO: i32 = 0
+const ONE: i32 = 1
+
+fn main() {
+    let sum: i32 = ZERO + ONE
+    sum;
+    {}
+}

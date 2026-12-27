@@ -57,11 +57,15 @@ func (p *Parser) Parse() *ast.File {
 			p.failed = true
 			break
 		}
-		if p.current.Kind != token.Fn {
-			p.unexpected("a function declaration")
-			break
+		var decl ast.Decl
+		switch p.current.Kind {
+		case token.Fn:
+			decl = p.parseFn()
+		case token.Const:
+			decl = p.parseConst()
+		default:
+			p.unexpected("a top-level declaration")
 		}
-		decl := p.parseFn()
 		if p.failed {
 			break
 		}
@@ -320,6 +324,33 @@ func (p *Parser) parseReturn() *ast.ReturnStmt {
 		}
 	}
 	return &ast.ReturnStmt{Return: ret, Value: value}
+}
+
+func (p *Parser) parseConst() *ast.ConstDecl {
+	constTok := p.expect(token.Const, "'const'")
+	name := p.expect(token.Ident, "constant name")
+	p.expect(token.Colon, "':'")
+	typeTok := p.expect(token.Ident, "type name")
+	if p.failed {
+		return nil
+	}
+	var assign token.Token
+	var value ast.Expr
+	if p.current.Kind == token.Assign {
+		assign = p.current
+		p.advance()
+		value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+	return &ast.ConstDecl{
+		Const:  constTok,
+		Name:   name,
+		Type:   &ast.TypeName{Name: typeTok},
+		Assign: assign,
+		Value:  value,
+	}
 }
 
 func (p *Parser) parseLet() *ast.LetStmt {

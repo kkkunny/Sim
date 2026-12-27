@@ -18,6 +18,7 @@ const (
 	Fn
 	Let
 	Mut
+	Const
 	If
 	Else
 	For
@@ -83,6 +84,8 @@ func (k Kind) String() string {
 		return "'let'"
 	case Mut:
 		return "'mut'"
+	case Const:
+		return "'const'"
 	case If:
 		return "'if'"
 	case Else:

@@ -161,6 +161,33 @@ func llvmTypeOf(ctx *llvm.Context, t types.Type) (llvm.AnyType, error) {
 	}
 }
 
+func (g *functionGenerator) constValue(c *hir.Const) (value, bool, error) {
+	switch c.Value.Kind {
+	case hir.ConstInt:
+		t, ok := c.Type.(types.Int)
+		if !ok {
+			return value{}, false, fmt.Errorf("integer constant %s has non-integer type %s", c.Name, c.Type)
+		}
+		return g.ctx.ConstInt(g.ctx.Int(t.Bits), c.Value.Int).Dyn(), true, nil
+	case hir.ConstBool:
+		var n uint64
+		if c.Value.Bool {
+			n = 1
+		}
+		return g.ctx.ConstInt(g.ctx.Int(1), n).Dyn(), true, nil
+	case hir.ConstFloat:
+		t, ok := c.Type.(types.Float)
+		if !ok {
+			return value{}, false, fmt.Errorf("float constant %s has non-float type %s", c.Name, c.Type)
+		}
+		return g.ctx.ConstFloat(floatLLVMType(g.ctx, t), c.Value.Float).Dyn(), true, nil
+	case hir.ConstStr:
+		return g.strLiteral(c.Value.Str)
+	default:
+		return value{}, false, fmt.Errorf("constant %s has unsupported value", c.Name)
+	}
+}
+
 func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
 	ptrType := g.ctx.Ptr(0)
 	i64 := g.ctx.Int(64)
@@ -346,6 +373,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.ctx.ConstFloat(ft, e.Value).Dyn(), true, nil
 	case *hir.StrLit:
 		return g.strLiteral(e.Value)
+	case *hir.ConstRef:
+		return g.constValue(e.Const)
 	case *hir.LocalRef:
 		slot, ok := g.slots[e.Local]
 		if !ok {
