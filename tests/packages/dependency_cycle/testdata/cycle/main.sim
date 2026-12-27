@@ -1,0 +1,6 @@
+use pkg_a
+
+fn main() {
+    pkg_a::value()
+    {}
+}

@@ -77,7 +77,7 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 	refs := collectReferencedPackages(node.file)
 	seen := make(map[string]bool)
 	for _, ref := range refs {
-		if ref.pkgPath == "" || ref.pkgPath == pkgPath || seen[ref.pkgPath] {
+		if ref.pkgPath == "" || seen[ref.pkgPath] {
 			continue
 		}
 		seen[ref.pkgPath] = true

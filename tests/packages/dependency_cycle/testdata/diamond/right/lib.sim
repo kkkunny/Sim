@@ -1,0 +1,5 @@
+use base
+
+pub fn right_value() -> i32 {
+    base::base_value() + 2
+}

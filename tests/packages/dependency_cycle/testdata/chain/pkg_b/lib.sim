@@ -1,0 +1,5 @@
+use pkg_c
+
+pub fn value() -> i32 {
+    pkg_c::value() * 2
+}

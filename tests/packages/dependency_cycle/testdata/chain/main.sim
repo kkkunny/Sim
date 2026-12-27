@@ -1,0 +1,8 @@
+use pkg_a
+
+fn main() {
+    let x: i32 = pkg_a::value()
+    let ok: bool = x == 7
+    ok; x;
+    {}
+}

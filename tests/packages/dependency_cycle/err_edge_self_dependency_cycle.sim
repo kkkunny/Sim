@@ -1,0 +1,4 @@
+// 测试内容：包依赖自身也属于循环依赖
+// 期望：编译错误 dependency-cycle，位置覆盖自引用路径
+//@ project testdata/self
+//@ error dependency-cycle

@@ -1,0 +1,4 @@
+// 测试内容：包依赖成环时报编译错误
+// 期望：编译错误 dependency-cycle，位置覆盖回边路径
+//@ project testdata/cycle
+//@ error dependency-cycle

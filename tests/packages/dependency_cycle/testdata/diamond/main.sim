@@ -1,0 +1,9 @@
+use left
+use right
+
+fn main() {
+    let x: i32 = left::left_value() + right::right_value()
+    let ok: bool = x == 23
+    ok; x;
+    {}
+}

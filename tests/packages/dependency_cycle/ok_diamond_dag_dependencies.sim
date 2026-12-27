@@ -1,0 +1,4 @@
+// 测试内容：多个包共享同一依赖构成 DAG 时按依赖顺序加载并合并
+// 期望：编译并运行成功
+//@ project testdata/diamond
+//@ run
