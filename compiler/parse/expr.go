@@ -443,6 +443,8 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return p.parseIf()
 	case token.For:
 		return p.parseFor()
+	case token.Match:
+		return p.parseMatch()
 	default:
 		p.unexpected("an expression")
 		return nil

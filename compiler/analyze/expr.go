@@ -175,6 +175,8 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result, actual = a.analyzeIf(e, expectedType)
 	case *ast.ForExpr:
 		result, actual = a.analyzeFor(e, expectedType)
+	case *ast.MatchExpr:
+		result, actual = a.analyzeMatch(e, expected)
 	case *ast.BlockExpr:
 		result, actual = a.analyzeBlockExpr(e, expected)
 	case *ast.GroupExpr:

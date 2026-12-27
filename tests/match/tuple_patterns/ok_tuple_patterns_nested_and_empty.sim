@@ -1,0 +1,36 @@
+// 测试内容：match 支持元组模式、嵌套元组模式、空元组模式与绑定组合
+// 期望：编译并运行成功
+//@ run
+fn pair_score(p: (i32, bool)) -> i32 {
+    return match p {
+        (0, _) => 1,
+        (n, true) => if n > 0 { 2 } else { 3 },
+        (_, false) => 4,
+    }
+}
+
+fn nested_score(p: ((i32, i32), bool)) -> i32 {
+    return match p {
+        ((1, 2), true) => 10,
+        ((1, 2), false) => 20,
+        ((a, b), _) => a + b,
+    }
+}
+
+fn main() {
+    let unit = ()
+    let e = match unit {
+        () => 30,
+    }
+    let ok: bool = pair_score((0, true)) == 1 && pair_score((5, true)) == 2 &&
+        pair_score((-1, true)) == 3 && pair_score((7, false)) == 4 &&
+        nested_score(((1, 2), true)) == 10 && nested_score(((1, 2), false)) == 20 &&
+        nested_score(((3, 4), true)) == 7 && e == 30
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

@@ -315,6 +315,82 @@ type ForExpr struct {
 func (*ForExpr) exprNode()                   {}
 func (e *ForExpr) Position() reader.Position { return e.Pos }
 
+type MatchArm struct {
+	Pattern Pattern
+	Value   Expr
+}
+
+type MatchExpr struct {
+	Pos           reader.Position
+	Scrutinee     Expr
+	ScrutineeType types.Type
+	Arms          []*MatchArm
+	Type          types.Type
+}
+
+func (*MatchExpr) exprNode()                   {}
+func (e *MatchExpr) Position() reader.Position { return e.Pos }
+
+type Pattern interface {
+	patternNode()
+	Position() reader.Position
+}
+
+type WildcardPattern struct {
+	Pos reader.Position
+}
+
+func (*WildcardPattern) patternNode()                {}
+func (p *WildcardPattern) Position() reader.Position { return p.Pos }
+
+type BindingPattern struct {
+	Pos   reader.Position
+	Local *Local
+}
+
+func (*BindingPattern) patternNode()                {}
+func (p *BindingPattern) Position() reader.Position { return p.Pos }
+
+type LiteralPatternKind uint8
+
+const (
+	PatternInt LiteralPatternKind = iota + 1
+	PatternFloat
+	PatternStr
+	PatternBool
+)
+
+type LiteralPattern struct {
+	Pos   reader.Position
+	Type  types.Type
+	Kind  LiteralPatternKind
+	Int   uint64
+	Float float64
+	Str   string
+	Bool  bool
+}
+
+func (*LiteralPattern) patternNode()                {}
+func (p *LiteralPattern) Position() reader.Position { return p.Pos }
+
+type TuplePattern struct {
+	Pos   reader.Position
+	Elems []Pattern
+}
+
+func (*TuplePattern) patternNode()                {}
+func (p *TuplePattern) Position() reader.Position { return p.Pos }
+
+type VariantPattern struct {
+	Pos          reader.Position
+	EnumType     types.Type
+	VariantIndex int
+	Payload      Pattern // nil 表示单元变体
+}
+
+func (*VariantPattern) patternNode()                {}
+func (p *VariantPattern) Position() reader.Position { return p.Pos }
+
 type LogicalOp uint8
 
 const (

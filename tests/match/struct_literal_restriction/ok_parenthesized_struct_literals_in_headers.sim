@@ -1,0 +1,24 @@
+// 测试内容：if 条件、for 头部和 match 被匹配表达式中的顶层 struct 字面量可括号包裹
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+fn main() {
+    let a = if (Point { x: 1, y: 2 }).x > 0 { 1 } else { 2 }
+    for (Point { x: 1, y: 2 }).x > 5 {
+    }
+    let b = match (Point { x: 5, y: 6 }) {
+        p => p.x + p.y,
+    }
+    let ok: bool = a == 1 && b == 11
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

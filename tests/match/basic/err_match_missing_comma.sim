@@ -1,0 +1,11 @@
+// 测试内容：match 分支之间必须用逗号分隔，不能只靠换行
+// 期望：编译错误 expected-token，位置覆盖缺少逗号后的分支
+//@ error expected-token
+fn main() {
+    let x = match true {
+        true => 1
+        ⟦false⟧ => 2,
+    }
+    x;
+    {}
+}

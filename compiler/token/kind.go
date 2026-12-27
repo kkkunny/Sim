@@ -22,6 +22,7 @@ const (
 	If
 	Else
 	For
+	Match
 	Type
 	Struct
 	Enum
@@ -36,6 +37,7 @@ const (
 	ColonColon
 	Comma
 	Assign
+	FatArrow
 	Dot
 	Eq
 	Ne
@@ -101,6 +103,8 @@ func (k Kind) String() string {
 		return "'else'"
 	case For:
 		return "'for'"
+	case Match:
+		return "'match'"
 	case Type:
 		return "'type'"
 	case Struct:
@@ -129,6 +133,8 @@ func (k Kind) String() string {
 		return "','"
 	case Assign:
 		return "'='"
+	case FatArrow:
+		return "'=>'"
 	case Dot:
 		return "'.'"
 	case Eq:

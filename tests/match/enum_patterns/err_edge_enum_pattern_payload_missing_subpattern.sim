@@ -1,0 +1,17 @@
+// 测试内容：带负载变体模式必须提供一个子模式
+// 期望：编译错误 pattern-arg-count，位置覆盖缺少子模式的变体路径
+//@ error pattern-arg-count
+type Shape enum {
+    Dot,
+    Circle: f64,
+}
+
+fn main() {
+    let s = Shape::Circle(1.0)
+    let x = match s {
+        ⟦Shape::Circle⟧ => 1,
+        _ => 0,
+    }
+    x;
+    {}
+}

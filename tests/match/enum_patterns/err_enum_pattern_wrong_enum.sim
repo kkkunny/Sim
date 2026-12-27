@@ -1,0 +1,19 @@
+// 测试内容：enum 变体模式的 enum 类型必须与被匹配表达式一致
+// 期望：编译错误 pattern-type-mismatch，位置覆盖类型不匹配的模式
+//@ error pattern-type-mismatch
+type Color enum {
+    Red,
+}
+
+type Shape enum {
+    Dot,
+}
+
+fn main() {
+    let c = Color::Red
+    let x = match c {
+        ⟦Shape::Dot⟧ => 1,
+    }
+    x;
+    {}
+}

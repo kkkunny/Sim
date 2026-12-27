@@ -1,0 +1,32 @@
+// 测试内容：enum 负载中嵌套 enum 时，带负载变体模式可递归匹配子模式
+// 期望：编译并运行成功
+//@ run
+type Inner enum {
+    A,
+    B: i32,
+}
+
+type Outer enum {
+    X: Inner,
+    Y,
+}
+
+fn value(o: Outer) -> i32 {
+    return match o {
+        Outer::X(Inner::A) => 10,
+        Outer::X(Inner::B(n)) => n,
+        Outer::Y => 20,
+    }
+}
+
+fn main() {
+    let ok: bool = value(Outer::X(Inner::A)) == 10 &&
+        value(Outer::X(Inner::B(5))) == 5 && value(Outer::Y) == 20
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

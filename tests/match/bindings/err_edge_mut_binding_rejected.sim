@@ -1,0 +1,10 @@
+// 测试内容：模式绑定不允许写 mut
+// 期望：编译错误 invalid-pattern-binding，位置覆盖 mut
+//@ error invalid-pattern-binding
+fn main() {
+    let x = match 1 {
+        ⟦mut⟧ n => n,
+    }
+    x;
+    {}
+}

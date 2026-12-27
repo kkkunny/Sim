@@ -1,0 +1,29 @@
+// 测试内容：嵌套元组可由分支组合完全覆盖而无需通配分支
+// 期望：编译并运行成功
+//@ run
+fn cover(p: ((bool, bool), bool)) -> i32 {
+    return match p {
+        ((true, true), true) => 1,
+        ((true, true), false) => 2,
+        ((true, false), true) => 3,
+        ((true, false), false) => 4,
+        ((false, _), true) => 5,
+        ((false, _), false) => 6,
+    }
+}
+
+fn main() {
+    let ok: bool = cover(((true, true), true)) == 1 &&
+        cover(((true, true), false)) == 2 &&
+        cover(((true, false), true)) == 3 &&
+        cover(((true, false), false)) == 4 &&
+        cover(((false, true), true)) == 5 &&
+        cover(((false, false), false)) == 6
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

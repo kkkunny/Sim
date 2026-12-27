@@ -1,0 +1,11 @@
+// 测试内容：元组模式不能匹配非元组类型
+// 期望：编译错误 pattern-type-mismatch，位置覆盖元组模式
+//@ error pattern-type-mismatch
+fn main() {
+    let x = match 1 {
+        ⟦(a, b)⟧ => a,
+        _ => 0,
+    }
+    x;
+    {}
+}

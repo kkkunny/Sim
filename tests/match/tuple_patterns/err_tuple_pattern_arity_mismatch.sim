@@ -1,0 +1,12 @@
+// 测试内容：元组模式的元素数量必须与被匹配元组的类型一致
+// 期望：编译错误 pattern-arg-count，位置覆盖元素数量不匹配的元组模式
+//@ error pattern-arg-count
+fn main() {
+    let p = (1, true)
+    let x = match p {
+        ⟦(a, b, c)⟧ => a,
+        _ => 0,
+    }
+    x;
+    {}
+}

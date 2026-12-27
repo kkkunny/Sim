@@ -1,0 +1,15 @@
+// 测试内容：match 被匹配表达式中的顶层 struct 字面量必须括号包裹
+// 期望：编译错误 expected-token，位置覆盖被误解析的字段冒号
+//@ error expected-token
+type Point struct {
+    pub x: i32,
+}
+
+fn main() {
+    let p = Point { x: 1 }
+    let m = match Point { x ⟦:⟧ 1 } {
+        _ => 0,
+    }
+    p; m;
+    {}
+}

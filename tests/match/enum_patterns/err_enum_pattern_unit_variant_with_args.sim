@@ -1,0 +1,17 @@
+// 测试内容：单元变体模式不能带子模式
+// 期望：编译错误 pattern-arg-count，位置覆盖带参数的单元变体模式
+//@ error pattern-arg-count
+type Color enum {
+    Red,
+    Green,
+}
+
+fn main() {
+    let c = Color::Red
+    let x = match c {
+        ⟦Color::Red(value)⟧ => 1,
+        _ => 0,
+    }
+    x;
+    {}
+}

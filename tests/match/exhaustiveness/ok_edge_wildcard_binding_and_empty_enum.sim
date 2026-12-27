@@ -1,0 +1,25 @@
+// 测试内容：通配/绑定模式覆盖全部剩余取值，空 enum 的空 match 也是穷尽的
+// 期望：编译并运行成功
+//@ run
+type Empty enum {}
+
+fn absurd(e: Empty) -> i64 {
+    return match e {}
+}
+
+fn main() {
+    let a = match 10 {
+        _ => 1,
+    }
+    let b = match 20 {
+        n => n + 1,
+    }
+    let ok: bool = a == 1 && b == 21
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

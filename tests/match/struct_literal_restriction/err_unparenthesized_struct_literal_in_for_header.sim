@@ -1,0 +1,10 @@
+// 测试内容：for 头部中的顶层 struct 字面量必须括号包裹
+// 期望：编译错误 expected-separator，位置覆盖被误解析的字段冒号
+//@ error expected-separator
+type Point struct {
+    pub x: i32,
+}
+
+fn main() {
+    for Point { x ⟦:⟧ 1 }
+}

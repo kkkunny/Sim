@@ -79,6 +79,25 @@ func exprFlow(expr hir.Expr) flowInfo {
 		}
 		body := blockFlow(e.Body)
 		return flowInfo{canFallthrough: body.canBreak}
+	case *hir.MatchExpr:
+		scrutinee := exprFlow(e.Scrutinee)
+		if !scrutinee.canFallthrough {
+			return scrutinee
+		}
+		if len(e.Arms) == 0 {
+			return flowInfo{canBreak: scrutinee.canBreak}
+		}
+		result := flowInfo{canBreak: scrutinee.canBreak}
+		for _, arm := range e.Arms {
+			flow := exprFlow(arm.Value)
+			if flow.canFallthrough {
+				result.canFallthrough = true
+			}
+			if flow.canBreak {
+				result.canBreak = true
+			}
+		}
+		return result
 	case *hir.CallExpr:
 		cur := flowInfo{canFallthrough: true}
 		for _, arg := range e.Args {

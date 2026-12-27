@@ -1,0 +1,10 @@
+// 测试内容：同一模式作用域中的绑定名不能重复
+// 期望：编译错误 duplicate-local，位置覆盖重复的绑定
+//@ error duplicate-local
+fn main() {
+    let x = match (1, 2) {
+        (n, ⟦n⟧) => n,
+    }
+    x;
+    {}
+}

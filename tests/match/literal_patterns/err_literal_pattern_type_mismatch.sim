@@ -1,0 +1,11 @@
+// 测试内容：字面量模式的类型必须与被匹配表达式的类型兼容
+// 期望：编译错误 pattern-type-mismatch，位置覆盖不兼容的字面量模式
+//@ error pattern-type-mismatch
+fn main() {
+    let x = match 1 {
+        ⟦true⟧ => 1,
+        _ => 2,
+    }
+    x;
+    {}
+}

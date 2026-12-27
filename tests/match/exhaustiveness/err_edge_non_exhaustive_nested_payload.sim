@@ -1,0 +1,17 @@
+// 测试内容：带负载变体的子模式组合也必须穷尽
+// 期望：编译错误 non-exhaustive-match，位置覆盖整个 match 表达式
+//@ error non-exhaustive-match
+type Maybe enum {
+    None,
+    Some: bool,
+}
+
+fn main() {
+    let m = Maybe::Some(true)
+    let x = ⟦match m {
+        Maybe::None => 0,
+        Maybe::Some(true) => 1,
+    }⟧
+    x;
+    {}
+}

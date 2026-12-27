@@ -1,0 +1,17 @@
+// 测试内容：enum 变体模式必须引用已声明的变体
+// 期望：编译错误 unknown-variant，位置覆盖未知变体名
+//@ error unknown-variant
+type Color enum {
+    Red,
+    Green,
+}
+
+fn main() {
+    let c = Color::Red
+    let x = match c {
+        Color::⟦Purple⟧ => 1,
+        _ => 2,
+    }
+    x;
+    {}
+}

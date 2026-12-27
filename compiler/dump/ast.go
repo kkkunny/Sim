@@ -220,6 +220,20 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 			b.WriteByte(' ')
 		}
 		printASTBlock(b, e.Body, 1)
+	case *ast.MatchExpr:
+		b.WriteString("match ")
+		printASTExpr(b, e.Scrutinee)
+		b.WriteString(" {")
+		for i, arm := range e.Arms {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte(' ')
+			printASTPattern(b, arm.Pattern)
+			b.WriteString(" => ")
+			printASTExpr(b, arm.Value)
+		}
+		b.WriteString(" }")
 	case *ast.CastExpr:
 		b.WriteByte('(')
 		printASTExpr(b, e.Value)
@@ -275,6 +289,46 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 		b.WriteByte('(')
 		printASTExpr(b, e.Value)
 		b.WriteByte(')')
+	}
+}
+
+func printASTPattern(b *strings.Builder, p ast.Pattern) {
+	switch pat := p.(type) {
+	case *ast.WildcardPattern:
+		b.WriteString("_")
+	case *ast.IdentPattern:
+		b.WriteString(pat.Name.Text)
+	case *ast.LiteralPattern:
+		if pat.Sign.Kind != 0 {
+			b.WriteString(pat.Sign.Text)
+		}
+		b.WriteString(pat.Value.Text)
+	case *ast.TuplePattern:
+		b.WriteByte('(')
+		for i, elem := range pat.Elems {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printASTPattern(b, elem)
+		}
+		b.WriteByte(')')
+	case *ast.VariantPattern:
+		for i, seg := range pat.Path {
+			if i > 0 {
+				b.WriteString("::")
+			}
+			b.WriteString(seg.Text)
+		}
+		if pat.HasArgs {
+			b.WriteByte('(')
+			for i, arg := range pat.Args {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				printASTPattern(b, arg)
+			}
+			b.WriteByte(')')
+		}
 	}
 }
 

@@ -1,0 +1,13 @@
+// 测试内容：模式绑定的裸标识符不可变，不能重新赋值
+// 期望：编译错误 immutable-assignment，位置覆盖不可变绑定作为赋值目标
+//@ error immutable-assignment
+fn main() {
+    let x = match 1 {
+        n => {
+            ⟦n⟧ = 2
+            n
+        },
+    }
+    x;
+    {}
+}

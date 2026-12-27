@@ -95,6 +95,58 @@ func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {
 	b.WriteByte('}')
 }
 
+func printHIRPattern(b *strings.Builder, pattern hir.Pattern) {
+	switch p := pattern.(type) {
+	case *hir.WildcardPattern:
+		b.WriteString("_")
+	case *hir.BindingPattern:
+		if p.Local != nil {
+			b.WriteString(p.Local.Name)
+		}
+	case *hir.LiteralPattern:
+		switch p.Kind {
+		case hir.PatternStr:
+			fmt.Fprintf(b, "%q", p.Str)
+		case hir.PatternFloat:
+			fmt.Fprintf(b, "%g", p.Float)
+		case hir.PatternBool:
+			if p.Bool {
+				b.WriteString("true")
+			} else {
+				b.WriteString("false")
+			}
+		default:
+			if t, ok := p.Type.(types.Int); ok && t.Signed {
+				fmt.Fprintf(b, "%d", int64(p.Int))
+			} else {
+				fmt.Fprintf(b, "%d", p.Int)
+			}
+		}
+	case *hir.TuplePattern:
+		b.WriteByte('(')
+		for i, elem := range p.Elems {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			printHIRPattern(b, elem)
+		}
+		b.WriteByte(')')
+	case *hir.VariantPattern:
+		b.WriteString(p.EnumType.String())
+		b.WriteString("::")
+		if _, en, ok := types.AsEnum(p.EnumType); ok && p.VariantIndex >= 0 && p.VariantIndex < len(en.Variants) {
+			b.WriteString(en.Variants[p.VariantIndex].Name)
+		} else {
+			fmt.Fprintf(b, "<variant %d>", p.VariantIndex)
+		}
+		if p.Payload != nil {
+			b.WriteByte('(')
+			printHIRPattern(b, p.Payload)
+			b.WriteByte(')')
+		}
+	}
+}
+
 func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 	switch e := expr.(type) {
 	case *hir.IntLit:
@@ -237,6 +289,20 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 			b.WriteByte(' ')
 		}
 		printHIRBlock(b, e.Body, 1)
+	case *hir.MatchExpr:
+		b.WriteString("match ")
+		printHIRExpr(b, e.Scrutinee)
+		b.WriteString(" {")
+		for i, arm := range e.Arms {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteByte(' ')
+			printHIRPattern(b, arm.Pattern)
+			b.WriteString(" => ")
+			printHIRExpr(b, arm.Value)
+		}
+		b.WriteString(" }")
 	case *hir.UnaryExpr:
 		b.WriteByte('(')
 		b.WriteString(e.Op.String())

@@ -1,0 +1,56 @@
+// 测试内容：match 支持整数、浮点、字符、字符串与布尔字面量模式
+// 期望：编译并运行成功
+//@ run
+fn classify_int(n: i32) -> i32 {
+    return match n {
+        0 => 10,
+        7 => 20,
+        _ => 30,
+    }
+}
+
+fn classify_float(f: f64) -> i32 {
+    return match f {
+        1.5 => 1,
+        -2.25 => 2,
+        _ => 3,
+    }
+}
+
+fn classify_char(c: i32) -> i32 {
+    return match c {
+        'A' => 4,
+        _ => 5,
+    }
+}
+
+fn classify_str(s: str) -> i32 {
+    return match s {
+        "ok" => 6,
+        "" => 7,
+        _ => 8,
+    }
+}
+
+fn classify_bool(b: bool) -> i32 {
+    return match b {
+        true => 9,
+        false => 10,
+    }
+}
+
+fn main() {
+    let empty: str
+    let ok: bool = classify_int(0) == 10 && classify_int(7) == 20 && classify_int(1) == 30 &&
+        classify_float(1.5) == 1 && classify_float(-2.25) == 2 && classify_float(0.0) == 3 &&
+        classify_char('A') == 4 && classify_char('B') == 5 &&
+        classify_str("ok") == 6 && classify_str("") == 7 && classify_str(empty) == 7 &&
+        classify_str("no") == 8 && classify_bool(true) == 9 && classify_bool(false) == 10
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

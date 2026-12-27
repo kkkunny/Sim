@@ -1,0 +1,18 @@
+// 测试内容：match 必须覆盖 enum 的所有变体
+// 期望：编译错误 non-exhaustive-match，位置覆盖整个 match 表达式
+//@ error non-exhaustive-match
+type Color enum {
+    Red,
+    Green,
+    Blue,
+}
+
+fn main() {
+    let c = Color::Red
+    let x = ⟦match c {
+        Color::Red => 1,
+        Color::Green => 2,
+    }⟧
+    x;
+    {}
+}

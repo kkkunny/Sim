@@ -49,7 +49,7 @@ func isLineContinuation(kind token.Kind) bool {
 	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
 		token.BitAnd, token.BitOr, token.BitXor, token.Shl, token.Shr,
 		token.Eq, token.Ne, token.Lt, token.Le, token.Gt, token.Ge,
-		token.AndAnd, token.OrOr, token.Bang, token.Assign, token.Comma, token.Arrow:
+		token.AndAnd, token.OrOr, token.Bang, token.Assign, token.FatArrow, token.Comma, token.Arrow:
 		return true
 	default:
 		return false
@@ -116,10 +116,17 @@ func (l *Lexer) scanToken() token.Token {
 		case ',':
 			return l.single(token.Comma)
 		case '=':
-			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
-				start := l.pos
-				l.pos += 2
-				return l.makeToken(token.Eq, start, l.pos)
+			if l.pos+1 < len(data) {
+				if data[l.pos+1] == '=' {
+					start := l.pos
+					l.pos += 2
+					return l.makeToken(token.Eq, start, l.pos)
+				}
+				if data[l.pos+1] == '>' {
+					start := l.pos
+					l.pos += 2
+					return l.makeToken(token.FatArrow, start, l.pos)
+				}
 			}
 			return l.single(token.Assign)
 		case '+':

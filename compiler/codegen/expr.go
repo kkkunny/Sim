@@ -101,6 +101,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.ifExpr(e)
 	case *hir.ForExpr:
 		return g.forExpr(e)
+	case *hir.MatchExpr:
+		return g.matchExpr(e)
 	case *hir.ArrayLit:
 		arrType, ok := e.Type.(*types.Array)
 		if !ok {

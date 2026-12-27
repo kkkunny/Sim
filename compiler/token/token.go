@@ -43,6 +43,8 @@ func LookupIdent(s string) Kind {
 		return Else
 	case "for":
 		return For
+	case "match":
+		return Match
 	case "type":
 		return Type
 	case "struct":

@@ -229,6 +229,18 @@ func walkExpr(expr Expr, visitor Visitor) {
 			walkExpr(e.Cond, visitor)
 		}
 		walkBlock(e.Body, visitor)
+	case *MatchExpr:
+		if e == nil {
+			return
+		}
+		if e.Scrutinee != nil {
+			walkExpr(e.Scrutinee, visitor)
+		}
+		for _, arm := range e.Arms {
+			if arm != nil && arm.Value != nil {
+				walkExpr(arm.Value, visitor)
+			}
+		}
 	case *CastExpr:
 		if e == nil {
 			return

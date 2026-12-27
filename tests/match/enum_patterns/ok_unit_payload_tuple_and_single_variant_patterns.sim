@@ -1,0 +1,74 @@
+// 测试内容：enum 单元变体、带负载变体、元组负载与单变体模式均可全路径匹配
+// 期望：编译并运行成功
+//@ run
+type Color enum {
+    Red,
+    Green,
+    Blue,
+}
+
+type Shape enum {
+    Dot,
+    Circle: f64,
+    Rect: (i32, i32),
+    At: Point,
+}
+
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+type One enum {
+    Only: i32,
+}
+
+type UnitOne enum {
+    One,
+}
+
+fn color_code(c: Color) -> i32 {
+    return match c {
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Blue => 3,
+    }
+}
+
+fn shape_score(s: Shape) -> i32 {
+    return match s {
+        Shape::Dot => 0,
+        Shape::Circle(r) => if r > 0.0 { 1 } else { 2 },
+        Shape::Rect((a, b)) => a + b,
+        Shape::At(p) => p.x * 10 + p.y,
+    }
+}
+
+fn one_value(o: One) -> i32 {
+    return match o {
+        One::Only(n) => n,
+    }
+}
+
+fn unit_one() -> i32 {
+    let u = UnitOne::One
+    return match u {
+        UnitOne::One => 7,
+    }
+}
+
+fn main() {
+    let ok: bool = color_code(Color::Red) == 1 && color_code(Color::Green) == 2 &&
+        color_code(Color::Blue) == 3 && shape_score(Shape::Dot) == 0 &&
+        shape_score(Shape::Circle(1.0)) == 1 && shape_score(Shape::Circle(-1.0)) == 2 &&
+        shape_score(Shape::Rect((3, 4))) == 7 &&
+        shape_score(Shape::At(Point { x: 2, y: 5 })) == 25 &&
+        one_value(One::Only(42)) == 42 && unit_one() == 7
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

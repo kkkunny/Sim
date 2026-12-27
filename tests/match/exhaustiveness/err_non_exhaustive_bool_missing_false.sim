@@ -1,0 +1,11 @@
+// 测试内容：布尔 match 必须同时覆盖 true 与 false
+// 期望：编译错误 non-exhaustive-match，位置覆盖整个 match 表达式
+//@ error non-exhaustive-match
+fn main() {
+    let b = true
+    let x = ⟦match b {
+        true => 1,
+    }⟧
+    x;
+    {}
+}

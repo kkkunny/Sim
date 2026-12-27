@@ -476,6 +476,94 @@ func (e *ForExpr) Position() reader.Position {
 	return reader.Mix(e.For.Pos, end)
 }
 
+type MatchArm struct {
+	Pattern Pattern
+	Arrow   token.Token
+	Value   Expr
+}
+
+type MatchExpr struct {
+	Match     token.Token
+	Scrutinee Expr
+	LBrace    token.Token
+	Arms      []*MatchArm
+	RBrace    token.Token
+}
+
+func (*MatchExpr) exprNode() {}
+
+func (e *MatchExpr) Position() reader.Position {
+	return reader.Mix(e.Match.Pos, e.RBrace.Pos)
+}
+
+type Pattern interface {
+	patternNode()
+	Position() reader.Position
+}
+
+type WildcardPattern struct {
+	Underscore token.Token
+}
+
+func (*WildcardPattern) patternNode() {}
+
+func (p *WildcardPattern) Position() reader.Position {
+	return p.Underscore.Pos
+}
+
+type IdentPattern struct {
+	Name token.Token
+}
+
+func (*IdentPattern) patternNode() {}
+
+func (p *IdentPattern) Position() reader.Position {
+	return p.Name.Pos
+}
+
+type LiteralPattern struct {
+	Sign  token.Token
+	Value token.Token
+}
+
+func (*LiteralPattern) patternNode() {}
+
+func (p *LiteralPattern) Position() reader.Position {
+	if p.Sign.Kind != 0 {
+		return reader.Mix(p.Sign.Pos, p.Value.Pos)
+	}
+	return p.Value.Pos
+}
+
+type TuplePattern struct {
+	LParen token.Token
+	Elems  []Pattern
+	RParen token.Token
+}
+
+func (*TuplePattern) patternNode() {}
+
+func (p *TuplePattern) Position() reader.Position {
+	return reader.Mix(p.LParen.Pos, p.RParen.Pos)
+}
+
+type VariantPattern struct {
+	Path    []token.Token
+	LParen  token.Token
+	Args    []Pattern
+	RParen  token.Token
+	HasArgs bool
+}
+
+func (*VariantPattern) patternNode() {}
+
+func (p *VariantPattern) Position() reader.Position {
+	if p.HasArgs {
+		return reader.Mix(p.Path[0].Pos, p.RParen.Pos)
+	}
+	return reader.Mix(p.Path[0].Pos, p.Path[len(p.Path)-1].Pos)
+}
+
 type CastExpr struct {
 	Value Expr
 	As    token.Token

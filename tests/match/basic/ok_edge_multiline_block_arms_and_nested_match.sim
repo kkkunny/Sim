@@ -1,0 +1,36 @@
+// 测试内容：match 分支值支持多行块、嵌套 match 与 never 分支参与类型统一
+// 期望：编译并运行成功
+//@ run
+fn classify(n: i32) -> i32 {
+    return match n {
+        0 => {
+            let base: i32 = 10
+            base + 1
+        },
+        _ => match n > 0 {
+            true => 1,
+            false => -1,
+        },
+    }
+}
+
+fn early(flag: bool) -> i32 {
+    return match flag {
+        true => 8,
+        false => {
+            return 9
+        },
+    }
+}
+
+fn main() {
+    let ok: bool = classify(0) == 11 && classify(5) == 1 && classify(-2) == -1 &&
+        early(true) == 8 && early(false) == 9
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

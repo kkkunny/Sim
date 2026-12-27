@@ -1,0 +1,17 @@
+// 测试内容：enum 变体带子模式时必须使用全路径
+// 期望：编译错误 invalid-pattern-binding，位置覆盖未写全路径的变体模式
+//@ error invalid-pattern-binding
+type Maybe enum {
+    None,
+    Some: i32,
+}
+
+fn main() {
+    let m = Maybe::Some(1)
+    let x = match m {
+        ⟦Some(n)⟧ => n,
+        _ => 0,
+    }
+    x;
+    {}
+}

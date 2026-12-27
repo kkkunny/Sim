@@ -1,0 +1,11 @@
+// 测试内容：浮点字面量模式不能匹配整数类型
+// 期望：编译错误 pattern-type-mismatch，位置覆盖浮点模式
+//@ error pattern-type-mismatch
+fn main() {
+    let x = match 1 {
+        ⟦1.5⟧ => 1,
+        _ => 2,
+    }
+    x;
+    {}
+}

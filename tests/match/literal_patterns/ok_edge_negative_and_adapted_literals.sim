@@ -1,0 +1,46 @@
+// 测试内容：字面量模式支持负数、整数字面量适配浮点/窄整数、字符适配窄整数及超长字符串
+// 期望：编译并运行成功
+//@ run
+fn classify_i8(n: i8) -> i32 {
+    return match n {
+        -128 => 1,
+        127 => 2,
+        _ => 3,
+    }
+}
+
+fn classify_f32(f: f32) -> i32 {
+    return match f {
+        1 => 4,
+        -2.5 => 5,
+        _ => 6,
+    }
+}
+
+fn classify_u8(c: u8) -> i32 {
+    return match c {
+        'A' => 7,
+        _ => 8,
+    }
+}
+
+fn classify_long(s: str) -> i32 {
+    return match s {
+        "abcdef" => 9,
+        _ => 10,
+    }
+}
+
+fn main() {
+    let ok: bool = classify_i8(-128) == 1 && classify_i8(127) == 2 && classify_i8(0) == 3 &&
+        classify_f32(1.0) == 4 && classify_f32(-2.5) == 5 && classify_f32(0.0) == 6 &&
+        classify_u8('A') == 7 && classify_u8(66) == 8 &&
+        classify_long("abcdef") == 9 && classify_long("abcdeg") == 10
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

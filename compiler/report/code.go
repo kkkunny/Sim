@@ -73,6 +73,10 @@ const (
 	NotEnum                  Code = "not-enum"
 	UnknownVariant           Code = "unknown-variant"
 	VariantArgCount          Code = "variant-arg-count"
+	PatternTypeMismatch      Code = "pattern-type-mismatch"
+	PatternArgCount          Code = "pattern-arg-count"
+	InvalidPatternBinding    Code = "invalid-pattern-binding"
+	NonExhaustiveMatch       Code = "non-exhaustive-match"
 )
 
 // Category 对应 docs/guarantees.md 中的编译期保证编号
@@ -111,12 +115,13 @@ func CategoryFor(code Code) Category {
 		IndexTypeMismatch, IntegerLiteralOutOfRange, FloatLiteralOutOfRange,
 		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
 		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
-		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum:
+		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
+		PatternTypeMismatch:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
 		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal:
 		return CategoryG3
-	case VariantArgCount:
+	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
 		return CategoryG6
 	case ImmutableAssignment, InvalidAssignmentTarget:
 		return CategoryG4
