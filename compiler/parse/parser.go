@@ -699,6 +699,19 @@ func (p *Parser) parsePostfix() ast.Expr {
 	}
 }
 
+func (p *Parser) parsePathTail(first token.Token) []token.Token {
+	segments := []token.Token{first}
+	for p.current.Kind == token.ColonColon {
+		p.advance()
+		segment := p.expect(token.Ident, "path segment")
+		if p.failed {
+			return nil
+		}
+		segments = append(segments, segment)
+	}
+	return segments
+}
+
 func (p *Parser) parsePrimary() ast.Expr {
 	if p.current.Kind == token.Illegal {
 		p.failed = true
@@ -708,10 +721,17 @@ func (p *Parser) parsePrimary() ast.Expr {
 	case token.Ident:
 		tok := p.current
 		p.advance()
-		if !p.failed && p.current.Kind == token.LParen {
-			return p.parseCall(tok)
+		segments := p.parsePathTail(tok)
+		if p.failed {
+			return nil
 		}
-		return &ast.IdentExpr{Name: tok}
+		if !p.failed && p.current.Kind == token.LParen {
+			return p.parseCall(segments)
+		}
+		if len(segments) == 1 {
+			return &ast.IdentExpr{Name: tok}
+		}
+		return &ast.PathExpr{Path: segments}
 	case token.Integer:
 		tok := p.current
 		p.advance()
@@ -838,7 +858,7 @@ func (p *Parser) parseArrayLit() ast.Expr {
 	return &ast.ArrayLit{LBracket: lbracket, Elems: elems, RBracket: rbracket}
 }
 
-func (p *Parser) parseCall(callee token.Token) ast.Expr {
+func (p *Parser) parseCall(path []token.Token) ast.Expr {
 	lparen := p.current
 	p.parenDepth++
 	p.advance()
@@ -876,7 +896,7 @@ func (p *Parser) parseCall(callee token.Token) ast.Expr {
 	rparen := p.current
 	p.parenDepth--
 	p.advance()
-	return &ast.CallExpr{Callee: callee, LParen: lparen, Args: args, RParen: rparen}
+	return &ast.CallExpr{Callee: path[0], Path: path, LParen: lparen, Args: args, RParen: rparen}
 }
 
 func (p *Parser) parseType() ast.TypeExpr {
@@ -908,7 +928,14 @@ func (p *Parser) parseType() ast.TypeExpr {
 	if p.current.Kind == token.Ident {
 		tok := p.current
 		p.advance()
-		return &ast.TypeName{Name: tok}
+		segments := p.parsePathTail(tok)
+		if p.failed {
+			return nil
+		}
+		if len(segments) == 1 {
+			return &ast.TypeName{Name: tok}
+		}
+		return &ast.TypePath{Segments: segments}
 	}
 	if p.current.Kind == token.LParen {
 		lparen := p.current

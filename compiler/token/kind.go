@@ -29,6 +29,7 @@ const (
 	Return
 	Semicolon
 	Colon
+	ColonColon
 	Comma
 	Assign
 	Dot
@@ -110,6 +111,8 @@ func (k Kind) String() string {
 		return "';'"
 	case Colon:
 		return "':'"
+	case ColonColon:
+		return "'::'"
 	case Comma:
 		return "','"
 	case Assign:

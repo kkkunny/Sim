@@ -140,6 +140,16 @@ func (t *ArrayType) Position() reader.Position {
 	return reader.Mix(t.LBracket.Pos, t.Elem.Position())
 }
 
+type TypePath struct {
+	Segments []token.Token
+}
+
+func (*TypePath) typeNode() {}
+
+func (t *TypePath) Position() reader.Position {
+	return reader.Mix(t.Segments[0].Pos, t.Segments[len(t.Segments)-1].Pos)
+}
+
 type TupleType struct {
 	LParen token.Token
 	Elems  []TypeExpr
@@ -236,8 +246,19 @@ func (e *IdentExpr) Position() reader.Position {
 	return e.Name.Pos
 }
 
+type PathExpr struct {
+	Path []token.Token
+}
+
+func (*PathExpr) exprNode() {}
+
+func (e *PathExpr) Position() reader.Position {
+	return reader.Mix(e.Path[0].Pos, e.Path[len(e.Path)-1].Pos)
+}
+
 type CallExpr struct {
 	Callee token.Token
+	Path   []token.Token
 	LParen token.Token
 	Args   []Expr
 	RParen token.Token

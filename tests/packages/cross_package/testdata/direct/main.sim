@@ -1,0 +1,11 @@
+fn main() {
+    let x: i32 = lib::add(2, 3)
+    if x == 5 {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    x;
+    {}
+}

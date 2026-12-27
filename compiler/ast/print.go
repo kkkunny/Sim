@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/kkkunny/Sim/compiler/token"
 )
 
 func Print(w io.Writer, file *File) {
@@ -99,8 +101,24 @@ func printExpr(b *strings.Builder, expr Expr) {
 	switch e := expr.(type) {
 	case *IdentExpr:
 		b.WriteString(e.Name.Text)
+	case *PathExpr:
+		for i, seg := range e.Path {
+			if i > 0 {
+				b.WriteString("::")
+			}
+			b.WriteString(seg.Text)
+		}
 	case *CallExpr:
-		b.WriteString(e.Callee.Text)
+		calleePath := e.Path
+		if len(calleePath) == 0 {
+			calleePath = []token.Token{e.Callee}
+		}
+		for i, seg := range calleePath {
+			if i > 0 {
+				b.WriteString("::")
+			}
+			b.WriteString(seg.Text)
+		}
 		b.WriteByte('(')
 		for i, arg := range e.Args {
 			if i > 0 {
@@ -192,6 +210,15 @@ func typeString(t TypeExpr) string {
 	switch typ := t.(type) {
 	case *TypeName:
 		return typ.Name.Text
+	case *TypePath:
+		result := ""
+		for i, seg := range typ.Segments {
+			if i > 0 {
+				result += "::"
+			}
+			result += seg.Text
+		}
+		return result
 	case *ArrayType:
 		b := new(strings.Builder)
 		b.WriteByte('[')

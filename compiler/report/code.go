@@ -18,6 +18,8 @@ const (
 	InvalidCast              Code = "invalid-cast"
 	InvalidIndex             Code = "invalid-index"
 	InvalidArrayLength       Code = "invalid-array-length"
+	UnknownPath              Code = "unknown-path"
+	DependencyCycle          Code = "dependency-cycle"
 	DuplicateParameter       Code = "duplicate-parameter"
 	MissingMain              Code = "missing-main"
 	InvalidMainSignature     Code = "invalid-main-signature"

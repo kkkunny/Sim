@@ -17,14 +17,26 @@ type value = llvm.Value[llvm.DynT]
 // Generate 将 HIR 降低到 module 中，并验证生成的 LLVM 模块。
 // 调用方拥有 ctx 和 module，并负责在生成前把目标布局应用到 module。
 func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
-	names := make(map[string]bool, len(pkg.Functions))
+	symbols := make(map[string]bool, len(pkg.Functions))
 	for _, fn := range pkg.Functions {
-		if names[fn.Name] {
+		sym := functionSymbolName(fn)
+		if symbols[sym] {
 			return fmt.Errorf("duplicate function %q reached codegen", fn.Name)
 		}
-		names[fn.Name] = true
+		symbols[sym] = true
 	}
-	if !names["main"] {
+	var mainHir *hir.Function
+	if pkg.Main != nil {
+		mainHir = pkg.Main
+	} else {
+		for _, fn := range pkg.Functions {
+			if fn.Name == "main" {
+				mainHir = fn
+				break
+			}
+		}
+	}
+	if mainHir == nil {
 		return fmt.Errorf("missing main function reached codegen")
 	}
 	trapIntrinsic, ok := ir.FindIntrinsic("llvm.trap")
@@ -33,7 +45,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 	}
 
 	builder := ir.NewBuilder(ctx)
-	functions := make(map[string]ir.Function, len(pkg.Functions))
+	functions := make(map[*hir.Function]ir.Function, len(pkg.Functions))
 
 	// 先声明全部函数，支持任意顺序的前向调用。
 	for _, fn := range pkg.Functions {
@@ -53,14 +65,14 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 			return fmt.Errorf("function %s return type: %w", fn.Name, err)
 		}
 		fnType := ctx.Fn(retType, paramTypes, false)
-		llvmFn := module.NewFunction(symbolName(fn.Name), fnType)
+		llvmFn := module.NewFunction(functionSymbolName(fn), fnType)
 		llvmFn.SetLinkage(llvm.LinkageInternal)
-		functions[fn.Name] = llvmFn
+		functions[fn] = llvmFn
 	}
 
 	stringCounter := 0
 	for _, fn := range pkg.Functions {
-		llvmFn := functions[fn.Name]
+		llvmFn := functions[fn]
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
 
 		gen := &functionGenerator{
@@ -91,7 +103,10 @@ func Generate(ctx *llvm.Context, module *ir.Module, pkg *hir.Package) error {
 		}
 	}
 
-	mainFn := functions["main"]
+	mainFn, ok := functions[mainHir]
+	if !ok {
+		return fmt.Errorf("main function has no declaration")
+	}
 	i32 := ctx.Int(32)
 	ptr := ctx.Ptr(0)
 	entryType := ctx.Fn(i32, []llvm.AnyType{i32, ptr, ptr}, false)
@@ -119,7 +134,7 @@ type functionGenerator struct {
 	module        *ir.Module
 	fn            ir.Function
 	fnHir         *hir.Function
-	functions     map[string]ir.Function
+	functions     map[*hir.Function]ir.Function
 	resultType    types.Type
 	trapIntrinsic ir.Intrinsic
 	slots         map[*hir.Local]ir.Alloca
@@ -437,7 +452,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			}
 			args[i] = v
 		}
-		callee, ok := g.functions[e.Callee.Name]
+		callee, ok := g.functions[e.Callee]
 		if !ok {
 			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
 		}
@@ -1312,4 +1327,11 @@ type valueInt = llvm.Value[llvm.IntT]
 // symbolName 为 Sim 顶层函数生成模块内部符号名，避免与入口或宿主符号冲突。
 func symbolName(name string) string {
 	return "_sim_fn_" + hex.EncodeToString([]byte(name))
+}
+
+func functionSymbolName(fn *hir.Function) string {
+	if fn.PackagePath == "" {
+		return symbolName(fn.Name)
+	}
+	return symbolName(fn.PackagePath + "::" + fn.Name)
 }

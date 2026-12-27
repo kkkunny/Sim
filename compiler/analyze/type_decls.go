@@ -1,6 +1,8 @@
 package analyze
 
 import (
+	"strings"
+
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/hir/types"
@@ -30,6 +32,20 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	switch t := expr.(type) {
 	case *ast.TypeName:
 		return a.resolveType(t.Name)
+	case *ast.TypePath:
+		exp, nameTok, ok := a.resolveExternalPackage(t.Segments)
+		if !ok {
+			a.reporter.Error(pathPosition(t.Segments), report.UnknownPath,
+				"unknown type path %q", strings.Join(tokenTexts(t.Segments), "::"))
+			return nil
+		}
+		decl, ok := exp.Types[nameTok.Text]
+		if !ok {
+			a.reporter.Error(pathPosition(t.Segments), report.UnknownPath,
+				"package %q has no type %q", exp.Path, nameTok.Text)
+			return nil
+		}
+		return decl.Type
 	case *ast.ArrayType:
 		length, ok := a.evalArrayLength(t.Length)
 		if !ok {
@@ -99,6 +115,9 @@ func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 
 func (a *Analyzer) resolveType(name token.Token) types.Type {
 	if t, ok := types.Builtin(name.Text); ok {
+		return t
+	}
+	if t, ok := a.globTypes[name.Text]; ok {
 		return t
 	}
 	sym, ok := a.typeSymbols[name.Text]

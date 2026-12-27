@@ -6,15 +6,18 @@ import (
 )
 
 type Package struct {
+	Path      string
 	Functions []*Function
 	Consts    []*Const
 	Types     []*TypeDecl
+	Main      *Function
 }
 
 type TypeDecl struct {
 	Name       string
 	NamePos    reader.Position
 	Pos        reader.Position
+	Pub        bool
 	Aliased    bool
 	Type       types.Type
 	Underlying types.Type
@@ -41,17 +44,20 @@ type Const struct {
 	Name    string
 	NamePos reader.Position
 	Pos     reader.Position
+	Pub     bool
 	Type    types.Type
 	Value   ConstValue
 }
 
 type Function struct {
-	Name    string
-	NamePos reader.Position
-	Params  []*Param
-	Result  types.Type
-	Pos     reader.Position
-	Body    *Block
+	Name        string
+	NamePos     reader.Position
+	PackagePath string
+	Pub         bool
+	Params      []*Param
+	Result      types.Type
+	Pos         reader.Position
+	Body        *Block
 }
 
 type Param struct {

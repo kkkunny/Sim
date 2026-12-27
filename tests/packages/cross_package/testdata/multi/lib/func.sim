@@ -1,0 +1,3 @@
+fn bump(x: Number) -> Number {
+    x
+}

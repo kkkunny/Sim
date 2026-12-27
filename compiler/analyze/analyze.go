@@ -29,6 +29,11 @@ type Analyzer struct {
 	constsOrder     []*constSymbol
 	typeSymbols     map[string]*typeSymbol
 	typeOrder       []*typeSymbol
+	packagePath     string
+	projectPackages map[string]*packageExports
+	imports         map[string]*packageExports
+	globConsts      map[string]*hir.Const
+	globTypes       map[string]types.Type
 	constMode       bool
 	currentFunction *hir.Function
 	loops           []*loopInfo
@@ -40,6 +45,9 @@ func New(reporter *report.Reporter) *Analyzer {
 		functions:   make(map[string]*hir.Function),
 		consts:      make(map[string]*constSymbol),
 		typeSymbols: make(map[string]*typeSymbol),
+		imports:     make(map[string]*packageExports),
+		globConsts:  make(map[string]*hir.Const),
+		globTypes:   make(map[string]types.Type),
 	}
 }
 
@@ -67,14 +75,15 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				continue
 			}
 			defined[name] = true
-			if name == "main" {
+			if name == "main" && a.packagePath == "" {
 				hasMain = true
 			}
 			fn := &hir.Function{
-				Name:    name,
-				NamePos: decl.Name.Pos,
-				Result:  types.UnitType,
-				Pos:     decl.Position(),
+				Name:        name,
+				NamePos:     decl.Name.Pos,
+				PackagePath: a.packagePath,
+				Result:      types.UnitType,
+				Pos:         decl.Position(),
 			}
 			pkg.Functions = append(pkg.Functions, fn)
 			a.functions[name] = fn
@@ -165,7 +174,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Pos: param.Position(),
 			})
 		}
-		if fn.Name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
+		if a.packagePath == "" && fn.Name == "main" && (len(decl.Params) != 0 || (decl.Result != nil && fn.Result != nil && !types.Equal(fn.Result, types.UnitType))) {
 			a.reporter.Error(decl.Name.Pos, report.InvalidMainSignature,
 				"main must have signature fn main()")
 		}
@@ -177,7 +186,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 	}
 
-	if !hasMain {
+	if !hasMain && a.packagePath == "" {
 		a.reporter.Error(file.EOF.Pos, report.MissingMain, "program has no 'main' function")
 	}
 
@@ -514,6 +523,8 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 	case *ast.BoolLit:
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
 		actual = types.BoolType
+	case *ast.PathExpr:
+		result, actual = a.analyzeExternalValue(e.Path, e.Position())
 	case *ast.IdentExpr:
 		if !a.constMode {
 			if b, ok := a.scope.lookup(e.Name.Text); ok {
@@ -529,6 +540,11 @@ func (a *Analyzer) analyzeExpr(expr ast.Expr, expected types.Type) (hir.Expr, ty
 			}
 			result = &hir.ConstRef{Pos: e.Position(), Const: sym.hir}
 			actual = sym.hir.Type
+			break
+		}
+		if c, ok := a.globConsts[e.Name.Text]; ok {
+			result = &hir.ConstRef{Pos: e.Position(), Const: c}
+			actual = c.Type
 			break
 		}
 		a.reporter.Error(e.Name.Pos, report.UnknownIdentifier,
@@ -1325,6 +1341,25 @@ func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
 }
 
 func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
+	path := expr.Path
+	if len(path) == 0 {
+		path = []token.Token{expr.Callee}
+	}
+	if len(path) > 1 {
+		exp, nameTok, ok := a.resolveExternalPackage(path)
+		if !ok {
+			a.reporter.Error(pathPosition(path), report.UnknownPath,
+				"unknown package path %q", strings.Join(tokenTexts(path[:len(path)-1]), "::"))
+			return nil, nil
+		}
+		fn, ok := exp.Functions[nameTok.Text]
+		if !ok {
+			a.reporter.Error(pathPosition(path), report.UnknownPath,
+				"package %q has no function %q", exp.Path, nameTok.Text)
+			return nil, nil
+		}
+		return a.analyzeCallTarget(expr, fn, strings.Join(tokenTexts(path), "::"))
+	}
 	if b, ok := a.scope.lookup(expr.Callee.Text); ok {
 		b.local.Used = true
 		a.reporter.Error(expr.Callee.Pos, report.NotCallable,
@@ -1337,10 +1372,14 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
 			"unknown function %q", expr.Callee.Text)
 		return nil, nil
 	}
+	return a.analyzeCallTarget(expr, fn, expr.Callee.Text)
+}
+
+func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displayName string) (hir.Expr, types.Type) {
 	if len(expr.Args) != len(fn.Params) {
 		a.reporter.Error(expr.Position(), report.ArgumentCount,
 			"function %q expects %d argument(s), found %d",
-			expr.Callee.Text, len(fn.Params), len(expr.Args))
+			displayName, len(fn.Params), len(expr.Args))
 	}
 	args := make([]hir.Expr, len(expr.Args))
 	for i, argExpr := range expr.Args {
