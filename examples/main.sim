@@ -1,1 +1,5 @@
-fn main() {}
+fn main() {
+	let a: i32 = 1 + 2 * 3
+	let b: u32 = 20 / 3 % 4
+	a; b;
+}
