@@ -1,0 +1,8 @@
+// 测试内容：位运算符要求整数类型，不接受 bool
+// 期望：编译错误 type-mismatch，位置覆盖位运算表达式
+//@ error type-mismatch
+fn main() {
+    let b: bool = ⟦true & false⟧
+    b;
+    {}
+}

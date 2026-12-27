@@ -28,6 +28,11 @@ const (
 	Ge
 	AndAnd
 	OrOr
+	BitAnd
+	BitOr
+	BitXor
+	Shl
+	Shr
 	Plus
 	Minus
 	Arrow
@@ -89,6 +94,16 @@ func (k Kind) String() string {
 		return "'&&'"
 	case OrOr:
 		return "'||'"
+	case BitAnd:
+		return "'&'"
+	case BitOr:
+		return "'|'"
+	case BitXor:
+		return "'^'"
+	case Shl:
+		return "'<<'"
+	case Shr:
+		return "'>>'"
 	case Plus:
 		return "'+'"
 	case Minus:

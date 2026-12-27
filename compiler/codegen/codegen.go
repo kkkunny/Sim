@@ -382,6 +382,14 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right llvm.Value[
 		return result, nil
 	case hir.Div, hir.Rem:
 		return g.divRem(expr, left, right)
+	case hir.BitAnd:
+		return g.builder.And(left, right, ""), nil
+	case hir.BitOr:
+		return g.builder.Or(left, right, ""), nil
+	case hir.BitXor:
+		return g.builder.Xor(left, right, ""), nil
+	case hir.Shl, hir.Shr:
+		return g.shift(t, expr.Op, left, right)
 	default:
 		panic("unsupported binary operator " + expr.Op.String())
 	}
@@ -574,6 +582,20 @@ func (g *functionGenerator) divRem(expr *hir.BinaryExpr, left, right llvm.Value[
 	safeRight := g.builder.Select(overflowPair, g.intConst(t, 1), right, "")
 	rem := g.builder.SRem(left, safeRight, "")
 	return g.builder.Select(overflowPair, zero, rem, ""), nil
+}
+
+func (g *functionGenerator) shift(t types.Int, op hir.BinaryOp, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+	tooLarge := g.builder.ICmp(llvm.IntUGE, right, g.intConst(t, uint64(t.Bits)), "")
+	if err := g.branchOnTrap(tooLarge); err != nil {
+		return llvm.Value[llvm.IntT]{}, err
+	}
+	if op == hir.Shl {
+		return g.builder.Shl(left, right, ""), nil
+	}
+	if t.Signed {
+		return g.builder.AShr(left, right, ""), nil
+	}
+	return g.builder.LShr(left, right, ""), nil
 }
 
 func (g *functionGenerator) branchOnTrap(cond llvm.ValueRef[llvm.IntT]) error {

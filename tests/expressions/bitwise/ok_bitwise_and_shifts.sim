@@ -1,0 +1,15 @@
+// 测试内容：整数位运算符 & | ^ << >> 按类型语义求值
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let a: u8 = 12
+    let b: u8 = 10
+    let c: u8 = a & b
+    let d: u8 = a | b
+    let e: u8 = a ^ b
+    let f: u16 = 1 << 5
+    let g: i32 = -8 >> 1
+    let h: bool = c == 8 && d == 14 && e == 6 && f == 32 && g == -4
+    h;
+    {}
+}

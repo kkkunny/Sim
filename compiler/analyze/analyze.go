@@ -394,7 +394,8 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 	if !ok {
 		panic("parser produced an unsupported binary operator " + expr.Op.String())
 	}
-	comparison := op >= hir.Eq
+	comparison := op >= hir.Eq && op <= hir.Ge
+	bitwise := op == hir.BitAnd || op == hir.BitOr || op == hir.BitXor || op == hir.Shl || op == hir.Shr
 
 	context := expected
 	if _, ok := context.(types.Int); !ok || comparison {
@@ -435,6 +436,31 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 
 	if left == nil || right == nil {
 		return nil, nil
+	}
+
+	if bitwise {
+		leftInt, leftOK := leftType.(types.Int)
+		rightInt, rightOK := rightType.(types.Int)
+		if !leftOK || !rightOK {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires integer operands, found %s and %s",
+				expr.Op.Text, leftType, rightType)
+			return nil, nil
+		}
+		if !types.Equal(leftInt, rightInt) {
+			a.reporter.Error(expr.Position(), report.TypeMismatch,
+				"operator %s requires operands of the same type, found %s and %s",
+				expr.Op.Text, leftInt, rightInt)
+			return nil, nil
+		}
+		return &hir.BinaryExpr{
+			Pos:         expr.Position(),
+			Op:          op,
+			Left:        left,
+			Right:       right,
+			Type:        leftInt,
+			OperandType: leftInt,
+		}, leftInt
 	}
 
 	if comparison {
@@ -591,6 +617,16 @@ func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
 		return hir.Gt, true
 	case token.Ge:
 		return hir.Ge, true
+	case token.BitAnd:
+		return hir.BitAnd, true
+	case token.BitOr:
+		return hir.BitOr, true
+	case token.BitXor:
+		return hir.BitXor, true
+	case token.Shl:
+		return hir.Shl, true
+	case token.Shr:
+		return hir.Shr, true
 	default:
 		return 0, false
 	}

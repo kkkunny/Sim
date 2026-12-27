@@ -108,17 +108,31 @@ func (l *Lexer) Scan() token.Token {
 			}
 			return l.single(token.Bang)
 		case '<':
-			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
-				start := l.pos
-				l.pos += 2
-				return l.makeToken(token.Le, start, l.pos)
+			if l.pos+1 < len(data) {
+				if data[l.pos+1] == '<' {
+					start := l.pos
+					l.pos += 2
+					return l.makeToken(token.Shl, start, l.pos)
+				}
+				if data[l.pos+1] == '=' {
+					start := l.pos
+					l.pos += 2
+					return l.makeToken(token.Le, start, l.pos)
+				}
 			}
 			return l.single(token.Lt)
 		case '>':
-			if l.pos+1 < len(data) && data[l.pos+1] == '=' {
-				start := l.pos
-				l.pos += 2
-				return l.makeToken(token.Ge, start, l.pos)
+			if l.pos+1 < len(data) {
+				if data[l.pos+1] == '>' {
+					start := l.pos
+					l.pos += 2
+					return l.makeToken(token.Shr, start, l.pos)
+				}
+				if data[l.pos+1] == '=' {
+					start := l.pos
+					l.pos += 2
+					return l.makeToken(token.Ge, start, l.pos)
+				}
 			}
 			return l.single(token.Gt)
 		case '&':
@@ -127,14 +141,16 @@ func (l *Lexer) Scan() token.Token {
 				l.pos += 2
 				return l.makeToken(token.AndAnd, start, l.pos)
 			}
-			return l.illegalCharacter()
+			return l.single(token.BitAnd)
 		case '|':
 			if l.pos+1 < len(data) && data[l.pos+1] == '|' {
 				start := l.pos
 				l.pos += 2
 				return l.makeToken(token.OrOr, start, l.pos)
 			}
-			return l.illegalCharacter()
+			return l.single(token.BitOr)
+		case '^':
+			return l.single(token.BitXor)
 		case '(':
 			return l.single(token.LParen)
 		case ')':

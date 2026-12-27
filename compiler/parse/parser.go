@@ -314,11 +314,65 @@ func (p *Parser) parseOr() ast.Expr {
 
 // parseAnd 解析逻辑与（&&），低于比较且左结合。
 func (p *Parser) parseAnd() ast.Expr {
-	left := p.parseEq()
+	left := p.parseBitOr()
 	if p.failed {
 		return nil
 	}
 	for p.current.Kind == token.AndAnd {
+		op := p.current
+		p.advance()
+		right := p.parseBitOr()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseBitOr 解析按位或（|），左结合。
+func (p *Parser) parseBitOr() ast.Expr {
+	left := p.parseBitXor()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.BitOr {
+		op := p.current
+		p.advance()
+		right := p.parseBitXor()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseBitXor 解析按位异或（^），左结合。
+func (p *Parser) parseBitXor() ast.Expr {
+	left := p.parseBitAnd()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.BitXor {
+		op := p.current
+		p.advance()
+		right := p.parseBitAnd()
+		if p.failed {
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseBitAnd 解析按位与（&），优先级低于相等比较、高于逻辑与。
+func (p *Parser) parseBitAnd() ast.Expr {
+	left := p.parseEq()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.BitAnd {
 		op := p.current
 		p.advance()
 		right := p.parseEq()
@@ -370,7 +424,7 @@ func (p *Parser) parseEq() ast.Expr {
 
 // parseRel 解析大小关系比较（< <= > >=），低于加减且不允许未分组的比较链。
 func (p *Parser) parseRel() ast.Expr {
-	left := p.parseAdd()
+	left := p.parseShift()
 	if p.failed {
 		return nil
 	}
@@ -378,7 +432,7 @@ func (p *Parser) parseRel() ast.Expr {
 		p.current.Kind == token.Gt || p.current.Kind == token.Ge {
 		op := p.current
 		p.advance()
-		right := p.parseAdd()
+		right := p.parseShift()
 		if p.failed {
 			return nil
 		}
@@ -386,6 +440,24 @@ func (p *Parser) parseRel() ast.Expr {
 			p.reporter.Error(op.Pos, report.ChainedComparison,
 				"comparison operators cannot be chained without grouping")
 			p.failed = true
+			return nil
+		}
+		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left
+}
+
+// parseShift 解析移位表达式（<< >>），左结合，低于加减、高于关系比较。
+func (p *Parser) parseShift() ast.Expr {
+	left := p.parseAdd()
+	if p.failed {
+		return nil
+	}
+	for p.current.Kind == token.Shl || p.current.Kind == token.Shr {
+		op := p.current
+		p.advance()
+		right := p.parseAdd()
+		if p.failed {
 			return nil
 		}
 		left = &ast.BinaryExpr{Left: left, Op: op, Right: right}

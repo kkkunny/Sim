@@ -1,0 +1,10 @@
+// 测试内容：移位两侧必须为同一整数类型
+// 期望：编译错误 type-mismatch，位置覆盖移位表达式
+//@ error type-mismatch
+fn main() {
+    let a: i8 = 1
+    let b: i32 = 2
+    let c: i8 = ⟦a << b⟧
+    c;
+    {}
+}

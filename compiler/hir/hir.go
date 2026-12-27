@@ -137,6 +137,11 @@ const (
 	Le
 	Gt
 	Ge
+	BitAnd
+	BitOr
+	BitXor
+	Shl
+	Shr
 )
 
 func (op BinaryOp) String() string {
@@ -163,6 +168,16 @@ func (op BinaryOp) String() string {
 		return ">"
 	case Ge:
 		return ">="
+	case BitAnd:
+		return "&"
+	case BitOr:
+		return "|"
+	case BitXor:
+		return "^"
+	case Shl:
+		return "<<"
+	case Shr:
+		return ">>"
 	default:
 		panic("invalid binary operator")
 	}
