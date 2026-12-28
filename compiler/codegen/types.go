@@ -23,6 +23,8 @@ type functionGenerator struct {
 	fn            ir.Function
 	fnHir         *hir.Function
 	functions     map[*hir.Function]ir.Function
+	shared        *sharedCodegen
+	env           llvm.Value[llvm.PtrT]
 	resultType    types.Type
 	trapIntrinsic ir.Intrinsic
 	slots         map[*hir.Local]ir.Alloca
@@ -146,6 +148,8 @@ func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (llvm.
 			return nil, err
 		}
 		return info.llvmType, nil
+	case *types.Function:
+		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Ptr(0)}, false), nil
 	case *types.Nominal:
 		return llvmTypeOf(ctx, layout, t.Underlying)
 	case types.Unit:

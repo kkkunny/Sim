@@ -177,10 +177,6 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 			switch e := expr.(type) {
 			case *ast.PathExpr:
 				addPath(e.Path)
-			case *ast.CallExpr:
-				if len(e.Path) > 0 {
-					addPath(e.Path)
-				}
 			case *ast.StructLit:
 				addPath(e.Path)
 			}

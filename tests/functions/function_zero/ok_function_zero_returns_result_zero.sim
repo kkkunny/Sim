@@ -1,0 +1,26 @@
+// 测试内容：函数类型零值是忽略参数并返回结果类型零值的占位函数
+// 期望：编译并运行成功
+//@ run
+type Holder struct {
+    f: (i32) -> i32,
+}
+
+fn main() {
+    let f: (i32) -> i32
+    if f(42) != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let nested: () -> (i32) -> i32
+    let inner = nested()
+    if inner(7) != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let h: Holder
+    if h.f(3) != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

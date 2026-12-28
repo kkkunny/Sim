@@ -430,6 +430,9 @@ func (p *Parser) parseType() ast.TypeExpr {
 			rparen := p.current
 			p.parenDepth--
 			p.advance()
+			if p.current.Kind == token.Arrow {
+				return p.parseFunctionTypeTail(lparen, nil, rparen)
+			}
 			return &ast.TupleType{LParen: lparen, Elems: nil, RParen: rparen}
 		}
 		first := p.parseType()
@@ -438,8 +441,12 @@ func (p *Parser) parseType() ast.TypeExpr {
 			return nil
 		}
 		if p.current.Kind == token.RParen {
+			rparen := p.current
 			p.parenDepth--
 			p.advance()
+			if p.current.Kind == token.Arrow {
+				return p.parseFunctionTypeTail(lparen, []ast.TypeExpr{first}, rparen)
+			}
 			return first
 		}
 		if p.current.Kind != token.Comma {
@@ -450,14 +457,11 @@ func (p *Parser) parseType() ast.TypeExpr {
 			return nil
 		}
 		elems := []ast.TypeExpr{first}
+		trailingComma := false
 		for p.current.Kind == token.Comma {
 			p.advance()
 			if p.current.Kind == token.RParen {
-				if len(elems) < 2 {
-					p.unexpected("another tuple element")
-					p.parenDepth--
-					return nil
-				}
+				trailingComma = true
 				break
 			}
 			elem := p.parseType()
@@ -477,11 +481,35 @@ func (p *Parser) parseType() ast.TypeExpr {
 		rparen := p.current
 		p.parenDepth--
 		p.advance()
+		if p.current.Kind == token.Arrow {
+			return p.parseFunctionTypeTail(lparen, elems, rparen)
+		}
+		if len(elems) < 2 || (len(elems) == 1 && trailingComma) {
+			p.reporter.Error(rparen.Pos, report.UnexpectedToken, "unexpected `)` in tuple type")
+			p.failed = true
+			return nil
+		}
 		return &ast.TupleType{LParen: lparen, Elems: elems, RParen: rparen}
 	}
 	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected a type, found %s", describeToken(p.current))
 	p.failed = true
 	return nil
+}
+
+func (p *Parser) parseFunctionTypeTail(lparen token.Token, params []ast.TypeExpr, rparen token.Token) ast.TypeExpr {
+	arrow := p.current
+	p.advance()
+	result := p.parseType()
+	if p.failed {
+		return nil
+	}
+	return &ast.FunctionType{
+		LParen: lparen,
+		Params: params,
+		RParen: rparen,
+		Arrow:  arrow,
+		Result: result,
+	}
 }
 
 func (p *Parser) parseTypeArgs() []ast.TypeExpr {

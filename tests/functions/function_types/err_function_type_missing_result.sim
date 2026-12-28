@@ -1,0 +1,7 @@
+// 测试内容：函数类型箭头后必须写返回类型
+// 期望：编译错误 expected-token，位置覆盖缺失返回类型处
+//@ error expected-token
+fn use_cb(cb: (i32) -> ⟦)⟧ {
+}
+
+fn main() {}

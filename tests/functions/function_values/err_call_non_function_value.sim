@@ -1,0 +1,8 @@
+// 测试内容：调用非函数类型的局部变量报错
+// 期望：编译错误 not-callable，位置覆盖调用名
+//@ error not-callable
+fn main() {
+    let x: i32 = 1
+    ⟦x⟧();
+    {}
+}

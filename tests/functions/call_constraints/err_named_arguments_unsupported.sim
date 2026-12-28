@@ -1,0 +1,12 @@
+// 测试内容：调用不接受具名实参
+// 期望：编译错误 expected-token，位置覆盖具名实参的冒号
+//@ error expected-token
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main() {
+    let x = add(a⟦:⟧ 1, b: 2)
+    x;
+    {}
+}

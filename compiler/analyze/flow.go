@@ -59,7 +59,7 @@ func exprFlow(expr hir.Expr) flowInfo {
 	switch e := expr.(type) {
 	case nil:
 		return flowInfo{canFallthrough: true}
-	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.LocalRef:
+	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.LocalRef, *hir.FunctionValueExpr:
 		return flowInfo{canFallthrough: true}
 	case *hir.BlockExpr:
 		return blockFlow(e.Block)
@@ -105,6 +105,9 @@ func exprFlow(expr hir.Expr) flowInfo {
 		return result
 	case *hir.CallExpr:
 		cur := flowInfo{canFallthrough: true}
+		if e.CalleeValue != nil {
+			cur = seqFlow(cur, exprFlow(e.CalleeValue))
+		}
 		for _, arg := range e.Args {
 			cur = seqFlow(cur, exprFlow(arg))
 		}

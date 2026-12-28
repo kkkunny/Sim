@@ -128,6 +128,18 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			actual = c.Type
 			break
 		}
+		if fn, ok := a.functions[e.Name.Text]; ok {
+			ft := functionTypeOf(fn)
+			result = &hir.FunctionValueExpr{Pos: e.Position(), Function: fn, Type: ft}
+			actual = ft
+			break
+		}
+		if fn, ok := a.globFunctions[e.Name.Text]; ok {
+			ft := functionTypeOf(fn)
+			result = &hir.FunctionValueExpr{Pos: e.Position(), Function: fn, Type: ft}
+			actual = ft
+			break
+		}
 		diag := report.NewError(
 			e.Name.Pos, report.UnknownIdentifier,
 			"unknown identifier `%s`", e.Name.Text,
@@ -242,9 +254,9 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 }
 
 func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Expr, types.Type) {
-	path := expr.Path
-	if len(path) == 0 {
-		path = []token.Token{expr.Callee}
+	path, isPath := callPath(expr.Callee)
+	if !isPath {
+		return a.analyzeCallThroughExpr(expr)
 	}
 	if a.isEnumPath(path) {
 		return a.analyzeEnumConstruction(expr, path, expected)
@@ -281,30 +293,96 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 		}
 		return a.analyzeCallTarget(expr, fn, strings.Join(tokenTexts(path), "::"))
 	}
-	if b, ok := a.scope.lookup(expr.Callee.Text); ok {
+	nameTok := path[0]
+	if b, ok := a.scope.lookup(nameTok.Text); ok {
 		b.local.Used = true
 		if b.local.Type == nil {
 			return nil, nil
 		}
+		if ft, ok := b.local.Type.(*types.Function); ok {
+			callee := &hir.LocalRef{Pos: expr.Callee.Position(), Local: b.local}
+			return a.analyzeCallValue(expr, callee, ft)
+		}
 		a.reporter.Report(report.NewError(
-			expr.Callee.Pos, report.NotCallable,
-			"`%s` is a local variable of type `%s`, not a function", expr.Callee.Text, b.local.Type,
+			nameTok.Pos, report.NotCallable,
+			"`%s` is a local variable of type `%s`, not a function", nameTok.Text, b.local.Type,
 		).WithHelp("only functions can be called"))
 		return nil, nil
 	}
-	fn, ok := a.functions[expr.Callee.Text]
+	fn, ok := a.functions[nameTok.Text]
 	if !ok {
-		if fn, ok = a.globFunctions[expr.Callee.Text]; !ok {
+		if fn, ok = a.globFunctions[nameTok.Text]; !ok {
 			diag := report.NewError(
-				expr.Callee.Pos, report.UnknownIdentifier,
-				"unknown function `%s`", expr.Callee.Text,
+				nameTok.Pos, report.UnknownIdentifier,
+				"unknown function `%s`", nameTok.Text,
 			)
-			a.addDidYouMean(diag, expr.Callee.Text, a.functionCandidates())
+			a.addDidYouMean(diag, nameTok.Text, a.functionCandidates())
 			a.reporter.Report(diag)
 			return nil, nil
 		}
 	}
-	return a.analyzeCallTarget(expr, fn, expr.Callee.Text)
+	return a.analyzeCallTarget(expr, fn, nameTok.Text)
+}
+
+func callPath(callee ast.Expr) ([]token.Token, bool) {
+	switch c := callee.(type) {
+	case *ast.IdentExpr:
+		return []token.Token{c.Name}, true
+	case *ast.PathExpr:
+		return c.Path, true
+	default:
+		return nil, false
+	}
+}
+
+func (a *Analyzer) analyzeCallThroughExpr(expr *ast.CallExpr) (hir.Expr, types.Type) {
+	callee, calleeType := a.analyzeExpr(expr.Callee, nil)
+	if callee == nil || calleeType == nil {
+		return nil, nil
+	}
+	ft, ok := calleeType.(*types.Function)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			expr.Callee.Position(), report.NotCallable,
+			"expression of type `%s` is not callable", calleeType,
+		).WithHelp("only function values can be called"))
+		return nil, nil
+	}
+	return a.analyzeCallValue(expr, callee, ft)
+}
+
+func (a *Analyzer) analyzeCallValue(expr *ast.CallExpr, callee hir.Expr, ft *types.Function) (hir.Expr, types.Type) {
+	if len(expr.Args) != len(ft.Params) {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"function value expects %d argument(s), found %d",
+			len(ft.Params), len(expr.Args),
+		).WithHelp("signature: `%s`", ft))
+	}
+	args := make([]hir.Expr, len(expr.Args))
+	for i, argExpr := range expr.Args {
+		arg := expectation{}
+		if i < len(ft.Params) {
+			arg = expectation{
+				typ:    ft.Params[i],
+				pos:    expr.Callee.Position(),
+				reason: fmt.Sprintf("function value parameter %d has type `%s` here", i+1, ft.Params[i]),
+				code:   report.ArgumentTypeMismatch,
+			}
+		}
+		value, _ := a.analyzeExprWith(argExpr, arg)
+		args[i] = value
+	}
+	if len(expr.Args) != len(ft.Params) {
+		return nil, nil
+	}
+	return &hir.CallExpr{
+		Pos:         expr.Position(),
+		CalleeValue: callee,
+		CalleeType:  ft,
+		Args:        args,
+		Type:        ft.Result,
+	}, ft.Result
 }
 
 func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displayName string) (hir.Expr, types.Type) {
@@ -334,9 +412,22 @@ func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displ
 		return nil, nil
 	}
 	return &hir.CallExpr{
-		Pos:    expr.Position(),
-		Callee: fn,
-		Args:   args,
-		Type:   fn.Result,
+		Pos:        expr.Position(),
+		Callee:     fn,
+		CalleeType: functionTypeOf(fn),
+		Args:       args,
+		Type:       fn.Result,
 	}, fn.Result
+}
+
+func functionTypeOf(fn *hir.Function) *types.Function {
+	params := make([]types.Type, len(fn.Params))
+	for i, param := range fn.Params {
+		params[i] = param.Local.Type
+	}
+	result := fn.Result
+	if result == nil {
+		result = types.UnitType
+	}
+	return &types.Function{Params: params, Result: result}
 }

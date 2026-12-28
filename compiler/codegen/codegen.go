@@ -5,6 +5,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/mangle"
+	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 )
@@ -42,16 +43,27 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		}
 	}()
 	functions := make(map[*hir.Function]ir.Function, len(functionsHir))
+	shared := &sharedCodegen{
+		ctx:       ctx,
+		module:    module,
+		builder:   builder,
+		layout:    layout,
+		functions: functions,
+		adapters:  make(map[*hir.Function]ir.Function),
+	}
 
 	// 先声明全部函数，支持任意顺序的前向调用。
 	for _, fn := range functionsHir {
-		paramTypes := make([]llvm.AnyType, len(fn.Params))
+		paramTypes := make([]llvm.AnyType, 0, len(fn.Params)+1)
+		if fn.HiddenEnv {
+			paramTypes = append(paramTypes, ctx.Ptr(0))
+		}
 		for i, param := range fn.Params {
 			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
 			if err != nil {
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}
-			paramTypes[i] = t
+			paramTypes = append(paramTypes, t)
 		}
 		resultType := functionResult(fn)
 		retType, err := llvmTypeOf(ctx, layout, resultType)
@@ -83,11 +95,17 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			fn:            llvmFn,
 			fnHir:         fn,
 			functions:     functions,
+			shared:        shared,
 			resultType:    functionResult(fn),
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
 			stringCounter: &stringCounter,
 			layout:        layout,
+		}
+		paramOffset := uint(0)
+		if fn.HiddenEnv {
+			gen.env = llvmFn.ParamAs[llvm.PtrT](0)
+			paramOffset = 1
 		}
 		for i, param := range fn.Params {
 			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
@@ -96,10 +114,17 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			}
 			slot := builder.Alloca(t, param.Local.Name)
 			gen.slots[param.Local] = slot
-			builder.Store(llvmFn.Param(uint(i)).Dyn(), slot)
+			builder.Store(llvmFn.Param(uint(i)+paramOffset).Dyn(), slot)
 		}
 		if err := gen.functionBody(fn.Body); err != nil {
 			return fmt.Errorf("function %s: %w", fn.Name, err)
+		}
+	}
+	for len(shared.pendingAdapters) > 0 {
+		job := shared.pendingAdapters[0]
+		shared.pendingAdapters = shared.pendingAdapters[1:]
+		if err := shared.emitAdapter(job); err != nil {
+			return fmt.Errorf("function adapter %s: %w", job.hir.Name, err)
 		}
 	}
 
@@ -125,10 +150,83 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 // valueInt 是 llvm.Value[llvm.IntT] 的零值简写，用于错误返回。
 type valueInt = llvm.Value[llvm.IntT]
 
+type adapterJob struct {
+	adapter ir.Function
+	target  ir.Function
+	hir     *hir.Function
+}
+
+type sharedCodegen struct {
+	ctx             *llvm.Context
+	module          *ir.Module
+	builder         *ir.Builder
+	layout          *llvm.DataLayout
+	functions       map[*hir.Function]ir.Function
+	adapters        map[*hir.Function]ir.Function
+	pendingAdapters []adapterJob
+	adapterCounter  int
+}
+
+// ensureAdapter 为普通顶层函数生成 env-first 适配 thunk，使函数值与闭包共用调用约定。
+func (s *sharedCodegen) ensureAdapter(target *hir.Function) (ir.Function, error) {
+	if fn, ok := s.adapters[target]; ok {
+		return fn, nil
+	}
+	paramTypes := make([]llvm.AnyType, 0, len(target.Params)+1)
+	paramTypes = append(paramTypes, s.ctx.Ptr(0))
+	for i, param := range target.Params {
+		t, err := llvmTypeOf(s.ctx, s.layout, param.Local.Type)
+		if err != nil {
+			return ir.Function{}, fmt.Errorf("parameter %d: %w", i, err)
+		}
+		paramTypes = append(paramTypes, t)
+	}
+	retType, err := llvmTypeOf(s.ctx, s.layout, functionResult(target))
+	if err != nil {
+		return ir.Function{}, fmt.Errorf("return type: %w", err)
+	}
+	name := fmt.Sprintf("_sim_adapter_%d", s.adapterCounter)
+	s.adapterCounter++
+	fn := s.module.NewFunction(name, s.ctx.Fn(retType, paramTypes, false))
+	fn.SetLinkage(llvm.LinkageInternal)
+	s.adapters[target] = fn
+	s.pendingAdapters = append(s.pendingAdapters, adapterJob{
+		adapter: fn,
+		target:  s.functions[target],
+		hir:     target,
+	})
+	return fn, nil
+}
+
+func (s *sharedCodegen) emitAdapter(job adapterJob) error {
+	s.builder.MoveToEnd(job.adapter.NewBlock("entry"))
+	args := make([]llvm.AnyValue, len(job.hir.Params))
+	for i := range job.hir.Params {
+		args[i] = job.adapter.Param(uint(i + 1)).Dyn()
+	}
+	if types.Equal(functionResult(job.hir), types.UnitType) {
+		s.builder.Call[llvm.VoidT](job.target, args, "")
+		s.builder.RetVoid()
+		return nil
+	}
+	call := s.builder.Call[llvm.DynT](job.target, args, "")
+	s.builder.Ret(call.Value)
+	return nil
+}
+
+func functionPointer(fn ir.Function) (llvm.Value[llvm.PtrT], error) {
+	value, err := fn.AsValue().As[llvm.PtrT]()
+	if err != nil {
+		return llvm.Value[llvm.PtrT]{}, err
+	}
+	return value, nil
+}
+
 func programFunctions(program *hir.Program) []*hir.Function {
 	var functions []*hir.Function
 	for _, pkg := range program.Packages {
 		functions = append(functions, pkg.Functions...)
+		functions = append(functions, pkg.HiddenFunctions...)
 	}
 	return functions
 }

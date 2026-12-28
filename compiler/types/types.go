@@ -338,6 +338,29 @@ type Unit struct{}
 func (Unit) typeNode()      {}
 func (Unit) String() string { return "unit" }
 
+// Function 表示函数类型 (...params) -> result；顶层函数与闭包共享该类型。
+type Function struct {
+	Params []Type
+	Result Type
+}
+
+func (*Function) typeNode() {}
+
+func (f *Function) String() string {
+	result := "("
+	for i, param := range f.Params {
+		if i > 0 {
+			result += ", "
+		}
+		result += param.String()
+	}
+	result += ") -> "
+	if f.Result == nil {
+		return result + "unit"
+	}
+	return result + f.Result.String()
+}
+
 // Never 表示总是终止当前控制流的表达式/语句类型（return/break/continue 等）。
 type Never struct{}
 
@@ -438,6 +461,18 @@ func Equal(a, b Type) bool {
 		}
 		return true
 	}
+	if fa, ok := a.(*Function); ok {
+		fb, ok := b.(*Function)
+		if !ok || len(fa.Params) != len(fb.Params) || !Equal(fa.Result, fb.Result) {
+			return false
+		}
+		for i := range fa.Params {
+			if !Equal(fa.Params[i], fb.Params[i]) {
+				return false
+			}
+		}
+		return true
+	}
 	return a == b
 }
 
@@ -477,6 +512,11 @@ func HasZero(t Type) bool {
 		}
 		first := t.Variants[0]
 		return first.Type == nil || HasZero(first.Type)
+	case *Function:
+		if t.Result == nil || Equal(t.Result, UnitType) {
+			return true
+		}
+		return HasZero(t.Result)
 	default:
 		return false
 	}

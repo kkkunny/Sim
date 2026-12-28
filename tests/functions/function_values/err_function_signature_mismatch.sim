@@ -1,0 +1,12 @@
+// 测试内容：函数值的参数个数或类型不匹配时赋值报错
+// 期望：编译错误 type-mismatch，位置覆盖函数名
+//@ error type-mismatch
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main() {
+    let f: (i32) -> i32 = ⟦add⟧
+    f;
+    {}
+}

@@ -298,6 +298,11 @@ func (p *Parser) parsePostfix() ast.Expr {
 			p.parenDepth--
 			p.advance()
 			expr = &ast.IndexExpr{Base: expr, LBracket: lbracket, Index: index, RBracket: rbracket}
+		case token.LParen:
+			expr = p.parseCall(expr)
+			if p.failed {
+				return nil
+			}
 		default:
 			return expr
 		}
@@ -399,9 +404,6 @@ func (p *Parser) parsePrimary() ast.Expr {
 		}
 		if !p.failed && !p.noStructLit && p.current.Kind == token.LBrace {
 			return p.parseStructLit(segments)
-		}
-		if !p.failed && p.current.Kind == token.LParen {
-			return p.parseCall(segments)
 		}
 		if len(segments) == 1 {
 			return &ast.IdentExpr{Name: tok}
@@ -540,7 +542,7 @@ func (p *Parser) parseArrayLit() ast.Expr {
 	return &ast.ArrayLit{LBracket: lbracket, Elems: elems, RBracket: rbracket}
 }
 
-func (p *Parser) parseCall(path []token.Token) ast.Expr {
+func (p *Parser) parseCall(callee ast.Expr) ast.Expr {
 	lparen := p.current
 	p.parenDepth++
 	p.advance()
@@ -578,7 +580,7 @@ func (p *Parser) parseCall(path []token.Token) ast.Expr {
 	rparen := p.current
 	p.parenDepth--
 	p.advance()
-	return &ast.CallExpr{Callee: path[0], Path: path, LParen: lparen, Args: args, RParen: rparen}
+	return &ast.CallExpr{Callee: callee, LParen: lparen, Args: args, RParen: rparen}
 }
 
 func (p *Parser) parseGroup() ast.Expr {

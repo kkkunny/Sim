@@ -162,6 +162,14 @@ func walkType(t TypeExpr, visitor Visitor) {
 		for _, elem := range typ.Elems {
 			walkType(elem, visitor)
 		}
+	case *FunctionType:
+		if typ == nil {
+			return
+		}
+		for _, param := range typ.Params {
+			walkType(param, visitor)
+		}
+		walkType(typ.Result, visitor)
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported type expression %T", t))
 	}
@@ -185,6 +193,9 @@ func walkExpr(expr Expr, visitor Visitor) {
 	case *CallExpr:
 		if e == nil {
 			return
+		}
+		if e.Callee != nil {
+			walkExpr(e.Callee, visitor)
 		}
 		for _, arg := range e.Args {
 			if arg != nil {

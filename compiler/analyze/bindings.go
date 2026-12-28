@@ -71,7 +71,7 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 				).WithHelp("initialize the discard binding explicitly, for example `let _: %s = ...`", declared))
 				return nil
 			}
-			init = zeroExpr(declared, stmt.Name.Pos)
+			init = a.zeroExpr(declared, stmt.Name.Pos)
 			return &hir.DiscardStmt{Value: init, Pos: stmt.Position()}
 		}
 		if init == nil || initType == nil {
@@ -108,7 +108,7 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 			a.bindErroredLocal(scope, stmt)
 			return nil
 		}
-		init = zeroExpr(declared, stmt.Name.Pos)
+		init = a.zeroExpr(declared, stmt.Name.Pos)
 	}
 
 	local := &hir.Local{
@@ -154,41 +154,43 @@ func (a *Analyzer) bindErroredLocal(scope *localScope, stmt *ast.LetStmt) {
 	scope.order = append(scope.order, b)
 }
 
-func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
+func (a *Analyzer) zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 	if n, ok := t.(*types.Nominal); ok {
 		if st, ok := n.Underlying.(*types.Struct); ok {
 			fields := make([]hir.Expr, len(st.Fields))
 			for i, field := range st.Fields {
-				fields[i] = zeroExpr(field.Type, pos)
+				fields[i] = a.zeroExpr(field.Type, pos)
 			}
 			return &hir.StructLit{Pos: pos, Fields: fields, Type: t}
 		}
 		if en, ok := n.Underlying.(*types.Enum); ok {
-			return enumZeroExpr(t, en, pos)
+			return a.enumZeroExpr(t, en, pos)
 		}
-		return zeroExpr(n.Underlying, pos)
+		return a.zeroExpr(n.Underlying, pos)
 	}
 	switch t := t.(type) {
 	case *types.Struct:
 		fields := make([]hir.Expr, len(t.Fields))
 		for i, field := range t.Fields {
-			fields[i] = zeroExpr(field.Type, pos)
+			fields[i] = a.zeroExpr(field.Type, pos)
 		}
 		return &hir.StructLit{Pos: pos, Fields: fields, Type: t}
 	case *types.Enum:
-		return enumZeroExpr(t, t, pos)
+		return a.enumZeroExpr(t, t, pos)
 	case *types.Array:
 		elems := make([]hir.Expr, t.Length)
 		for i := range elems {
-			elems[i] = zeroExpr(t.Elem, pos)
+			elems[i] = a.zeroExpr(t.Elem, pos)
 		}
 		return &hir.ArrayLit{Pos: pos, Elems: elems, Type: t}
 	case *types.Tuple:
 		elems := make([]hir.Expr, len(t.Elems))
 		for i, elem := range t.Elems {
-			elems[i] = zeroExpr(elem, pos)
+			elems[i] = a.zeroExpr(elem, pos)
 		}
 		return &hir.TupleLit{Pos: pos, Elems: elems, Type: t}
+	case *types.Function:
+		return a.zeroFunctionExpr(t, pos)
 	case types.Bool:
 		return &hir.BoolLit{Pos: pos, Value: false}
 	case types.Int:
@@ -202,10 +204,55 @@ func zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 	}
 }
 
-func enumZeroExpr(t types.Type, en *types.Enum, pos reader.Position) hir.Expr {
+// zeroFunctionExpr 为函数类型生成一个隐藏占位函数，调用时忽略参数并返回结果类型的零值。
+func (a *Analyzer) zeroFunctionExpr(t *types.Function, pos reader.Position) hir.Expr {
+	placeholder, ok := a.zeroFunctions[t]
+	if !ok {
+		params := make([]*hir.Param, len(t.Params))
+		for i, paramType := range t.Params {
+			params[i] = &hir.Param{
+				Local: &hir.Local{
+					Name: fmt.Sprintf("$arg%d", i),
+					Pos:  pos,
+					Type: paramType,
+				},
+				Pos: pos,
+			}
+		}
+		name := fmt.Sprintf("$zero$%d", a.hiddenCounter)
+		a.hiddenCounter++
+		unitResult := types.Equal(t.Result, types.UnitType)
+		placeholder = &hir.Function{
+			Name:           name,
+			NamePos:        pos,
+			PackagePath:    a.packagePath,
+			ExplicitResult: !unitResult,
+			Params:         params,
+			Result:         t.Result,
+			Pos:            pos,
+			HiddenEnv:      true,
+		}
+		a.zeroFunctions[t] = placeholder
+		a.hiddenFunctions = append(a.hiddenFunctions, placeholder)
+		if unitResult {
+			placeholder.Body = &hir.Block{Pos: pos, Type: types.UnitType, Stmts: []hir.Stmt{}}
+		} else {
+			placeholder.Body = &hir.Block{
+				Pos:  pos,
+				Type: t.Result,
+				Stmts: []hir.Stmt{
+					&hir.ReturnStmt{Value: a.zeroExpr(t.Result, pos), Pos: pos},
+				},
+			}
+		}
+	}
+	return &hir.FunctionValueExpr{Pos: pos, Function: placeholder, Type: t}
+}
+
+func (a *Analyzer) enumZeroExpr(t types.Type, en *types.Enum, pos reader.Position) hir.Expr {
 	var payload hir.Expr
 	if first := en.Variants[0]; first.Type != nil {
-		payload = zeroExpr(first.Type, pos)
+		payload = a.zeroExpr(first.Type, pos)
 	}
 	return &hir.EnumLit{Pos: pos, Type: t, VariantIndex: 0, Payload: payload}
 }

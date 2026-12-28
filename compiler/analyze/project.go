@@ -127,11 +127,8 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 			).WithHelp("mark the function with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
-		a.reporter.Report(report.NewError(
-			pos, report.UnknownIdentifier,
-			"function `%s` must be called", nameTok.Text,
-		).WithHelp("add `(...)` after the function name to call it"))
-		return nil, nil
+		ft := functionTypeOf(fn)
+		return &hir.FunctionValueExpr{Pos: pos, Function: fn, Type: ft}, ft
 	}
 	diag := report.NewError(
 		pathPosition(segments), report.UnknownPath,

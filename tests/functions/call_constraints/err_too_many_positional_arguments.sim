@@ -1,0 +1,11 @@
+// 测试内容：位置实参个数多于形参个数时报错
+// 期望：编译错误 argument-count，位置覆盖调用表达式
+//@ error argument-count
+fn one(x: i32) -> i32 {
+    return x
+}
+
+fn main() {
+    ⟦one(1, 2)⟧;
+    {}
+}

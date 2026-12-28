@@ -1,0 +1,31 @@
+// 测试内容：unit 返回函数值、括号包裹的调用对象和嵌套函数值调用
+// 期望：编译并运行成功
+//@ run
+fn ping() -> unit {
+    return;
+}
+
+fn make_adder(n: i32) -> (i32) -> i32 {
+    return fn_like(n)
+}
+
+fn fn_like(n: i32) -> (i32) -> i32 {
+    return add_n
+}
+
+fn add_n(x: i32) -> i32 {
+    return x + 1
+}
+
+fn main() {
+    let p: () -> unit = ping
+    (p)()
+    let maker: (i32) -> (i32) -> i32 = make_adder
+    let f = maker(1)
+    let v = (f)(1)
+    if v != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

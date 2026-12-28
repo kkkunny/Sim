@@ -12,10 +12,11 @@ type Program struct {
 }
 
 type Package struct {
-	Path      string
-	Functions []*Function
-	Consts    []*Const
-	Types     []*TypeDecl
+	Path            string
+	Functions       []*Function
+	HiddenFunctions []*Function
+	Consts          []*Const
+	Types           []*TypeDecl
 }
 
 type TypeDecl struct {
@@ -67,7 +68,26 @@ type Function struct {
 	Result         types.Type
 	Pos            reader.Position
 	Body           *Block
+	HiddenEnv      bool
+	Captures       []*Capture
 }
+
+type Capture struct {
+	Name          string
+	Type          types.Type
+	Index         int
+	SourceLocal   *Local
+	SourceCapture *Capture
+}
+
+type CaptureRef struct {
+	Pos     reader.Position
+	Capture *Capture
+	Type    types.Type
+}
+
+func (*CaptureRef) exprNode()                   {}
+func (e *CaptureRef) Position() reader.Position { return e.Pos }
 
 type Param struct {
 	Local *Local
@@ -224,11 +244,22 @@ type LocalRef struct {
 func (*LocalRef) exprNode()                   {}
 func (e *LocalRef) Position() reader.Position { return e.Pos }
 
+type FunctionValueExpr struct {
+	Pos      reader.Position
+	Function *Function
+	Type     types.Type
+}
+
+func (*FunctionValueExpr) exprNode()                   {}
+func (e *FunctionValueExpr) Position() reader.Position { return e.Pos }
+
 type CallExpr struct {
-	Pos    reader.Position
-	Callee *Function
-	Args   []Expr
-	Type   types.Type
+	Pos         reader.Position
+	Callee      *Function
+	CalleeValue Expr
+	CalleeType  *types.Function
+	Args        []Expr
+	Type        types.Type
 }
 
 func (*CallExpr) exprNode()                   {}

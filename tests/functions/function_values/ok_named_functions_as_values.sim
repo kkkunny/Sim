@@ -1,0 +1,44 @@
+// 测试内容：命名函数可作为值存入变量、传参、返回并放入元组/数组/struct 字段
+// 期望：编译并运行成功
+//@ run
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn inc(x: i32) -> i32 {
+    return x + 1
+}
+
+fn apply(f: (i32, i32) -> i32, a: i32, b: i32) -> i32 {
+    return f(a, b)
+}
+
+fn choose(flag: bool) -> (i32) -> i32 {
+    if flag {
+        return inc
+    }
+    return inc
+}
+
+type Holder struct {
+    f: (i32) -> i32,
+}
+
+fn main() {
+    let add_ref: (i32, i32) -> i32 = add
+    let result: i32 = apply(add_ref, 2, 3)
+    if result != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let h = Holder { f: choose(true) }
+    let inc_ref = h.f
+    let arr: [1](i32) -> i32 = [inc_ref]
+    let pair: ((i32) -> i32, bool) = (arr[0], true)
+    let value: i32 = pair[0](4)
+    if value != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

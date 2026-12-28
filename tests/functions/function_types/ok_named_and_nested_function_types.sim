@@ -1,0 +1,22 @@
+// 测试内容：函数类型可用于别名、struct 字段、参数与嵌套返回类型
+// 期望：编译并运行成功
+//@ run
+type Handler = (i32, bool) -> i32
+type Callbacks struct {
+    cb: () -> unit,
+    f: Handler,
+}
+
+fn accept(f: (i32) -> i32) -> unit {
+    return;
+}
+
+fn higher(h: ((i32) -> i32) -> (bool) -> i32) -> unit {
+    return;
+}
+
+fn main() {
+    let x: i32 = 1
+    x;
+    {}
+}

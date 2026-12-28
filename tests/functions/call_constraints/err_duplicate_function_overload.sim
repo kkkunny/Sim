@@ -1,0 +1,12 @@
+// 测试内容：不允许通过同名函数实现重载
+// 期望：编译错误 duplicate-function，位置覆盖第二个同名函数名
+//@ error duplicate-function
+fn add(a: i32) -> i32 {
+    return a
+}
+
+fn ⟦add⟧(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main() {}

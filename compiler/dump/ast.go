@@ -164,16 +164,7 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 			b.WriteString(seg.Text)
 		}
 	case *ast.CallExpr:
-		calleePath := e.Path
-		if len(calleePath) == 0 {
-			calleePath = []token.Token{e.Callee}
-		}
-		for i, seg := range calleePath {
-			if i > 0 {
-				b.WriteString("::")
-			}
-			b.WriteString(seg.Text)
-		}
+		printASTExpr(b, e.Callee)
 		b.WriteByte('(')
 		for i, arg := range e.Args {
 			if i > 0 {
@@ -366,6 +357,19 @@ func astTypeString(t ast.TypeExpr) string {
 			result += astTypeString(elem)
 		}
 		return result + ")"
+	case *ast.FunctionType:
+		result := "("
+		for i, param := range typ.Params {
+			if i > 0 {
+				result += ", "
+			}
+			result += astTypeString(param)
+		}
+		result += ") -> "
+		if typ.Result != nil {
+			result += astTypeString(typ.Result)
+		}
+		return result
 	default:
 		return "<type>"
 	}

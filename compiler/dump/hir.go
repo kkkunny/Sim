@@ -174,8 +174,14 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 		b.WriteString(e.Const.Name)
 	case *hir.LocalRef:
 		b.WriteString(e.Local.Name)
+	case *hir.FunctionValueExpr:
+		b.WriteString(e.Function.Name)
 	case *hir.CallExpr:
-		b.WriteString(e.Callee.Name)
+		if e.Callee != nil {
+			b.WriteString(e.Callee.Name)
+		} else {
+			printHIRExpr(b, e.CalleeValue)
+		}
 		b.WriteByte('(')
 		for i, arg := range e.Args {
 			if i > 0 {

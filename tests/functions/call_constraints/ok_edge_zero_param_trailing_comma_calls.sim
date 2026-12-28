@@ -1,0 +1,22 @@
+// 测试内容：零参数调用与带尾随逗号的位置实参调用
+// 期望：编译并运行成功
+//@ run
+fn zero() -> i32 {
+    return 0
+}
+
+fn one(x: i32) -> i32 {
+    return x
+}
+
+fn main() {
+    if zero() != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    if one(1,) != 1 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

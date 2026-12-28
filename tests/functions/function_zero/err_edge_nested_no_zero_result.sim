@@ -1,0 +1,13 @@
+// 测试内容：结果类型经 struct 间接包含无零值类型时函数类型无零值
+// 期望：编译错误 missing-zero-value，位置覆盖函数类型注解
+//@ error missing-zero-value
+type Empty enum {}
+type Box struct {
+    e: Empty,
+}
+
+fn main() {
+    let f: ⟦() -> Box⟧
+    f;
+    {}
+}

@@ -1,0 +1,20 @@
+// 测试内容：函数调用只接受位置实参且按形参顺序匹配
+// 期望：编译并运行成功
+//@ run
+fn sub(a: i32, b: i32) -> i32 {
+    return a - b
+}
+
+fn main() {
+    let result: i32 = sub(10, 3)
+    if result != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let f: (i32, i32) -> i32 = sub
+    if f(9, 4) != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

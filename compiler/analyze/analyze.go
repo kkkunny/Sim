@@ -34,6 +34,11 @@ type Analyzer struct {
 	constMode       bool
 	currentFunction *hir.Function
 	loops           []*loopInfo
+	hiddenFunctions []*hir.Function
+	zeroFunctions   map[types.Type]*hir.Function
+	hiddenCounter   int
+	closureParents  map[*hir.Function]*hir.Function
+	captures        map[*hir.Function]map[*hir.Local]*hir.Capture
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -63,6 +68,11 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.typeSymbols = make(map[string]*typeSymbol)
 	a.typeOrder = nil
 	a.constsOrder = nil
+	a.hiddenFunctions = nil
+	a.zeroFunctions = make(map[types.Type]*hir.Function)
+	a.hiddenCounter = 0
+	a.closureParents = make(map[*hir.Function]*hir.Function)
+	a.captures = make(map[*hir.Function]map[*hir.Local]*hir.Capture)
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
@@ -262,6 +272,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 		item.fn.Body = a.analyzeFunctionBody(item.decl, item.fn)
 	}
+	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
 	return pkg
 }
 

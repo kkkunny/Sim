@@ -271,6 +271,24 @@ func (t *TupleType) Position() reader.Position {
 	return reader.Mix(t.LParen.Pos, t.RParen.Pos)
 }
 
+type FunctionType struct {
+	LParen token.Token
+	Params []TypeExpr
+	RParen token.Token
+	Arrow  token.Token
+	Result TypeExpr
+}
+
+func (*FunctionType) typeNode() {}
+
+func (t *FunctionType) Position() reader.Position {
+	end := t.Result.Position()
+	if t.Result == nil {
+		end = t.Arrow.Pos
+	}
+	return reader.Mix(t.LParen.Pos, end)
+}
+
 type LetStmt struct {
 	Let   token.Token
 	Mut   bool
@@ -366,8 +384,7 @@ func (e *PathExpr) Position() reader.Position {
 }
 
 type CallExpr struct {
-	Callee token.Token
-	Path   []token.Token
+	Callee Expr
 	LParen token.Token
 	Args   []Expr
 	RParen token.Token
@@ -376,7 +393,7 @@ type CallExpr struct {
 func (*CallExpr) exprNode() {}
 
 func (e *CallExpr) Position() reader.Position {
-	return reader.Mix(e.Callee.Pos, e.RParen.Pos)
+	return reader.Mix(e.Callee.Position(), e.RParen.Pos)
 }
 
 type IntegerLit struct {

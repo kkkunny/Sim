@@ -107,6 +107,30 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 			elems[i] = elemType
 		}
 		return types.NewTuple(elems)
+	case *ast.FunctionType:
+		params := make([]types.Type, len(t.Params))
+		for i, paramExpr := range t.Params {
+			paramType := a.resolveTypeExpr(paramExpr)
+			if paramType == nil {
+				return nil
+			}
+			if types.Equal(paramType, types.UnitType) {
+				a.reporter.Report(report.NewError(
+					paramExpr.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("use a value type for function parameters"))
+				return nil
+			}
+			params[i] = paramType
+		}
+		if t.Result == nil {
+			return nil
+		}
+		result := a.resolveTypeExpr(t.Result)
+		if result == nil {
+			return nil
+		}
+		return &types.Function{Params: params, Result: result}
 	default:
 		return nil
 	}

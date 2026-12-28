@@ -1,0 +1,12 @@
+// 测试内容：通过函数值调用时参数个数必须匹配
+// 期望：编译错误 argument-count，位置覆盖调用表达式
+//@ error argument-count
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main() {
+    let f: (i32, i32) -> i32 = add
+    ⟦f(1)⟧;
+    {}
+}

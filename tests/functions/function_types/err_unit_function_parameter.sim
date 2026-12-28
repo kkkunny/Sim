@@ -1,0 +1,7 @@
+// 测试内容：函数类型的参数不能是 unit
+// 期望：编译错误 unit-not-return-type，位置覆盖参数类型中的 unit
+//@ error unit-not-return-type
+fn use_cb(cb: (⟦unit⟧) -> i32) {
+}
+
+fn main() {}

@@ -37,7 +37,15 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		}
 		loaded := g.builder.Load[llvm.DynT](slot, t.DynType(), e.Local.Name)
 		return loaded.Value, true, nil
+	case *hir.FunctionValueExpr:
+		return g.functionValueExpr(e)
 	case *hir.CallExpr:
+		if e.CalleeValue != nil {
+			return g.callValue(e)
+		}
+		if e.Callee == nil {
+			return value{}, false, fmt.Errorf("call has no callee")
+		}
 		if e.Type == nil {
 			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
 		}
