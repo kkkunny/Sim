@@ -109,6 +109,26 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 		return types.NewTuple(elems)
 	case *ast.FunctionType:
 		return a.resolveFunctionType(t)
+	case *ast.RefType:
+		elem := a.resolveTypeExpr(t.Elem)
+		if elem == nil {
+			return nil
+		}
+		if _, nested := elem.(*types.Ref); nested {
+			a.reporter.Report(report.NewError(
+				t.Position(), report.NestedReference,
+				"reference types cannot be nested",
+			).WithHelp("references are single-level borrows; write `&T` or `&mut T`"))
+			return nil
+		}
+		if types.Equal(elem, types.UnitType) {
+			a.reporter.Report(report.NewError(
+				t.Elem.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("use a value type behind the reference"))
+			return nil
+		}
+		return &types.Ref{Elem: elem, Mutable: t.Mutable}
 	default:
 		return nil
 	}

@@ -1,0 +1,7 @@
+// 测试内容：函数参数可使用单层共享借用 &T 与独占借用 &mut T
+// 期望：编译并运行成功
+//@ run
+fn observe(x: &i32) {}
+fn modify(x: &mut i32) {}
+
+fn main() {}

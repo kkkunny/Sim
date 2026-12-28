@@ -419,7 +419,37 @@ func (p *Parser) parseConst() *ast.ConstDecl {
 	}
 }
 
+func (p *Parser) parseRefType() ast.TypeExpr {
+	and := p.current
+	// `&&` 在类型位置按两层引用解析，交由语义分析统一报告“引用不能嵌套”。
+	if and.Kind == token.AndAnd {
+		p.advance()
+		elem := p.parseType()
+		if p.failed {
+			return nil
+		}
+		inner := &ast.RefType{And: and, Elem: elem}
+		return &ast.RefType{And: and, Elem: inner}
+	}
+	p.advance()
+	var mutTok token.Token
+	mutable := false
+	if p.current.Kind == token.Mut {
+		mutTok = p.current
+		mutable = true
+		p.advance()
+	}
+	elem := p.parseType()
+	if p.failed {
+		return nil
+	}
+	return &ast.RefType{And: and, Mutable: mutable, Mut: mutTok, Elem: elem}
+}
+
 func (p *Parser) parseType() ast.TypeExpr {
+	if p.current.Kind == token.BitAnd || p.current.Kind == token.AndAnd {
+		return p.parseRefType()
+	}
 	if p.current.Kind == token.LBracket {
 		lbracket := p.current
 		p.parenDepth++

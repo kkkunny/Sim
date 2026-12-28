@@ -361,6 +361,11 @@ func astTypeString(t ast.TypeExpr) string {
 			result += seg.Text
 		}
 		return result + astTypeArgsString(typ.Args)
+	case *ast.RefType:
+		if typ.Mutable {
+			return "&mut " + astTypeString(typ.Elem)
+		}
+		return "&" + astTypeString(typ.Elem)
 	case *ast.ArrayType:
 		b := new(strings.Builder)
 		b.WriteByte('[')

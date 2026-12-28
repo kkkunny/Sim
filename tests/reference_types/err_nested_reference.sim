@@ -1,0 +1,6 @@
+// 测试内容：引用是单层借用，类型位置不允许 & &T 嵌套引用
+// 期望：编译错误 nested-reference，位置覆盖整个嵌套引用类型
+//@ error nested-reference
+fn take(x: ⟦& &i32⟧) {}
+
+fn main() {}

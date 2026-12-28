@@ -148,6 +148,8 @@ func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (llvm.
 			return nil, err
 		}
 		return info.llvmType, nil
+	case *types.Ref:
+		return ctx.Ptr(0), nil
 	case *types.Function:
 		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Ptr(0)}, false), nil
 	case *types.Nominal:

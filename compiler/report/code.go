@@ -84,6 +84,7 @@ const (
 	MissingTypeBody          Code = "missing-type-body"
 	InvalidTypeArguments     Code = "invalid-type-arguments"
 	TypeArgumentInference    Code = "type-argument-inference"
+	NestedReference          Code = "nested-reference"
 	UnusedMustUse            Code = "unused-must-use"
 )
 
@@ -124,7 +125,7 @@ func CategoryFor(code Code) Category {
 		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
 		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
 		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
-		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference:
+		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference, NestedReference:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
 		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal, UnusedMustUse:

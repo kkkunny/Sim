@@ -285,6 +285,16 @@ type Unit struct{}
 func (Unit) typeNode()      {}
 func (Unit) String() string { return "unit" }
 
+// Ref 表示单层借用类型 &T / &mut T。Elem 不能是另一个 Ref。
+type Ref struct {
+	Elem    Type
+	Mutable bool
+}
+
+func (*Ref) typeNode() {}
+
+func (r *Ref) String() string { return formatType(r, make(map[Type]bool)) }
+
 // Function 表示函数类型 (...params) -> result；顶层函数与闭包共享该类型。
 type Function struct {
 	Params []Type
@@ -371,6 +381,11 @@ func formatType(t Type, visiting map[Type]bool) string {
 			}
 		}
 		return result + " }"
+	case *Ref:
+		if t.Mutable {
+			return "&mut " + formatType(t.Elem, visiting)
+		}
+		return "&" + formatType(t.Elem, visiting)
 	case *Function:
 		result := "("
 		for i, param := range t.Params {
@@ -492,6 +507,10 @@ func Equal(a, b Type) bool {
 		}
 		return true
 	}
+	if ra, ok := a.(*Ref); ok {
+		rb, ok := b.(*Ref)
+		return ok && ra.Mutable == rb.Mutable && Equal(ra.Elem, rb.Elem)
+	}
 	if fa, ok := a.(*Function); ok {
 		fb, ok := b.(*Function)
 		if !ok || len(fa.Params) != len(fb.Params) || !Equal(fa.Result, fb.Result) {
@@ -559,6 +578,8 @@ func hasZero(t Type, visiting map[Type]bool) bool {
 		}
 		first := t.Variants[0]
 		return first.Type == nil || hasZero(first.Type, visiting)
+	case *Ref:
+		return false
 	case *Function:
 		if t.Result == nil || Equal(t.Result, UnitType) {
 			return true

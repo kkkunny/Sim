@@ -1,0 +1,6 @@
+// 测试内容：独占借用同样只有一层，不允许 &mut &T 嵌套引用
+// 期望：编译错误 nested-reference，位置覆盖整个嵌套引用类型
+//@ error nested-reference
+fn take(x: ⟦&mut &i32⟧) {}
+
+fn main() {}

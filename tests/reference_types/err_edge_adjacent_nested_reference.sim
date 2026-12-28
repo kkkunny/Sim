@@ -1,0 +1,6 @@
+// 测试内容：类型位置的 && 仍按最长匹配为逻辑与 token，但不能表示两层引用
+// 期望：编译错误 nested-reference，位置覆盖整个 &&T
+//@ error nested-reference
+fn take(x: ⟦&&i32⟧) {}
+
+fn main() {}

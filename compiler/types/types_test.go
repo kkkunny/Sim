@@ -66,6 +66,29 @@ func TestEnumZeroValueFollowsFirstVariant(t *testing.T) {
 	}
 }
 
+func TestReferenceTypeStringEqualityAndZero(t *testing.T) {
+	shared := &types.Ref{Elem: types.I32}
+	mutable := &types.Ref{Elem: types.I32, Mutable: true}
+	if got := shared.String(); got != "&i32" {
+		t.Fatalf("shared reference string = %q, want %q", got, "&i32")
+	}
+	if got := mutable.String(); got != "&mut i32" {
+		t.Fatalf("mutable reference string = %q, want %q", got, "&mut i32")
+	}
+	if !types.Equal(shared, &types.Ref{Elem: types.I32}) {
+		t.Fatal("references with equal element types must be equal")
+	}
+	if types.Equal(shared, mutable) {
+		t.Fatal("shared and mutable references must not be equal")
+	}
+	if types.Equal(shared, types.I32) {
+		t.Fatal("reference type must not equal its element type")
+	}
+	if types.HasZero(shared) || types.HasZero(mutable) {
+		t.Fatal("reference types must not have a zero value")
+	}
+}
+
 func TestNominalTypeEqualityAndZero(t *testing.T) {
 	a := &types.Nominal{Name: "A", Underlying: types.I32}
 	b := &types.Nominal{Name: "B", Underlying: types.I32}

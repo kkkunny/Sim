@@ -145,6 +145,11 @@ func walkType(t TypeExpr, visitor Visitor) {
 		for _, arg := range typ.Args {
 			walkType(arg, visitor)
 		}
+	case *RefType:
+		if typ == nil {
+			return
+		}
+		walkType(typ.Elem, visitor)
 	case *ArrayType:
 		if typ == nil {
 			return

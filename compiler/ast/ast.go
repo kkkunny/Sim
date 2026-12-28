@@ -235,6 +235,20 @@ func (t *TypeName) Position() reader.Position {
 	return t.Name.Pos
 }
 
+// RefType 是单层借用类型 &T 或 &mut T；Elem 不能再是引用类型。
+type RefType struct {
+	And     token.Token
+	Mutable bool
+	Mut     token.Token
+	Elem    TypeExpr
+}
+
+func (*RefType) typeNode() {}
+
+func (t *RefType) Position() reader.Position {
+	return reader.Mix(t.And.Pos, t.Elem.Position())
+}
+
 type ArrayType struct {
 	LBracket token.Token
 	Length   Expr
