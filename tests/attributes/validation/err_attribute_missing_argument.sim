@@ -1,0 +1,6 @@
+// 测试内容：要求参数的属性缺少参数时报错
+// 期望：编译错误 invalid-attribute-argument
+//@ error invalid-attribute-argument
+@⟦import⟧
+const X: i32
+fn main() {}

@@ -1,0 +1,6 @@
+// 测试内容：属性参数不匹配报错
+// 期望：编译错误 invalid-attribute-argument
+//@ error invalid-attribute-argument
+@must_use(⟦x⟧)
+type T struct { x: i32 }
+fn main() {}

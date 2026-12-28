@@ -2,11 +2,12 @@ package parse
 
 import (
 	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
-func (p *Parser) parseFn() *ast.FnDecl {
+func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 	fn := p.expect(token.Fn, "`fn`")
 	name := p.expect(token.Ident, "function name")
 	lparen := p.expect(token.LParen, "`(`")
@@ -79,10 +80,15 @@ func (p *Parser) parseFn() *ast.FnDecl {
 		}
 	}
 
-	lbrace := p.expect(token.LBrace, "`{`")
-	if p.failed {
+	if p.current.Kind != token.LBrace {
+		if allowNoBody {
+			return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result}
+		}
+		p.expect(token.LBrace, "`{`")
 		return nil
 	}
+	lbrace := p.current
+	p.advance()
 	body := p.parseBlock(lbrace)
 	if p.failed {
 		return nil
@@ -129,7 +135,7 @@ func (p *Parser) parseUse() *ast.UseDecl {
 	}
 }
 
-func (p *Parser) parseTypeDecl() *ast.TypeDecl {
+func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 	typeTok := p.expect(token.Type, "`type`")
 	name := p.expect(token.Ident, "type name")
 	if p.failed {
@@ -155,6 +161,12 @@ func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 			Type: typeTok,
 			Name: name,
 			Enum: body,
+		}
+	}
+	if allowNoBody && (isSeparator(p.current.Kind) || p.current.Kind == token.Eof) {
+		return &ast.TypeDecl{
+			Type: typeTok,
+			Name: name,
 		}
 	}
 	var assign token.Token
@@ -393,10 +405,17 @@ func (p *Parser) parseType() ast.TypeExpr {
 		if p.failed {
 			return nil
 		}
-		if len(segments) == 1 {
-			return &ast.TypeName{Name: tok}
+		var args []ast.TypeExpr
+		if p.current.Kind == token.Lt {
+			args = p.parseTypeArgs()
+			if p.failed {
+				return nil
+			}
 		}
-		return &ast.TypePath{Segments: segments}
+		if len(segments) == 1 {
+			return &ast.TypeName{Name: tok, Args: args}
+		}
+		return &ast.TypePath{Segments: segments, Args: args}
 	}
 	if p.current.Kind == token.LParen {
 		lparen := p.current
@@ -463,6 +482,83 @@ func (p *Parser) parseType() ast.TypeExpr {
 	p.reporter.Error(p.current.Pos, report.ExpectedToken, "expected a type, found %s", describeToken(p.current))
 	p.failed = true
 	return nil
+}
+
+func (p *Parser) parseTypeArgs() []ast.TypeExpr {
+	p.expect(token.Lt, "`<`")
+	if p.failed {
+		return nil
+	}
+	var args []ast.TypeExpr
+	for {
+		arg := p.parseType()
+		if p.failed {
+			return nil
+		}
+		args = append(args, arg)
+		if p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.Gt || p.current.Kind == token.Shr {
+				break
+			}
+			continue
+		}
+		break
+	}
+	if !p.consumeTypeArgGt() {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `>`, found %s", describeToken(p.current))
+		p.failed = true
+		return nil
+	}
+	return args
+}
+
+func (p *Parser) consumeTypeArgGt() bool {
+	switch p.current.Kind {
+	case token.Gt:
+		gt := p.current
+		p.advance()
+		if p.parenDepth == 0 && gt.Pos.Source != nil && p.current.Pos.Source == gt.Pos.Source &&
+			p.current.Kind != token.Newline && p.current.Kind != token.Eof &&
+			p.current.Pos.Begin > gt.Pos.End {
+			data := gt.Pos.Source.Bytes()
+			hasNewline := false
+			for _, b := range data[gt.Pos.End:p.current.Pos.Begin] {
+				if b == '\n' {
+					hasNewline = true
+					break
+				}
+			}
+			if hasNewline {
+				next := p.current
+				p.current = token.Token{
+					Kind: token.Newline,
+					Pos: reader.Position{
+						Source: gt.Pos.Source,
+						Begin:  gt.Pos.End,
+						End:    next.Pos.Begin,
+					},
+				}
+				p.buffered = append([]token.Token{next}, p.buffered...)
+			}
+		}
+		return true
+	case token.Shr:
+		tok := p.current
+		p.current = token.Token{
+			Kind: token.Gt,
+			Text: ">",
+			Pos: reader.Position{
+				Source: tok.Pos.Source,
+				Begin:  tok.Pos.Begin + 1,
+				End:    tok.Pos.End,
+			},
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // parseGroup 解析分组表达式 (Expr) 或元组字面量；圆括号内的换行由 parenDepth 忽略。

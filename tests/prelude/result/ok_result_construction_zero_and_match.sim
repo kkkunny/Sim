@@ -1,0 +1,30 @@
+// 测试内容：Result<T, E> 支持 Ok/Err 构造、零值 Ok(零值) 与 match 处理
+// 期望：编译并运行成功
+//@ run
+type MyErr enum { Empty, Invalid }
+
+fn parse(flag: bool) -> Result<i32, MyErr> {
+    if flag { return Result::Ok(11) }
+    return Result::Err(MyErr::Invalid)
+}
+
+fn main() {
+    let z: Result<i32, MyErr>
+    let _ = z
+    let ok: i32 = match parse(true) {
+        Result::Ok(v) => v,
+        Result::Err(e) => match e {
+            MyErr::Empty => 1,
+            MyErr::Invalid => 2,
+        },
+    }
+    let _ = ok
+    let err: i32 = match parse(false) {
+        Result::Ok(v) => v,
+        Result::Err(e) => match e {
+            MyErr::Empty => 3,
+            MyErr::Invalid => 4,
+        },
+    }
+    let _ = err
+}

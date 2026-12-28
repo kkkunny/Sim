@@ -21,8 +21,9 @@ func (a *Analyzer) finishScope(scope *localScope) {
 	}
 }
 
-func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt {
+func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 	mark := a.reporter.Mark()
+	discard := stmt.Name.Text == "_"
 
 	var declared types.Type
 	hasAnnotation := stmt.Type != nil
@@ -33,7 +34,9 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 				stmt.Type.Position(), report.UnitNotReturnType,
 				"unit is only allowed as a function return type",
 			).WithHelp("remove the `unit` annotation; local bindings must have a value type"))
-			a.bindErroredLocal(scope, stmt)
+			if !discard {
+				a.bindErroredLocal(scope, stmt)
+			}
 			return nil
 		}
 	}
@@ -47,6 +50,34 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) *hir.LetStmt
 			expected.reason = fmt.Sprintf("`%s` is declared with type `%s` here", stmt.Name.Text, declared)
 		}
 		init, initType = a.analyzeExprWith(stmt.Value, expected)
+	}
+
+	if discard {
+		if hasAnnotation && declared == nil {
+			return nil
+		}
+		if stmt.Value == nil {
+			if !hasAnnotation {
+				a.reporter.Report(report.NewError(
+					stmt.Name.Pos, report.MissingLetTypeOrValue,
+					"let binding `_` requires an initializer",
+				).WithHelp("write `let _ = value` to discard a value"))
+				return nil
+			}
+			if !types.HasZero(declared) {
+				a.reporter.Report(report.NewError(
+					stmt.Type.Position(), report.MissingZeroValue,
+					"type `%s` has no zero value; provide an initializer", declared,
+				).WithHelp("initialize the discard binding explicitly, for example `let _: %s = ...`", declared))
+				return nil
+			}
+			init = zeroExpr(declared, stmt.Name.Pos)
+			return &hir.DiscardStmt{Value: init, Pos: stmt.Position()}
+		}
+		if init == nil || initType == nil {
+			return nil
+		}
+		return &hir.DiscardStmt{Value: init, Pos: stmt.Position()}
 	}
 
 	if hasAnnotation && declared == nil {

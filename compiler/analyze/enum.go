@@ -26,6 +26,9 @@ func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
 	if t, ok := a.globTypes[name]; ok {
 		return t, true
 	}
+	if name == "Ordering" {
+		return types.PreludeOrdering(), true
+	}
 	return nil, false
 }
 
@@ -40,13 +43,196 @@ func (a *Analyzer) hasNamedType(name string) bool {
 func (a *Analyzer) isEnumPath(path []token.Token) bool {
 	switch len(path) {
 	case 2:
-		return a.hasNamedType(path[0].Text)
+		return a.hasNamedType(path[0].Text) || path[0].Text == "Ordering" ||
+			(types.IsPreludeGenericName(path[0].Text) && !a.hasNamedType(path[0].Text))
 	case 3:
 		_, ok := a.imports[path[0].Text]
 		return ok
 	default:
 		return false
 	}
+}
+
+func (a *Analyzer) isPreludeEnumPath(path []token.Token) bool {
+	return len(path) == 2 && types.IsPreludeGenericName(path[0].Text) && !a.hasNamedType(path[0].Text)
+}
+
+func preludeVariantNames(name string) []string {
+	switch name {
+	case "Option":
+		return []string{"None", "Some"}
+	case "Result":
+		return []string{"Ok", "Err"}
+	default:
+		return nil
+	}
+}
+
+func preludeVariantTemplate(name, variant string) (int, bool) {
+	switch name {
+	case "Option":
+		if variant == "None" {
+			return 0, true
+		}
+		if variant == "Some" {
+			return 1, true
+		}
+	case "Result":
+		if variant == "Ok" {
+			return 0, true
+		}
+		if variant == "Err" {
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
+func preludeInstanceOf(t types.Type, want string) (*types.Nominal, *types.Enum, bool) {
+	n, ok := t.(*types.Nominal)
+	if !ok || n.GenericKey == "" || n.Name != want || len(n.TypeArgs) == 0 {
+		return nil, nil, false
+	}
+	en, ok := n.Underlying.(*types.Enum)
+	if !ok {
+		return nil, nil, false
+	}
+	return n, en, true
+}
+
+func (a *Analyzer) reportUnknownPreludeVariant(base string, variantTok token.Token) {
+	diag := report.NewError(
+		variantTok.Pos, report.UnknownVariant,
+		"enum `%s` has no variant `%s`", base, variantTok.Text,
+	)
+	candidates := preludeVariantNames(base)
+	a.addDidYouMean(diag, variantTok.Text, candidates)
+	addAvailableNames(diag, "variants of this enum", candidates)
+	a.reporter.Report(diag)
+}
+
+func (a *Analyzer) analyzePreludeVariantValue(expr *ast.PathExpr, expected types.Type) (hir.Expr, types.Type) {
+	base := expr.Path[0].Text
+	variantTok := expr.Path[1]
+	idx, ok := preludeVariantTemplate(base, variantTok.Text)
+	if !ok {
+		a.reportUnknownPreludeVariant(base, variantTok)
+		return nil, nil
+	}
+	display := strings.Join(tokenTexts(expr.Path), "::")
+	n, en, matched := preludeInstanceOf(expected, base)
+	if !matched {
+		arity, _ := types.PreludeGenericArity(base)
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.TypeArgumentInference,
+			"cannot infer all %d type argument(s) of `%s`", arity, display,
+		).WithHelp("add a type annotation such as `%s<...>`", base))
+		return nil, nil
+	}
+	if en.Variants[idx].Type != nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` requires one argument", display,
+		).WithHelp("construct it as `%s(value)`", display))
+		return nil, nil
+	}
+	return &hir.EnumLit{
+		Pos:          expr.Position(),
+		Type:         n,
+		VariantIndex: idx,
+	}, n
+}
+
+func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type) {
+	base := path[0].Text
+	variantTok := path[1]
+	templateIdx, ok := preludeVariantTemplate(base, variantTok.Text)
+	if !ok {
+		a.reportUnknownPreludeVariant(base, variantTok)
+		return nil, nil
+	}
+	display := strings.Join(tokenTexts(path), "::")
+
+	if n, en, matched := preludeInstanceOf(expected, base); matched {
+		variant := en.Variants[templateIdx]
+		if variant.Type == nil {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.VariantArgCount,
+				"unit variant `%s` does not take a payload", display,
+			).WithHelp("write `%s` without parentheses", display))
+			return nil, nil
+		}
+		if len(expr.Args) != 1 {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.VariantArgCount,
+				"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
+			).WithHelp("pass exactly one payload argument"))
+			return nil, nil
+		}
+		mark := a.reporter.Mark()
+		payload, payloadType := a.analyzeExprWith(expr.Args[0], expectation{
+			typ:    variant.Type,
+			pos:    variant.Pos,
+			reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, variant.Type),
+			code:   report.ArgumentTypeMismatch,
+		})
+		if payload == nil || payloadType == nil || mark.Changed() {
+			return nil, nil
+		}
+		if !types.Equal(payloadType, variant.Type) {
+			a.reportTypeMismatch(expr.Args[0].Position(), expectation{
+				typ:    variant.Type,
+				pos:    variant.Pos,
+				reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, variant.Type),
+				code:   report.ArgumentTypeMismatch,
+			}, payloadType)
+			return nil, nil
+		}
+		return &hir.EnumLit{
+			Pos:          expr.Position(),
+			Type:         n,
+			VariantIndex: templateIdx,
+			Payload:      payload,
+		}, n
+	}
+
+	// 无匹配的期望类型时，Unit 变体无法推断类型实参。
+	if base == "Option" && variantTok.Text == "None" {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"unit variant `%s` does not take a payload", display,
+		).WithHelp("write `%s` without parentheses", display))
+		return nil, nil
+	}
+	switch base {
+	case "Result":
+		// Result 的错误类型或成功类型无法从单个负载推断。
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.TypeArgumentInference,
+			"cannot infer all type arguments of `%s`", display,
+		).WithHelp("add an expected `Result<T, E>` type at this position"))
+		return nil, nil
+	case "Option":
+		if len(expr.Args) != 1 {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.VariantArgCount,
+				"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
+			).WithHelp("pass exactly one payload argument"))
+			return nil, nil
+		}
+		payload, payloadType := a.analyzeExpr(expr.Args[0], nil)
+		if payload == nil || payloadType == nil {
+			return nil, nil
+		}
+		instance, _ := types.InstantiatePreludeGeneric("Option", []types.Type{payloadType})
+		return &hir.EnumLit{
+			Pos:          expr.Position(),
+			Type:         instance,
+			VariantIndex: templateIdx,
+			Payload:      payload,
+		}, instance
+	}
+	return nil, nil
 }
 
 func enumVariantCandidates(en *types.Enum) []string {
@@ -137,7 +323,10 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 	}, true
 }
 
-func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr, expected types.Type) (hir.Expr, types.Type) {
+	if a.isPreludeEnumPath(expr.Path) {
+		return a.analyzePreludeVariantValue(expr, expected)
+	}
 	ref, ok := a.resolveEnumVariantPath(expr.Path, expr.Position())
 	if !ok {
 		return nil, nil
@@ -157,7 +346,10 @@ func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr) (hir.Expr, types.
 	}, ref.typ
 }
 
-func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Token) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type) {
+	if a.isPreludeEnumPath(path) {
+		return a.analyzePreludeConstruction(expr, path, expected)
+	}
 	ref, ok := a.resolveEnumVariantPath(path, expr.Position())
 	if !ok {
 		return nil, nil

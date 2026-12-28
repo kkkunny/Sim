@@ -132,7 +132,19 @@ func walkType(t TypeExpr, visitor Visitor) {
 	}
 	switch typ := t.(type) {
 	case *TypeName:
+		if typ == nil {
+			return
+		}
+		for _, arg := range typ.Args {
+			walkType(arg, visitor)
+		}
 	case *TypePath:
+		if typ == nil {
+			return
+		}
+		for _, arg := range typ.Args {
+			walkType(arg, visitor)
+		}
 	case *ArrayType:
 		if typ == nil {
 			return

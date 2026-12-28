@@ -31,6 +31,8 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, st)
 		} else if en, ok := td.Underlying.(*types.Enum); ok {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, en)
+		} else if td.Underlying == nil {
+			fmt.Fprintf(b, "type %s\n", td.Name)
 		} else {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, td.Type)
 		}
@@ -72,6 +74,9 @@ func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {
 			}
 			fmt.Fprintf(b, "%s: %s = ", s.Local.Name, s.Local.Type)
 			printHIRExpr(b, s.Init)
+		case *hir.DiscardStmt:
+			b.WriteString("let _ = ")
+			printHIRExpr(b, s.Value)
 		case *hir.ContinueStmt:
 			b.WriteString("continue")
 		case *hir.BreakStmt:

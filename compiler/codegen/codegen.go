@@ -19,7 +19,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 	functionsHir := programFunctions(program)
 	symbols := make(map[string]bool, len(functionsHir))
 	for _, fn := range functionsHir {
-		sym := mangle.FunctionSymbol(fn)
+		sym := functionSymbol(fn)
 		if symbols[sym] {
 			return fmt.Errorf("duplicate function %q reached codegen", fn.Name)
 		}
@@ -59,13 +59,20 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			return fmt.Errorf("function %s return type: %w", fn.Name, err)
 		}
 		fnType := ctx.Fn(retType, paramTypes, false)
-		llvmFn := module.NewFunction(mangle.FunctionSymbol(fn), fnType)
-		llvmFn.SetLinkage(llvm.LinkageInternal)
+		llvmFn := module.NewFunction(functionSymbol(fn), fnType)
+		if fn.External || fn.ExportSymbol != "" {
+			llvmFn.SetLinkage(llvm.LinkageExternal)
+		} else {
+			llvmFn.SetLinkage(llvm.LinkageInternal)
+		}
 		functions[fn] = llvmFn
 	}
 
 	stringCounter := 0
 	for _, fn := range functionsHir {
+		if fn.External {
+			continue
+		}
 		llvmFn := functions[fn]
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
 
@@ -124,4 +131,14 @@ func programFunctions(program *hir.Program) []*hir.Function {
 		functions = append(functions, pkg.Functions...)
 	}
 	return functions
+}
+
+func functionSymbol(fn *hir.Function) string {
+	if fn.External && fn.ImportSymbol != "" {
+		return fn.ImportSymbol
+	}
+	if fn.ExportSymbol != "" {
+		return fn.ExportSymbol
+	}
+	return mangle.FunctionSymbol(fn)
 }

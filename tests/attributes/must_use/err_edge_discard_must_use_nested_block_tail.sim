@@ -1,0 +1,11 @@
+// 测试内容：边界：嵌套块尾部的 @must_use 值在语句上下文被丢弃时报错
+// 期望：编译错误 unused-must-use
+//@ error unused-must-use
+@must_use
+type Token struct { value: i32 }
+fn make() -> Token { return Token { value: 1 } }
+fn main() {
+    {
+        ⟦make()⟧
+    }
+}

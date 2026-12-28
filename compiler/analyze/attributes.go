@@ -1,0 +1,144 @@
+package analyze
+
+import (
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+)
+
+type declAttrInfo struct {
+	mustUse       bool
+	importPresent bool
+	importSymbol  string
+	exportPresent bool
+	exportSymbol  string
+	opaquePresent bool
+	opaqueValid   bool
+}
+
+func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo {
+	var info declAttrInfo
+	for _, attr := range attrs {
+		if attr == nil {
+			continue
+		}
+		name := attr.Name.Text
+		switch name {
+		case "must_use":
+			if attr.HasArg {
+				a.reportAttrArg(attr, "attribute `@must_use` does not take an argument")
+				continue
+			}
+			td, ok := decl.(*ast.TypeDecl)
+			if !ok || !isMustUseTarget(td) {
+				a.reportAttrTarget(attr, "`@must_use` can only be used on a top-level `type` definition (struct, enum, or nominal newtype)")
+				continue
+			}
+			info.mustUse = true
+		case "repr":
+			argOK := true
+			if !attr.HasArg {
+				a.reportAttrMissingArg(attr, "attribute `@repr` requires one argument, for example `@repr(c)`")
+				argOK = false
+			} else if attr.Arg.Text != "c" {
+				a.reportAttrArg(attr, "unsupported argument `%s` for `@repr`; only `c` is supported", attr.Arg.Text)
+				argOK = false
+			}
+			td, ok := decl.(*ast.TypeDecl)
+			if !ok || td.Struct == nil {
+				a.reportAttrTarget(attr, "`@repr(c)` can only be used on a `type Name struct { ... }` declaration")
+			} else if !argOK {
+				// 参数错误已报告。
+			}
+		case "opaque":
+			info.opaquePresent = true
+			if attr.HasArg {
+				a.reportAttrArg(attr, "attribute `@opaque` does not take an argument")
+				continue
+			}
+			td, ok := decl.(*ast.TypeDecl)
+			if !ok || !isOpaqueTarget(td) {
+				a.reportAttrTarget(attr, "`@opaque` can only be used on a body-less top-level `type Name` declaration")
+				continue
+			}
+			info.opaqueValid = true
+		case "import":
+			info.importPresent = true
+			argOK := true
+			if !attr.HasArg {
+				a.reportAttrMissingArg(attr, "attribute `@import` requires one C symbol argument, for example `@import(c_puts)`")
+				argOK = false
+			}
+			if argOK {
+				info.importSymbol = attr.Arg.Text
+			}
+			targetOK := false
+			switch d := decl.(type) {
+			case *ast.FnDecl:
+				targetOK = d.Body == nil
+			case *ast.ConstDecl:
+				targetOK = d.Value == nil
+			}
+			if !targetOK {
+				a.reportAttrTarget(attr, "`@import` can only be used on a top-level function without a body or a constant without an initializer")
+			}
+		case "export":
+			info.exportPresent = true
+			argOK := true
+			if !attr.HasArg {
+				a.reportAttrMissingArg(attr, "attribute `@export` requires one C symbol argument, for example `@export(c_add)`")
+				argOK = false
+			}
+			if argOK {
+				info.exportSymbol = attr.Arg.Text
+			}
+			declFn, ok := decl.(*ast.FnDecl)
+			if !ok || declFn.Body == nil {
+				a.reportAttrTarget(attr, "`@export` can only be used on a top-level function with a body")
+			}
+		default:
+			pos := attr.Name.Pos
+			if attr.Name.Text == "" {
+				pos = attr.Position()
+			}
+			a.reporter.Report(report.NewError(
+				pos, report.UnknownAttribute,
+				"unknown attribute `@%s`", name,
+			).WithHelp("supported attributes are `@must_use`, `@import`, `@export`, `@repr`, and `@opaque`"))
+		}
+	}
+	return info
+}
+
+func isMustUseTarget(td *ast.TypeDecl) bool {
+	if td == nil {
+		return false
+	}
+	if td.Struct != nil || td.Enum != nil {
+		return true
+	}
+	return td.Underlying != nil && td.Assign.Kind != token.Assign
+}
+
+func isOpaqueTarget(td *ast.TypeDecl) bool {
+	if td == nil {
+		return false
+	}
+	return td.Struct == nil && td.Enum == nil && td.Underlying == nil && td.Assign.Kind == 0
+}
+
+func (a *Analyzer) reportAttrArg(attr *ast.Attr, format string, args ...any) {
+	pos := attr.Position()
+	if attr.HasArg {
+		pos = attr.Arg.Pos
+	}
+	a.reporter.Report(report.NewError(pos, report.InvalidAttributeArgument, format, args...))
+}
+
+func (a *Analyzer) reportAttrMissingArg(attr *ast.Attr, format string, args ...any) {
+	a.reporter.Report(report.NewError(attr.Name.Pos, report.InvalidAttributeArgument, format, args...))
+}
+
+func (a *Analyzer) reportAttrTarget(attr *ast.Attr, format string, args ...any) {
+	a.reporter.Report(report.NewError(attr.Name.Pos, report.InvalidAttributeTarget, format, args...))
+}

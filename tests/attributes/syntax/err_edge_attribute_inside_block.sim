@@ -1,0 +1,6 @@
+// 测试内容：属性只允许出现在顶层声明前，块内属性报语法错误
+// 期望：编译错误 unexpected-token
+//@ error unexpected-token
+fn main() {
+    ⟦@⟧must_use
+}

@@ -1,0 +1,7 @@
+// 测试内容：边界：泛型类型 Option 缺少类型实参时报错
+// 期望：编译错误 invalid-type-arguments
+//@ error invalid-type-arguments
+fn main() {
+    let x: ⟦Option⟧ = 1
+    let _ = x
+}

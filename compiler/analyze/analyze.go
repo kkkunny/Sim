@@ -55,8 +55,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	declPositions := make(map[string]reader.Position)
 	hasMain := false
 	type pendingFn struct {
-		decl *ast.FnDecl
-		fn   *hir.Function
+		decl  *ast.FnDecl
+		fn    *hir.Function
+		attrs declAttrInfo
 	}
 	pendingFns := make([]pendingFn, 0, len(file.Decls))
 	a.typeSymbols = make(map[string]*typeSymbol)
@@ -67,6 +68,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	for _, fileDecl := range file.Decls {
 		switch decl := fileDecl.(type) {
 		case *ast.FnDecl:
+			attrs := a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
 			if defined[name] {
 				diag := report.NewError(
@@ -89,14 +91,18 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				NamePos:        decl.Name.Pos,
 				PackagePath:    a.packagePath,
 				Pub:            decl.Pub,
+				External:       decl.Body == nil && attrs.importPresent,
+				ImportSymbol:   attrs.importSymbol,
+				ExportSymbol:   attrs.exportSymbol,
 				ExplicitResult: decl.Result != nil,
 				Result:         types.UnitType,
 				Pos:            decl.Position(),
 			}
 			pkg.Functions = append(pkg.Functions, fn)
 			a.functions[name] = fn
-			pendingFns = append(pendingFns, pendingFn{decl: decl, fn: fn})
+			pendingFns = append(pendingFns, pendingFn{decl: decl, fn: fn, attrs: attrs})
 		case *ast.ConstDecl:
+			attrs := a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
 			if defined[name] {
 				diag := report.NewError(
@@ -117,11 +123,12 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Pos:     decl.Position(),
 				Pub:     decl.Pub,
 			}
-			sym := &constSymbol{decl: decl, hir: hirConst}
+			sym := &constSymbol{decl: decl, hir: hirConst, attrs: attrs}
 			a.consts[name] = sym
 			a.constsOrder = append(a.constsOrder, sym)
 			pkg.Consts = append(pkg.Consts, hirConst)
 		case *ast.TypeDecl:
+			attrs := a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
 			if defined[name] {
 				diag := report.NewError(
@@ -143,15 +150,17 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Pub:     decl.Pub,
 				Aliased: decl.Assign.Kind == token.Assign,
 			}
-			sym := &typeSymbol{decl: decl, hir: hirDecl}
+			sym := &typeSymbol{decl: decl, hir: hirDecl, attrs: attrs}
 			if !hirDecl.Aliased {
-				sym.nominal = &types.Nominal{Name: name}
+				sym.nominal = &types.Nominal{Name: name, MustUse: attrs.mustUse}
 				sym.resolved = sym.nominal
 				hirDecl.Type = sym.nominal
 			}
 			a.typeSymbols[name] = sym
 			a.typeOrder = append(a.typeOrder, sym)
 			pkg.Types = append(pkg.Types, hirDecl)
+		case *ast.UseDecl:
+			a.validateAttrs(decl.Attrs, decl)
 		}
 	}
 
@@ -241,6 +250,16 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 
 	for _, item := range pendingFns {
+		if item.decl.Body == nil {
+			if !item.attrs.importPresent && len(item.decl.Attrs) == 0 {
+				a.reporter.Report(report.NewError(
+					item.decl.Name.Pos, report.MissingFunctionBody,
+					"function `%s` requires a body", item.fn.Name,
+				).WithHelp("add `{ ... }` or declare it with `@import(c_symbol)`"))
+			}
+			item.fn.Body = &hir.Block{Pos: item.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
+			continue
+		}
 		item.fn.Body = a.analyzeFunctionBody(item.decl, item.fn)
 	}
 	return pkg
@@ -259,7 +278,7 @@ func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.
 	a.loops = nil
 	defer func() { a.loops = prevLoops }()
 	mark := a.reporter.Mark()
-	body := a.analyzeBlock(decl.Body, scope, expectation{})
+	body := a.analyzeBlock(decl.Body, scope, expectation{}, false)
 	if decl.Result != nil && fn.Result != nil && !mark.Changed() {
 		if blockFlow(body).canFallthrough {
 			diag := report.NewError(
@@ -290,7 +309,7 @@ func tailPosition(block *ast.Block) reader.Position {
 	}
 }
 
-func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected expectation) *hir.Block {
+func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected expectation, tailUsed bool) *hir.Block {
 	prev := a.scope
 	a.scope = scope
 	defer func() { a.scope = prev }()
@@ -298,14 +317,15 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ex
 	result := &hir.Block{Pos: block.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
 	terminated := false
 	for i, stmt := range block.Stmts {
+		isTail := i == len(block.Stmts)-1 && !terminated
 		var tailExpected expectation
-		if i == len(block.Stmts)-1 && !terminated {
+		if isTail {
 			tailExpected = expected
 		}
 		switch s := stmt.(type) {
 		case *ast.BlockStmt:
 			childScope := newLocalScope(scope)
-			nested := a.analyzeBlock(s.Block, childScope, tailExpected)
+			nested := a.analyzeBlock(s.Block, childScope, tailExpected, isTail && tailUsed)
 			result.Stmts = append(result.Stmts, &hir.BlockStmt{
 				Block: nested,
 			})
@@ -349,6 +369,13 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ex
 			value, typ := a.analyzeExprWith(s.Value, tailExpected)
 			if value != nil {
 				result.Stmts = append(result.Stmts, &hir.ExprStmt{Value: value, Pos: s.Position()})
+			}
+			if types.IsMustUse(typ) && (!isTail || !tailUsed) {
+				diag := report.NewError(
+					s.Position(), report.UnusedMustUse,
+					"value of `@must_use` type `%s` is discarded", typ,
+				).WithHelp("bind the value, return it, handle it with `match`, or explicitly discard it with `let _ = ...`")
+				a.reporter.Report(diag)
 			}
 			result.Type = typ
 			if types.IsNever(typ) {

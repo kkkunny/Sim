@@ -67,7 +67,7 @@ func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr,
 		typ:    types.UnitType,
 		pos:    expr.Body.Position(),
 		reason: "loop body must evaluate to `unit` here",
-	})
+	}, false)
 	a.loops = a.loops[:len(a.loops)-1]
 	var resultType types.Type = types.UnitType
 	if infinite && loop.hasBreak && loop.breakType != nil {
@@ -181,7 +181,7 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 		thenExpected = nil
 	}
 	branchesMark := a.reporter.Mark()
-	thenBlock := a.analyzeBlock(expr.Then, newLocalScope(a.scope), expectation{typ: thenExpected})
+	thenBlock := a.analyzeBlock(expr.Then, newLocalScope(a.scope), expectation{typ: thenExpected}, expr.Else != nil)
 	if expr.Else == nil {
 		return &hir.IfExpr{
 			Pos:  expr.Position(),

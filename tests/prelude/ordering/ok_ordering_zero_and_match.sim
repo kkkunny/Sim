@@ -1,0 +1,22 @@
+// 测试内容：Ordering 枚举包含 Less/Equal/Greater 且零值为 Less
+// 期望：编译并运行成功
+//@ run
+fn rank(o: Ordering) -> i32 {
+    return match o {
+        Ordering::Less => 0,
+        Ordering::Equal => 1,
+        Ordering::Greater => 2,
+    }
+}
+
+fn main() {
+    let zero: Ordering
+    let a: i32 = rank(zero)
+    let b: i32 = rank(Ordering::Less)
+    let c: i32 = rank(Ordering::Equal)
+    let d: i32 = rank(Ordering::Greater)
+    let _ = a
+    let _ = b
+    let _ = c
+    let _ = d
+}

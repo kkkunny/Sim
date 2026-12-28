@@ -1,0 +1,8 @@
+// 测试内容：边界：丢弃绑定不引入可用变量，表达式中的 _ 是未知标识符
+// 期望：编译错误 unknown-identifier
+//@ error unknown-identifier
+fn main() {
+    let _ = 1
+    let x = ⟦_⟧
+    let _ = x
+}

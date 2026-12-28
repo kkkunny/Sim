@@ -102,7 +102,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		actual = types.BoolType
 	case *ast.PathExpr:
 		if a.isEnumPath(e.Path) {
-			result, actual = a.analyzeEnumVariantValue(e)
+			result, actual = a.analyzeEnumVariantValue(e, expectedType)
 		} else {
 			result, actual = a.analyzeExternalValue(e.Path, e.Position())
 		}
@@ -136,7 +136,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		a.reporter.Report(diag)
 		return nil, nil
 	case *ast.CallExpr:
-		result, actual = a.analyzeCall(e)
+		result, actual = a.analyzeCall(e, expectedType)
 	case *ast.AssignExpr:
 		target, targetType := a.analyzeAssignTarget(e.Target)
 		rhs := expectation{}
@@ -191,7 +191,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 }
 
 func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected expectation) (hir.Expr, types.Type) {
-	block := a.analyzeBlock(expr.Block, newLocalScope(a.scope), expected)
+	block := a.analyzeBlock(expr.Block, newLocalScope(a.scope), expected, true)
 	if block.Type == nil {
 		return nil, nil
 	}
@@ -241,13 +241,13 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 	}, target
 }
 
-func (a *Analyzer) analyzeCall(expr *ast.CallExpr) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Expr, types.Type) {
 	path := expr.Path
 	if len(path) == 0 {
 		path = []token.Token{expr.Callee}
 	}
 	if a.isEnumPath(path) {
-		return a.analyzeEnumConstruction(expr, path)
+		return a.analyzeEnumConstruction(expr, path, expected)
 	}
 	if len(path) > 1 {
 		exp, nameTok, ok := a.resolveExternalPackage(path)

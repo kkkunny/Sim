@@ -77,6 +77,14 @@ const (
 	PatternArgCount          Code = "pattern-arg-count"
 	InvalidPatternBinding    Code = "invalid-pattern-binding"
 	NonExhaustiveMatch       Code = "non-exhaustive-match"
+	UnknownAttribute         Code = "unknown-attribute"
+	InvalidAttributeArgument Code = "invalid-attribute-argument"
+	InvalidAttributeTarget   Code = "invalid-attribute-target"
+	MissingFunctionBody      Code = "missing-function-body"
+	MissingTypeBody          Code = "missing-type-body"
+	InvalidTypeArguments     Code = "invalid-type-arguments"
+	TypeArgumentInference    Code = "type-argument-inference"
+	UnusedMustUse            Code = "unused-must-use"
 )
 
 // Category 对应 docs/guarantees.md 中的编译期保证编号
@@ -108,7 +116,7 @@ func CategoryFor(code Code) Category {
 		ChainedComparison, UnsupportedForIn,
 		InvalidIntegerLiteral, InvalidFloatLiteral, InvalidCharLiteral,
 		UnterminatedChar, UnterminatedString, InvalidEscape,
-		MissingLetTypeOrValue:
+		MissingLetTypeOrValue, MissingFunctionBody, MissingTypeBody:
 		return CategoryG1
 	case TypeMismatch, ConditionTypeMismatch, OperatorTypeMismatch,
 		AssignmentTypeMismatch, ArgumentTypeMismatch, BreakTypeMismatch,
@@ -116,10 +124,10 @@ func CategoryFor(code Code) Category {
 		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
 		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
 		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
-		PatternTypeMismatch:
+		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
-		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal:
+		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal, UnusedMustUse:
 		return CategoryG3
 	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
 		return CategoryG6
@@ -138,7 +146,8 @@ func CategoryFor(code Code) Category {
 	case ConstEvalError, MissingConstInitializer:
 		return CategoryG12
 	case UnknownPath, DependencyCycle, ImportConflict,
-		UnknownType, UnknownIdentifier, UnknownVariant:
+		UnknownType, UnknownIdentifier, UnknownVariant,
+		UnknownAttribute, InvalidAttributeArgument, InvalidAttributeTarget:
 		return CategoryG15
 	default:
 		return CategoryG1

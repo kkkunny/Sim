@@ -1,0 +1,7 @@
+// 测试内容：Ordering 不存在的变体名报错
+// 期望：编译错误 unknown-variant
+//@ error unknown-variant
+fn main() {
+    let o = Ordering::⟦Middle⟧
+    let _ = o
+}

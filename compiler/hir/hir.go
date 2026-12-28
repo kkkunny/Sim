@@ -59,6 +59,9 @@ type Function struct {
 	NamePos        reader.Position
 	PackagePath    string
 	Pub            bool
+	External       bool
+	ImportSymbol   string
+	ExportSymbol   string
 	ExplicitResult bool
 	Params         []*Param
 	Result         types.Type
@@ -105,6 +108,14 @@ type LetStmt struct {
 
 func (*LetStmt) stmtNode()                   {}
 func (s *LetStmt) Position() reader.Position { return s.Pos }
+
+type DiscardStmt struct {
+	Value Expr
+	Pos   reader.Position
+}
+
+func (*DiscardStmt) stmtNode()                   {}
+func (s *DiscardStmt) Position() reader.Position { return s.Pos }
 
 type BreakStmt struct {
 	Value Expr

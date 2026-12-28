@@ -214,6 +214,8 @@ func (l *Lexer) scanToken() token.Token {
 			return l.single(token.LBrace)
 		case '}':
 			return l.single(token.RBrace)
+		case '@':
+			return l.single(token.At)
 		}
 		return l.illegalCharacter()
 	}

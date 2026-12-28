@@ -1,0 +1,26 @@
+// 测试内容：所有内建属性在合法目标与参数下均可通过校验
+// 期望：编译并运行成功
+//@ run
+@must_use
+type Marker enum { A, B }
+
+@repr(c)
+type Raw struct { a: i32, b: i32 }
+
+@opaque
+type Handle
+
+@import(c_puts)
+fn imported_puts(s: str) -> i32
+
+@import(c_var)
+const IMPORTED_VAR: i32
+
+@export(c_add)
+fn exported_add(a: i32, b: i32) -> i32 { return a + b }
+
+fn main() {
+    let _: Marker
+    let _ = Raw { a: 1, b: 2 }
+    let _ = exported_add(1, 2)
+}

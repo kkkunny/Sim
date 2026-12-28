@@ -1,0 +1,46 @@
+// 测试内容：@must_use 值被绑定、返回、传参和 match 处理时合法
+// 期望：编译并运行成功
+//@ run
+@must_use
+type Token struct { value: i32 }
+
+type TokenAlias = Token
+
+@must_use
+type Maybe enum { None, Some: i32 }
+
+@must_use
+type Wrapped i32
+
+fn make(v: i32) -> Token {
+    return Token { value: v }
+}
+
+fn make_alias(v: i32) -> TokenAlias {
+    return Token { value: v }
+}
+
+fn consume(t: Token) -> i32 {
+    let _ = t
+    return 1
+}
+
+fn maybe(flag: bool) -> Maybe {
+    if flag { return Maybe::Some(3) }
+    return Maybe::None
+}
+
+fn main() {
+    let t = make(1)
+    let v = consume(t)
+    let _ = v
+    let t2 = make_alias(2)
+    let _ = consume(t2)
+    let m = maybe(true)
+    let x: i32 = match m {
+        Maybe::None => 0,
+        Maybe::Some(n) => n,
+    }
+    let _ = x
+    let _: Wrapped
+}

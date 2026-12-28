@@ -1,0 +1,28 @@
+// 测试内容：边界：Result 的错误类型 E 可为普通类型（具名 str 新类型与带负载 enum）
+// 期望：编译并运行成功
+//@ run
+type Msg str
+type Failure enum { Missing, Detail: i32 }
+
+fn string_err() -> Result<i32, Msg> {
+    return Result::Err("bad input")
+}
+
+fn enum_err(flag: bool) -> Result<i32, Failure> {
+    if flag { return Result::Err(Failure::Detail(9)) }
+    return Result::Ok(5)
+}
+
+fn main() {
+    let a: Result<i32, Msg> = string_err()
+    let _ = a
+    let b: Result<i32, Failure> = enum_err(false)
+    let v: i32 = match b {
+        Result::Ok(n) => n,
+        Result::Err(e) => match e {
+            Failure::Missing => 0,
+            Failure::Detail(x) => x,
+        },
+    }
+    let _ = v
+}

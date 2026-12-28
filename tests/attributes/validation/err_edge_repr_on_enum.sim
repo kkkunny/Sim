@@ -1,0 +1,6 @@
+// 测试内容：边界：@repr(c) 用于 enum 而非 struct 时报错
+// 期望：编译错误 invalid-attribute-target
+//@ error invalid-attribute-target
+@⟦repr⟧(c)
+type Bad enum { A }
+fn main() {}

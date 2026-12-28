@@ -1,0 +1,6 @@
+// 测试内容：丢弃绑定仍会分析右侧表达式，未知名字报错
+// 期望：编译错误 unknown-identifier
+//@ error unknown-identifier
+fn main() {
+    let _ = ⟦missing⟧
+}

@@ -218,6 +218,9 @@ func (a *Analyzer) analyzeVariantPattern(pattern *ast.VariantPattern, expected t
 		a.reporter.Report(diag)
 		return nil, false
 	}
+	if a.isPreludeEnumPath(pattern.Path) {
+		return a.analyzePreludeVariantPattern(pattern, expected, scope)
+	}
 	ref, ok := a.resolveEnumVariantPath(pattern.Path, pattern.Position())
 	if !ok {
 		return nil, false
@@ -267,6 +270,65 @@ func (a *Analyzer) analyzeVariantPattern(pattern *ast.VariantPattern, expected t
 		Pos:          pattern.Position(),
 		EnumType:     ref.typ,
 		VariantIndex: ref.index,
+		Payload:      payload,
+	}, true
+}
+
+func (a *Analyzer) analyzePreludeVariantPattern(pattern *ast.VariantPattern, expected types.Type, scope *localScope) (hir.Pattern, bool) {
+	base := pattern.Path[0].Text
+	variantTok := pattern.Path[1]
+	idx, ok := preludeVariantTemplate(base, variantTok.Text)
+	if !ok {
+		a.reportUnknownPreludeVariant(base, variantTok)
+		return nil, false
+	}
+	display := strings.Join(tokenTexts(pattern.Path), "::")
+	n, en, matched := preludeInstanceOf(expected, base)
+	if !matched {
+		diag := report.NewError(
+			pattern.Position(), report.PatternTypeMismatch,
+			"pattern for enum `%s` cannot match value of type `%s`", base, expected,
+		).WithHelp("match a value of type `%s` or use `_`", expected)
+		a.reporter.Report(diag)
+		return nil, false
+	}
+	variant := en.Variants[idx]
+	if variant.Type == nil {
+		if pattern.HasArgs {
+			a.reporter.Report(report.NewError(
+				pattern.Position(), report.PatternArgCount,
+				"unit variant `%s` pattern does not take a subpattern", display,
+			).WithHelp("write `%s` without parentheses", display))
+			return nil, false
+		}
+		return &hir.VariantPattern{
+			Pos:          pattern.Position(),
+			EnumType:     n,
+			VariantIndex: idx,
+		}, true
+	}
+	if !pattern.HasArgs {
+		a.reporter.Report(report.NewError(
+			pattern.Position(), report.PatternArgCount,
+			"payload variant `%s` pattern requires one subpattern", display,
+		).WithHelp("write `%s(pattern)`", display))
+		return nil, false
+	}
+	if len(pattern.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			pattern.Position(), report.PatternArgCount,
+			"payload variant `%s` pattern expects one subpattern, found %d", display, len(pattern.Args),
+		).WithHelp("pass exactly one subpattern; use a tuple pattern for tuple payloads"))
+		return nil, false
+	}
+	payload, ok := a.analyzePattern(pattern.Args[0], variant.Type, scope)
+	if !ok {
+		return nil, false
+	}
+	return &hir.VariantPattern{
+		Pos:          pattern.Position(),
+		EnumType:     n,
+		VariantIndex: idx,
 		Payload:      payload,
 	}, true
 }

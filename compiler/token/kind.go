@@ -65,6 +65,7 @@ const (
 	RBracket
 	LBrace
 	RBrace
+	At
 )
 
 func (k Kind) String() string {
@@ -189,6 +190,8 @@ func (k Kind) String() string {
 		return "'{'"
 	case RBrace:
 		return "'}'"
+	case At:
+		return "'@'"
 	default:
 		return fmt.Sprintf("token(%d)", k)
 	}

@@ -24,6 +24,7 @@ const (
 type typeSymbol struct {
 	decl     *ast.TypeDecl
 	hir      *hir.TypeDecl
+	attrs    declAttrInfo
 	state    typeState
 	resolved types.Type
 	nominal  *types.Nominal
@@ -32,7 +33,7 @@ type typeSymbol struct {
 func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	switch t := expr.(type) {
 	case *ast.TypeName:
-		return a.resolveType(t.Name)
+		return a.resolveTypeRef(t.Name, t.Args)
 	case *ast.TypePath:
 		exp, nameTok, ok := a.resolveExternalPackage(t.Segments)
 		if !ok {
@@ -62,6 +63,13 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 				pathPosition(t.Segments), report.PrivateItem,
 				"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
 			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return nil
+		}
+		if len(t.Args) != 0 {
+			a.reporter.Report(report.NewError(
+				pathPosition(t.Segments), report.InvalidTypeArguments,
+				"type `%s` does not take type arguments", decl.Type,
+			).WithHelp("remove the `<...>` type arguments"))
 			return nil
 		}
 		return decl.Type
@@ -102,6 +110,54 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	default:
 		return nil
 	}
+}
+
+func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) types.Type {
+	if len(argExprs) == 0 {
+		if types.IsPreludeGenericName(name.Text) && !a.hasNamedType(name.Text) {
+			arity, _ := types.PreludeGenericArity(name.Text)
+			a.reporter.Report(report.NewError(
+				name.Pos, report.InvalidTypeArguments,
+				"generic type `%s` requires %d type argument(s)", name.Text, arity,
+			).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+			return nil
+		}
+		return a.resolveType(name)
+	}
+	args := make([]types.Type, len(argExprs))
+	for i, argExpr := range argExprs {
+		argType := a.resolveTypeExpr(argExpr)
+		if argType == nil {
+			return nil
+		}
+		if types.Equal(argType, types.UnitType) {
+			a.reporter.Report(report.NewError(
+				argExpr.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("use a value type as a type argument"))
+			return nil
+		}
+		args[i] = argType
+	}
+	if types.IsPreludeGenericName(name.Text) && !a.hasNamedType(name.Text) {
+		if instance, ok := types.InstantiatePreludeGeneric(name.Text, args); ok {
+			return instance
+		}
+		arity, _ := types.PreludeGenericArity(name.Text)
+		a.reporter.Report(report.NewError(
+			name.Pos, report.InvalidTypeArguments,
+			"generic type `%s` expects %d type argument(s), found %d", name.Text, arity, len(args),
+		).WithHelp("provide exactly %d type argument(s)", arity))
+		return nil
+	}
+	if _, ok := types.Builtin(name.Text); ok || a.hasNamedType(name.Text) {
+		a.reporter.Report(report.NewError(
+			name.Pos, report.InvalidTypeArguments,
+			"type `%s` does not take type arguments", name.Text,
+		).WithHelp("remove the `<...>` type arguments"))
+		return nil
+	}
+	return a.resolveType(name)
 }
 
 func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
@@ -151,6 +207,9 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 	}
 	sym, ok := a.typeSymbols[name.Text]
 	if !ok {
+		if name.Text == "Ordering" {
+			return types.PreludeOrdering()
+		}
 		diag := report.NewError(name.Pos, report.UnknownType, "unknown type `%s`", name.Text)
 		a.addDidYouMean(diag, name.Text, a.typeCandidates())
 		diag.WithHelp("declare a type with `type` or check the spelling")
@@ -364,6 +423,26 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 			return nil
 		}
 		underlying = enumType
+	} else if sym.decl.Underlying == nil {
+		if !sym.attrs.opaquePresent {
+			a.reporter.Report(report.NewError(
+				sym.decl.Name.Pos, report.MissingTypeBody,
+				"type `%s` requires a body", sym.decl.Name.Text,
+			).WithHelp("write `type %s = T`, `type %s T`, `type %s struct { ... }`, `type %s enum { ... }`, or annotate an external type with `@opaque`",
+				sym.decl.Name.Text, sym.decl.Name.Text, sym.decl.Name.Text, sym.decl.Name.Text))
+			sym.state = typeFailed
+			return nil
+		}
+		// @opaque 外部类型：保持无底层类型，不参与构造。
+		if sym.nominal == nil {
+			sym.nominal = &types.Nominal{Name: sym.hir.Name}
+		}
+		sym.nominal.MustUse = sym.attrs.mustUse
+		sym.resolved = sym.nominal
+		sym.hir.Type = sym.nominal
+		sym.hir.Aliased = false
+		sym.state = typeDone
+		return sym.nominal
 	} else {
 		underlying = a.resolveTypeExpr(sym.decl.Underlying)
 		if underlying == nil {
@@ -383,6 +462,7 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		sym.nominal = &types.Nominal{Name: sym.hir.Name}
 	}
 	sym.nominal.Underlying = underlying
+	sym.nominal.MustUse = sym.attrs.mustUse
 	sym.resolved = sym.nominal
 	sym.hir.Type = sym.nominal
 	sym.hir.Aliased = false

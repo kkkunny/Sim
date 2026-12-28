@@ -195,6 +195,9 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 	case *hir.ExprStmt:
 		_, _, err := g.expr(s.Value)
 		return err
+	case *hir.DiscardStmt:
+		_, _, err := g.expr(s.Value)
+		return err
 	default:
 		return fmt.Errorf("unsupported statement %T", stmt)
 	}

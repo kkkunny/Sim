@@ -1,0 +1,24 @@
+// 测试内容：Option<T> 支持 Some/None 构造、零值 None 与 match 解包
+// 期望：编译并运行成功
+//@ run
+fn find(flag: bool) -> Option<i32> {
+    if flag { return Option::Some(42) }
+    return Option::None
+}
+
+fn main() {
+    let x: Option<i32>
+    let _ = x
+    let found: i32 = match find(true) {
+        Option::None => 0,
+        Option::Some(v) => v,
+    }
+    let missing: i32 = match find(false) {
+        Option::None => 7,
+        Option::Some(v) => v,
+    }
+    let _ = found
+    let _ = missing
+    let inferred = Option::Some(5)
+    let _ = inferred
+}

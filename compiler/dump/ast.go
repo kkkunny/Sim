@@ -15,6 +15,7 @@ func AST(w io.Writer, file *ast.File) {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
+		printASTAttrs(&b, declAttrList(decl))
 		switch d := decl.(type) {
 		case *ast.FnDecl:
 			fmt.Fprintf(&b, "fn %s(", d.Name.Text)
@@ -34,8 +35,10 @@ func AST(w io.Writer, file *ast.File) {
 				b.WriteString(" -> ")
 				b.WriteString(astTypeString(d.Result))
 			}
-			b.WriteByte(' ')
-			printASTBlock(&b, d.Body, 0)
+			if d.Body != nil {
+				b.WriteByte(' ')
+				printASTBlock(&b, d.Body, 0)
+			}
 		case *ast.ConstDecl:
 			fmt.Fprintf(&b, "const %s: %s", d.Name.Text, astTypeString(d.Type))
 			if d.Value != nil {
@@ -92,6 +95,8 @@ func AST(w io.Writer, file *ast.File) {
 					}
 				}
 				b.WriteString(" }")
+			} else if d.Underlying == nil {
+				fmt.Fprintf(&b, "type %s", d.Name.Text)
 			} else if d.Assign.Kind == 0 {
 				fmt.Fprintf(&b, "type %s %s", d.Name.Text, astTypeString(d.Underlying))
 			} else {
@@ -335,7 +340,7 @@ func printASTPattern(b *strings.Builder, p ast.Pattern) {
 func astTypeString(t ast.TypeExpr) string {
 	switch typ := t.(type) {
 	case *ast.TypeName:
-		return typ.Name.Text
+		return typ.Name.Text + astTypeArgsString(typ.Args)
 	case *ast.TypePath:
 		result := ""
 		for i, seg := range typ.Segments {
@@ -344,7 +349,7 @@ func astTypeString(t ast.TypeExpr) string {
 			}
 			result += seg.Text
 		}
-		return result
+		return result + astTypeArgsString(typ.Args)
 	case *ast.ArrayType:
 		b := new(strings.Builder)
 		b.WriteByte('[')
@@ -364,4 +369,43 @@ func astTypeString(t ast.TypeExpr) string {
 	default:
 		return "<type>"
 	}
+}
+
+func declAttrList(decl ast.Decl) []*ast.Attr {
+	switch d := decl.(type) {
+	case *ast.FnDecl:
+		return d.Attrs
+	case *ast.ConstDecl:
+		return d.Attrs
+	case *ast.TypeDecl:
+		return d.Attrs
+	case *ast.UseDecl:
+		return d.Attrs
+	default:
+		return nil
+	}
+}
+
+func printASTAttrs(b *strings.Builder, attrs []*ast.Attr) {
+	for _, attr := range attrs {
+		b.WriteByte('@')
+		b.WriteString(attr.Name.Text)
+		if attr.HasArg {
+			b.WriteByte('(')
+			b.WriteString(attr.Arg.Text)
+			b.WriteByte(')')
+		}
+		b.WriteByte(' ')
+	}
+}
+
+func astTypeArgsString(args []ast.TypeExpr) string {
+	if len(args) == 0 {
+		return ""
+	}
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		parts[i] = astTypeString(arg)
+	}
+	return "<" + strings.Join(parts, ", ") + ">"
 }

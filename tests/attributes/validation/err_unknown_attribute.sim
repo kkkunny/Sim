@@ -1,0 +1,6 @@
+// 测试内容：未知属性名报错
+// 期望：编译错误 unknown-attribute
+//@ error unknown-attribute
+@⟦unknown⟧
+type T struct { x: i32 }
+fn main() {}

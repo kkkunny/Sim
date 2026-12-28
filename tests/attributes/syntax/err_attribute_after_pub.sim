@@ -1,0 +1,5 @@
+// 测试内容：属性必须写在 pub 之前，写在 pub 之后是语法错误
+// 期望：编译错误 unexpected-token
+//@ error unexpected-token
+pub ⟦@⟧must_use type Token struct { value: i32 }
+fn main() {}

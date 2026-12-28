@@ -72,6 +72,25 @@ func (p *Parser) Parse() *ast.File {
 				break
 			}
 		}
+		var attrs []*ast.Attr
+		for p.current.Kind == token.At {
+			attr := p.parseAttr()
+			if p.failed {
+				break
+			}
+			attrs = append(attrs, attr)
+			p.skipNewlines()
+		}
+		if p.failed {
+			if p.current.Kind == token.Eof || p.current.Kind == token.Illegal {
+				break
+			}
+			p.synchronizeDeclaration()
+			if p.current.Kind == token.Eof {
+				break
+			}
+			continue
+		}
 		pub := false
 		if p.current.Kind == token.Pub {
 			pub = true
@@ -80,11 +99,11 @@ func (p *Parser) Parse() *ast.File {
 		var decl ast.Decl
 		switch p.current.Kind {
 		case token.Fn:
-			decl = p.parseFn()
+			decl = p.parseFn(len(attrs) > 0)
 		case token.Const:
 			decl = p.parseConst()
 		case token.Type:
-			decl = p.parseTypeDecl()
+			decl = p.parseTypeDecl(hasAttr(attrs, "opaque"))
 		case token.Use:
 			decl = p.parseUse()
 		default:
@@ -103,12 +122,16 @@ func (p *Parser) Parse() *ast.File {
 		switch d := decl.(type) {
 		case *ast.FnDecl:
 			d.Pub = pub
+			d.Attrs = attrs
 		case *ast.ConstDecl:
 			d.Pub = pub
+			d.Attrs = attrs
 		case *ast.TypeDecl:
 			d.Pub = pub
+			d.Attrs = attrs
 		case *ast.UseDecl:
 			d.Pub = pub
+			d.Attrs = attrs
 		}
 		file.Decls = append(file.Decls, decl)
 
@@ -235,11 +258,55 @@ func (p *Parser) recoverStatement() {
 
 func startsDeclaration(kind token.Kind) bool {
 	switch kind {
-	case token.Fn, token.Const, token.Type, token.Use, token.Pub:
+	case token.Fn, token.Const, token.Type, token.Use, token.Pub, token.At:
 		return true
 	default:
 		return false
 	}
+}
+
+func hasAttr(attrs []*ast.Attr, name string) bool {
+	for _, attr := range attrs {
+		if attr != nil && attr.Name.Text == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Parser) parseAttr() *ast.Attr {
+	at := p.expect(token.At, "`@`")
+	name := p.expect(token.Ident, "attribute name")
+	attr := &ast.Attr{At: at, Name: name}
+	if p.failed {
+		return attr
+	}
+	if p.current.Kind == token.LParen {
+		attr.LParen = p.current
+		p.parenDepth++
+		p.advance()
+		if p.current.Kind != token.Ident {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected attribute argument, found %s", describeToken(p.current))
+			p.parenDepth--
+			p.failed = true
+			return attr
+		}
+		attr.Arg = p.current
+		attr.HasArg = true
+		p.advance()
+		if p.current.Kind != token.RParen {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected `)`, found %s", describeToken(p.current))
+			p.parenDepth--
+			p.failed = true
+			return attr
+		}
+		attr.RParen = p.current
+		p.parenDepth--
+		p.advance()
+	}
+	return attr
 }
 
 func describeToken(tok token.Token) string {

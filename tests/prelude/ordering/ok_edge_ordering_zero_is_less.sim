@@ -1,0 +1,18 @@
+// 测试内容：边界：Ordering 零值应在运行期匹配 Less，并覆盖三个变体
+// 期望：编译并运行成功
+//@ run
+fn is_zero_less() {
+    let o: Ordering
+    let arr: [1]i32 = [0]
+    let mut idx: usize = 0
+    idx = match o {
+        Ordering::Less => 0,
+        Ordering::Equal => 1,
+        Ordering::Greater => 1,
+    }
+    let _ = arr[idx]
+}
+
+fn main() {
+    is_zero_less()
+}

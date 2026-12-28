@@ -43,6 +43,11 @@ func stmtFlow(stmt hir.Stmt) flowInfo {
 			return flowInfo{canFallthrough: true}
 		}
 		return exprFlow(s.Init)
+	case *hir.DiscardStmt:
+		if s.Value == nil {
+			return flowInfo{canFallthrough: true}
+		}
+		return exprFlow(s.Value)
 	case *hir.ExprStmt:
 		return exprFlow(s.Value)
 	default:

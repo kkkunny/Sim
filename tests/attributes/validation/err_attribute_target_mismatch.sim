@@ -1,0 +1,6 @@
+// 测试内容：属性用于不匹配的目标声明时报错
+// 期望：编译错误 invalid-attribute-target
+//@ error invalid-attribute-target
+@⟦must_use⟧
+fn not_type() -> i32 { return 0 }
+fn main() {}

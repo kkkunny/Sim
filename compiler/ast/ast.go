@@ -16,6 +16,22 @@ type Decl interface {
 	DeclName() token.Token
 }
 
+type Attr struct {
+	At     token.Token
+	Name   token.Token
+	LParen token.Token
+	Arg    token.Token
+	RParen token.Token
+	HasArg bool
+}
+
+func (a *Attr) Position() reader.Position {
+	if a.HasArg {
+		return reader.Mix(a.At.Pos, a.RParen.Pos)
+	}
+	return reader.Mix(a.At.Pos, a.Name.Pos)
+}
+
 type Param struct {
 	Mut  bool
 	Name token.Token
@@ -28,6 +44,7 @@ func (p *Param) Position() reader.Position {
 
 type FnDecl struct {
 	Pub    bool
+	Attrs  []*Attr
 	Fn     token.Token
 	Name   token.Token
 	LParen token.Token
@@ -45,11 +62,18 @@ func (f *FnDecl) DeclName() token.Token {
 }
 
 func (f *FnDecl) Position() reader.Position {
-	return reader.Mix(f.Fn.Pos, f.Body.Position())
+	if f.Body != nil {
+		return reader.Mix(f.Fn.Pos, f.Body.Position())
+	}
+	if f.Result != nil {
+		return reader.Mix(f.Fn.Pos, f.Result.Position())
+	}
+	return reader.Mix(f.Fn.Pos, f.RParen.Pos)
 }
 
 type ConstDecl struct {
 	Pub    bool
+	Attrs  []*Attr
 	Const  token.Token
 	Name   token.Token
 	Colon  token.Token
@@ -74,6 +98,7 @@ func (d *ConstDecl) Position() reader.Position {
 
 type UseDecl struct {
 	Pub   bool
+	Attrs []*Attr
 	Use   token.Token
 	Path  []token.Token
 	As    token.Token
@@ -141,6 +166,7 @@ func (b *EnumBody) Position() reader.Position {
 
 type TypeDecl struct {
 	Pub        bool
+	Attrs      []*Attr
 	Type       token.Token
 	Name       token.Token
 	Assign     token.Token
@@ -161,6 +187,9 @@ func (d *TypeDecl) Position() reader.Position {
 	}
 	if d.Enum != nil {
 		return reader.Mix(d.Type.Pos, d.Enum.RBrace.Pos)
+	}
+	if d.Underlying == nil {
+		return reader.Mix(d.Type.Pos, d.Name.Pos)
 	}
 	return reader.Mix(d.Type.Pos, d.Underlying.Position())
 }
@@ -197,6 +226,7 @@ type TypeExpr interface {
 
 type TypeName struct {
 	Name token.Token
+	Args []TypeExpr
 }
 
 func (*TypeName) typeNode() {}
@@ -220,6 +250,7 @@ func (t *ArrayType) Position() reader.Position {
 
 type TypePath struct {
 	Segments []token.Token
+	Args     []TypeExpr
 }
 
 func (*TypePath) typeNode() {}
