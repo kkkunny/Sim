@@ -1,0 +1,10 @@
+// 测试内容：不引入 Fn、FnMut、FnOnce 特殊 trait 类型
+// 期望：依次报三个 unknown-type，位置分别覆盖 Fn、FnMut、FnOnce
+//@ error unknown-type
+//@ error unknown-type
+//@ error unknown-type
+fn a(f: ⟦Fn⟧<i32>) {}
+fn b(f: ⟦FnMut⟧<i32>) {}
+fn c(f: ⟦FnOnce⟧<i32>) {}
+
+fn main() {}

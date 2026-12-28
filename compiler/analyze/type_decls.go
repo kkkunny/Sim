@@ -108,32 +108,38 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 		}
 		return types.NewTuple(elems)
 	case *ast.FunctionType:
-		params := make([]types.Type, len(t.Params))
-		for i, paramExpr := range t.Params {
-			paramType := a.resolveTypeExpr(paramExpr)
-			if paramType == nil {
-				return nil
-			}
-			if types.Equal(paramType, types.UnitType) {
-				a.reporter.Report(report.NewError(
-					paramExpr.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type",
-				).WithHelp("use a value type for function parameters"))
-				return nil
-			}
-			params[i] = paramType
-		}
-		if t.Result == nil {
-			return nil
-		}
-		result := a.resolveTypeExpr(t.Result)
-		if result == nil {
-			return nil
-		}
-		return &types.Function{Params: params, Result: result}
+		return a.resolveFunctionType(t)
 	default:
 		return nil
 	}
+}
+
+func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
+	a.indirectDepth++
+	defer func() { a.indirectDepth-- }()
+	params := make([]types.Type, len(t.Params))
+	for i, paramExpr := range t.Params {
+		paramType := a.resolveTypeExpr(paramExpr)
+		if paramType == nil {
+			return nil
+		}
+		if types.Equal(paramType, types.UnitType) {
+			a.reporter.Report(report.NewError(
+				paramExpr.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("use a value type for function parameters"))
+			return nil
+		}
+		params[i] = paramType
+	}
+	if t.Result == nil {
+		return nil
+	}
+	result := a.resolveTypeExpr(t.Result)
+	if result == nil {
+		return nil
+	}
+	return &types.Function{Params: params, Result: result}
 }
 
 func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) types.Type {
@@ -420,6 +426,14 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 	case typeFailed:
 		return nil
 	case typeResolving:
+		if a.indirectDepth > 0 {
+			if sym.resolved != nil {
+				return sym.resolved
+			}
+			if sym.nominal != nil {
+				return sym.nominal
+			}
+		}
 		diag := report.NewError(
 			refPos, report.RecursiveType,
 			"type `%s` is defined recursively", sym.decl.Name.Text,
@@ -432,6 +446,27 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		return nil
 	}
 	sym.state = typeResolving
+	if sym.decl.Assign.Kind == token.Assign {
+		if fnExpr, ok := sym.decl.Underlying.(*ast.FunctionType); ok {
+			placeholder := &types.Function{}
+			sym.resolved = placeholder
+			sym.hir.Type = placeholder
+			sym.hir.Aliased = true
+			resolved := a.resolveFunctionType(fnExpr)
+			if resolved == nil {
+				sym.state = typeFailed
+				return nil
+			}
+			fnType := resolved.(*types.Function)
+			placeholder.Params = fnType.Params
+			placeholder.Result = fnType.Result
+			sym.hir.Underlying = placeholder
+			sym.resolved = placeholder
+			sym.hir.Type = placeholder
+			sym.state = typeDone
+			return placeholder
+		}
+	}
 	var underlying types.Type
 	if sym.decl.Struct != nil {
 		structType, ok := a.resolveStructFields(sym.decl)

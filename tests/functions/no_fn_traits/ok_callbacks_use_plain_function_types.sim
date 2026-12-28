@@ -1,0 +1,24 @@
+// 测试内容：回调通过普通函数类型传递，无需 Fn/FnMut/FnOnce trait
+// 期望：编译并运行成功
+//@ run
+fn apply(f: (i32) -> i32, x: i32) -> i32 {
+    return f(x)
+}
+
+fn twice(x: i32) -> i32 {
+    return x * 2
+}
+
+fn main() {
+    let k: i32 = 1
+    let add = fn(x: i32) -> i32 { return x + k }
+    if apply(twice, 3) != 6 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    if apply(add, 3) != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

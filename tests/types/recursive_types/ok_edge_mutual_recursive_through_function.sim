@@ -1,0 +1,19 @@
+// 测试内容：多个名义类型可通过函数类型间接互递归
+// 期望：编译并运行成功
+//@ run
+type A struct {
+    b: B,
+}
+
+type B struct {
+    make_a: () -> A,
+}
+
+fn main() {
+    let a: A
+    let b: B
+    let a2 = b.make_a()
+    a.b.make_a;
+    a2;
+    {}
+}

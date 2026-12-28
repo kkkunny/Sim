@@ -1,0 +1,27 @@
+// 测试内容：struct 字段通过函数类型引用自身是合法递归类型且可构造零值
+// 期望：编译并运行成功
+//@ run
+type Node struct {
+    value: i32,
+    next: () -> Node,
+}
+
+fn main() {
+    let node: Node
+    if node.value != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let next = node.next()
+    if next.value != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let holder = fn() -> Node { return node }
+    let n = Node { value: 5, next: holder }
+    if n.next().value != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

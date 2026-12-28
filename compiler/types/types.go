@@ -49,20 +49,8 @@ type Nominal struct {
 	MustUse    bool
 }
 
-func (*Nominal) typeNode() {}
-func (n *Nominal) String() string {
-	if n.GenericKey != "" || len(n.TypeArgs) > 0 {
-		result := n.Name + "<"
-		for i, arg := range n.TypeArgs {
-			if i > 0 {
-				result += ", "
-			}
-			result += arg.String()
-		}
-		return result + ">"
-	}
-	return n.Name
-}
+func (*Nominal) typeNode()        {}
+func (n *Nominal) String() string { return formatType(n, make(map[Type]bool)) }
 
 // IsMustUse 报告类型是否在类型声明上标注了 @must_use。
 func IsMustUse(t Type) bool {
@@ -160,20 +148,8 @@ type Tuple struct {
 	Elems []Type
 }
 
-func (*Tuple) typeNode() {}
-func (t *Tuple) String() string {
-	if len(t.Elems) == 0 {
-		return "()"
-	}
-	result := "("
-	for i, elem := range t.Elems {
-		if i > 0 {
-			result += ", "
-		}
-		result += elem.String()
-	}
-	return result + ")"
-}
+func (*Tuple) typeNode()        {}
+func (t *Tuple) String() string { return formatType(t, make(map[Type]bool)) }
 
 func NewTuple(elems []Type) *Tuple {
 	return &Tuple{Elems: elems}
@@ -184,10 +160,8 @@ type Array struct {
 	Elem   Type
 }
 
-func (*Array) typeNode() {}
-func (a *Array) String() string {
-	return fmt.Sprintf("[%d]%s", a.Length, a.Elem)
-}
+func (*Array) typeNode()        {}
+func (a *Array) String() string { return formatType(a, make(map[Type]bool)) }
 
 func NewArray(length uint64, elem Type) *Array {
 	return &Array{Length: length, Elem: elem}
@@ -205,20 +179,8 @@ type Struct struct {
 	Fields      []StructField
 }
 
-func (*Struct) typeNode() {}
-func (s *Struct) String() string {
-	if len(s.Fields) == 0 {
-		return "struct {}"
-	}
-	result := "struct {"
-	for i, field := range s.Fields {
-		if i > 0 {
-			result += ","
-		}
-		result += " " + field.Name + ": " + field.Type.String()
-	}
-	return result + " }"
-}
+func (*Struct) typeNode()        {}
+func (s *Struct) String() string { return formatType(s, make(map[Type]bool)) }
 
 // AsStruct 返回类型对应的 struct 声明信息；仅当类型直接是 struct 名义类型时成功，
 // 不穿过普通名义新类型包装。
@@ -259,23 +221,8 @@ type Enum struct {
 	TagBits     uint32
 }
 
-func (*Enum) typeNode() {}
-func (e *Enum) String() string {
-	if len(e.Variants) == 0 {
-		return "enum {}"
-	}
-	result := "enum {"
-	for i, variant := range e.Variants {
-		if i > 0 {
-			result += ","
-		}
-		result += " " + variant.Name
-		if variant.Type != nil {
-			result += ": " + variant.Type.String()
-		}
-	}
-	return result + " }"
-}
+func (*Enum) typeNode()        {}
+func (e *Enum) String() string { return formatType(e, make(map[Type]bool)) }
 
 func (e *Enum) VariantIndex(name string) int {
 	for i, variant := range e.Variants {
@@ -346,19 +293,100 @@ type Function struct {
 
 func (*Function) typeNode() {}
 
-func (f *Function) String() string {
-	result := "("
-	for i, param := range f.Params {
-		if i > 0 {
-			result += ", "
+func (f *Function) String() string { return formatType(f, make(map[Type]bool)) }
+
+// formatType 渲染类型文本；visiting 记录递归路径，避免递归函数类型导致无限展开。
+func formatType(t Type, visiting map[Type]bool) string {
+	if t == nil {
+		return "<nil>"
+	}
+	if visiting[t] {
+		return "..."
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	switch t := t.(type) {
+	case Bool:
+		return "bool"
+	case Int:
+		return t.String()
+	case Float:
+		return fmt.Sprintf("f%d", t.Bits)
+	case Str:
+		return "str"
+	case Unit:
+		return "unit"
+	case Never:
+		return "never"
+	case *Nominal:
+		if t.GenericKey != "" || len(t.TypeArgs) > 0 {
+			result := t.Name + "<"
+			for i, arg := range t.TypeArgs {
+				if i > 0 {
+					result += ", "
+				}
+				result += formatType(arg, visiting)
+			}
+			return result + ">"
 		}
-		result += param.String()
+		return t.Name
+	case *Tuple:
+		if len(t.Elems) == 0 {
+			return "()"
+		}
+		result := "("
+		for i, elem := range t.Elems {
+			if i > 0 {
+				result += ", "
+			}
+			result += formatType(elem, visiting)
+		}
+		return result + ")"
+	case *Array:
+		return fmt.Sprintf("[%d]%s", t.Length, formatType(t.Elem, visiting))
+	case *Struct:
+		if len(t.Fields) == 0 {
+			return "struct {}"
+		}
+		result := "struct {"
+		for i, field := range t.Fields {
+			if i > 0 {
+				result += ","
+			}
+			result += " " + field.Name + ": " + formatType(field.Type, visiting)
+		}
+		return result + " }"
+	case *Enum:
+		if len(t.Variants) == 0 {
+			return "enum {}"
+		}
+		result := "enum {"
+		for i, variant := range t.Variants {
+			if i > 0 {
+				result += ","
+			}
+			result += " " + variant.Name
+			if variant.Type != nil {
+				result += ": " + formatType(variant.Type, visiting)
+			}
+		}
+		return result + " }"
+	case *Function:
+		result := "("
+		for i, param := range t.Params {
+			if i > 0 {
+				result += ", "
+			}
+			result += formatType(param, visiting)
+		}
+		result += ") -> "
+		if t.Result == nil {
+			return result + "unit"
+		}
+		return result + formatType(t.Result, visiting)
+	default:
+		return fmt.Sprintf("<%T>", t)
 	}
-	result += ") -> "
-	if f.Result == nil {
-		return result + "unit"
-	}
-	return result + f.Result.String()
 }
 
 // Never 表示总是终止当前控制流的表达式/语句类型（return/break/continue 等）。
@@ -427,6 +455,9 @@ func Equal(a, b Type) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
+	if a == b {
+		return true
+	}
 	if na, ok := a.(*Nominal); ok {
 		nb, ok := b.(*Nominal)
 		if !ok {
@@ -483,25 +514,41 @@ func IsNever(t Type) bool {
 
 // HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。
 func HasZero(t Type) bool {
-	t = Underlying(t)
+	return hasZero(t, make(map[Type]bool))
+}
+
+func hasZero(t Type, visiting map[Type]bool) bool {
+	if t == nil {
+		return false
+	}
+	if visiting[t] {
+		// 递归环只能经由函数类型等间接构造形成；环上假定可构造零值。
+		return true
+	}
+	visiting[t] = true
 	switch t := t.(type) {
+	case *Nominal:
+		if t.Underlying == nil {
+			return false
+		}
+		return hasZero(t.Underlying, visiting)
 	case Bool, Int, Float, Str:
 		return true
 	case *Array:
 		if t.Length == 0 {
 			return true
 		}
-		return HasZero(t.Elem)
+		return hasZero(t.Elem, visiting)
 	case *Tuple:
 		for _, elem := range t.Elems {
-			if !HasZero(elem) {
+			if !hasZero(elem, visiting) {
 				return false
 			}
 		}
 		return true
 	case *Struct:
 		for _, field := range t.Fields {
-			if !HasZero(field.Type) {
+			if !hasZero(field.Type, visiting) {
 				return false
 			}
 		}
@@ -511,12 +558,12 @@ func HasZero(t Type) bool {
 			return false
 		}
 		first := t.Variants[0]
-		return first.Type == nil || HasZero(first.Type)
+		return first.Type == nil || hasZero(first.Type, visiting)
 	case *Function:
 		if t.Result == nil || Equal(t.Result, UnitType) {
 			return true
 		}
-		return HasZero(t.Result)
+		return hasZero(t.Result, visiting)
 	default:
 		return false
 	}

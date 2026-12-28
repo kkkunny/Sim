@@ -1,0 +1,15 @@
+// 测试内容：Fn 不是关键字或特殊 trait，可作为普通函数名并与函数类型值互通
+// 期望：编译并运行成功
+//@ run
+fn Fn(x: i32) -> i32 {
+    return x + 1
+}
+
+fn main() {
+    let f: (i32) -> i32 = Fn
+    if f(1) != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

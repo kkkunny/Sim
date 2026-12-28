@@ -39,6 +39,7 @@ type Analyzer struct {
 	hiddenCounter   int
 	closureParents  map[*hir.Function]*hir.Function
 	captures        map[*hir.Function]map[*hir.Local]*hir.Capture
+	indirectDepth   int
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -73,6 +74,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.hiddenCounter = 0
 	a.closureParents = make(map[*hir.Function]*hir.Function)
 	a.captures = make(map[*hir.Function]map[*hir.Local]*hir.Capture)
+	a.indirectDepth = 0
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {

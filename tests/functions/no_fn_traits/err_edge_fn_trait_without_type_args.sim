@@ -1,0 +1,6 @@
+// 测试内容：裸写 Fn 作为类型同样不存在特殊 trait 类型
+// 期望：编译错误 unknown-type，位置覆盖 Fn
+//@ error unknown-type
+fn take(f: ⟦Fn⟧) {}
+
+fn main() {}

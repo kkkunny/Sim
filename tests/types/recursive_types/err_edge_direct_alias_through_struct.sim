@@ -1,0 +1,9 @@
+// 测试内容：别名经由 struct 按值自包含仍报递归类型错误
+// 期望：编译错误 recursive-type，位置覆盖字段类型中的自引用
+//@ error recursive-type
+type Box = Holder
+type Holder struct {
+    value: ⟦Box⟧,
+}
+
+fn main() {}

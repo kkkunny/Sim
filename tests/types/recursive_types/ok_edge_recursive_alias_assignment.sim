@@ -1,0 +1,16 @@
+// 测试内容：递归函数类型别名的值可赋值、返回并统一调用
+// 期望：编译并运行成功
+//@ run
+type Callback = (i32) -> Callback
+
+fn id(cb: Callback) -> Callback {
+    return cb
+}
+
+fn main() {
+    let cb: Callback
+    let same: Callback = cb
+    let next = id(same)(1)
+    next(2);
+    {}
+}
