@@ -165,6 +165,19 @@ type sharedCodegen struct {
 	adapters        map[*hir.Function]ir.Function
 	pendingAdapters []adapterJob
 	adapterCounter  int
+	mallocFn        ir.Function
+	hasMalloc       bool
+}
+
+func (s *sharedCodegen) mallocFunction() ir.Function {
+	if !s.hasMalloc {
+		fnType := s.ctx.Fn(s.ctx.Ptr(0), []llvm.AnyType{s.ctx.Int(64)}, false)
+		fn := s.module.NewFunction("malloc", fnType)
+		fn.SetLinkage(llvm.LinkageExternal)
+		s.mallocFn = fn
+		s.hasMalloc = true
+	}
+	return s.mallocFn
 }
 
 // ensureAdapter 为普通顶层函数生成 env-first 适配 thunk，使函数值与闭包共用调用约定。

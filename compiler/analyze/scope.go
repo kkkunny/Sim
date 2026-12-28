@@ -4,6 +4,7 @@ import "github.com/kkkunny/Sim/compiler/hir"
 
 type binding struct {
 	local  *hir.Local
+	owner  *hir.Function
 	exempt bool
 }
 

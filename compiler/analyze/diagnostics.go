@@ -233,6 +233,13 @@ func (a *Analyzer) structFieldCandidates(st *types.Struct) []string {
 	return names
 }
 
+func functionDisplayName(fn *hir.Function) string {
+	if fn.DisplayName != "" {
+		return fn.DisplayName
+	}
+	return fn.Name
+}
+
 func functionSignature(fn *hir.Function, displayName string) string {
 	params := make([]string, len(fn.Params))
 	for i, param := range fn.Params {

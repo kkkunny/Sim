@@ -447,6 +447,8 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return p.parseFor()
 	case token.Match:
 		return p.parseMatch()
+	case token.Fn:
+		return p.parseFnExpr()
 	default:
 		p.unexpected("an expression")
 		return nil

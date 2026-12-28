@@ -7,12 +7,10 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
-func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
-	fn := p.expect(token.Fn, "`fn`")
-	name := p.expect(token.Ident, "function name")
+func (p *Parser) parseFnParams() (token.Token, []*ast.Param, token.Token, bool) {
 	lparen := p.expect(token.LParen, "`(`")
 	if p.failed {
-		return nil
+		return token.Token{}, nil, token.Token{}, false
 	}
 
 	// 圆括号内部换行按空白处理。
@@ -21,7 +19,7 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 	if p.current.Kind == token.Illegal {
 		p.parenDepth--
 		p.failed = true
-		return nil
+		return token.Token{}, nil, token.Token{}, false
 	}
 	var params []*ast.Param
 	if p.current.Kind != token.RParen {
@@ -36,7 +34,7 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 			paramType := p.parseType()
 			if p.failed {
 				p.parenDepth--
-				return nil
+				return token.Token{}, nil, token.Token{}, false
 			}
 			params = append(params, &ast.Param{
 				Mut:  mut,
@@ -56,18 +54,28 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 	if p.current.Kind == token.Illegal {
 		p.parenDepth--
 		p.failed = true
-		return nil
+		return token.Token{}, nil, token.Token{}, false
 	}
 	if p.current.Kind != token.RParen {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
 			"expected `)`, found %s", describeToken(p.current))
 		p.parenDepth--
 		p.failed = true
-		return nil
+		return token.Token{}, nil, token.Token{}, false
 	}
 	rparen := p.current
 	p.parenDepth--
 	p.advance()
+	return lparen, params, rparen, true
+}
+
+func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
+	fn := p.expect(token.Fn, "`fn`")
+	name := p.expect(token.Ident, "function name")
+	lparen, params, rparen, ok := p.parseFnParams()
+	if !ok {
+		return nil
+	}
 
 	var arrow token.Token
 	var result ast.TypeExpr
@@ -94,6 +102,45 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 		return nil
 	}
 	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Body: body}
+}
+
+func (p *Parser) parseFnExpr() ast.Expr {
+	fn := p.expect(token.Fn, "`fn`")
+	lparen, params, rparen, ok := p.parseFnParams()
+	if !ok {
+		return nil
+	}
+	var arrow token.Token
+	var result ast.TypeExpr
+	if p.current.Kind == token.Arrow {
+		arrow = p.current
+		p.advance()
+		result = p.parseType()
+		if p.failed {
+			return nil
+		}
+	}
+	if p.current.Kind != token.LBrace {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `{`, found %s", describeToken(p.current))
+		p.failed = true
+		return nil
+	}
+	lbrace := p.current
+	p.advance()
+	body := p.parseBlock(lbrace)
+	if p.failed {
+		return nil
+	}
+	return &ast.FnExpr{
+		Fn:     fn,
+		LParen: lparen,
+		Params: params,
+		RParen: rparen,
+		Arrow:  arrow,
+		Result: result,
+		Body:   body,
+	}
 }
 
 func (p *Parser) parseUse() *ast.UseDecl {

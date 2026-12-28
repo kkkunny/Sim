@@ -39,6 +39,10 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return loaded.Value, true, nil
 	case *hir.FunctionValueExpr:
 		return g.functionValueExpr(e)
+	case *hir.FnExpr:
+		return g.fnExpr(e)
+	case *hir.CaptureRef:
+		return g.captureRef(e)
 	case *hir.CallExpr:
 		if e.CalleeValue != nil {
 			return g.callValue(e)

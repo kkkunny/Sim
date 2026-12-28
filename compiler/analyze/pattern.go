@@ -29,7 +29,7 @@ func (a *Analyzer) bindPatternLocal(name token.Token, typ types.Type, scope *loc
 		existing.exempt = true
 		return nil, false
 	}
-	b := &binding{local: local}
+	b := &binding{local: local, owner: a.currentFunction}
 	scope.bindings[local.Name] = b
 	scope.order = append(scope.order, b)
 	return local, true

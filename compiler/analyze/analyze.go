@@ -282,7 +282,7 @@ func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.
 	a.currentFunction = fn
 	defer func() { a.currentFunction = prevFn }()
 	for _, param := range fn.Params {
-		scope.bindings[param.Local.Name] = &binding{local: param.Local, exempt: true}
+		scope.bindings[param.Local.Name] = &binding{local: param.Local, owner: fn, exempt: true}
 		scope.order = append(scope.order, scope.bindings[param.Local.Name])
 	}
 	prevLoops := a.loops
@@ -294,7 +294,7 @@ func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.
 		if blockFlow(body).canFallthrough {
 			diag := report.NewError(
 				tailPosition(decl.Body), report.MissingReturn,
-				"function `%s` with return type `%s` must return on all paths", fn.Name, fn.Result,
+				"function `%s` with return type `%s` must return on all paths", functionDisplayName(fn), fn.Result,
 			).WithHelp("ensure every path ends with an explicit `return` statement")
 			if fn.NamePos.Source != nil {
 				diag.WithLabel(fn.NamePos, "function declared to return `%s` here", fn.Result)

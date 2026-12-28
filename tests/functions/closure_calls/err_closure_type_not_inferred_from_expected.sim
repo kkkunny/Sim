@@ -1,0 +1,8 @@
+// 测试内容：闭包省略返回类型时为 unit，不从期望的函数类型推断返回类型
+// 期望：编译错误 type-mismatch，位置覆盖整个闭包表达式
+//@ error type-mismatch
+fn main() {
+    let f: (i32) -> i32 = ⟦fn(x: i32) {}⟧
+    f(1);
+    {}
+}

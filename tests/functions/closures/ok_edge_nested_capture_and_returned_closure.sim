@@ -1,0 +1,24 @@
+// 测试内容：嵌套闭包逐层捕获外层变量，捕获值闭包可返回并继续调用
+// 期望：编译并运行成功
+//@ run
+fn make_adder(k: i32) -> (i32) -> i32 {
+    return fn(x: i32) -> i32 { return x + k }
+}
+
+fn main() {
+    let base: i32 = 100
+    let outer = fn(x: i32) -> i32 {
+        let inner = fn(y: i32) -> i32 { return x + y + base }
+        return inner(x)
+    }
+    if outer(5) != 110 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let add = make_adder(3)
+    if add(4) != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

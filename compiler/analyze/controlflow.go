@@ -23,7 +23,7 @@ func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 				"return without a value in function returning `%s`", fn.Result,
 			).WithHelp("return a value of type `%s`", fn.Result)
 			if fn.NamePos.Source != nil {
-				diag.WithLabel(fn.NamePos, "function `%s` is declared to return `%s` here", fn.Name, fn.Result)
+				diag.WithLabel(fn.NamePos, "function `%s` is declared to return `%s` here", functionDisplayName(fn), fn.Result)
 			}
 			a.reporter.Report(diag)
 		}
@@ -31,7 +31,7 @@ func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 		value, _ = a.analyzeExprWith(stmt.Value, expectation{
 			typ:    fn.Result,
 			pos:    fn.NamePos,
-			reason: fmt.Sprintf("function `%s` is declared to return `%s` here", fn.Name, fn.Result),
+			reason: fmt.Sprintf("function `%s` is declared to return `%s` here", functionDisplayName(fn), fn.Result),
 			code:   report.ReturnTypeMismatch,
 		})
 	}

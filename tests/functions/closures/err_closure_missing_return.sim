@@ -1,0 +1,10 @@
+// 测试内容：显式声明返回类型的闭包必须在所有路径返回
+// 期望：编译错误 missing-return，位置覆盖闭包体末尾表达式
+//@ error missing-return
+fn main() {
+    let f = fn(x: i32) -> i32 {
+        ⟦x⟧;
+    }
+    f(1);
+    {}
+}

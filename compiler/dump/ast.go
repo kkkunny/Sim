@@ -230,6 +230,26 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 			printASTExpr(b, arm.Value)
 		}
 		b.WriteString(" }")
+	case *ast.FnExpr:
+		b.WriteString("fn(")
+		for i, param := range e.Params {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			if param.Mut {
+				b.WriteString("mut ")
+			}
+			b.WriteString(param.Name.Text)
+			b.WriteString(": ")
+			b.WriteString(astTypeString(param.Type))
+		}
+		b.WriteByte(')')
+		if e.Result != nil {
+			b.WriteString(" -> ")
+			b.WriteString(astTypeString(e.Result))
+		}
+		b.WriteByte(' ')
+		printASTBlock(b, e.Body, 0)
 	case *ast.CastExpr:
 		b.WriteByte('(')
 		printASTExpr(b, e.Value)

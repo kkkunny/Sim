@@ -1,0 +1,12 @@
+// 测试内容：闭包不能捕获外层循环的 break 控制流
+// 期望：编译错误 break-outside-loop，位置覆盖闭包内 break
+//@ error break-outside-loop
+fn main() {
+    let f = fn() {
+        ⟦break⟧;
+    }
+    for false {
+        f();
+    }
+    {}
+}

@@ -544,6 +544,22 @@ func (e *MatchExpr) Position() reader.Position {
 	return reader.Mix(e.Match.Pos, e.RBrace.Pos)
 }
 
+type FnExpr struct {
+	Fn     token.Token
+	LParen token.Token
+	Params []*Param
+	RParen token.Token
+	Arrow  token.Token
+	Result TypeExpr
+	Body   *Block
+}
+
+func (*FnExpr) exprNode() {}
+
+func (e *FnExpr) Position() reader.Position {
+	return reader.Mix(e.Fn.Pos, e.Body.Position())
+}
+
 type Pattern interface {
 	patternNode()
 	Position() reader.Position

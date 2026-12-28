@@ -176,6 +176,10 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 		b.WriteString(e.Local.Name)
 	case *hir.FunctionValueExpr:
 		b.WriteString(e.Function.Name)
+	case *hir.FnExpr:
+		b.WriteString(e.Function.Name)
+	case *hir.CaptureRef:
+		b.WriteString(e.Capture.Name)
 	case *hir.CallExpr:
 		if e.Callee != nil {
 			b.WriteString(e.Callee.Name)

@@ -110,6 +110,15 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		if !a.constMode {
 			if b, ok := a.scope.lookup(e.Name.Text); ok {
 				b.local.Used = true
+				if a.currentFunction != nil && a.currentFunction.HiddenEnv && b.owner != a.currentFunction {
+					if b.local.Type == nil {
+						return nil, nil
+					}
+					capture := a.ensureCapture(a.currentFunction, b)
+					result = &hir.CaptureRef{Pos: e.Position(), Capture: capture, Type: b.local.Type}
+					actual = b.local.Type
+					break
+				}
 				result = &hir.LocalRef{Pos: e.Position(), Local: b.local}
 				actual = b.local.Type
 				break
@@ -193,6 +202,8 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result, actual = a.analyzeBlockExpr(e, expected)
 	case *ast.GroupExpr:
 		return a.analyzeExprWith(e.Value, expected)
+	case *ast.FnExpr:
+		result, actual = a.analyzeFnExpr(e)
 	}
 
 	if expectedType != nil && actual != nil && !types.Equal(actual, expectedType) &&

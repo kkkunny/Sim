@@ -1,0 +1,10 @@
+// 测试内容：闭包体中 return 的类型必须匹配闭包声明的返回类型
+// 期望：编译错误 return-type-mismatch，位置覆盖返回表达式
+//@ error return-type-mismatch
+fn main() {
+    let f = fn(x: i32) -> i32 {
+        return ⟦true⟧
+    }
+    f(1);
+    {}
+}

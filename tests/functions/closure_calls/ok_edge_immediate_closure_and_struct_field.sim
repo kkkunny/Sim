@@ -1,0 +1,21 @@
+// 测试内容：闭包可立即调用、存入 struct 字段并通过统一调用语法调用
+// 期望：编译并运行成功
+//@ run
+type Holder struct {
+    f: (i32) -> i32,
+}
+
+fn main() {
+    let k: i32 = 5
+    let h = Holder { f: fn(x: i32) -> i32 { return x + k } }
+    if h.f(2) != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let v = (fn(x: i32) -> i32 { return x * 2 })(6)
+    if v != 12 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -68,6 +68,7 @@ type Function struct {
 	Result         types.Type
 	Pos            reader.Position
 	Body           *Block
+	DisplayName    string
 	HiddenEnv      bool
 	Captures       []*Capture
 }
@@ -88,6 +89,15 @@ type CaptureRef struct {
 
 func (*CaptureRef) exprNode()                   {}
 func (e *CaptureRef) Position() reader.Position { return e.Pos }
+
+type FnExpr struct {
+	Pos      reader.Position
+	Function *Function
+	Type     types.Type
+}
+
+func (*FnExpr) exprNode()                   {}
+func (e *FnExpr) Position() reader.Position { return e.Pos }
 
 type Param struct {
 	Local *Local

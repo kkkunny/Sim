@@ -130,7 +130,7 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 		return nil
 	}
 
-	b := &binding{local: local, exempt: mark.Changed()}
+	b := &binding{local: local, owner: a.currentFunction, exempt: mark.Changed()}
 	scope.bindings[local.Name] = b
 	scope.order = append(scope.order, b)
 	return &hir.LetStmt{Local: local, Init: init, Pos: stmt.Position()}
@@ -148,6 +148,7 @@ func (a *Analyzer) bindErroredLocal(scope *localScope, stmt *ast.LetStmt) {
 			Pos:     stmt.Name.Pos,
 			Mutable: stmt.Mut,
 		},
+		owner:  a.currentFunction,
 		exempt: true,
 	}
 	scope.bindings[name] = b

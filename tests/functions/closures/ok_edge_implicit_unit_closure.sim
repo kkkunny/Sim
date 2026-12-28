@@ -1,0 +1,10 @@
+// 测试内容：省略返回类型的闭包返回 unit 且可作为表达式语句调用
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let cb: () -> unit = fn() {}
+    cb()
+    let take = fn(f: () -> unit) { f() }
+    take(cb)
+    {}
+}

@@ -216,6 +216,9 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 			a.reporter.Report(diag)
 			return nil, nil, nil, false
 		}
+		if a.currentFunction != nil && a.currentFunction.HiddenEnv && b.owner != a.currentFunction {
+			return nil, nil, nil, false
+		}
 		b.local.Used = true
 		if b.local.Type == nil {
 			return &hir.LocalRef{Pos: e.Position(), Local: b.local}, nil, nil, true

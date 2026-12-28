@@ -264,6 +264,19 @@ func walkExpr(expr Expr, visitor Visitor) {
 				walkExpr(arm.Value, visitor)
 			}
 		}
+	case *FnExpr:
+		if e == nil {
+			return
+		}
+		for _, param := range e.Params {
+			if param != nil {
+				walkType(param.Type, visitor)
+			}
+		}
+		if e.Result != nil {
+			walkType(e.Result, visitor)
+		}
+		walkBlock(e.Body, visitor)
 	case *CastExpr:
 		if e == nil {
 			return

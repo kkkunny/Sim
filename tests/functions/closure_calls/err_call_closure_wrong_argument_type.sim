@@ -1,0 +1,8 @@
+// 测试内容：调用闭包时实参类型必须匹配其函数类型
+// 期望：编译错误 argument-type-mismatch，位置覆盖错误实参
+//@ error argument-type-mismatch
+fn main() {
+    let f = fn(x: i32) -> i32 { return x + 1 }
+    f(⟦true⟧);
+    {}
+}
