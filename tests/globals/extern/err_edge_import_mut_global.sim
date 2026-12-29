@@ -1,0 +1,7 @@
+// 测试内容：@import 外部全局绑定只读，不允许 let mut
+// 期望：编译错误 invalid-attribute-target，位置覆盖 import 属性名
+//@ error invalid-attribute-target
+@⟦import⟧(c_var)
+let mut C_VAR: i32
+
+fn main() {}

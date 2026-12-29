@@ -46,11 +46,6 @@ func (a *Analyzer) resolveConstType(sym *constSymbol) bool {
 		return false
 	}
 	if sym.decl.Value == nil {
-		if sym.attrs.importPresent {
-			// @import 常量是外部全局绑定，无初始化器。
-			sym.state = constDone
-			return true
-		}
 		a.reporter.Report(report.NewError(
 			sym.decl.Name.Pos, report.MissingConstInitializer,
 			"constant `%s` requires an initializer", sym.hir.Name,

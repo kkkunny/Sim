@@ -178,7 +178,7 @@
 
 - [x] 47. 一个目录一个包
   - 目录内所有 `.sim` 文件合并为同一顶层作用域
-  - 顶层无 `let`、无全局可变状态
+  - 顶层无局部 `let` 绑定语义；运行期全局变量由顶层 `let` 全局变量特性单独定义
 - [x] 48. 包路径 `::` 与跨包引用
   - 引入 `::` 路径分隔符，相对项目根解析
 - [x] 49. 顶层 `pub` 可见性
@@ -217,7 +217,7 @@
 - [x] 57. 字段访问 `.` 与字段赋值
   - 引入成员访问 `.`；引用接收者自动解引用在引用特性接入
   - struct 字段赋值要求可变 place
-- [x] 143. struct 字段 `mut` 修饰
+- [x] 144. struct 字段 `mut` 修饰
   - 字段语法 `pub mut name: T` / `mut name: T`，`mut` 只能位于 `pub` 之后、字段名之前
   - 字段默认不可变；`mut` 字段只有在可变 place（`let mut`/`mut` 参数/`&mut` place）中可赋值或取 `&mut`
   - 不可变绑定与共享借用不能修改任何字段（含 `mut` 字段）；非 `mut` 字段的赋值/复合赋值/可变借用报错
@@ -594,9 +594,16 @@
   - `?` 提前返回是正常返回路径、局部值正常 Drop
   - HIR、LLVM codegen、正向/负向/边界测试
 
-## 12. 语言侧 C 互操作 **[高级]**
+## 12. 全局变量与语言侧 C 互操作 **[高级]**
 
-- [ ] 126. `@import`/`@export` 外部函数与标量 ABI
+- [x] 126. 顶层 `let` 全局变量
+  - 顶层 `let [mut] NAME: [Type] [= Expr]` 声明运行期全局变量；与顶层 `fn`/`const`/`type` 共享命名空间，支持 `pub`、路径、`use` 与局部变量遮蔽；顶层不允许 `let _`
+  - `: Type` 与 `= Expr` 至少一个；初始化器必须是编译期常量表达式并在 `main` 前静态初始化；省略初始化器使用零值，无零值报错；无运行期初始化函数与初始化顺序
+  - 全局变量类型必须是 `Copy` 类型；禁止引用、`unit`、`str`、`Handle` 与 `Drop`/非 Copy 类型；读取全局变量是复制而非 move
+  - `let` 全局只读；`let mut` 支持整体赋值、`mut` 字段赋值、下标赋值与复合赋值；禁止对全局变量（含字段/元素）取 `&` / `&mut`
+  - 全局变量不是编译期已知值，不得用于 `const` 上下文或作为其他全局变量的初始化器引用；全局变量不执行 `Drop`，无退出析构；闭包按名字直接访问而非捕获
+  - 属性解析、名称解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 127. `@import`/`@export` 外部函数与标量 ABI
   - `@import(c_symbol) fn ...` 外部 C 函数声明（必须无函数体）
   - `@export(c_symbol) fn ... { ... }` 指定 C 符号导出
   - `@export` 与 `@import` 互斥、`@export` 与 `pub` 正交
@@ -604,20 +611,21 @@
   - C ABI 标量类型映射：定长整数、`usize`/`isize`、`f32`/`f64`、`bool`
   - 函数指针跨 ABI 只能指向 ABI 兼容签名函数
   - 属性解析、类型检查、HIR、LLVM codegen、链接与正向/负向/边界测试
-- [ ] 127. `@import(c_symbol) const NAME: T` 外部 C 只读全局绑定
-  - `@import(c_symbol) const NAME: T` 外部 C 只读全局绑定（必须无初始化器）
+- [x] 128. `@import(c_symbol) let NAME: T` 外部 C 只读全局绑定
+  - `@import(c_symbol) let NAME: T` 外部 C 只读全局绑定（仅不可变顶层 `let`、必须无初始化器且显式类型）
+  - 类型必须是 ABI 兼容的 `Copy` 标量类型；使用原始 C 符号名、每次读取重新加载，LLVM 侧不得标记为常量
   - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 128. `@repr(c) type Name struct { ... }` C ABI 布局声明
+- [ ] 129. `@repr(c) type Name struct { ... }` C ABI 布局声明
   - `@repr(c) type Name struct { ... }` C ABI 布局声明（只允许 struct、参数只支持 `c`）
   - 按 C ABI 布局（声明顺序 + C 对齐）
   - `@repr(c)` struct 映射与跨 ABI 使用检查
   - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 129. `@opaque type Name` 不透明外部类型
+- [ ] 130. `@opaque type Name` 不透明外部类型
   - `@opaque type Name` 无主体不透明外部类型
   - 不可构造/解引用/访问字段
   - 映射为指针宽度句柄
   - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 130. ABI 边界类型与禁止项
+- [ ] 131. ABI 边界类型与禁止项
   - `unit` 仅可作返回类型并映射 C `void`
   - `&T`/`&mut T` 参数映射为指向 `T` 的指针、仅调用期间有效
   - `str` 参数映射为只读 UTF-8 视图 `(const char*, usize)`、非 NUL 结尾、仅调用期间有效
@@ -633,12 +641,12 @@
 ## 13. 标准库 **[基础→进阶]**
 
 ### 13.1 模块与 prelude
-- [ ] 131. `std::prelude` 自动导入与标准库根目录
+- [ ] 132. `std::prelude` 自动导入与标准库根目录
   - `std::prelude` 自动导入每个包（`Option`/`Result`/常用 trait/`panic`/基础类型 trait 实现）
   - `Option<T>`/`Result<T, E>`/`Ordering` 在 `std` 中声明并导出到 prelude
   - 标准库根目录与项目根解耦：`Options` 区分项目根、std 根与预导入路径，支持标准库随编译器分发而非依赖项目目录下的 `std/`
   - 包加载、分析、HIR、codegen 与正向/负向/边界测试
-- [ ] 132. 标准库模块划分与边界约束
+- [ ] 133. 标准库模块划分与边界约束
   - 最小模块划分：`std::prelude`、`std::meta`、`std::io`
   - 标准库用本语言编写、仅少数内建由编译器声明在 `std`
   - 不得提供隐式分配、不得提供全局可变状态
@@ -646,38 +654,38 @@
   - 标准库受全部语言保证约束
   - 库函数/标准库可恢复失败返回 `Result`/`Option`；无检查 API 显式命名并说明 trap 条件/文档化
   - 分析与正向/负向/边界测试
-- [ ] 133. `panic(msg: str)` 标准库函数
+- [ ] 134. `panic(msg: str)` 标准库函数
   - `panic(msg: str)` 标准库函数声明（`std::prelude` 可见、唯一 panic 入口，唯一声明在 `std`）
   - 立即终止、不展开栈、不执行任何 `Drop`、不可捕获/恢复
   - 无 `throw`/`catch`/`try` 块、无 unwind/析构展开
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
 
 ### 13.2 最小输出
-- [ ] 134. `std::io::print`
+- [ ] 135. `std::io::print`
   - `std::io::print(s: str)` 通过 `@import` 绑定外部输出能力
   - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
-- [ ] 135. `std::io::println`
+- [ ] 136. `std::io::println`
   - `std::io::println(s: str)`
   - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
 
 ### 13.3 核心 trait、基础类型实现与迭代协议
-- [ ] 136. `Clone` trait 与基础类型实现
+- [ ] 137. `Clone` trait 与基础类型实现
   - `Clone` trait 声明（`fn clone(self: &Self) -> Self`）
   - `str` 等 Move 类型与基础类型实现 `Clone`
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 137. `Show`/`Debug` trait 与基础类型实现
+- [ ] 138. `Show`/`Debug` trait 与基础类型实现
   - `Show` trait 声明（`fn show(self: &Self) -> str`）
   - `Debug` trait 声明（`fn debug(self: &Self) -> str`）
   - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `Show`/`Debug`
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 138. `str` 标准库操作
+- [ ] 139. `str` 标准库操作
   - `str` 基本操作通过标准库 trait/方法提供（无内建 `str` 索引或拼接语法）
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 139. 基础类型比较与运算符 trait 实现
+- [ ] 140. 基础类型比较与运算符 trait 实现
   - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `PartialEq`/`Eq`/`PartialOrd`/`Ord`
   - 整数/浮点实现算术与位运算 trait；`bool` 等实现对应逻辑/一元 trait
   - 行为与类型规范一致，含 HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 140. `Iterator`/`IntoIterator` 与 `for-in`
+- [ ] 141. `Iterator`/`IntoIterator` 与 `for-in`
   - `Iterator` trait 声明（`type Item; fn next(self: &mut Self) -> Option<Self::Item>`）
   - `IntoIterator` trait 声明（`type Iter: Iterator; fn into_iter(self: Self) -> Self::Iter`）
   - 引入 `in` 关键字：`for x in iter` / `for mut x in iter`，迭代变量默认不可变
@@ -688,12 +696,12 @@
 
 ## 14. 编译开关与运行期检查 **[进阶]**
 
-- [ ] 141. `--no-panic` 编译开关
+- [ ] 142. `--no-panic` 编译开关
   - 编译开关经 `config.Options` → `driver.Session` → analyzer/codegen/`compile.Backend` 贯通，CLI 支持 `--no-panic` flag
   - 任何可达 `panic` 调用编译错误（含函数指针可达性分析）
   - 不影响 trap、可与 `--unchecked` 组合且不改变静态检查
   - CLI、分析与正向/负向/边界测试
-- [ ] 142. `--unchecked` 编译开关
+- [ ] 143. `--unchecked` 编译开关
   - 编译开关经 `config.Options` → `driver.Session` → analyzer/codegen/`compile.Backend` 贯通，CLI 支持 `--unchecked` flag
   - 关闭运行期整数溢出与数组/元组边界检查
   - 整数溢出改为二补码 wrapping（按模 `2^N`）

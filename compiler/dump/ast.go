@@ -45,6 +45,23 @@ func AST(w io.Writer, file *ast.File) {
 				b.WriteString(" = ")
 				printASTExpr(&b, d.Value)
 			}
+		case *ast.LetDecl:
+			if d.Pub {
+				b.WriteString("pub ")
+			}
+			b.WriteString("let ")
+			if d.Mut {
+				b.WriteString("mut ")
+			}
+			b.WriteString(d.Name.Text)
+			if d.Type != nil {
+				b.WriteString(": ")
+				b.WriteString(astTypeString(d.Type))
+			}
+			if d.Value != nil {
+				b.WriteString(" = ")
+				printASTExpr(&b, d.Value)
+			}
 		case *ast.UseDecl:
 			if d.Pub {
 				b.WriteString("pub ")
@@ -485,6 +502,8 @@ func declAttrList(decl ast.Decl) []*ast.Attr {
 	case *ast.FnDecl:
 		return d.Attrs
 	case *ast.ConstDecl:
+		return d.Attrs
+	case *ast.LetDecl:
 		return d.Attrs
 	case *ast.TypeDecl:
 		return d.Attrs

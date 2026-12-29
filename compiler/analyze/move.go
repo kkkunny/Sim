@@ -351,7 +351,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 	}
 	switch e := expr.(type) {
 	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
-		*hir.FunctionValueExpr:
+		*hir.GlobalRef, *hir.FunctionValueExpr:
 		return
 	case *hir.FnExpr:
 		c.evalClosureCreation(e, state)
@@ -705,6 +705,10 @@ func exprType(expr hir.Expr) types.Type {
 	case *hir.ConstRef:
 		if e.Const != nil {
 			return e.Const.Type
+		}
+	case *hir.GlobalRef:
+		if e.Global != nil {
+			return e.Global.Type
 		}
 	case *hir.LocalRef:
 		if e.Local != nil {

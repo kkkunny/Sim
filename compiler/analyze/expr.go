@@ -147,6 +147,33 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			actual = c.Type
 			break
 		}
+		if g, ok := a.globals[e.Name.Text]; ok {
+			if a.constMode {
+				a.reporter.Report(report.NewError(
+					e.Position(), report.ConstEvalError,
+					"global variable `%s` is not a compile-time constant", e.Name.Text,
+				).WithHelp("use a `const` declaration for compile-time values"))
+				return nil, nil
+			}
+			if !a.resolveGlobal(g) || g.hir.Type == nil {
+				return nil, nil
+			}
+			result = &hir.GlobalRef{Pos: e.Position(), Global: g.hir}
+			actual = g.hir.Type
+			break
+		}
+		if g, ok := a.globGlobals[e.Name.Text]; ok {
+			if a.constMode {
+				a.reporter.Report(report.NewError(
+					e.Position(), report.ConstEvalError,
+					"global variable `%s` is not a compile-time constant", e.Name.Text,
+				).WithHelp("use a `const` declaration for compile-time values"))
+				return nil, nil
+			}
+			result = &hir.GlobalRef{Pos: e.Position(), Global: g}
+			actual = g.Type
+			break
+		}
 		if fn, ok := a.functions[e.Name.Text]; ok {
 			ft := functionTypeOf(fn)
 			result = &hir.FunctionValueExpr{Pos: e.Position(), Function: fn, Type: ft}

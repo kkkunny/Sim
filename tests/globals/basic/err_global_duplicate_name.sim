@@ -1,0 +1,8 @@
+// 测试内容：全局变量与同作用域顶层声明重名报错
+// 期望：编译错误 duplicate-declaration，位置覆盖重复声明的名字
+//@ error duplicate-declaration
+fn G() {}
+
+let ⟦G⟧: i32 = 1
+
+fn main() {}

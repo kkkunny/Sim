@@ -96,6 +96,34 @@ func (d *ConstDecl) Position() reader.Position {
 	return reader.Mix(d.Const.Pos, end)
 }
 
+type LetDecl struct {
+	Pub    bool
+	Attrs  []*Attr
+	Let    token.Token
+	Mut    bool
+	Name   token.Token
+	Type   TypeExpr
+	Assign token.Token
+	Value  Expr
+}
+
+func (*LetDecl) declNode() {}
+
+func (d *LetDecl) DeclName() token.Token {
+	return d.Name
+}
+
+func (d *LetDecl) Position() reader.Position {
+	end := d.Name.Pos
+	if d.Type != nil {
+		end = d.Type.Position()
+	}
+	if d.Value != nil {
+		end = d.Value.Position()
+	}
+	return reader.Mix(d.Let.Pos, end)
+}
+
 type UseDecl struct {
 	Pub   bool
 	Attrs []*Attr

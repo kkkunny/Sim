@@ -1,0 +1,7 @@
+// 测试内容：@import 不能用于 const 编译期常量声明
+// 期望：编译错误 invalid-attribute-target，位置覆盖 import 属性名
+//@ error invalid-attribute-target
+@⟦import⟧(c_var)
+const C_VAR: i32 = 1
+
+fn main() {}

@@ -1,4 +1,4 @@
-// 测试内容：属性可位于顶层 fn/const/type 前且位于 pub 之前
+// 测试内容：属性可位于顶层 fn/const/let/type 前且位于 pub 之前
 // 期望：编译并运行成功
 //@ run
 @must_use
@@ -14,7 +14,7 @@ type External
 fn c_puts_binding(s: str) -> i32
 
 @import(c_var)
-const C_VAR: i32
+let C_VAR: i32
 
 @export(c_add)
 pub fn add(a: i32, b: i32) -> i32 { return a + b }

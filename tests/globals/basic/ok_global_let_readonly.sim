@@ -1,0 +1,22 @@
+// 测试内容：顶层只读 let 全局变量可由编译期常量表达式初始化并在函数中读取
+// 期望：编译并运行成功
+//@ run
+const BASE: i32 = 4
+
+let G: i32 = BASE * 2 + 1
+let B: bool = true
+let F: f64 = 1.5 + 2.5
+let INFERRED = 9
+
+fn read() -> i32 {
+    return G
+}
+
+fn main() {
+    let a: i32 = read()
+    let b: bool = B
+    let c: f64 = F
+    let d: i64 = INFERRED
+    a; b; c; d;
+    {}
+}

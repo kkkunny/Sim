@@ -406,6 +406,9 @@ func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir
 			).WithHelp("store the receiver in a local variable first"))
 			return nil, false
 		}
+		if a.rejectGlobalBorrow(pos, recv) {
+			return nil, false
+		}
 		return &hir.BorrowExpr{Pos: pos, Value: recv, Type: paramType}, true
 	case hir.ReceiverMutable:
 		if ref, isRef := recvType.(*types.Ref); isRef {
@@ -423,6 +426,9 @@ func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir
 				pos, report.InvalidReceiver,
 				"cannot call a `&mut self` method on an immutable place",
 			).WithHelp("declare the receiver binding with `let mut` or pass a `&mut` reference"))
+			return nil, false
+		}
+		if a.rejectGlobalBorrow(pos, recv) {
 			return nil, false
 		}
 		return &hir.BorrowExpr{Pos: pos, Value: recv, Type: paramType}, true

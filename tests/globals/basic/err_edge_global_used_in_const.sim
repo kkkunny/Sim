@@ -1,0 +1,7 @@
+// 测试内容：全局变量不是编译期已知值，不能用于 const 初始化器
+// 期望：编译错误 const-eval-error，位置覆盖全局变量名
+//@ error const-eval-error
+let G: i32 = 1
+const C: i32 = ⟦G⟧
+
+fn main() {}

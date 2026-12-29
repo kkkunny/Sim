@@ -49,6 +49,14 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d.Value != nil {
 			walkExpr(d.Value, visitor)
 		}
+	case *LetDecl:
+		if d == nil {
+			return
+		}
+		walkType(d.Type, visitor)
+		if d.Value != nil {
+			walkExpr(d.Value, visitor)
+		}
 	case *UseDecl:
 	case *ImplDecl:
 		if d == nil {

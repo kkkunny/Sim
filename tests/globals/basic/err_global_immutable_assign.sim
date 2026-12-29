@@ -1,0 +1,9 @@
+// 测试内容：给不可变顶层 let 全局变量赋值报错
+// 期望：编译错误 immutable-assignment，位置覆盖赋值目标
+//@ error immutable-assignment
+let G: i32 = 1
+
+fn main() {
+    ⟦G⟧ = 2
+    {}
+}

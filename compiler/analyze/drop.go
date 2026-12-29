@@ -280,6 +280,7 @@ func (d *dropInserter) expr(expr hir.Expr) {
 	case *hir.IndexExpr:
 		d.expr(e.Base)
 		d.expr(e.Index)
+	case *hir.GlobalRef:
 	}
 }
 

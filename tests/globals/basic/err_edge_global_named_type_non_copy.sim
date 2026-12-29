@@ -1,0 +1,8 @@
+// 测试内容：未实现 Copy 的名义类型不能作为全局变量类型
+// 期望：编译错误 invalid-global-type，位置覆盖类型标注
+//@ error invalid-global-type
+type Boxed struct { value: i32 }
+
+let B: ⟦Boxed⟧
+
+fn main() {}

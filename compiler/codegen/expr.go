@@ -26,6 +26,17 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		return g.strLiteral(e.Value)
 	case *hir.ConstRef:
 		return g.constValue(e.Const)
+	case *hir.GlobalRef:
+		ptr, ok := g.shared.globals[e.Global]
+		if !ok {
+			return value{}, false, fmt.Errorf("global %s has no declaration", e.Global.Name)
+		}
+		t, err := llvmTypeOf(g.ctx, g.layout, e.Global.Type)
+		if err != nil {
+			return value{}, false, err
+		}
+		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), e.Global.Name)
+		return loaded.Value, true, nil
 	case *hir.LocalRef:
 		slot, ok := g.slots[e.Local]
 		if !ok {
@@ -404,6 +415,12 @@ func structFieldTypes(st *types.Struct) []types.Type {
 
 func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 	switch p := place.(type) {
+	case *hir.GlobalRef:
+		ptr, ok := g.shared.globals[p.Global]
+		if !ok {
+			return value{}, fmt.Errorf("global %s has no declaration", p.Global.Name)
+		}
+		return ptr.Dyn(), nil
 	case *hir.LocalRef:
 		slot, ok := g.slots[p.Local]
 		if !ok {

@@ -17,6 +17,7 @@ type Arr = [2]i32
 type Path p::q
 type S struct { pub a: i32, b: [2]i32 }
 const N: (i32, u8) = (1, 2)
+let G: [2]i32 = [1, 2]
 fn f(x: i32) -> [2]i32 {
     let y: p::q = x
     let mut z = foo::bar
@@ -56,7 +57,7 @@ fn f(x: i32) -> [2]i32 {
 	})
 
 	want := []string{
-		"*ast.FnDecl", "*ast.ConstDecl", "*ast.UseDecl", "*ast.TypeDecl",
+		"*ast.FnDecl", "*ast.ConstDecl", "*ast.LetDecl", "*ast.UseDecl", "*ast.TypeDecl",
 		"*ast.BlockStmt", "*ast.LetStmt", "*ast.BreakStmt", "*ast.ContinueStmt", "*ast.ReturnStmt", "*ast.ExprStmt",
 		"*ast.TypeName", "*ast.ArrayType", "*ast.TypePath", "*ast.TupleType",
 		"*ast.IdentExpr", "*ast.PathExpr", "*ast.CallExpr", "*ast.IntegerLit", "*ast.FloatLit",

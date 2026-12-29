@@ -1,0 +1,6 @@
+// 测试内容：顶层 let 同时省略类型标注和初始化器报语法错误
+// 期望：编译错误 missing-let-type-or-value，位置覆盖变量名
+//@ error missing-let-type-or-value
+let ⟦G⟧
+
+fn main() {}

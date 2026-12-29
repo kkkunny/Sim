@@ -1,0 +1,12 @@
+// 测试内容：@import(c_symbol) let 绑定外部 C 全局变量并每次读取加载
+// 期望：编译并运行成功
+//@ run
+@import(optind)
+let OPTIND: i32
+
+fn main() {
+    let first: i32 = OPTIND
+    let second: i32 = OPTIND
+    first; second;
+    {}
+}

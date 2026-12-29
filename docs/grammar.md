@@ -12,7 +12,7 @@
 File        = { Sep } [ TopDecl { Sep TopDecl } [ Sep ] ] EOF ;
 
 TopDecl     = { Attr } [ "pub" ] ( UseDecl | TypeDecl
-                        | TraitDecl | ImplDecl | FnDecl | ConstDecl ) ;
+                        | TraitDecl | ImplDecl | FnDecl | ConstDecl | LetDecl ) ;
 Attr        = "@" Ident [ "(" Ident ")" ] ;
 
 UseDecl     = "use" Path [ "as" ( Ident | "." ) ] ;
@@ -48,7 +48,9 @@ ImplFn      = "fn" Ident [ TypeParams ] "(" [ Params ] ")" [ "->" Type ] [ Where
 FnSig       = "fn" Ident [ TypeParams ] "(" [ Params ] ")" [ "->" Type ] [ WhereClause ] ;
 FnDecl      = FnSig [ Block ] ;
 
-ConstDecl   = "const" Ident ":" Type [ "=" Expr ] ;
+ConstDecl   = "const" Ident ":" Type "=" Expr ;
+
+LetDecl     = "let" [ "mut" ] Ident [ ":" Type ] [ "=" Expr ] ;
 
 TypeParams  = "<" TypeParam { "," TypeParam } [ "," ] ">" ;
 TypeParam   = Ident [ ":" Bounds ] | "const" Ident ":" Type ;
@@ -65,8 +67,13 @@ Param       = [ "mut" ] ( Ident | "self" ) ":" Type ;
 
 说明：
 
-- 顶层没有 `let`：全局只允许 `const`（编译期常量）、`fn` 与类型声明；**不存在全局可变
-  状态**（D12）。
+- 顶层声明包括 `const`（编译期常量）、`let`（运行期全局变量）、`fn`、`type`、trait、
+  impl 与 `use`；不存在隐式全局状态，可变全局状态只能通过顶层 `let mut` 显式声明。
+- 顶层 `let` 声明程序级全局变量：`let` 只读，`let mut` 可变；`: Type` 与 `= Expr` 至少
+  写一个，两者都省略是语法错误；顶层不允许 `let _`。初始化器必须是编译期常量表达式，省略
+  初始化器时使用零值（无零值报错）；类型必须是 `Copy` 类型（见 [ownership.md](./ownership.md)）。
+  全局变量在 `main` 前静态初始化，不执行 `Drop`，也不能取 `&`/`&mut`；它不是编译期已知
+  值，不能用于 `const` 上下文。
 - **所有命名类型定义统一以 `type` 开头**：
   - `type Name struct { ... }` 声明 struct；
   - `type Name enum { ... }` 声明 enum；
@@ -92,18 +99,19 @@ Param       = [ "mut" ] ( Ident | "self" ) ":" Type ;
   `self` 接收者而成为关联函数；调用时固有关联函数用 `Type::func(...)`，trait 关联函数用
   `Trait::func(...)`，固有方法用 `x.method(...)` 且优先于同名 trait 方法。
 - `const` 声明只出现在顶层、trait/impl 项中；块内 `const` 只作为表达式前缀，不存在局部
-  `const` 声明。顶层 `const` 必须有初始化器，唯一例外是 `@import(symbol)` 的外部变量声明。
-- **属性**：写在顶层 `pub` 之前，只允许出现在顶层 `fn` / `const` / `type` 声明上；
+  `const` 声明。顶层 `const` 必须有初始化器。
+- **属性**：写在顶层 `pub` 之前，只允许出现在顶层 `fn` / `const` / `let` / `type` 声明上；
   当前内建属性：
-  - `@import(c_symbol)`：仅用于无函数体的顶层 `fn` 或无初始化器的 `const`，声明绑定到
-    外部 C 符号；
+  - `@import(c_symbol)`：仅用于无函数体的顶层 `fn` 或无初始化器的不可变顶层 `let`，声明
+    绑定到外部 C 符号；
   - `@export(c_symbol)`：仅用于带函数体的顶层 `fn`，以指定 C 符号导出；
   - `@repr(c)`：仅用于 `type Name struct { ... }`，采用 C ABI 布局；参数只能是 `c`；
   - `@opaque`：仅用于无主体的 `type Name`，声明不透明外部类型；
   - `@must_use`：用于顶层 `type` 定义（struct/enum/名义新类型），该类型的值被丢弃而未
     处理时是编译错误（见 [errors.md](./errors.md)）。
   未知属性名、属性参数或目标不匹配都是编译错误。普通顶层 `fn` 必须有函数体，`@import`
-  函数必须没有；顶层普通 `const` 必须有初始化器，`@import` 常量必须没有。
+  函数必须没有；顶层 `const` 必须有初始化器，`@import` 顶层 `let` 必须没有初始化器且不能
+  带 `mut`。
 - 外部声明与 ABI 规则见 [abi-backend.md](./abi-backend.md)。
 - `self` 只能用于 trait/impl（含固有 impl）方法体内（作为接收者表达式）；`Self` 只能用于
   trait/impl 上下文与 trait 约束，出现在其他地方是编译错误。

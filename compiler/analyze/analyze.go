@@ -32,6 +32,9 @@ type Analyzer struct {
 	projectPackages         map[string]*packageExports
 	imports                 map[string]*packageExports
 	globConsts              map[string]*hir.Const
+	globals                 map[string]*globalSymbol
+	globalsOrder            []*globalSymbol
+	globGlobals             map[string]*hir.Global
 	globTypes               map[string]types.Type
 	globTraits              map[string]*hir.Trait
 	builtinTraits           map[string]*hir.Trait
@@ -68,6 +71,8 @@ func New(reporter *report.Reporter) *Analyzer {
 		traitMethodDecls: make(map[*hir.TraitMethod]*ast.FnDecl),
 		imports:          make(map[string]*packageExports),
 		globConsts:       make(map[string]*hir.Const),
+		globals:          make(map[string]*globalSymbol),
+		globGlobals:      make(map[string]*hir.Global),
 		globTypes:        make(map[string]types.Type),
 		globTraits:       make(map[string]*hir.Trait),
 		builtinTraits:    make(map[string]*hir.Trait),
@@ -94,6 +99,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.pendingImpls = nil
 	a.pendingImplMethods = nil
 	a.constsOrder = nil
+	a.globalsOrder = nil
 	a.hiddenFunctions = nil
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
 	a.hiddenCounter = 0
@@ -129,7 +135,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				NamePos:        decl.Name.Pos,
 				PackagePath:    a.packagePath,
 				Pub:            decl.Pub,
-				External:       decl.Body == nil && attrs.importPresent,
+				External:       decl.Body == nil && attrs.importValid,
 				ImportSymbol:   attrs.importSymbol,
 				ExportSymbol:   attrs.exportSymbol,
 				ExplicitResult: decl.Result != nil,
@@ -165,6 +171,34 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.consts[name] = sym
 			a.constsOrder = append(a.constsOrder, sym)
 			pkg.Consts = append(pkg.Consts, hirConst)
+		case *ast.LetDecl:
+			attrs := a.validateAttrs(decl.Attrs, decl)
+			name := decl.Name.Text
+			if defined[name] {
+				diag := report.NewError(
+					decl.Name.Pos, report.DuplicateDeclaration,
+					"top-level declaration `%s` is already defined", name,
+				)
+				if prev, ok := declPositions[name]; ok && prev.Source != nil {
+					diag.WithLabel(prev, "previous definition is here")
+				}
+				a.reporter.Report(diag)
+				continue
+			}
+			defined[name] = true
+			declPositions[name] = decl.Name.Pos
+			hirGlobal := &hir.Global{
+				Name:        name,
+				NamePos:     decl.Name.Pos,
+				Pos:         decl.Position(),
+				PackagePath: a.packagePath,
+				Pub:         decl.Pub,
+				Mutable:     decl.Mut,
+			}
+			sym := &globalSymbol{decl: decl, hir: hirGlobal, attrs: attrs}
+			a.globals[name] = sym
+			a.globalsOrder = append(a.globalsOrder, sym)
+			pkg.Globals = append(pkg.Globals, hirGlobal)
 		case *ast.TypeDecl:
 			attrs := a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
@@ -331,6 +365,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.checkImplSupertraits()
 	a.checkCopyImpls()
 	a.checkCopyDropConflicts()
+
+	for _, sym := range a.globalsOrder {
+		a.resolveGlobal(sym)
+	}
 
 	for _, sym := range a.constsOrder {
 		if sym.state == constUnvisited {

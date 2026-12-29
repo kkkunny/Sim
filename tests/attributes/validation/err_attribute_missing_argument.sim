@@ -2,5 +2,5 @@
 // 期望：编译错误 invalid-attribute-argument
 //@ error invalid-attribute-argument
 @⟦import⟧
-const X: i32
+let X: i32
 fn main() {}

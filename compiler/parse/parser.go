@@ -102,6 +102,8 @@ func (p *Parser) Parse() *ast.File {
 			decl = p.parseFn(len(attrs) > 0)
 		case token.Const:
 			decl = p.parseConst()
+		case token.Let:
+			decl = p.parseTopLet()
 		case token.Type:
 			decl = p.parseTypeDecl(hasAttr(attrs, "opaque"))
 		case token.Trait:
@@ -128,6 +130,9 @@ func (p *Parser) Parse() *ast.File {
 			d.Pub = pub
 			d.Attrs = attrs
 		case *ast.ConstDecl:
+			d.Pub = pub
+			d.Attrs = attrs
+		case *ast.LetDecl:
 			d.Pub = pub
 			d.Attrs = attrs
 		case *ast.TypeDecl:

@@ -13,6 +13,7 @@ const (
 	DuplicateFunction          Code = "duplicate-function"
 	DuplicateDeclaration       Code = "duplicate-declaration"
 	MissingConstInitializer    Code = "missing-const-initializer"
+	InvalidGlobalType          Code = "invalid-global-type"
 	ConstEvalError             Code = "const-eval-error"
 	RecursiveType              Code = "recursive-type"
 	InvalidCast                Code = "invalid-cast"
@@ -156,7 +157,7 @@ func CategoryFor(code Code) Category {
 		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
 		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
 		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference, NestedReference,
-		InvalidDeref, InvalidSelfReceiver, InvalidSelfContext:
+		InvalidDeref, InvalidSelfReceiver, InvalidSelfContext, InvalidGlobalType:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
 		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal, UnusedMustUse:

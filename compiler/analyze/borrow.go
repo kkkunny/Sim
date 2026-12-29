@@ -51,6 +51,35 @@ func (a *Analyzer) isNonPlaceValueName(name string) bool {
 	return name == "Ordering"
 }
 
+// placeRootsGlobal 报告 place 是否以全局变量为根（含字段/元素访问）。
+func placeRootsGlobal(expr hir.Expr) bool {
+	switch e := expr.(type) {
+	case *hir.GlobalRef:
+		return true
+	case *hir.FieldExpr:
+		return !e.AutoDeref && placeRootsGlobal(e.Base)
+	case *hir.IndexExpr:
+		return placeRootsGlobal(e.Base)
+	default:
+		return false
+	}
+}
+
+func (a *Analyzer) rejectGlobalBorrow(pos reader.Position, value hir.Expr) bool {
+	if !placeRootsGlobal(value) {
+		return false
+	}
+	diag := report.NewError(
+		pos, report.InvalidBorrowPlace,
+		"global variables cannot be borrowed",
+	).WithHelp("copy the global value into a local variable or access it directly")
+	if ref, ok := value.(*hir.GlobalRef); ok && ref.Global != nil && ref.Global.NamePos.Source != nil {
+		diag.WithLabel(ref.Global.NamePos, "global variable `%s` is declared here", ref.Global.Name)
+	}
+	a.reporter.Report(diag)
+	return true
+}
+
 func (a *Analyzer) analyzeBorrow(expr *ast.BorrowExpr) (hir.Expr, types.Type) {
 	if !isBorrowPlaceSyntax(expr.Value) {
 		a.reporter.Report(report.NewError(
@@ -77,6 +106,9 @@ func (a *Analyzer) analyzeBorrow(expr *ast.BorrowExpr) (hir.Expr, types.Type) {
 				"cannot borrow this expression as a place",
 			).WithHelp("borrow a variable, field, array/tuple element, or dereference result"))
 		}
+		return nil, nil
+	}
+	if a.rejectGlobalBorrow(expr.Position(), target) {
 		return nil, nil
 	}
 

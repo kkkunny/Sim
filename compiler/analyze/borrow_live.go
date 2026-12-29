@@ -188,7 +188,7 @@ func (lc *liveChecker) expr(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet
 	}
 	lc.recordExpr(expr, liveOut)
 	switch e := expr.(type) {
-	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
+	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.GlobalRef,
 		*hir.FunctionValueExpr, *hir.CaptureRef:
 		return cloneLive(liveOut)
 	case *hir.FnExpr:

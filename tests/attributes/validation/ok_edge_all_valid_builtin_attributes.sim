@@ -14,7 +14,7 @@ type Handle
 fn imported_puts(s: str) -> i32
 
 @import(c_var)
-const IMPORTED_VAR: i32
+let IMPORTED_VAR: i32
 
 @export(c_add)
 fn exported_add(a: i32, b: i32) -> i32 { return a + b }

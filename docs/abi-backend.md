@@ -6,7 +6,7 @@
 ## 1. C 互操作属性
 
 C 互操作声明通过顶层属性表达（属性写在 `pub` 之前，只能出现在顶层 `fn` / `const` /
-`type` 声明上）：
+`let` / `type` 声明上）：
 
 ```sim
 @import(c_puts)
@@ -16,7 +16,7 @@ pub fn puts(s: str) -> i32
 fn c_open(path: str) -> Opaque
 
 @import(c_var)
-const C_VAR: i32          // 外部 C 全局变量（只读绑定）
+let C_VAR: i32            // 外部 C 全局变量（只读绑定）
 
 @export(c_add)
 pub fn add(a: i32, b: i32) -> i32 {
@@ -37,8 +37,9 @@ type Opaque               // 不透明 C 类型（语言内不可解引用）
 
 - `@import(c_symbol) fn name(params) -> Ret`：声明外部 C 函数；**必须无函数体**；签名受
   下一节约束；`c_symbol` 是 C 符号的标识符名。
-- `@import(c_symbol) const NAME: T`：声明外部 C 全局变量的**只读**绑定；必须无初始化器；
-  类型必须是 ABI 兼容类型。语言没有全局可变状态，写入外部变量通过 C 函数完成。
+- `@import(c_symbol) let NAME: T`：声明外部 C 全局变量的**只读**绑定；仅允许不可变顶层
+  `let`，必须无初始化器且显式写类型；类型必须是 ABI 兼容的 `Copy` 标量类型。每次读取都
+  从外部符号加载当前值，LLVM 侧不得标记为常量；写入外部变量通过 C 函数完成。
 - `@export(c_symbol) fn name(params) -> Ret { ... }`：以指定 C 符号导出带函数体的顶层
   函数；签名受下一节约束。`@export` 与 `@import` 不能同时用于同一函数；与 `pub` 正交
   （`pub` 控制 Sim 包间可见性，`@export` 控制 C 符号可见性）。

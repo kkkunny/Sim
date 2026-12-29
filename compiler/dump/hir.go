@@ -73,6 +73,19 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 	for _, c := range pkg.Consts {
 		fmt.Fprintf(b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
 	}
+	for _, g := range pkg.Globals {
+		b.WriteString("let ")
+		if g.Mutable {
+			b.WriteString("mut ")
+		}
+		fmt.Fprintf(b, "%s: %s", g.Name, g.Type)
+		if g.External {
+			fmt.Fprintf(b, " @import(%s)", g.ImportSymbol)
+		} else if g.HasInit {
+			fmt.Fprintf(b, " = %+v", g.Init)
+		}
+		b.WriteByte('\n')
+	}
 	for i, fn := range pkg.Functions {
 		if i > 0 {
 			b.WriteByte('\n')
@@ -210,6 +223,8 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 		}
 	case *hir.ConstRef:
 		b.WriteString(e.Const.Name)
+	case *hir.GlobalRef:
+		b.WriteString(e.Global.Name)
 	case *hir.LocalRef:
 		b.WriteString(e.Local.Name)
 	case *hir.FunctionValueExpr:

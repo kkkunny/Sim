@@ -1,0 +1,7 @@
+pub let BASE: i32 = 4
+
+pub let mut COUNTER: i32 = 1
+
+pub fn bump() {
+    COUNTER += 1
+}

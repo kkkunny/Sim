@@ -1,0 +1,10 @@
+// 测试内容：禁止对可变全局变量取可变借用
+// 期望：编译错误 invalid-borrow-place，位置覆盖借用表达式
+//@ error invalid-borrow-place
+let mut G: i32 = 1
+
+fn main() {
+    let r = ⟦&mut G⟧
+    let _ = r
+    {}
+}

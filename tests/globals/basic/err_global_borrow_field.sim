@@ -1,0 +1,14 @@
+// 测试内容：禁止对全局变量的字段取借用
+// 期望：编译错误 invalid-borrow-place，位置覆盖借用表达式
+//@ error invalid-borrow-place
+type Pair struct { x: i32 }
+
+impl Copy for Pair {}
+
+let POINT: Pair
+
+fn main() {
+    let r = ⟦&POINT.x⟧
+    let _ = r
+    {}
+}

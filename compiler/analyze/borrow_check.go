@@ -980,7 +980,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 	}
 	var result borrowRefValue
 	switch e := expr.(type) {
-	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.FunctionValueExpr:
+	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.GlobalRef, *hir.FunctionValueExpr:
 	case *hir.FnExpr:
 		result = c.evalClosureCaptureLoans(e, s)
 	case *hir.CaptureRef:

@@ -1,0 +1,4 @@
+// 测试内容：use a::b as . 将目标包的 pub 全局变量并入当前作用域
+// 期望：编译并运行成功
+//@ project testdata/use_glob
+//@ run

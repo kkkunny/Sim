@@ -1,0 +1,6 @@
+// 测试内容：引用类型不得作为模块级全局变量类型（E2）
+// 期望：编译错误 reference-escape，位置覆盖引用类型
+//@ error reference-escape
+let R: ⟦&i32⟧ = &1
+
+fn main() {}

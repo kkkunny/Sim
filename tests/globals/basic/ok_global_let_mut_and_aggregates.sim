@@ -1,0 +1,29 @@
+// 测试内容：let mut 全局变量支持赋值、复合赋值、字段修改与数组元素修改
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    mut x: i32,
+    y: i32,
+}
+
+impl Copy for Pair {}
+
+let mut COUNTER: i32 = 1
+let mut FLAGS: [3]bool
+let mut POINT: Pair
+
+fn bump() {
+    COUNTER += 2
+}
+
+fn main() {
+    bump()
+    COUNTER = COUNTER * 2
+    FLAGS[1] = true
+    POINT.x = 7
+    let c: i32 = COUNTER
+    let f: bool = FLAGS[1]
+    let p: i32 = POINT.x
+    c; f; p;
+    {}
+}

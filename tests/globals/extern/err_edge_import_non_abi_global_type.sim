@@ -1,0 +1,7 @@
+// 测试内容：@import 外部全局必须是 ABI 兼容标量类型
+// 期望：编译错误 invalid-global-type，位置覆盖类型标注
+//@ error invalid-global-type
+@import(c_var)
+let C_VAR: ⟦[2]i32⟧
+
+fn main() {}

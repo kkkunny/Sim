@@ -1,0 +1,6 @@
+// 测试内容：顶层 let 不允许丢弃绑定 _
+// 期望：编译错误 expected-token，位置覆盖 _
+//@ error expected-token
+let ⟦_⟧: i32 = 1
+
+fn main() {}

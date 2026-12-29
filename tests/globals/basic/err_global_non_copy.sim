@@ -1,0 +1,6 @@
+// 测试内容：全局变量类型不是 Copy 时报错
+// 期望：编译错误 invalid-global-type，位置覆盖类型标注
+//@ error invalid-global-type
+let S: ⟦str⟧ = ""
+
+fn main() {}

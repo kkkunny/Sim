@@ -1,0 +1,8 @@
+// 测试内容：全局变量初始化器调用运行时函数不是编译期常量表达式
+// 期望：编译错误 const-eval-error，位置覆盖调用表达式
+//@ error const-eval-error
+fn value() -> i32 { return 1 }
+
+let G: i32 = ⟦value()⟧
+
+fn main() {}

@@ -26,6 +26,7 @@ type packageExports struct {
 	Path      string
 	Functions map[string]*hir.Function
 	Consts    map[string]*hir.Const
+	Globals   map[string]*hir.Global
 	Types     map[string]exportedType
 	Traits    map[string]*hir.Trait
 }
@@ -35,6 +36,7 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 		Path:      pkg.Path,
 		Functions: make(map[string]*hir.Function),
 		Consts:    make(map[string]*hir.Const),
+		Globals:   make(map[string]*hir.Global),
 		Types:     make(map[string]exportedType),
 		Traits:    make(map[string]*hir.Trait),
 	}
@@ -44,6 +46,11 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 	for _, sym := range a.constsOrder {
 		if sym.hir.Type != nil && sym.state == constDone {
 			exp.Consts[sym.hir.Name] = sym.hir
+		}
+	}
+	for _, sym := range a.globalsOrder {
+		if sym.hir.Type != nil && sym.resolved && !sym.failed {
+			exp.Globals[sym.hir.Name] = sym.hir
 		}
 	}
 	for _, sym := range a.typeOrder {
@@ -76,6 +83,9 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 			if input.Path == "" && fn.Name == "main" {
 				program.Main = fn
 			}
+		}
+		for _, global := range pkg.Globals {
+			global.PackagePath = input.Path
 		}
 		globalImpls = append(globalImpls, pkg.Impls...)
 		globalMethods = append(globalMethods, pkg.Methods...)
@@ -130,6 +140,16 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 		}
 		return &hir.ConstRef{Pos: pos, Const: c}, c.Type
 	}
+	if g, ok := exp.Globals[nameTok.Text]; ok {
+		if !g.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(segments), report.PrivateItem,
+				"global variable `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the global variable with `pub` or use it inside its declaring package"))
+			return nil, nil
+		}
+		return &hir.GlobalRef{Pos: pos, Global: g}, g.Type
+	}
 	if fn, ok := exp.Functions[nameTok.Text]; ok {
 		if !fn.Pub {
 			a.reporter.Report(report.NewError(
@@ -146,6 +166,7 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 		"package `%s` has no declaration `%s`", exp.Path, nameTok.Text,
 	)
 	names := mapKeys(exp.Consts)
+	names = append(names, mapKeys(exp.Globals)...)
 	names = append(names, mapKeys(exp.Functions)...)
 	names = append(names, mapKeys(exp.Types)...)
 	names = append(names, mapKeys(exp.Traits)...)
@@ -165,9 +186,10 @@ func tokenTexts(segments []token.Token) []string {
 
 type exportedItem struct {
 	name  string
-	kind  int // 0 func, 1 const, 2 type, 3 trait
+	kind  int // 0 func, 1 const, 2 type, 3 trait, 4 global
 	fn    *hir.Function
 	c     *hir.Const
+	g     *hir.Global
 	typ   types.Type
 	trait *hir.Trait
 }
@@ -201,6 +223,11 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				items = append(items, exportedItem{name: name, kind: 1, c: c})
 			}
 		}
+		for name, g := range exp.Globals {
+			if g.Pub {
+				items = append(items, exportedItem{name: name, kind: 4, g: g})
+			}
+		}
 		for name, t := range exp.Types {
 			if t.Pub {
 				items = append(items, exportedItem{name: name, kind: 2, typ: t.Type})
@@ -219,6 +246,9 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			}
 			if !conflict {
 				_, conflict = a.globConsts[item.name]
+			}
+			if !conflict {
+				_, conflict = a.globGlobals[item.name]
 			}
 			if !conflict {
 				_, conflict = a.globFunctions[item.name]
@@ -245,6 +275,8 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				a.globTypes[item.name] = item.typ
 			case 3:
 				a.globTraits[item.name] = item.trait
+			case 4:
+				a.globGlobals[item.name] = item.g
 			}
 		}
 		return
@@ -260,6 +292,9 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 	}
 	if !conflict {
 		_, conflict = a.globConsts[alias]
+	}
+	if !conflict {
+		_, conflict = a.globGlobals[alias]
 	}
 	if !conflict {
 		_, conflict = a.globFunctions[alias]

@@ -1,0 +1,7 @@
+use lib::api as .
+
+fn main() {
+    let x: i32 = SHARED
+    x;
+    {}
+}

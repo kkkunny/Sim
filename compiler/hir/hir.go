@@ -16,6 +16,7 @@ type Package struct {
 	Functions       []*Function
 	HiddenFunctions []*Function
 	Consts          []*Const
+	Globals         []*Global
 	Types           []*TypeDecl
 	Traits          []*Trait
 	Impls           []*TraitImpl
@@ -126,6 +127,20 @@ type Const struct {
 	Pub     bool
 	Type    types.Type
 	Value   ConstValue
+}
+
+type Global struct {
+	Name         string
+	NamePos      reader.Position
+	Pos          reader.Position
+	PackagePath  string
+	Pub          bool
+	Mutable      bool
+	External     bool
+	ImportSymbol string
+	Type         types.Type
+	HasInit      bool
+	Init         ConstValue
 }
 
 type Function struct {
@@ -367,6 +382,14 @@ type ConstRef struct {
 
 func (*ConstRef) exprNode()                   {}
 func (e *ConstRef) Position() reader.Position { return e.Pos }
+
+type GlobalRef struct {
+	Pos    reader.Position
+	Global *Global
+}
+
+func (*GlobalRef) exprNode()                   {}
+func (e *GlobalRef) Position() reader.Position { return e.Pos }
 
 type LocalRef struct {
 	Pos   reader.Position

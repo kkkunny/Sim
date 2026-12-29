@@ -303,6 +303,21 @@ func (a *Analyzer) checkAssignmentMutability(targetExpr ast.Expr, target hir.Exp
 			diag.WithFix(insertPos, "mut ", "declare `%s` as mutable with `mut`", info.root.Name)
 		}
 		a.reporter.Report(diag)
+	case info.rootImmutable && info.rootGlobal != nil:
+		diag := report.NewError(
+			pos, report.ImmutableAssignment,
+			"cannot assign to immutable global variable `%s`", info.rootGlobal.Name,
+		)
+		if info.rootGlobal.NamePos.Source != nil {
+			diag.WithLabel(info.rootGlobal.NamePos, "`%s` is declared immutable here", info.rootGlobal.Name)
+			insertPos := reader.Position{
+				Source: info.rootGlobal.NamePos.Source,
+				Begin:  info.rootGlobal.NamePos.Begin,
+				End:    info.rootGlobal.NamePos.Begin,
+			}
+			diag.WithFix(insertPos, "mut ", "declare `%s` as mutable with `mut`", info.rootGlobal.Name)
+		}
+		a.reporter.Report(diag)
 	case info.immutableField != nil:
 		field := info.immutableField
 		diag := report.NewError(

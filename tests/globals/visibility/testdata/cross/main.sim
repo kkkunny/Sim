@@ -1,0 +1,8 @@
+fn main() {
+    let before: i32 = lib::COUNTER
+    lib::bump()
+    lib::COUNTER = lib::COUNTER + lib::BASE
+    let after: i32 = lib::COUNTER
+    before; after;
+    {}
+}

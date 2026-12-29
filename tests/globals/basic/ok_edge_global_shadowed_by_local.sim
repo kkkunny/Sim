@@ -1,0 +1,18 @@
+// 测试内容：局部 let 可遮蔽同名全局变量且全局值不受影响
+// 期望：编译并运行成功
+//@ run
+let VALUE: i32 = 1
+let mut MUT: i32 = 2
+
+fn read_global() -> i32 {
+    return VALUE + MUT
+}
+
+fn main() {
+    let VALUE: i32 = 3
+    let MUT: i32 = 4
+    let local: i32 = VALUE + MUT
+    let global: i32 = read_global()
+    local; global;
+    {}
+}

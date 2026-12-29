@@ -1,0 +1,16 @@
+// 测试内容：修改全局 struct 的不可变字段报错
+// 期望：编译错误 immutable-field-assignment，位置覆盖赋值目标
+//@ error immutable-field-assignment
+type Pair struct {
+    mut x: i32,
+    y: i32,
+}
+
+impl Copy for Pair {}
+
+let mut POINT: Pair
+
+fn main() {
+    ⟦POINT.y⟧ = 1
+    {}
+}

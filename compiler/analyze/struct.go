@@ -228,6 +228,18 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 	case *ast.IdentExpr:
 		b, ok := a.scope.lookup(e.Name.Text)
 		if !ok {
+			if g, exists := a.globals[e.Name.Text]; exists {
+				if !a.resolveGlobal(g) {
+					return nil, nil, nil, false
+				}
+				if g.hir.Type == nil {
+					return &hir.GlobalRef{Pos: e.Position(), Global: g.hir}, nil, nil, true
+				}
+				return &hir.GlobalRef{Pos: e.Position(), Global: g.hir}, g.hir.Type, nil, true
+			}
+			if g, exists := a.globGlobals[e.Name.Text]; exists {
+				return &hir.GlobalRef{Pos: e.Position(), Global: g}, g.Type, nil, true
+			}
 			diag := report.NewError(
 				e.Name.Pos, report.UnknownIdentifier,
 				"unknown identifier `%s`", e.Name.Text,
@@ -292,6 +304,36 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 			return nil, nil, nil, false
 		}
 		return target, typ, nil, true
+	case *ast.PathExpr:
+		exp, nameTok, ok := a.resolveExternalPackage(e.Path)
+		if !ok {
+			path := strings.Join(tokenTexts(e.Path[:len(e.Path)-1]), "::")
+			diag := report.NewError(
+				pathPosition(e.Path), report.UnknownPath,
+				"unknown package path `%s`", path,
+			)
+			a.addDidYouMean(diag, path, a.packageCandidates())
+			a.reporter.Report(diag)
+			return nil, nil, nil, false
+		}
+		g, ok := exp.Globals[nameTok.Text]
+		if !ok {
+			diag := report.NewError(
+				pathPosition(e.Path), report.UnknownPath,
+				"package `%s` has no global variable `%s`", exp.Path, nameTok.Text,
+			)
+			a.addDidYouMean(diag, nameTok.Text, mapKeys(exp.Globals))
+			a.reporter.Report(diag)
+			return nil, nil, nil, false
+		}
+		if !g.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(e.Path), report.PrivateItem,
+				"global variable `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the global variable with `pub` or use it inside its declaring package"))
+			return nil, nil, nil, false
+		}
+		return &hir.GlobalRef{Pos: e.Position(), Global: g}, g.Type, nil, true
 	default:
 		return nil, nil, nil, false
 	}

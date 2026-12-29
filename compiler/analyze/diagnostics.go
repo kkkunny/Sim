@@ -193,6 +193,8 @@ func (a *Analyzer) identifierCandidates() []string {
 	}
 	names = append(names, mapKeys(a.consts)...)
 	names = append(names, mapKeys(a.globConsts)...)
+	names = append(names, mapKeys(a.globals)...)
+	names = append(names, mapKeys(a.globGlobals)...)
 	return names
 }
 

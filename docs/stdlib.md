@@ -100,7 +100,8 @@ type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 
 ## 4. 标准库约束
 
-- 标准库不得提供隐式分配、全局可变状态、RTTI、反射（`std::meta` 只在编译期）、异常。
+- 标准库不得提供隐式分配、全局可变状态（不得声明顶层 `let mut`）、RTTI、反射
+  （`std::meta` 只在编译期）、异常。
 - 标准库函数失败时返回 `Option`/`Result`；提供无检查变体时必须显式命名并文档化 trap
   条件。
 - 标准库的 trait 实现必须遵守孤儿规则；`std` 中的 blanket impl（如 `Into`）不得与用户

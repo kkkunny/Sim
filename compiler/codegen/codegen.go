@@ -52,6 +52,11 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		adapters:     make(map[*hir.Function]ir.Function),
 		dropImpls:    collectDropImpls(program),
 		closureDrops: make(map[*hir.Function]ir.Function),
+		globals:      make(map[*hir.Global]llvm.Value[llvm.PtrT]),
+	}
+
+	if err := declareGlobals(ctx, module, layout, program, shared.globals); err != nil {
+		return err
 	}
 
 	// 先声明全部函数，支持任意顺序的前向调用。
@@ -164,6 +169,70 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 // valueInt 是 llvm.Value[llvm.IntT] 的零值简写，用于错误返回。
 type valueInt = llvm.Value[llvm.IntT]
 
+func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayout, program *hir.Program, out map[*hir.Global]llvm.Value[llvm.PtrT]) error {
+	for _, pkg := range program.Packages {
+		for _, global := range pkg.Globals {
+			globalType, err := llvmTypeOf(ctx, layout, global.Type)
+			if err != nil {
+				return fmt.Errorf("global %s type: %w", global.Name, err)
+			}
+			var gv ir.Global
+			if global.External {
+				if existing, ok := module.GetGlobal(global.ImportSymbol); ok {
+					if !existing.ValueType().Equal(globalType) {
+						return fmt.Errorf("external global %s is imported with conflicting types", global.ImportSymbol)
+					}
+					gv = existing
+				} else {
+					gv = module.NewGlobal(global.ImportSymbol, globalType)
+				}
+				gv.SetLinkage(llvm.LinkageExternal)
+				gv.SetConstant(false)
+			} else {
+				gv = module.NewGlobal(mangle.GlobalSymbol(global), globalType)
+				gv.SetLinkage(llvm.LinkageInternal)
+				if global.HasInit {
+					init, err := globalInitializer(ctx, global.Type, global.Init)
+					if err != nil {
+						return fmt.Errorf("global %s initializer: %w", global.Name, err)
+					}
+					gv.SetInitializer(init)
+				} else {
+					gv.SetInitializer(ctx.ConstZero(globalType.DynType()).Dyn())
+				}
+				gv.SetConstant(!global.Mutable)
+			}
+			out[global] = gv.Value
+		}
+	}
+	return nil
+}
+
+func globalInitializer(ctx *llvm.Context, typ types.Type, value hir.ConstValue) (llvm.AnyValue, error) {
+	switch value.Kind {
+	case hir.ConstBool:
+		var n uint64
+		if value.Bool {
+			n = 1
+		}
+		return ctx.ConstInt(ctx.Int(1), n).Dyn(), nil
+	case hir.ConstInt:
+		intType, ok := types.Underlying(typ).(types.Int)
+		if !ok {
+			return nil, fmt.Errorf("integer initializer has non-integer type %s", typ)
+		}
+		return ctx.ConstInt(ctx.Int(intType.Bits), value.Int).Dyn(), nil
+	case hir.ConstFloat:
+		floatType, ok := types.Underlying(typ).(types.Float)
+		if !ok {
+			return nil, fmt.Errorf("float initializer has non-float type %s", typ)
+		}
+		return ctx.ConstFloat(floatLLVMType(ctx, floatType), value.Float).Dyn(), nil
+	default:
+		return nil, fmt.Errorf("unsupported global initializer kind %d", value.Kind)
+	}
+}
+
 type adapterJob struct {
 	adapter ir.Function
 	target  ir.Function
@@ -177,6 +246,7 @@ type sharedCodegen struct {
 	layout              *llvm.DataLayout
 	functions           map[*hir.Function]ir.Function
 	adapters            map[*hir.Function]ir.Function
+	globals             map[*hir.Global]llvm.Value[llvm.PtrT]
 	pendingAdapters     []adapterJob
 	adapterCounter      int
 	mallocFn            ir.Function

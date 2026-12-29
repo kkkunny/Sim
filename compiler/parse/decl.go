@@ -609,6 +609,57 @@ func (p *Parser) parseConst() *ast.ConstDecl {
 	}
 }
 
+func (p *Parser) parseTopLet() *ast.LetDecl {
+	letTok := p.expect(token.Let, "`let`")
+	mut := false
+	if p.current.Kind == token.Mut {
+		mut = true
+		p.advance()
+	}
+	name := p.expect(token.Ident, "variable name")
+	if p.failed {
+		return nil
+	}
+	if name.Text == "_" {
+		p.reporter.Report(report.NewError(
+			name.Pos, report.ExpectedToken,
+			"top-level `let` requires a variable name, not `_`",
+		).WithHelp("remove the discard binding or move it into a function"))
+		p.failed = true
+		return nil
+	}
+
+	var typeName ast.TypeExpr
+	if p.current.Kind == token.Colon {
+		p.advance()
+		typeName = p.parseType()
+		if p.failed {
+			return nil
+		}
+	}
+
+	var assign token.Token
+	var value ast.Expr
+	if p.current.Kind == token.Assign {
+		assign = p.current
+		p.advance()
+		value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+
+	if typeName == nil && value == nil {
+		p.reporter.Report(report.NewError(
+			name.Pos, report.MissingLetTypeOrValue,
+			"global variable `%s` requires a type annotation or an initializer", name.Text,
+		).WithHelp("add `: type` after the name or initialize it with `= value`"))
+		p.failed = true
+		return nil
+	}
+	return &ast.LetDecl{Let: letTok, Mut: mut, Name: name, Type: typeName, Assign: assign, Value: value}
+}
+
 func (p *Parser) parseRefType() ast.TypeExpr {
 	and := p.current
 	// `&&` 在类型位置按两层引用解析，交由语义分析统一报告“引用不能嵌套”。

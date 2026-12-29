@@ -1,0 +1,7 @@
+// 测试内容：@import 外部全局绑定必须没有初始化器
+// 期望：编译错误 invalid-attribute-target，位置覆盖 import 属性名
+//@ error invalid-attribute-target
+@⟦import⟧(c_var)
+let C_VAR: i32 = 1
+
+fn main() {}

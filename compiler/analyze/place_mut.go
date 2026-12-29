@@ -8,6 +8,7 @@ import (
 type placeMutResult struct {
 	mutable        bool
 	root           *hir.Local
+	rootGlobal     *hir.Global
 	rootImmutable  bool
 	immutableField *types.StructField
 	sharedRef      bool
@@ -34,6 +35,14 @@ func (a *Analyzer) placeMutability(expr hir.Expr) placeMutResult {
 			return placeMutResult{mutable: true, root: e.Local}
 		}
 		return placeMutResult{mutable: false, root: e.Local, rootImmutable: true}
+	case *hir.GlobalRef:
+		if e.Global == nil {
+			return placeMutResult{}
+		}
+		if e.Global.Mutable {
+			return placeMutResult{mutable: true, rootGlobal: e.Global}
+		}
+		return placeMutResult{mutable: false, rootGlobal: e.Global, rootImmutable: true}
 	case *hir.FieldExpr:
 		base := placeMutResult{}
 		if ref, ok := e.BaseType.(*types.Ref); ok && e.AutoDeref {

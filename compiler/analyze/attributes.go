@@ -9,8 +9,10 @@ import (
 type declAttrInfo struct {
 	mustUse       bool
 	importPresent bool
+	importValid   bool
 	importSymbol  string
 	exportPresent bool
+	exportValid   bool
 	exportSymbol  string
 	opaquePresent bool
 	opaqueValid   bool
@@ -76,12 +78,13 @@ func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo 
 			switch d := decl.(type) {
 			case *ast.FnDecl:
 				targetOK = d.Body == nil
-			case *ast.ConstDecl:
-				targetOK = d.Value == nil
+			case *ast.LetDecl:
+				targetOK = d.Value == nil && !d.Mut
 			}
 			if !targetOK {
-				a.reportAttrTarget(attr, "`@import` can only be used on a top-level function without a body or a constant without an initializer")
+				a.reportAttrTarget(attr, "`@import` can only be used on a top-level function without a body or an immutable top-level `let` without an initializer")
 			}
+			info.importValid = argOK && targetOK
 		case "export":
 			info.exportPresent = true
 			argOK := true
@@ -93,9 +96,11 @@ func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo 
 				info.exportSymbol = attr.Arg.Text
 			}
 			declFn, ok := decl.(*ast.FnDecl)
-			if !ok || declFn.Body == nil {
+			targetOK := ok && declFn.Body != nil
+			if !targetOK {
 				a.reportAttrTarget(attr, "`@export` can only be used on a top-level function with a body")
 			}
+			info.exportValid = argOK && targetOK
 		default:
 			pos := attr.Name.Pos
 			if attr.Name.Text == "" {

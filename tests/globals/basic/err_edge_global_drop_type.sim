@@ -1,0 +1,12 @@
+// 测试内容：实现 Drop 的类型不是 Copy，不能作为全局变量类型
+// 期望：编译错误 invalid-global-type，位置覆盖类型标注
+//@ error invalid-global-type
+type Resource struct {}
+
+impl Drop for Resource {
+    fn drop(self: &mut Self) {}
+}
+
+let R: ⟦Resource⟧
+
+fn main() {}

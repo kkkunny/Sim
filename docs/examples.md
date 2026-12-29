@@ -185,7 +185,7 @@ fn demo() -> i32 {
 pub fn puts(s: str) -> i32
 
 @import(c_var)
-const C_VAR: i32
+let C_VAR: i32
 
 @export(c_add)
 pub fn add(a: i32, b: i32) -> i32 {
@@ -263,6 +263,24 @@ fn sum(xs: [3]i32) -> i32 {
         sum = sum + x
     }
     return sum
+}
+```
+
+### 1.13 顶层 `let` 全局变量
+
+```sim
+const LIMIT: i32 = 10
+
+let BASE: i32 = 2 * LIMIT      // 编译期常量初始化
+let mut counter: i32           // 零值初始化为 0
+let mut flags: [3]bool         // 聚合零值
+
+fn main() {
+    counter = counter + BASE
+    flags[0] = true          // 全局数组可直接改元素（元素类型 Copy）
+    let local: i32 = counter   // 读取全局变量复制值
+    local;
+    {}
 }
 ```
 

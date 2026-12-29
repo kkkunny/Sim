@@ -1,0 +1,7 @@
+// 测试内容：全局变量初始化器不能引用另一个全局变量
+// 期望：编译错误 const-eval-error，位置覆盖被引用的全局变量名
+//@ error const-eval-error
+let A: i32 = 1
+let B: i32 = ⟦A⟧
+
+fn main() {}

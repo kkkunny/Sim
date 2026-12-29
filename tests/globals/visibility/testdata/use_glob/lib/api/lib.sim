@@ -1,0 +1,3 @@
+pub let SHARED: i32 = 2
+
+let INTERNAL: i32 = 3

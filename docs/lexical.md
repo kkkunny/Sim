@@ -27,7 +27,7 @@ Ident = ( "_" | "a".."z" | "A".."Z" ) { "_" | "a".."z" | "A".."Z" | "0".."9" } ;
 ```
 
 - 标识符仅支持 ASCII；Unicode 只出现在字面量和注释中。
-- 命名约定（建议非强制）：类型/trait/enum 变体 `PascalCase`，值/函数 `snake_case`，
+- 命名约定（建议非强制）：类型/trait/enum 变体 `PascalCase`，值/函数/全局变量 `snake_case`，
   编译期常量 `UPPER_SNAKE_CASE`。
 - **允许**变量遮蔽（D12）；名称解析按最内层作用域优先。编译错误仅在"同一作用域重复
   声明"时报告。
