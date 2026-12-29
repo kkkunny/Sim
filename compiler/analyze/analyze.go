@@ -27,6 +27,7 @@ type Analyzer struct {
 	typeOrder           []*typeSymbol
 	traitSymbols        map[string]*traitSymbol
 	traitOrder          []*traitSymbol
+	traitMethodDecls    map[*hir.TraitMethod]*ast.FnDecl
 	packagePath         string
 	projectPackages     map[string]*packageExports
 	imports             map[string]*packageExports
@@ -55,16 +56,17 @@ type Analyzer struct {
 
 func New(reporter *report.Reporter) *Analyzer {
 	return &Analyzer{
-		reporter:      reporter,
-		functions:     make(map[string]*hir.Function),
-		consts:        make(map[string]*constSymbol),
-		typeSymbols:   make(map[string]*typeSymbol),
-		traitSymbols:  make(map[string]*traitSymbol),
-		imports:       make(map[string]*packageExports),
-		globConsts:    make(map[string]*hir.Const),
-		globTypes:     make(map[string]types.Type),
-		globTraits:    make(map[string]*hir.Trait),
-		globFunctions: make(map[string]*hir.Function),
+		reporter:         reporter,
+		functions:        make(map[string]*hir.Function),
+		consts:           make(map[string]*constSymbol),
+		typeSymbols:      make(map[string]*typeSymbol),
+		traitSymbols:     make(map[string]*traitSymbol),
+		traitMethodDecls: make(map[*hir.TraitMethod]*ast.FnDecl),
+		imports:          make(map[string]*packageExports),
+		globConsts:       make(map[string]*hir.Const),
+		globTypes:        make(map[string]types.Type),
+		globTraits:       make(map[string]*hir.Trait),
+		globFunctions:    make(map[string]*hir.Function),
 	}
 }
 

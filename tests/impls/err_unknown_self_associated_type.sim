@@ -1,0 +1,18 @@
+// 测试内容：Self::Item 必须引用当前 trait 声明的关联类型
+// 期望：编译错误 unknown-associated-item，位置覆盖 Self::Missing
+//@ error unknown-associated-item
+trait Container {
+    type Item
+    fn get(self: &Self) -> Self::Item
+}
+
+type Point struct {}
+
+impl Container for Point {
+    type Item = i32
+    fn get(self: &Self) -> ⟦Self::Missing⟧ {
+        return 0
+    }
+}
+
+fn main() {}

@@ -1,0 +1,25 @@
+// 测试内容：多个 trait 提供同名方法时必须使用完全限定调用
+// 期望：编译错误 ambiguous-method，位置覆盖方法名
+//@ error ambiguous-method
+trait A {
+    fn value(self: &Self) -> i32
+}
+
+trait B {
+    fn value(self: &Self) -> i32
+}
+
+type Point struct {}
+
+impl A for Point {
+    fn value(self: &Self) -> i32 { return 1 }
+}
+
+impl B for Point {
+    fn value(self: &Self) -> i32 { return 2 }
+}
+
+fn main() {
+    let p: Point = Point {}
+    p.⟦value⟧()
+}

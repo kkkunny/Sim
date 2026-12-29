@@ -163,7 +163,13 @@ func (a *Analyzer) resolveField(base hir.Expr, baseType types.Type, fieldTok tok
 	if baseType == nil {
 		return nil, nil
 	}
-	_, st, ok := types.AsStruct(baseType)
+	autoDeref := false
+	fieldBaseType := baseType
+	if ref, ok := baseType.(*types.Ref); ok {
+		autoDeref = true
+		fieldBaseType = ref.Elem
+	}
+	_, st, ok := types.AsStruct(fieldBaseType)
 	if !ok {
 		a.reporter.Report(report.NewError(
 			pos, report.InvalidFieldAccess,
@@ -198,6 +204,7 @@ func (a *Analyzer) resolveField(base hir.Expr, baseType types.Type, fieldTok tok
 		Field:      field.Name,
 		FieldIndex: idx,
 		Type:       field.Type,
+		AutoDeref:  autoDeref,
 	}, field.Type
 }
 

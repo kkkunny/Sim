@@ -598,10 +598,21 @@ type FieldExpr struct {
 	Field      string
 	FieldIndex int
 	Type       types.Type
+	AutoDeref  bool
 }
 
 func (*FieldExpr) exprNode()                   {}
 func (e *FieldExpr) Position() reader.Position { return e.Pos }
+
+// BorrowExpr 在方法调用等内部场景中取得 place 的地址，类型为引用类型。
+type BorrowExpr struct {
+	Pos   reader.Position
+	Value Expr
+	Type  types.Type
+}
+
+func (*BorrowExpr) exprNode()                   {}
+func (e *BorrowExpr) Position() reader.Position { return e.Pos }
 
 type CastExpr struct {
 	Pos    reader.Position

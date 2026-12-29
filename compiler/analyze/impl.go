@@ -80,6 +80,34 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	for _, c := range trait.AssocConsts {
 		traitConsts[c.Name] = c
 	}
+	// 先解析关联类型，使方法签名中的 Self::Item 能立即具体化。
+	preTypes := make(map[*ast.ImplAssocType]types.Type)
+	preSeen := make(map[string]bool)
+	for _, item := range decl.Items {
+		it, ok := item.(*ast.ImplAssocType)
+		if !ok {
+			continue
+		}
+		if preSeen[it.Name.Text] {
+			continue
+		}
+		preSeen[it.Name.Text] = true
+		if _, declared := traitTypes[it.Name.Text]; !declared {
+			continue
+		}
+		value := a.resolveTypeExpr(it.Value)
+		if value == nil || types.Equal(value, types.UnitType) {
+			if value != nil {
+				a.reporter.Report(report.NewError(
+					it.Value.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("use a value type for the associated type"))
+			}
+			continue
+		}
+		preTypes[it] = value
+		impl.AssocTypes[it.Name.Text] = value
+	}
 	seen := make(map[string]bool)
 	for _, item := range decl.Items {
 		var nameTok token.Token
@@ -145,27 +173,16 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				decl: it.Decl, impl: impl, selfType: target, trait: trait, method: method,
 			})
 		case *ast.ImplAssocType:
-			ta, ok := traitTypes[nameTok.Text]
-			if !ok {
+			if _, ok := traitTypes[nameTok.Text]; !ok {
 				a.reporter.Report(report.NewError(
 					nameTok.Pos, report.UnknownTraitItem,
 					"trait `%s` has no associated type `%s`", trait.Name, nameTok.Text,
 				).WithHelp("remove this item or declare it in the trait"))
 				continue
 			}
-			value := a.resolveTypeExpr(it.Value)
-			if value == nil {
-				continue
+			if value, ok := preTypes[it]; ok {
+				impl.AssocTypes[nameTok.Text] = value
 			}
-			if types.Equal(value, types.UnitType) {
-				a.reporter.Report(report.NewError(
-					it.Value.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type",
-				).WithHelp("use a value type for the associated type"))
-				continue
-			}
-			_ = ta
-			impl.AssocTypes[nameTok.Text] = value
 		case *ast.ImplConst:
 			tc, ok := traitConsts[nameTok.Text]
 			if !ok {
@@ -204,6 +221,48 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				"missing required associated constant `%s` for trait `%s`", c.Name, trait.Name,
 			).WithHelp("add `const %s: %s = ...` to this impl block", c.Name, c.Type))
 		}
+	}
+	for _, tc := range trait.AssocConsts {
+		if impl.AssocConsts[tc.Name] != nil || !tc.HasDefault {
+			continue
+		}
+		impl.AssocConsts[tc.Name] = &hir.Const{
+			Name:    trait.Name + "::" + tc.Name,
+			NamePos: tc.NamePos,
+			Pos:     tc.Pos,
+			Type:    tc.Type,
+			Value:   tc.Value,
+		}
+	}
+	for _, tm := range trait.Methods {
+		if !tm.HasBody || impl.Methods[tm.Fn.Name] != nil {
+			continue
+		}
+		methodDecl := a.traitMethodDecls[tm]
+		if methodDecl == nil {
+			continue
+		}
+		fn, receiver := a.analyzeImplFnSignature(trait, decl, methodDecl, target)
+		if fn == nil {
+			continue
+		}
+		fn.DisplayName = trait.Name + "::" + tm.Fn.Name + " for " + target.String()
+		method := &hir.Method{
+			Fn:          fn,
+			Name:        tm.Fn.Name,
+			NamePos:     tm.Fn.NamePos,
+			SelfType:    target,
+			Trait:       trait,
+			Receiver:    receiver,
+			PackagePath: a.packagePath,
+		}
+		impl.Methods[tm.Fn.Name] = method
+		pkg.Methods = append(pkg.Methods, method)
+		a.globalMethods = append(a.globalMethods, method)
+		pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+		a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
+			decl: methodDecl, impl: impl, selfType: target, trait: trait, method: method,
+		})
 	}
 }
 
@@ -301,6 +360,13 @@ func substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl)
 		return selfType
 	}
 	switch t := t.(type) {
+	case *types.Projection:
+		if impl != nil {
+			if concrete, ok := impl.AssocTypes[t.Name]; ok {
+				return concrete
+			}
+		}
+		return t
 	case *types.Ref:
 		return &types.Ref{Elem: substituteTraitType(t.Elem, selfType, impl), Mutable: t.Mutable}
 	case *types.Tuple:

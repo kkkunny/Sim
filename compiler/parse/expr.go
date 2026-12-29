@@ -395,7 +395,7 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return nil
 	}
 	switch p.current.Kind {
-	case token.Ident, token.Self:
+	case token.Ident, token.Self, token.SelfType:
 		tok := p.current
 		p.advance()
 		if tok.Kind == token.Self {

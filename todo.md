@@ -321,14 +321,14 @@
   - 固有 impl 只能为当前包定义的类型编写；同一类型同名固有方法/关联函数不得重复定义
   - 固有 impl 仅包含方法与关联函数（`fn`），不含关联类型与关联常量；所有项必须有实现体
   - `Self` 表示被实现的类型；支持泛型参数与 `where` 约束
-- [ ] 88. 关联函数声明与调用
+- [x] 88. 关联函数声明与调用
   - trait 中的无 `self` 函数为关联函数（如 `fn from(x: T) -> Self`）
   - 关联函数调用：`Trait::func(args)` 调用 trait 关联函数，`Type::func(args)` 调用固有关联函数，`Self::func(args)` 在 impl/默认方法体内按当前类型解析
   - 关联函数不能通过 `x.func(args)` 方法语法调用（无接收者）
   - 关联函数缺失/歧义诊断指出候选 trait 与缺失约束
-- [ ] 89. 关联项访问 `Self::associated` 与 `Self::Item`
+- [x] 89. 关联项访问 `Self::associated` 与 `Self::Item`
   - 关联项访问 `Self::associated` 与 `Self::Item`
-- [ ] 90. 方法调用与完全限定调用
+- [x] 90. 方法调用与完全限定调用
   - 方法调用 `x.m(args)` 与接收者自动解引用
   - 同名方法解析优先固有方法，其次 trait 方法
   - 多候选同名方法必须完全限定调用 `Trait::method(receiver, args...)`

@@ -1,0 +1,29 @@
+// 测试内容：固有方法与 trait 方法同名时 x.m() 优先固有方法；Trait::m(x) 显式选择 trait 方法
+// 期望：编译并运行成功
+//@ run
+trait Named {
+    fn value(self: &Self) -> i32
+}
+
+type Point struct {}
+
+impl Point {
+    fn value(self: &Self) -> i32 {
+        return 1
+    }
+}
+
+impl Named for Point {
+    fn value(self: &Self) -> i32 {
+        return 2
+    }
+}
+
+fn main() {
+    let p: Point = Point {}
+    if p.value() != 1 || Named::value(p) != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -266,8 +266,37 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if !hasBase {
 			return value{}, false, fmt.Errorf("field access base has no value")
 		}
+		if e.AutoDeref {
+			ref, ok := e.BaseType.(*types.Ref)
+			if !ok {
+				return value{}, false, fmt.Errorf("auto-deref field base is not a reference")
+			}
+			structLLVM, err := llvmTypeOf(g.ctx, g.layout, ref.Elem)
+			if err != nil {
+				return value{}, false, err
+			}
+			zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+			idx := g.ctx.ConstInt(g.ctx.Int(32), uint64(e.FieldIndex)).Value
+			basePtr, err := base.As[llvm.PtrT]()
+			if err != nil {
+				return value{}, false, err
+			}
+			fieldPtr := g.builder.GEP(structLLVM, basePtr, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
+			fieldLLVM, err := llvmTypeOf(g.ctx, g.layout, e.Type)
+			if err != nil {
+				return value{}, false, err
+			}
+			loaded := g.builder.Load[llvm.DynT](fieldPtr, fieldLLVM.DynType(), "")
+			return loaded.Value, true, nil
+		}
 		result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.FieldIndex)}, "")
 		return result, true, nil
+	case *hir.BorrowExpr:
+		ptr, err := g.addressOf(e.Value)
+		if err != nil {
+			return value{}, false, err
+		}
+		return ptr, true, nil
 	case *hir.CastExpr:
 		operand, hasOperand, err := g.expr(e.Value)
 		if err != nil {
@@ -337,6 +366,58 @@ func structFieldTypes(st *types.Struct) []types.Type {
 		result[i] = field.Type
 	}
 	return result
+}
+
+func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
+	switch p := place.(type) {
+	case *hir.LocalRef:
+		slot, ok := g.slots[p.Local]
+		if !ok {
+			return value{}, fmt.Errorf("local %s has no stack slot", p.Local.Name)
+		}
+		return slot.Dyn(), nil
+	case *hir.FieldExpr:
+		var basePtr value
+		if p.AutoDeref {
+			ref, ok := p.BaseType.(*types.Ref)
+			if !ok {
+				return value{}, fmt.Errorf("auto-deref field base is not a reference")
+			}
+			base, hasBase, err := g.expr(p.Base)
+			if err != nil {
+				return value{}, err
+			}
+			if !hasBase {
+				return value{}, fmt.Errorf("field access base has no value")
+			}
+			basePtr = base
+			_ = ref
+		} else {
+			ptr, err := g.addressOf(p.Base)
+			if err != nil {
+				return value{}, err
+			}
+			basePtr = ptr
+		}
+		baseType := p.BaseType
+		if ref, ok := baseType.(*types.Ref); ok && p.AutoDeref {
+			baseType = ref.Elem
+		}
+		structLLVM, err := llvmTypeOf(g.ctx, g.layout, baseType)
+		if err != nil {
+			return value{}, err
+		}
+		zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+		idx := g.ctx.ConstInt(g.ctx.Int(32), uint64(p.FieldIndex)).Value
+		ptrVal, err := basePtr.As[llvm.PtrT]()
+		if err != nil {
+			return value{}, err
+		}
+		fieldPtr := g.builder.GEP(structLLVM, ptrVal, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
+		return fieldPtr.Dyn(), nil
+	default:
+		return value{}, fmt.Errorf("unsupported borrow place %T", place)
+	}
 }
 
 func placeRoot(place hir.Expr) (*hir.Local, error) {

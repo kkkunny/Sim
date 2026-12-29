@@ -1,0 +1,22 @@
+// 测试内容：trait 关联函数通过 Trait::func(args) 调用，并由期望类型确定 Self
+// 期望：编译并运行成功
+//@ run
+trait Make {
+    fn make(x: i32) -> Self
+}
+
+type Point struct {
+    x: i32,
+}
+
+impl Make for Point {
+    fn make(x: i32) -> Self {
+        return Point { x: x }
+    }
+}
+
+fn main() {
+    let p: Point = Make::make(2)
+    p.x;
+    {}
+}

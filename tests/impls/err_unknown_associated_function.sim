@@ -1,0 +1,10 @@
+// 测试内容：Trait::func 必须引用 trait 声明的关联函数
+// 期望：编译错误 unknown-associated-function，位置覆盖 Trait::missing
+//@ error unknown-associated-function
+trait Make {
+    fn make(x: i32) -> Self
+}
+
+fn main() {
+    let _: i32 = ⟦Make::missing⟧(1)
+}

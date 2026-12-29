@@ -301,6 +301,16 @@ func (*Ref) typeNode() {}
 
 func (r *Ref) String() string { return formatType(r, make(map[Type]bool)) }
 
+// Projection 表示 trait 声明上下文中尚未具体化的关联类型 Self::Item。
+type Projection struct {
+	Trait string
+	Name  string
+}
+
+func (*Projection) typeNode() {}
+
+func (p *Projection) String() string { return "Self::" + p.Name }
+
 // Function 表示函数类型 (...params) -> result；顶层函数与闭包共享该类型。
 type Function struct {
 	Params []Type
@@ -389,6 +399,8 @@ func formatType(t Type, visiting map[Type]bool) string {
 		return result + " }"
 	case Self:
 		return "Self"
+	case *Projection:
+		return "Self::" + t.Name
 	case *Ref:
 		if t.Mutable {
 			return "&mut " + formatType(t.Elem, visiting)
@@ -515,6 +527,10 @@ func Equal(a, b Type) bool {
 			}
 		}
 		return true
+	}
+	if pa, ok := a.(*Projection); ok {
+		pb, ok := b.(*Projection)
+		return ok && pa.Trait == pb.Trait && pa.Name == pb.Name
 	}
 	if ra, ok := a.(*Ref); ok {
 		rb, ok := b.(*Ref)

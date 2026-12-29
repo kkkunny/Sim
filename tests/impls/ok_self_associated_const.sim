@@ -1,0 +1,27 @@
+// 测试内容：Self::associated 在默认方法中解析到具体 impl 覆盖或继承的关联常量
+// 期望：编译并运行成功
+//@ run
+trait Capped {
+    const CAP: i32 = 1
+    fn cap(self: &Self) -> i32 {
+        return Self::CAP
+    }
+}
+
+type A struct {}
+type B struct {}
+
+impl Capped for A {}
+impl Capped for B {
+    const CAP: i32 = 7
+}
+
+fn main() {
+    let a: A = A {}
+    let b: B = B {}
+    if a.cap() != 1 || b.cap() != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

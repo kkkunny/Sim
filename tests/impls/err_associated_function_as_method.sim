@@ -1,0 +1,15 @@
+// 测试内容：无 self 接收者的关联函数不能用方法语法 x.func(...) 调用
+// 期望：编译错误 associated-function-as-method，位置覆盖方法名
+//@ error associated-function-as-method
+type Point struct {}
+
+impl Point {
+    fn new() -> Self {
+        return Point {}
+    }
+}
+
+fn main() {
+    let p: Point = Point::new()
+    p.⟦new⟧()
+}

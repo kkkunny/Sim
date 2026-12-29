@@ -1,0 +1,33 @@
+// 测试内容：&mut self 方法要求可变接收者，完全限定调用可显式选择同名 trait 方法
+// 期望：编译并运行成功
+//@ run
+trait First {
+    fn mark(self: &mut Self) -> i32
+}
+
+trait Second {
+    fn mark(self: &mut Self) -> i32
+}
+
+type Counter struct {}
+
+impl First for Counter {
+    fn mark(self: &mut Self) -> i32 {
+        return 3
+    }
+}
+
+impl Second for Counter {
+    fn mark(self: &mut Self) -> i32 {
+        return 4
+    }
+}
+
+fn main() {
+    let mut c: Counter = Counter {}
+    if First::mark(c) != 3 || Second::mark(c) != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

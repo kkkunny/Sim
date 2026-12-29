@@ -1,0 +1,21 @@
+// 测试内容：固有方法可通过 x.method(...) 调用，接收者自动取引用并可访问字段
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    x: i32,
+}
+
+impl Point {
+    fn get(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+fn main() {
+    let p: Point = Point { x: 7 }
+    if p.get() != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

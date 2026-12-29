@@ -61,10 +61,14 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Program {
 	exports := make(map[string]*packageExports)
 	program := &hir.Program{}
+	var globalImpls []*hir.TraitImpl
+	var globalMethods []*hir.Method
 	for _, input := range inputs {
 		a := New(reporter)
 		a.packagePath = input.Path
 		a.projectPackages = exports
+		a.globalImpls = append(a.globalImpls, globalImpls...)
+		a.globalMethods = append(a.globalMethods, globalMethods...)
 		pkg := a.Analyze(input.File)
 		pkg.Path = input.Path
 		for _, fn := range pkg.Functions {
@@ -73,6 +77,8 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 				program.Main = fn
 			}
 		}
+		globalImpls = append(globalImpls, pkg.Impls...)
+		globalMethods = append(globalMethods, pkg.Methods...)
 		exports[input.Path] = a.buildPackageExports(pkg)
 		program.Packages = append(program.Packages, pkg)
 	}

@@ -1,0 +1,18 @@
+// 测试内容：impl 内 Self::func(args) 按当前类型解析到固有关联函数
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    x: i32,
+}
+
+impl Point {
+    fn new(x: i32) -> Self {
+        return Point { x: x }
+    }
+
+    fn origin() -> Self {
+        return Self::new(0)
+    }
+}
+
+fn main() {}

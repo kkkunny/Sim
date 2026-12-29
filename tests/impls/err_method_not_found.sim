@@ -1,0 +1,9 @@
+// 测试内容：类型没有方法时报 method-not-found
+// 期望：编译错误 method-not-found，位置覆盖方法名
+//@ error method-not-found
+type Point struct {}
+
+fn main() {
+    let p: Point = Point {}
+    p.⟦missing⟧()
+}

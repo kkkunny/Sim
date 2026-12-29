@@ -59,6 +59,7 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 			if fn != nil {
 				method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: decl.Body != nil}
 				sym.hir.Methods = append(sym.hir.Methods, method)
+				a.traitMethodDecls[method] = decl
 				if decl.Body != nil {
 					a.pendingTraitMethods = append(a.pendingTraitMethods, pendingTraitMethod{
 						decl: decl, trait: sym.hir, method: method,

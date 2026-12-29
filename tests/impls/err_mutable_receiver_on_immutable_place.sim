@@ -1,0 +1,17 @@
+// 测试内容：不可变绑定不能调用 &mut self 方法
+// 期望：编译错误 invalid-receiver，位置覆盖方法调用
+//@ error invalid-receiver
+trait Update {
+    fn update(self: &mut Self)
+}
+
+type Point struct {}
+
+impl Update for Point {
+    fn update(self: &mut Self) {}
+}
+
+fn main() {
+    let p: Point = Point {}
+    ⟦p.update()⟧
+}

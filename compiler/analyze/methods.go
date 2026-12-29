@@ -1,0 +1,543 @@
+package analyze
+
+import (
+	"fmt"
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+func (a *Analyzer) lookupTraitByName(name string) *hir.Trait {
+	if sym, ok := a.traitSymbols[name]; ok {
+		return sym.hir
+	}
+	if tr, ok := a.globTraits[name]; ok {
+		return tr
+	}
+	return nil
+}
+
+func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
+	if t, ok := types.Builtin(name); ok {
+		return t
+	}
+	if t, ok := a.globTypes[name]; ok {
+		return t
+	}
+	if sym, ok := a.typeSymbols[name]; ok {
+		if sym.resolved == nil {
+			a.resolveTypeSymbol(sym, sym.decl.Name.Pos)
+		}
+		return sym.resolved
+	}
+	return nil
+}
+
+func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
+	for _, impl := range a.globalImpls {
+		if impl.Trait == trait && types.Equal(impl.SelfType, selfType) {
+			return impl
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) findTraitMethod(trait *hir.Trait, name string) *hir.TraitMethod {
+	for _, m := range trait.Methods {
+		if m.Fn.Name == name {
+			return m
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) findInherentAssocFn(selfType types.Type, name string) *hir.Method {
+	for _, m := range a.globalMethods {
+		if m.Inherent && m.Receiver == hir.ReceiverNone && m.Name == name && types.Equal(m.SelfType, selfType) {
+			return m
+		}
+	}
+	return nil
+}
+
+// tryAnalyzeAssociatedCall 处理 Type::func、Trait::func、Self::func 三类关联函数调用。
+func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type, bool) {
+	if len(path) != 2 {
+		return nil, nil, false
+	}
+	first, second := path[0], path[1]
+	if first.Kind == token.SelfType {
+		result, typ := a.analyzeSelfAssociatedCall(expr, second, path)
+		return result, typ, true
+	}
+	if trait := a.lookupTraitByName(first.Text); trait != nil {
+		result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
+		return result, typ, true
+	}
+	if selfType := a.lookupTypeNoDiag(first.Text); selfType != nil {
+		if method := a.findInherentAssocFn(selfType, second.Text); method != nil {
+			result, typ := a.analyzeCallTarget(expr, method.Fn, selfType.String()+"::"+second.Text)
+			return result, typ, true
+		}
+	}
+	return nil, nil, false
+}
+
+func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Token, path []token.Token) (hir.Expr, types.Type) {
+	// trait impl / inherent impl 中 Self 已知。
+	if a.implSelf != nil {
+		if a.currentTrait != nil {
+			if tm := a.findTraitMethod(a.currentTrait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
+				if a.currentImpl != nil {
+					if method := a.currentImpl.Methods[name.Text]; method != nil {
+						return a.analyzeCallTarget(expr, method.Fn, a.currentTrait.Name+"::"+name.Text)
+					}
+				}
+				if tm.HasBody {
+					return a.analyzeCallTarget(expr, tm.Fn, a.currentTrait.Name+"::"+name.Text)
+				}
+			}
+		}
+		if method := a.findInherentAssocFn(a.implSelf, name.Text); method != nil {
+			return a.analyzeCallTarget(expr, method.Fn, a.implSelf.String()+"::"+name.Text)
+		}
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.UnknownAssociatedFunction,
+			"type `%s` has no associated function `%s`", a.implSelf, name.Text,
+		).WithHelp("declare it in the current trait or an inherent impl"))
+		return nil, nil
+	}
+	// trait 默认方法体内，Self 是抽象的，调用当前 trait 的关联函数槽位。
+	if a.currentTrait != nil {
+		if tm := a.findTraitMethod(a.currentTrait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
+			return a.analyzeCallTarget(expr, tm.Fn, a.currentTrait.Name+"::"+name.Text)
+		}
+	}
+	a.reporter.Report(report.NewError(
+		pathPosition(path), report.UnknownAssociatedFunction,
+		"unknown associated function `%s`", name.Text,
+	))
+	return nil, nil
+}
+
+func (a *Analyzer) analyzeTraitAssociatedCall(expr *ast.CallExpr, trait *hir.Trait, name token.Token, path []token.Token, expected types.Type) (hir.Expr, types.Type) {
+	tm := a.findTraitMethod(trait, name.Text)
+	if tm == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.UnknownAssociatedFunction,
+			"trait `%s` has no associated function `%s`", trait.Name, name.Text,
+		).WithHelp("declare the function in the trait"))
+		return nil, nil
+	}
+	if tm.Receiver != hir.ReceiverNone {
+		return a.analyzeTraitUFCS(expr, trait, tm, path)
+	}
+	selfType := a.inferSelfFromExpected(tm, expected)
+	if selfType == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.TypeArgumentInference,
+			"cannot infer `Self` for `%s::%s`", trait.Name, name.Text,
+		).WithHelp("add an expected type to the surrounding expression"))
+		return nil, nil
+	}
+	impl := a.findTraitImpl(trait, selfType)
+	if impl == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.MissingTraitImpl,
+			"type `%s` does not implement trait `%s`", selfType, trait.Name,
+		).WithHelp("implement `%s` for `%s`", trait.Name, selfType))
+		return nil, nil
+	}
+	method := impl.Methods[name.Text]
+	if method == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.UnknownAssociatedFunction,
+			"trait `%s` has no concrete implementation of `%s` for `%s`", trait.Name, name.Text, selfType,
+		))
+		return nil, nil
+	}
+	return a.analyzeCallTarget(expr, method.Fn, trait.Name+"::"+name.Text)
+}
+
+func (a *Analyzer) inferSelfFromExpected(tm *hir.TraitMethod, expected types.Type) types.Type {
+	if expected == nil || tm.Fn.Result == nil {
+		return nil
+	}
+	if types.Equal(tm.Fn.Result, types.SelfType) {
+		return expected
+	}
+	return nil
+}
+
+func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (hir.Expr, types.Type) {
+	recv, recvType := a.analyzeExpr(field.Base, nil)
+	if recv == nil || recvType == nil {
+		return nil, nil
+	}
+	base := recvType
+	if ref, ok := recvType.(*types.Ref); ok {
+		base = ref.Elem
+	}
+	var inherent *hir.Method
+	for _, m := range a.globalMethods {
+		if m.Inherent && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {
+			inherent = m
+			break
+		}
+	}
+	if inherent != nil {
+		return a.buildMethodCall(expr, field, recv, recvType, inherent)
+	}
+	// trait 默认方法在 trait 声明上下文中按当前 trait 槽位解析。
+	if a.currentTrait != nil && a.currentImpl == nil && a.implSelf == nil && types.Equal(base, types.SelfType) {
+		if tm := a.findTraitMethod(a.currentTrait, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
+			return a.buildTraitSlotCall(expr, field, recv, recvType, a.currentTrait, tm)
+		}
+	}
+	var candidates []*hir.Method
+	seenTraits := make(map[*hir.Trait]bool)
+	for _, m := range a.globalMethods {
+		if m.Inherent || m.Trait == nil || m.Receiver == hir.ReceiverNone {
+			continue
+		}
+		if m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
+			continue
+		}
+		if !a.traitInScope(m.Trait) || seenTraits[m.Trait] {
+			continue
+		}
+		seenTraits[m.Trait] = true
+		candidates = append(candidates, m)
+	}
+	if len(candidates) == 1 {
+		return a.buildMethodCall(expr, field, recv, recvType, candidates[0])
+	}
+	if len(candidates) > 1 {
+		names := make([]string, len(candidates))
+		for i, c := range candidates {
+			names[i] = c.Trait.Name
+		}
+		a.reporter.Report(report.NewError(
+			field.Field.Pos, report.AmbiguousMethod,
+			"method `%s` is ambiguous for type `%s`; candidates: %s", field.Field.Text, base, joinNames(names),
+		).WithHelp("use fully qualified call syntax `Trait::%s(receiver, ...)`", field.Field.Text))
+		return nil, nil
+	}
+	// 找到同名关联函数时给出针对性的误用诊断。
+	if a.findInherentAssocFn(base, field.Field.Text) != nil {
+		a.reporter.Report(report.NewError(
+			field.Field.Pos, report.AssociatedFunctionAsMethod,
+			"`%s` is an associated function, not a method", field.Field.Text,
+		).WithHelp("call it as `%s::%s(...)`", base, field.Field.Text))
+		return nil, nil
+	}
+	for _, tr := range a.visibleTraits() {
+		if tm := a.findTraitMethod(tr, field.Field.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
+			a.reporter.Report(report.NewError(
+				field.Field.Pos, report.AssociatedFunctionAsMethod,
+				"`%s::%s` is an associated function, not a method", tr.Name, field.Field.Text,
+			).WithHelp("call it as `%s::%s(...)`", tr.Name, field.Field.Text))
+			return nil, nil
+		}
+	}
+	a.reporter.Report(report.NewError(
+		field.Field.Pos, report.MethodNotFound,
+		"type `%s` has no method `%s`", base, field.Field.Text,
+	).WithHelp("declare an inherent method or implement a trait providing `%s`", field.Field.Text))
+	return nil, nil
+}
+
+func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
+	if trait == nil {
+		return false
+	}
+	if trait.PackagePath == a.packagePath {
+		return true
+	}
+	if tr, ok := a.globTraits[trait.Name]; ok && tr == trait {
+		return true
+	}
+	for cur := a.currentTrait; cur != nil; {
+		if cur == trait || a.traitHasSupertrait(cur, trait) {
+			return true
+		}
+		break
+	}
+	return false
+}
+
+func (a *Analyzer) traitHasSupertrait(trait, target *hir.Trait) bool {
+	seen := make(map[*hir.Trait]bool)
+	var visit func(*hir.Trait) bool
+	visit = func(t *hir.Trait) bool {
+		if t == nil || seen[t] {
+			return false
+		}
+		seen[t] = true
+		for _, p := range t.Supertraits {
+			if p == target || visit(p) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(trait)
+}
+
+func (a *Analyzer) visibleTraits() []*hir.Trait {
+	var result []*hir.Trait
+	seen := make(map[*hir.Trait]bool)
+	add := func(tr *hir.Trait) {
+		if tr != nil && !seen[tr] {
+			seen[tr] = true
+			result = append(result, tr)
+		}
+	}
+	for _, sym := range a.traitOrder {
+		add(sym.hir)
+	}
+	for _, tr := range a.globTraits {
+		add(tr)
+	}
+	for cur := a.currentTrait; cur != nil; cur = nil {
+		add(cur)
+		for _, p := range cur.Supertraits {
+			add(p)
+		}
+	}
+	return result
+}
+
+func (a *Analyzer) buildMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, method *hir.Method) (hir.Expr, types.Type) {
+	recvArg, ok := a.adaptReceiver(expr.Position(), field.Base, recv, recvType, method)
+	if !ok {
+		return nil, nil
+	}
+	return a.finishMethodCall(expr, method, recvArg, expr.Args)
+}
+
+func (a *Analyzer) buildTraitSlotCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, trait *hir.Trait, tm *hir.TraitMethod) (hir.Expr, types.Type) {
+	method := &hir.Method{Fn: tm.Fn, Name: tm.Fn.Name, SelfType: types.SelfType, Trait: trait, Receiver: tm.Receiver}
+	recvArg, ok := a.adaptReceiver(expr.Position(), field.Base, recv, recvType, method)
+	if !ok {
+		return nil, nil
+	}
+	return a.finishMethodCall(expr, method, recvArg, expr.Args)
+}
+
+func (a *Analyzer) finishMethodCall(expr *ast.CallExpr, method *hir.Method, recvArg hir.Expr, argExprs []ast.Expr) (hir.Expr, types.Type) {
+	fn := method.Fn
+	expectedArgs := len(fn.Params) - 1
+	if len(argExprs) != expectedArgs {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"method `%s` expects %d argument(s), found %d", method.Name, expectedArgs, len(argExprs),
+		).WithHelp("signature: `%s`", functionSignature(fn, method.Name)))
+		return nil, nil
+	}
+	args := make([]hir.Expr, 0, len(fn.Params))
+	args = append(args, recvArg)
+	for i, argExpr := range argExprs {
+		param := fn.Params[i+1]
+		value, _ := a.analyzeExprWith(argExpr, expectation{
+			typ:    param.Local.Type,
+			pos:    param.Pos,
+			reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", param.Local.Name, method.Name, param.Local.Type),
+			code:   report.ArgumentTypeMismatch,
+		})
+		args = append(args, value)
+	}
+	return &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn,
+		CalleeType: functionTypeOf(fn),
+		Args:       args,
+		Type:       fn.Result,
+	}, fn.Result
+}
+
+func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir.Expr, recvType types.Type, method *hir.Method) (hir.Expr, bool) {
+	if len(method.Fn.Params) == 0 {
+		return nil, false
+	}
+	paramType := method.Fn.Params[0].Local.Type
+	switch method.Receiver {
+	case hir.ReceiverValue:
+		if _, isRef := recvType.(*types.Ref); isRef {
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidReceiver,
+				"cannot move receiver of type `%s` out of a reference", recvType,
+			).WithHelp("use a method with a `&Self` or `&mut Self` receiver"))
+			return nil, false
+		}
+		return recv, true
+	case hir.ReceiverShared:
+		if _, isRef := recvType.(*types.Ref); isRef {
+			return recv, true
+		}
+		if !isPlaceExpr(recvAST) {
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidReceiver,
+				"shared method receiver requires a place to borrow",
+			).WithHelp("store the receiver in a local variable first"))
+			return nil, false
+		}
+		return &hir.BorrowExpr{Pos: pos, Value: recv, Type: paramType}, true
+	case hir.ReceiverMutable:
+		if ref, isRef := recvType.(*types.Ref); isRef {
+			if !ref.Mutable {
+				a.reporter.Report(report.NewError(
+					pos, report.InvalidReceiver,
+					"cannot call a `&mut self` method through shared reference `%s`", recvType,
+				).WithHelp("obtain a mutable binding or `&mut` reference"))
+				return nil, false
+			}
+			return recv, true
+		}
+		if !a.isMutablePlace(recvAST) {
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidReceiver,
+				"cannot call a `&mut self` method on an immutable place",
+			).WithHelp("declare the receiver binding with `let mut` or pass a `&mut` reference"))
+			return nil, false
+		}
+		return &hir.BorrowExpr{Pos: pos, Value: recv, Type: paramType}, true
+	default:
+		return recv, true
+	}
+}
+
+func isPlaceExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+		return true
+	case *ast.FieldExpr:
+		return isPlaceExpr(e.Base)
+	case *ast.IndexExpr:
+		return isPlaceExpr(e.Base)
+	case *ast.GroupExpr:
+		return isPlaceExpr(e.Value)
+	default:
+		return false
+	}
+}
+
+func (a *Analyzer) isMutablePlace(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+		if b, ok := a.scope.lookup(e.Name.Text); ok {
+			return b.local.Mutable
+		}
+		return false
+	case *ast.FieldExpr:
+		return a.isMutablePlace(e.Base)
+	case *ast.IndexExpr:
+		return a.isMutablePlace(e.Base)
+	case *ast.GroupExpr:
+		return a.isMutablePlace(e.Value)
+	default:
+		return false
+	}
+}
+
+func joinNames(names []string) string {
+	result := ""
+	for i, name := range names {
+		if i > 0 {
+			result += ", "
+		}
+		result += name
+	}
+	return result
+}
+
+func (a *Analyzer) analyzeTraitUFCS(expr *ast.CallExpr, trait *hir.Trait, tm *hir.TraitMethod, path []token.Token) (hir.Expr, types.Type) {
+	if len(expr.Args) == 0 {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.ArgumentCount,
+			"method `%s::%s` requires a receiver argument", trait.Name, tm.Fn.Name,
+		).WithHelp("pass the receiver as the first argument"))
+		return nil, nil
+	}
+	recvAST := expr.Args[0]
+	recv, recvType := a.analyzeExpr(recvAST, nil)
+	if recv == nil || recvType == nil {
+		return nil, nil
+	}
+	base := recvType
+	if ref, ok := recvType.(*types.Ref); ok {
+		base = ref.Elem
+	}
+	impl := a.findTraitImpl(trait, base)
+	if impl == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.MissingTraitImpl,
+			"type `%s` does not implement trait `%s`", base, trait.Name,
+		).WithHelp("implement `%s` for `%s`", trait.Name, base))
+		return nil, nil
+	}
+	method := impl.Methods[tm.Fn.Name]
+	if method == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.UnknownAssociatedFunction,
+			"trait `%s` has no concrete implementation of `%s` for `%s`", trait.Name, tm.Fn.Name, base,
+		))
+		return nil, nil
+	}
+	recvArg, ok := a.adaptReceiver(expr.Position(), recvAST, recv, recvType, method)
+	if !ok {
+		return nil, nil
+	}
+	return a.finishMethodCall(expr, method, recvArg, expr.Args[1:])
+}
+
+func (a *Analyzer) analyzeSelfAssociatedValue(path []token.Token, pos reader.Position) (hir.Expr, types.Type) {
+	if len(path) != 2 {
+		a.reporter.Report(report.NewError(
+			pos, report.UnknownAssociatedItem,
+			"expected `Self::associated_item`",
+		).WithHelp("use a single associated item name after `Self::`"))
+		return nil, nil
+	}
+	name := path[1].Text
+	if a.currentImpl != nil && a.currentTrait != nil {
+		if c := a.currentImpl.AssocConsts[name]; c != nil {
+			return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+		}
+		for _, tc := range a.currentTrait.AssocConsts {
+			if tc.Name == name {
+				if tc.HasDefault {
+					c := &hir.Const{Name: a.currentTrait.Name + "::" + tc.Name, NamePos: tc.NamePos, Pos: tc.Pos, Type: tc.Type, Value: tc.Value}
+					return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+				}
+				break
+			}
+		}
+		a.reporter.Report(report.NewError(
+			pos, report.UnknownAssociatedItem,
+			"trait `%s` has no associated constant `%s`", a.currentTrait.Name, name,
+		).WithHelp("declare `const %s: ...` in the trait", name))
+		return nil, nil
+	}
+	if a.currentTrait != nil {
+		for _, tc := range a.currentTrait.AssocConsts {
+			if tc.Name == name {
+				c := &hir.Const{Name: a.currentTrait.Name + "::" + tc.Name, NamePos: tc.NamePos, Pos: tc.Pos, Type: tc.Type, Value: tc.Value}
+				return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+			}
+		}
+		a.reporter.Report(report.NewError(
+			pos, report.UnknownAssociatedItem,
+			"trait `%s` has no associated constant `%s`", a.currentTrait.Name, name,
+		).WithHelp("declare `const %s: ...` in the trait", name))
+		return nil, nil
+	}
+	a.reporter.Report(report.NewError(
+		pos, report.UnknownAssociatedItem,
+		"`Self::%s` is not available in this context", name,
+	).WithHelp("inherent impls cannot declare associated constants"))
+	return nil, nil
+}

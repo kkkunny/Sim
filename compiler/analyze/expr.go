@@ -101,13 +101,15 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result = &hir.BoolLit{Pos: e.Position(), Value: e.Value.Kind == token.True}
 		actual = types.BoolType
 	case *ast.PathExpr:
-		if a.isEnumPath(e.Path) {
+		if len(e.Path) >= 1 && e.Path[0].Kind == token.SelfType {
+			result, actual = a.analyzeSelfAssociatedValue(e.Path, e.Position())
+		} else if a.isEnumPath(e.Path) {
 			result, actual = a.analyzeEnumVariantValue(e, expectedType)
 		} else {
 			result, actual = a.analyzeExternalValue(e.Path, e.Position())
 		}
 	case *ast.IdentExpr:
-		if e.Name.Kind == token.Self && a.currentTrait == nil {
+		if e.Name.Kind == token.Self && a.currentTrait == nil && a.currentImpl == nil && a.implSelf == nil {
 			a.reporter.Report(report.NewError(
 				e.Name.Pos, report.InvalidSelfContext,
 				"`self` is only allowed inside a trait or impl method body",
@@ -272,9 +274,15 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 }
 
 func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Expr, types.Type) {
+	if field, ok := expr.Callee.(*ast.FieldExpr); ok {
+		return a.analyzeMethodCall(expr, field)
+	}
 	path, isPath := callPath(expr.Callee)
 	if !isPath {
 		return a.analyzeCallThroughExpr(expr)
+	}
+	if result, typ, handled := a.tryAnalyzeAssociatedCall(expr, path, expected); handled {
+		return result, typ
 	}
 	if a.isEnumPath(path) {
 		return a.analyzeEnumConstruction(expr, path, expected)

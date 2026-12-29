@@ -35,6 +35,9 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	case *ast.TypeName:
 		return a.resolveTypeRef(t.Name, t.Args)
 	case *ast.TypePath:
+		if len(t.Segments) >= 1 && t.Segments[0].Kind == token.SelfType {
+			return a.resolveSelfAssociatedType(t)
+		}
 		exp, nameTok, ok := a.resolveExternalPackage(t.Segments)
 		if !ok {
 			path := strings.Join(tokenTexts(t.Segments[:len(t.Segments)-1]), "::")
@@ -132,6 +135,44 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	default:
 		return nil
 	}
+}
+
+func (a *Analyzer) resolveSelfAssociatedType(t *ast.TypePath) types.Type {
+	if len(t.Segments) != 2 {
+		a.reporter.Report(report.NewError(
+			t.Position(), report.UnknownAssociatedItem,
+			"expected `Self::AssociatedType`",
+		).WithHelp("associated types are accessed by a single name after `Self::`"))
+		return nil
+	}
+	name := t.Segments[1].Text
+	if a.currentImpl != nil {
+		if typ, ok := a.currentImpl.AssocTypes[name]; ok {
+			return typ
+		}
+		a.reporter.Report(report.NewError(
+			t.Position(), report.UnknownAssociatedItem,
+			"trait `%s` has no associated type `%s`", a.currentImpl.Trait.Name, name,
+		).WithHelp("declare `type %s = ...` in the impl", name))
+		return nil
+	}
+	if a.currentTrait != nil {
+		for _, assoc := range a.currentTrait.AssocTypes {
+			if assoc.Name == name {
+				return &types.Projection{Trait: a.currentTrait.PackagePath + "::" + a.currentTrait.Name, Name: name}
+			}
+		}
+		a.reporter.Report(report.NewError(
+			t.Position(), report.UnknownAssociatedItem,
+			"trait `%s` has no associated type `%s`", a.currentTrait.Name, name,
+		).WithHelp("declare `type %s` in the trait", name))
+		return nil
+	}
+	a.reporter.Report(report.NewError(
+		t.Position(), report.InvalidSelfContext,
+		"`Self` is only allowed inside trait or impl declarations",
+	).WithHelp("use a concrete type name here"))
+	return nil
 }
 
 func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
