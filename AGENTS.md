@@ -46,6 +46,38 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
   Cross-cutting guarantees belong in the header acceptance criteria or in each
   owning feature's rules, never as standalone "later" todos.
 
+## Feature design principles
+
+Model new features and compiler extensions on Go's approach: prefer a small,
+clear, orthogonal language and avoid special cases in the compiler.
+
+- **No ambiguity**: syntax must have a single parse without backtracking or
+  context-sensitive guessing; precedence/associativity, line continuation,
+  scoping, name resolution, inference and diagnostics must be deterministic.
+- **Match user expectations**: reuse existing Sim concepts, keywords and
+  semantics; prefer explicit behavior over magic, implicit conversions or
+  hidden control flow; diagnostics should explain the concrete missing or
+  conflicting item.
+- **Keep syntax simple**: do not add redundant keywords, punctuation or sugar
+  when existing constructs suffice; avoid making the grammar context-dependent
+  or introducing a second meta-language.
+- **Require necessity**: reject a feature when a concise equivalent exists.
+  Do not add syntax, declarations or extension points speculatively "for later".
+  Every accepted feature must be complete across the pipeline and tests.
+- **Minimize compiler special-casing**: implement as much as possible with
+  ordinary syntax, the type system, traits and standard-library abstractions.
+  Compiler special recognition is reserved for semantics that cannot be
+  expressed otherwise; keep those boundaries small, documented and centralized,
+  and do not scatter name/shape/string-based checks through later phases.
+- **Stay orthogonal and predictable**: define interactions with existing
+  features, avoid surprising compile-time/code-size costs, and guarantee either
+  defined behavior or a deterministic trap.
+- **Review questions**: Can this be expressed with existing syntax + library
+  traits? Is parsing/inference unambiguous? Would a user predict it without
+  reading the implementation? How many compiler special cases are needed and
+  can they be collapsed into one mechanism? Are positive, negative and boundary
+  tests included?
+
 ## Architecture
 
 `reader` → `lex`/`token` → `parse`/`ast` → `analyze`/`hir` → `lower`/`lir` →
