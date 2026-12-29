@@ -8,9 +8,14 @@ import (
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-func isHasTraitPath(path []token.Token) bool {
+func (a *Analyzer) isHasTraitPath(path []token.Token) bool {
 	if len(path) == 1 && path[0].Text == "has_trait" {
 		return true
+	}
+	if len(path) == 2 && path[1].Text == "has_trait" {
+		if exp, ok := a.imports[path[0].Text]; ok && exp.Path == "std/meta" {
+			return true
+		}
 	}
 	return len(path) == 3 && path[0].Text == "std" && path[1].Text == "meta" && path[2].Text == "has_trait"
 }
@@ -97,7 +102,7 @@ func (a *Analyzer) resolveTraitNameExpr(expr ast.Expr) *hir.Trait {
 }
 
 func (a *Analyzer) tryAnalyzeMetaBuiltinCall(expr *ast.CallExpr, path []token.Token) (hir.Expr, types.Type, bool) {
-	if !isHasTraitPath(path) {
+	if !a.isHasTraitPath(path) {
 		return nil, nil, false
 	}
 	if len(callTypeArgs(expr)) != 0 {
