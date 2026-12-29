@@ -7,7 +7,7 @@
 | 编号 | 保证 |
 | --- | --- |
 | G1 | 词法/语法错误；文法按 [grammar.md](./grammar.md) 确定性解析 |
-| G2 | 类型错误（含 `unit` 仅允许作函数/方法/函数类型的返回类型；全局变量类型必须是 `Copy`；`@import` 外部全局必须是 ABI 兼容的 `Copy` 标量类型；`@import`/`@export` 函数签名必须 ABI 兼容，函数指针参数只能使用 ABI 兼容标量签名）；所有隐式转换仅限 [types.md](./types.md) 6.2 的白名单 |
+| G2 | 类型错误（含 `unit` 仅允许作函数/方法/函数类型的返回类型；全局变量类型必须是 `Copy`；`@import` 外部全局必须是 ABI 兼容的 `Copy` 标量类型；`@repr(c)` 只能用于 struct 且字段必须是 ABI 兼容值类型；`@import`/`@export` 函数签名必须 ABI 兼容，函数指针参数只能使用 ABI 兼容签名）；所有隐式转换仅限 [types.md](./types.md) 6.2 的白名单 |
 | G3 | 同一作用域重复声明；未使用局部 `let` 绑定（参数与 `self` 除外）；未使用的 `@must_use` 类型值（可用 `let _` 显式放弃） |
 | G4 | 所有权错误：使用已移动的值、借用冲突、`Drop` 类型实现 `Copy`、给不可变 place 赋值、借用全局变量 |
 | G5 | 引用逃逸 E1–E7（[ownership.md](./ownership.md) 第 4 节） |

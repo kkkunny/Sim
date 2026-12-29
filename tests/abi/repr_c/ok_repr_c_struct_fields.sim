@@ -1,0 +1,23 @@
+// 测试内容：@repr(c) struct 可按声明字段构造、读取并修改 mut 字段
+// 期望：编译并运行成功
+//@ run
+@repr(c)
+type Point struct {
+    pub mut x: i32,
+    pub y: i32,
+}
+
+fn main() {
+    let mut p = Point { x: 1, y: 2 }
+    p.x = 3
+    let a: i32 = p.x
+    let b: i32 = p.y
+    if a == 3 && b == 2 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    a; b;
+    {}
+}

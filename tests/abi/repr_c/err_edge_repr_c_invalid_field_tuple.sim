@@ -1,0 +1,9 @@
+// 测试内容：@repr(c) struct 字段不能是元组类型
+// 期望：编译错误 invalid-abi-type，位置覆盖字段类型
+//@ error invalid-abi-type
+@repr(c)
+type Holder struct {
+    pair: ⟦(i32, i32)⟧,
+}
+
+fn main() {}

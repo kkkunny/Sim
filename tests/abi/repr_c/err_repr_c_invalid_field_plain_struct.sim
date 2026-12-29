@@ -1,0 +1,11 @@
+// 测试内容：@repr(c) struct 字段不能是普通非 repr(c) struct
+// 期望：编译错误 invalid-abi-type，位置覆盖字段类型
+//@ error invalid-abi-type
+type Inner struct { x: i32 }
+
+@repr(c)
+type Outer struct {
+    inner: ⟦Inner⟧,
+}
+
+fn main() {}

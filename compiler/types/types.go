@@ -50,6 +50,8 @@ type Nominal struct {
 	// Copy 表示该名义类型通过语义分析的结构条件检查并显式实现了 Copy。
 	// 用户声明的名义类型即使底层/字段全是 Copy，也必须显式 impl Copy。
 	Copy bool
+	// ReprC 表示该 nominal 是 @repr(c) struct，采用 C ABI 字段布局并可用于 ABI 边界。
+	ReprC bool
 }
 
 func (*Nominal) typeNode()        {}

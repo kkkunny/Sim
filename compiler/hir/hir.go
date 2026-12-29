@@ -29,6 +29,7 @@ type TypeDecl struct {
 	Pos        reader.Position
 	Pub        bool
 	Aliased    bool
+	ReprC      bool
 	Type       types.Type
 	Underlying types.Type
 }

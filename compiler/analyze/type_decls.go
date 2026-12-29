@@ -620,6 +620,11 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 	}
 	sym.nominal.Underlying = underlying
 	sym.nominal.MustUse = sym.attrs.mustUse
+	if sym.attrs.reprC {
+		sym.nominal.ReprC = true
+		sym.hir.ReprC = true
+		a.validateReprCStructFields(sym, sym.decl, underlying)
+	}
 	sym.resolved = sym.nominal
 	sym.hir.Type = sym.nominal
 	sym.hir.Aliased = false

@@ -51,8 +51,8 @@ fn main() {
 		"define i64 @sim_mixed(i8 %0, i16 %1, i32 %2, i64 %3, i1 %4, float %5, double %6)",
 		"declare i32 @c_cb(ptr, i32)",
 		"define i32 @sim_apply(ptr %0, i32 %1)",
-		"call i32 @c_cb(ptr @_sim_fn_",
-		"call i32 @sim_apply(ptr @_sim_fn_",
+		"call i32 @c_cb(ptr @_sim_abi_thunk_",
+		"call i32 @sim_apply(ptr @_sim_abi_thunk_",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("module does not contain %q:\n%s", want, text)

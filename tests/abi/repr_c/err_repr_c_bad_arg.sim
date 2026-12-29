@@ -1,0 +1,7 @@
+// 测试内容：@repr 参数只支持 c
+// 期望：编译错误 invalid-attribute-argument，位置覆盖参数
+//@ error invalid-attribute-argument
+@repr(⟦rust⟧)
+type Point struct { x: i32 }
+
+fn main() {}

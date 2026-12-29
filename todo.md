@@ -615,7 +615,7 @@
   - `@import(c_symbol) let NAME: T` 外部 C 只读全局绑定（仅不可变顶层 `let`、必须无初始化器且显式类型）
   - 类型必须是 ABI 兼容的 `Copy` 标量类型；使用原始 C 符号名、每次读取重新加载，LLVM 侧不得标记为常量
   - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 129. `@repr(c) type Name struct { ... }` C ABI 布局声明
+- [x] 129. `@repr(c) type Name struct { ... }` C ABI 布局声明
   - `@repr(c) type Name struct { ... }` C ABI 布局声明（只允许 struct、参数只支持 `c`）
   - 按 C ABI 布局（声明顺序 + C 对齐）
   - `@repr(c)` struct 映射与跨 ABI 使用检查

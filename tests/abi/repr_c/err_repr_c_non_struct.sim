@@ -1,0 +1,7 @@
+// 测试内容：@repr(c) 只能用于 struct 类型声明
+// 期望：编译错误 invalid-attribute-target，位置覆盖 repr 属性名
+//@ error invalid-attribute-target
+@⟦repr⟧(c)
+type Alias = i32
+
+fn main() {}

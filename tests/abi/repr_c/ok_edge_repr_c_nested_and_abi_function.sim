@@ -1,0 +1,40 @@
+// 测试内容：@repr(c) struct 可嵌套并可作为 @export 函数参数与返回值使用
+// 期望：编译并运行成功
+//@ run
+@repr(c)
+type Inner struct {
+    pub a: i16,
+    pub b: bool,
+}
+
+@repr(c)
+type Outer struct {
+    pub inner: Inner,
+    pub d: f64,
+}
+
+@export(c_make_outer)
+fn make_outer(d: f64) -> Outer {
+    return Outer { inner: Inner { a: 7, b: true }, d: d }
+}
+
+@export(c_read_outer)
+fn read_outer(o: Outer) -> i32 {
+    if o.inner.b {
+        return o.inner.a as i32 + o.d as i32
+    }
+    return 0
+}
+
+fn main() {
+    let o: Outer = make_outer(2.0)
+    let v: i32 = read_outer(o)
+    if v == 9 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    v;
+    {}
+}

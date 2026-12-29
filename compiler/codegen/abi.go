@@ -13,7 +13,7 @@ func isABIFunction(fn *hir.Function) bool {
 	return fn != nil && (fn.External || fn.ExportSymbol != "")
 }
 
-// abiLLVMTypeOf 返回类型在 C ABI 边界上的 LLVM 表示。
+// abiLLVMTypeOf 返回非 @repr(c) struct 值在 C ABI 边界上的 LLVM 表示。
 func abiLLVMTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (llvm.AnyType, error) {
 	switch t := t.(type) {
 	case *types.Function:
@@ -23,9 +23,577 @@ func abiLLVMTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (ll
 	}
 }
 
+type abiValueKind uint8
+
+const (
+	abiValueScalar abiValueKind = iota
+	abiValueFunctionPtr
+	abiValueStructReg
+	abiValueStructMem
+	abiValueVoid
+)
+
+type abiStructPiece struct {
+	llvmType llvm.AnyType
+}
+
+type abiStructInfo struct {
+	llvmType llvm.AnyType
+	size     uint64
+	align    uint32
+	memory   bool
+	pieces   []abiStructPiece
+}
+
+type abiParamPlan struct {
+	typ       types.Type
+	kind      abiValueKind
+	structInf *abiStructInfo
+	llvmTypes []llvm.AnyType
+	start     int
+}
+
+type abiResultPlan struct {
+	typ       types.Type
+	kind      abiValueKind
+	structInf *abiStructInfo
+	llvmType  llvm.AnyType
+}
+
+type abiCallPlan struct {
+	params     []abiParamPlan
+	paramTypes []llvm.AnyType
+	result     abiResultPlan
+	sret       bool
+}
+
+func isReprCStructType(t types.Type) bool {
+	n, ok := t.(*types.Nominal)
+	return ok && n != nil && n.ReprC
+}
+
+type abiPieceState struct {
+	class     uint8 // 0 none, 1 SSE, 2 INTEGER
+	usedEnd   int
+	sseDouble bool
+	sseFloats int
+}
+
+func (s *abiPieceState) mergeInteger(end int) {
+	if s.class < 2 {
+		s.class = 2
+	}
+	if end > s.usedEnd {
+		s.usedEnd = end
+	}
+}
+
+func (s *abiPieceState) mergeSSE(end int, isDouble bool) {
+	if s.class == 0 {
+		s.class = 1
+	}
+	if s.class == 1 {
+		if isDouble {
+			s.sseDouble = true
+			s.sseFloats = 1
+		} else {
+			s.sseFloats++
+		}
+	}
+	if end > s.usedEnd {
+		s.usedEnd = end
+	}
+}
+
+func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (*abiStructInfo, error) {
+	if !isReprCStructType(t) {
+		return nil, nil
+	}
+	llvmType, err := llvmTypeOf(ctx, layout, t)
+	if err != nil {
+		return nil, err
+	}
+	size := layout.ABISizeOfType(llvmType)
+	align := layout.ABIAlignOfType(llvmType)
+	if align == 0 {
+		align = 1
+	}
+	info := &abiStructInfo{llvmType: llvmType, size: size, align: align}
+	if size == 0 || size > 16 {
+		info.memory = true
+		return info, nil
+	}
+	nPieces := int((size + 7) / 8)
+	states := make([]abiPieceState, nPieces)
+	if err := classifyStruct(ctx, layout, t, 0, states); err != nil {
+		return nil, err
+	}
+	for _, state := range states {
+		var pieceType llvm.AnyType
+		switch state.class {
+		case 1:
+			if state.sseDouble {
+				pieceType = ctx.Float(llvm.FloatDouble)
+			} else if state.sseFloats >= 2 {
+				pieceType = ctx.Vec(ctx.Float(llvm.FloatSingle), 2)
+			} else {
+				pieceType = ctx.Float(llvm.FloatSingle)
+			}
+		case 2:
+			switch {
+			case state.usedEnd <= 1:
+				pieceType = ctx.Int(8)
+			case state.usedEnd <= 2:
+				pieceType = ctx.Int(16)
+			case state.usedEnd <= 4:
+				pieceType = ctx.Int(32)
+			default:
+				pieceType = ctx.Int(64)
+			}
+		default:
+			pieceType = ctx.Int(8)
+		}
+		info.pieces = append(info.pieces, abiStructPiece{llvmType: pieceType})
+	}
+	return info, nil
+}
+
+func classifyStruct(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type, base uint64, states []abiPieceState) error {
+	n, ok := t.(*types.Nominal)
+	if !ok || !n.ReprC {
+		return fmt.Errorf("type %s is not a @repr(c) struct", t)
+	}
+	st, ok := n.Underlying.(*types.Struct)
+	if !ok {
+		return fmt.Errorf("type %s is not a struct", t)
+	}
+	structLLVM, err := llvmTypeOf(ctx, layout, t)
+	if err != nil {
+		return err
+	}
+	for i, field := range st.Fields {
+		fieldOff := base + layout.OffsetOfElement(structLLVM, uint32(i))
+		if isReprCStructType(field.Type) {
+			if err := classifyStruct(ctx, layout, field.Type, fieldOff, states); err != nil {
+				return err
+			}
+			continue
+		}
+		fieldLLVM, err := llvmTypeOf(ctx, layout, field.Type)
+		if err != nil {
+			return err
+		}
+		fieldSize := layout.StoreSizeOfType(fieldLLVM)
+		if fieldSize == 0 {
+			fieldSize = 1
+		}
+		switch ft := field.Type.(type) {
+		case types.Float:
+			classifyFieldRange(fieldOff, fieldSize, states, true, ft.Bits == 64)
+		case types.Bool, types.Int:
+			classifyFieldRange(fieldOff, fieldSize, states, false, false)
+		default:
+			return fmt.Errorf("@repr(c) field type %s has no x86-64 ABI classification", field.Type)
+		}
+	}
+	return nil
+}
+
+func classifyFieldRange(off, size uint64, states []abiPieceState, sse, isDouble bool) {
+	startPiece := int(off / 8)
+	end := off + size
+	for piece := startPiece; piece < len(states); piece++ {
+		pieceStart := uint64(piece * 8)
+		if pieceStart >= end {
+			break
+		}
+		endInPiece := end - pieceStart
+		if endInPiece > 8 {
+			endInPiece = 8
+		}
+		if sse {
+			states[piece].mergeSSE(int(endInPiece), isDouble)
+		} else {
+			states[piece].mergeInteger(int(endInPiece))
+		}
+	}
+}
+
+func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, params []types.Type, result types.Type) (*abiCallPlan, error) {
+	plan := &abiCallPlan{}
+	for _, param := range params {
+		pp := abiParamPlan{typ: param}
+		if info, err := abiStructInfoOf(ctx, layout, param); err != nil {
+			return nil, err
+		} else if info != nil {
+			pp.structInf = info
+			if info.memory {
+				pp.kind = abiValueStructMem
+				pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+			} else {
+				pp.kind = abiValueStructReg
+				for _, piece := range info.pieces {
+					pp.llvmTypes = append(pp.llvmTypes, piece.llvmType)
+				}
+			}
+		} else if _, ok := param.(*types.Function); ok {
+			pp.kind = abiValueFunctionPtr
+			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+		} else {
+			pp.kind = abiValueScalar
+			lt, err := abiLLVMTypeOf(ctx, layout, param)
+			if err != nil {
+				return nil, err
+			}
+			pp.llvmTypes = []llvm.AnyType{lt}
+		}
+		plan.params = append(plan.params, pp)
+	}
+
+	rp := abiResultPlan{typ: result}
+	if info, err := abiStructInfoOf(ctx, layout, result); err != nil {
+		return nil, err
+	} else if info != nil {
+		rp.structInf = info
+		if info.memory {
+			rp.kind = abiValueStructMem
+			rp.llvmType = ctx.Void()
+			plan.sret = true
+		} else {
+			rp.kind = abiValueStructReg
+			if len(info.pieces) == 1 {
+				rp.llvmType = info.pieces[0].llvmType
+			} else {
+				pieceTypes := make([]llvm.AnyType, len(info.pieces))
+				for i, piece := range info.pieces {
+					pieceTypes[i] = piece.llvmType
+				}
+				rp.llvmType = ctx.Struct(pieceTypes, false)
+			}
+		}
+	} else if types.Equal(result, types.UnitType) {
+		rp.kind = abiValueVoid
+		rp.llvmType = ctx.Void()
+	} else {
+		rp.kind = abiValueScalar
+		lt, err := abiLLVMTypeOf(ctx, layout, result)
+		if err != nil {
+			return nil, err
+		}
+		rp.llvmType = lt
+	}
+	plan.result = rp
+
+	idx := 0
+	if plan.sret {
+		plan.paramTypes = append(plan.paramTypes, ctx.Ptr(0))
+		idx++
+	}
+	for i := range plan.params {
+		plan.params[i].start = idx
+		plan.paramTypes = append(plan.paramTypes, plan.params[i].llvmTypes...)
+		idx += len(plan.params[i].llvmTypes)
+	}
+	return plan, nil
+}
+
+func (s *sharedCodegen) planABI(params []types.Type, result types.Type) (*abiCallPlan, error) {
+	return abiPlanForTypes(s.ctx, s.layout, params, result)
+}
+
+func (s *sharedCodegen) planABIForFunction(fn *hir.Function) (*abiCallPlan, error) {
+	if plan, ok := s.abiPlans[fn]; ok {
+		return plan, nil
+	}
+	params := make([]types.Type, len(fn.Params))
+	for i, param := range fn.Params {
+		params[i] = param.Local.Type
+	}
+	plan, err := s.planABI(params, functionResult(fn))
+	if err != nil {
+		return nil, err
+	}
+	s.abiPlans[fn] = plan
+	return plan, nil
+}
+
+func applyABIFunctionAttrs(ctx *llvm.Context, fn ir.Function, plan *abiCallPlan) {
+	if plan == nil {
+		return
+	}
+	if plan.sret {
+		info := plan.result.structInf
+		fn.AddAttr(llvm.AttrParam(0), ctx.SRetAttr(info.llvmType))
+		fn.AddAttr(llvm.AttrParam(0), ctx.AlignAttr(info.align))
+	}
+	for _, param := range plan.params {
+		if param.kind != abiValueStructMem {
+			continue
+		}
+		info := param.structInf
+		fn.AddAttr(llvm.AttrParam(uint(param.start)), ctx.ByValAttr(info.llvmType))
+		fn.AddAttr(llvm.AttrParam(uint(param.start)), ctx.AlignAttr(info.align))
+	}
+}
+
+type abiPreparedCall struct {
+	args     []llvm.AnyValue
+	attrs    map[uint][]llvm.Attribute
+	sretSlot *ir.Alloca
+}
+
+func (g *functionGenerator) abiPaddedTemp(name string) (llvm.ArrayType, ir.Alloca) {
+	arrType := g.ctx.Array(g.ctx.Int(64), 2)
+	slot := g.builder.Alloca(arrType, name)
+	return arrType, slot
+}
+
+func (g *functionGenerator) abiStructValueToPieces(v value, info *abiStructInfo, name string) ([]llvm.AnyValue, error) {
+	arrType, slot := g.abiPaddedTemp(name)
+	zero64 := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
+	g.builder.Store(g.ctx.ConstZero(arrType).Dyn(), slot)
+	g.builder.Store(v, slot)
+	result := make([]llvm.AnyValue, len(info.pieces))
+	for i, piece := range info.pieces {
+		idx := g.ctx.ConstInt(g.ctx.Int(64), uint64(i)).Value
+		ptr := g.builder.GEP(arrType, slot, []llvm.ValueRef[llvm.IntT]{zero64, idx}, "")
+		loaded := g.builder.Load[llvm.DynT](ptr, piece.llvmType.DynType(), "")
+		result[i] = loaded.Value
+	}
+	return result, nil
+}
+
+func (g *functionGenerator) abiPiecesToStructValue(pieces []llvm.AnyValue, info *abiStructInfo, name string) (value, error) {
+	arrType, slot := g.abiPaddedTemp(name)
+	zero64 := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
+	g.builder.Store(g.ctx.ConstZero(arrType).Dyn(), slot)
+	for i, piece := range pieces {
+		idx := g.ctx.ConstInt(g.ctx.Int(64), uint64(i)).Value
+		ptr := g.builder.GEP(arrType, slot, []llvm.ValueRef[llvm.IntT]{zero64, idx}, "")
+		g.builder.Store(piece, ptr)
+	}
+	loaded := g.builder.Load[llvm.DynT](slot, info.llvmType.DynType(), "")
+	return loaded.Value, nil
+}
+
+func (g *functionGenerator) prepareABICall(plan *abiCallPlan, argVals []value, rawFnArgs map[int]llvm.AnyValue) (*abiPreparedCall, error) {
+	prep := &abiPreparedCall{attrs: make(map[uint][]llvm.Attribute)}
+	if plan.sret {
+		info := plan.result.structInf
+		slot := g.builder.Alloca(info.llvmType, "abi.sret")
+		prep.sretSlot = &slot
+		prep.args = append(prep.args, slot.Dyn())
+		prep.attrs[0] = []llvm.Attribute{
+			g.ctx.SRetAttr(info.llvmType),
+			g.ctx.AlignAttr(info.align),
+		}
+	}
+	for i, param := range plan.params {
+		switch param.kind {
+		case abiValueStructReg:
+			pieces, err := g.abiStructValueToPieces(argVals[i], param.structInf, "abi.piece")
+			if err != nil {
+				return nil, err
+			}
+			prep.args = append(prep.args, pieces...)
+		case abiValueStructMem:
+			info := param.structInf
+			slot := g.builder.Alloca(info.llvmType, "abi.byval")
+			g.builder.Store(argVals[i], slot)
+			prep.args = append(prep.args, slot.Dyn())
+			prep.attrs[uint(param.start)] = []llvm.Attribute{
+				g.ctx.ByValAttr(info.llvmType),
+				g.ctx.AlignAttr(info.align),
+			}
+		case abiValueFunctionPtr:
+			if raw, ok := rawFnArgs[i]; ok {
+				prep.args = append(prep.args, raw)
+			} else {
+				return nil, fmt.Errorf("ABI function pointer argument %d has no raw function pointer", i)
+			}
+		default:
+			prep.args = append(prep.args, argVals[i])
+		}
+	}
+	return prep, nil
+}
+
+func applyABICallAttrs[T llvm.Kind](call ir.Call[T], attrs map[uint][]llvm.Attribute) {
+	for idx, list := range attrs {
+		for _, attr := range list {
+			call.AddAttr(llvm.AttrParam(idx), attr)
+		}
+	}
+}
+
+func (g *functionGenerator) finishABIVoidResult(plan *abiCallPlan, prep *abiPreparedCall) (value, bool, error) {
+	if plan.result.kind == abiValueStructMem {
+		info := plan.result.structInf
+		loaded := g.builder.Load[llvm.DynT](prep.sretSlot, info.llvmType.DynType(), "")
+		return loaded.Value, true, nil
+	}
+	return value{}, false, nil
+}
+
+func (g *functionGenerator) finishABIValueResult(plan *abiCallPlan, callResult value) (value, bool, error) {
+	if plan.result.kind != abiValueStructReg {
+		return callResult, true, nil
+	}
+	info := plan.result.structInf
+	var pieces []llvm.AnyValue
+	if len(info.pieces) == 1 {
+		pieces = []llvm.AnyValue{callResult}
+	} else {
+		pieces = make([]llvm.AnyValue, len(info.pieces))
+		for i := range info.pieces {
+			pieces[i] = g.builder.ExtractValue[llvm.DynT](callResult, []uint32{uint32(i)}, "")
+		}
+	}
+	v, err := g.abiPiecesToStructValue(pieces, info, "abi.result")
+	if err != nil {
+		return value{}, false, err
+	}
+	return v, true, nil
+}
+
+func (g *functionGenerator) packABIStructResult(v value, plan *abiCallPlan) (llvm.AnyValue, error) {
+	info := plan.result.structInf
+	pieces, err := g.abiStructValueToPieces(v, info, "abi.ret.piece")
+	if err != nil {
+		return nil, err
+	}
+	if len(pieces) == 1 {
+		return pieces[0], nil
+	}
+	pieceTypes := make([]llvm.AnyType, len(info.pieces))
+	for i, piece := range info.pieces {
+		pieceTypes[i] = piece.llvmType
+	}
+	structType := g.ctx.Struct(pieceTypes, false)
+	agg := g.ctx.ConstZero(structType).Dyn()
+	for i, piece := range pieces {
+		agg = g.builder.InsertValue[llvm.DynT](agg, piece, []uint32{uint32(i)}, "")
+	}
+	return agg, nil
+}
+
+func (g *functionGenerator) loadABIParameter(plan abiParamPlan) (value, error) {
+	switch plan.kind {
+	case abiValueStructReg:
+		pieces := make([]llvm.AnyValue, len(plan.llvmTypes))
+		for i := range plan.llvmTypes {
+			pieces[i] = g.fn.Param(uint(plan.start + i)).Dyn()
+		}
+		return g.abiPiecesToStructValue(pieces, plan.structInf, "abi.param")
+	case abiValueStructMem:
+		ptr := g.fn.ParamAs[llvm.PtrT](uint(plan.start))
+		loaded := g.builder.Load[llvm.DynT](ptr, plan.structInf.llvmType.DynType(), "abi.byval")
+		return loaded.Value, nil
+	case abiValueFunctionPtr:
+		raw := g.fn.Param(uint(plan.start)).Dyn()
+		ft, ok := plan.typ.(*types.Function)
+		if !ok {
+			return value{}, fmt.Errorf("ABI function pointer parameter has type %s", plan.typ)
+		}
+		return g.abiRawFunctionPointerToValue(raw, ft)
+	default:
+		return g.fn.Param(uint(plan.start)).Dyn(), nil
+	}
+}
+
+func (g *functionGenerator) callABIFunction(callee ir.Function, plan *abiCallPlan, argVals []value, rawFnArgs map[int]llvm.AnyValue) (value, bool, error) {
+	prep, err := g.prepareABICall(plan, argVals, rawFnArgs)
+	if err != nil {
+		return value{}, false, err
+	}
+	if plan.result.kind == abiValueVoid || plan.result.kind == abiValueStructMem {
+		call := g.builder.Call[llvm.VoidT](callee, prep.args, "")
+		applyABICallAttrs(call, prep.attrs)
+		return g.finishABIVoidResult(plan, prep)
+	}
+	call := g.builder.Call[llvm.DynT](callee, prep.args, "")
+	applyABICallAttrs(call, prep.attrs)
+	return g.finishABIValueResult(plan, call.Value)
+}
+
 type abiWrapperJob struct {
-	fn  ir.Function
-	sig *types.Function
+	fn   ir.Function
+	sig  *types.Function
+	plan *abiCallPlan
+}
+
+type abiThunkJob struct {
+	fn     ir.Function
+	target *hir.Function
+	plan   *abiCallPlan
+}
+
+func (s *sharedCodegen) ensureABIThunk(target *hir.Function) (ir.Function, error) {
+	if fn, ok := s.abiThunks[target]; ok {
+		return fn, nil
+	}
+	params := make([]types.Type, len(target.Params))
+	for i, param := range target.Params {
+		params[i] = param.Local.Type
+	}
+	plan, err := s.planABI(params, functionResult(target))
+	if err != nil {
+		return ir.Function{}, err
+	}
+	name := fmt.Sprintf("_sim_abi_thunk_%d", s.abiThunkCounter)
+	s.abiThunkCounter++
+	fn := s.module.NewFunction(name, s.ctx.Fn(plan.result.llvmType, plan.paramTypes, false))
+	fn.SetLinkage(llvm.LinkageInternal)
+	applyABIFunctionAttrs(s.ctx, fn, plan)
+	s.abiThunks[target] = fn
+	s.pendingABIThunks = append(s.pendingABIThunks, abiThunkJob{fn: fn, target: target, plan: plan})
+	return fn, nil
+}
+
+func (s *sharedCodegen) emitABIThunk(job abiThunkJob) error {
+	s.builder.MoveToEnd(job.fn.NewBlock("entry"))
+	gen := &functionGenerator{
+		ctx:       s.ctx,
+		builder:   s.builder,
+		module:    s.module,
+		fn:        job.fn,
+		shared:    s,
+		functions: s.functions,
+		layout:    s.layout,
+	}
+	args := make([]llvm.AnyValue, len(job.plan.params))
+	for i, param := range job.plan.params {
+		v, err := gen.loadABIParameter(param)
+		if err != nil {
+			return err
+		}
+		args[i] = v
+	}
+	callee, ok := s.functions[job.target]
+	if !ok {
+		return fmt.Errorf("ABI thunk target %s has no declaration", job.target.Name)
+	}
+	if types.Equal(functionResult(job.target), types.UnitType) {
+		s.builder.Call[llvm.VoidT](callee, args, "")
+		s.builder.RetVoid()
+		return nil
+	}
+	call := s.builder.Call[llvm.DynT](callee, args, "")
+	if job.plan.sret {
+		s.builder.Store(call.Value, job.fn.ParamAs[llvm.PtrT](0))
+		s.builder.RetVoid()
+		return nil
+	}
+	if job.plan.result.kind == abiValueStructReg {
+		packed, err := gen.packABIStructResult(call.Value, job.plan)
+		if err != nil {
+			return err
+		}
+		s.builder.Ret(packed)
+		return nil
+	}
+	s.builder.Ret(call.Value)
+	return nil
 }
 
 func (s *sharedCodegen) ensureABINoopDrop() ir.Function {
@@ -44,8 +612,7 @@ func abiCallbackEnvType(ctx *llvm.Context) llvm.AnyType {
 	return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Ptr(0)}, false)
 }
 
-// ensureABIWrapper 生成 env-first 的 Sim 函数值适配体，用于把 C 函数指针包装为 Sim 函数值：
-// wrapper(env, args...) 以 env 作为原始 C 函数指针按 C ABI 调用。
+// ensureABIWrapper 生成 env-first 的 Sim 函数值适配体，用于把 C 函数指针包装为 Sim 函数值。
 func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, error) {
 	if sig == nil {
 		return ir.Function{}, fmt.Errorf("missing ABI callback signature")
@@ -53,6 +620,10 @@ func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, erro
 	key := sig.String()
 	if fn, ok := s.abiWrappers[key]; ok {
 		return fn, nil
+	}
+	plan, err := s.planABI(sig.Params, sig.Result)
+	if err != nil {
+		return ir.Function{}, err
 	}
 	paramTypes := make([]llvm.AnyType, 0, len(sig.Params)+1)
 	paramTypes = append(paramTypes, s.ctx.Ptr(0))
@@ -72,27 +643,28 @@ func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, erro
 	fn := s.module.NewFunction(name, s.ctx.Fn(retType, paramTypes, false))
 	fn.SetLinkage(llvm.LinkageInternal)
 	s.abiWrappers[key] = fn
-	s.pendingABIWrappers = append(s.pendingABIWrappers, abiWrapperJob{fn: fn, sig: sig})
+	s.pendingABIWrappers = append(s.pendingABIWrappers, abiWrapperJob{fn: fn, sig: sig, plan: plan})
 	return fn, nil
 }
 
 func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 	s.builder.MoveToEnd(job.fn.NewBlock("entry"))
-	paramTypes := make([]llvm.AnyType, len(job.sig.Params))
-	args := make([]llvm.AnyValue, len(job.sig.Params))
-	for i, param := range job.sig.Params {
-		t, err := abiLLVMTypeOf(s.ctx, s.layout, param)
-		if err != nil {
-			return err
-		}
-		paramTypes[i] = t
-		args[i] = job.fn.Param(uint(i + 1)).Dyn()
+	gen := &functionGenerator{
+		ctx:       s.ctx,
+		builder:   s.builder,
+		module:    s.module,
+		shared:    s,
+		functions: s.functions,
+		layout:    s.layout,
 	}
-	retType, err := abiLLVMTypeOf(s.ctx, s.layout, job.sig.Result)
+	argVals := make([]value, len(job.sig.Params))
+	for i := range job.sig.Params {
+		argVals[i] = job.fn.Param(uint(i + 1)).Dyn()
+	}
+	prep, err := gen.prepareABICall(job.plan, argVals, nil)
 	if err != nil {
 		return err
 	}
-	sig := s.ctx.Fn(retType, paramTypes, false)
 	envStruct := abiCallbackEnvType(s.ctx)
 	zero := s.ctx.ConstInt(s.ctx.Int(32), 0).Value
 	one := s.ctx.ConstInt(s.ctx.Int(32), 1).Value
@@ -102,13 +674,24 @@ func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 	if err != nil {
 		return err
 	}
-	if types.Equal(job.sig.Result, types.UnitType) {
-		s.builder.CallIndirect[llvm.VoidT](raw, sig, args, "")
+	sig := s.ctx.Fn(job.plan.result.llvmType, job.plan.paramTypes, false)
+	if job.plan.result.kind == abiValueVoid || job.plan.result.kind == abiValueStructMem {
+		call := s.builder.CallIndirect[llvm.VoidT](raw, sig, prep.args, "")
+		applyABICallAttrs(call, prep.attrs)
+		_, _, err := gen.finishABIVoidResult(job.plan, prep)
+		if err != nil {
+			return err
+		}
 		s.builder.RetVoid()
 		return nil
 	}
-	call := s.builder.CallIndirect[llvm.DynT](raw, sig, args, "")
-	s.builder.Ret(call.Value)
+	call := s.builder.CallIndirect[llvm.DynT](raw, sig, prep.args, "")
+	applyABICallAttrs(call, prep.attrs)
+	result, _, err := gen.finishABIValueResult(job.plan, call.Value)
+	if err != nil {
+		return err
+	}
+	s.builder.Ret(result)
 	return nil
 }
 
@@ -155,6 +738,17 @@ func (g *functionGenerator) abiFunctionPointerArgument(expr hir.Expr) (llvm.AnyV
 	fv, ok := expr.(*hir.FunctionValueExpr)
 	if !ok || fv.Function == nil {
 		return nil, fmt.Errorf("ABI function pointer argument is not a named function")
+	}
+	if !isABIFunction(fv.Function) {
+		thunk, err := g.shared.ensureABIThunk(fv.Function)
+		if err != nil {
+			return nil, err
+		}
+		ptr, err := functionPointer(thunk)
+		if err != nil {
+			return nil, err
+		}
+		return ptr.Dyn(), nil
 	}
 	target, ok := g.functions[fv.Function]
 	if !ok {

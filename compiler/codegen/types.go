@@ -30,6 +30,8 @@ type functionGenerator struct {
 	slots         map[*hir.Local]ir.Alloca
 	dropStates    map[*hir.Local]*dropNode
 	dropCounter   int
+	abiPlan       *abiCallPlan
+	sretPtr       llvm.Value[llvm.PtrT]
 
 	trapBlock     ir.Block
 	hasTrapBlock  bool

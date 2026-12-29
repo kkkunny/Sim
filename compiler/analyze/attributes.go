@@ -16,6 +16,7 @@ type declAttrInfo struct {
 	exportSymbol  string
 	opaquePresent bool
 	opaqueValid   bool
+	reprC         bool
 }
 
 func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo {
@@ -70,10 +71,12 @@ func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo 
 				argOK = false
 			}
 			td, ok := decl.(*ast.TypeDecl)
-			if !ok || td.Struct == nil {
+			targetOK := ok && td.Struct != nil
+			if !targetOK {
 				a.reportAttrTarget(attr, "`@repr(c)` can only be used on a `type Name struct { ... }` declaration")
-			} else if !argOK {
-				// 参数错误已报告。
+			}
+			if argOK && targetOK {
+				info.reprC = true
 			}
 		case "opaque":
 			info.opaquePresent = true

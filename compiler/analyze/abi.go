@@ -21,20 +21,33 @@ func isABIScalarType(t types.Type) bool {
 	}
 }
 
+func isABIReprCStruct(t types.Type) bool {
+	n, ok := t.(*types.Nominal)
+	return ok && n != nil && n.ReprC
+}
+
+func isABIValueType(t types.Type) bool {
+	return isABIScalarType(t) || isABIReprCStruct(t)
+}
+
+func isABIFieldType(t types.Type) bool {
+	return isABIValueType(t)
+}
+
 func isABIFunctionPointerType(ft *types.Function) bool {
 	if ft == nil {
 		return false
 	}
 	for _, param := range ft.Params {
-		if !isABIScalarType(param) {
+		if !isABIValueType(param) {
 			return false
 		}
 	}
-	return isABIScalarType(ft.Result) || types.Equal(ft.Result, types.UnitType)
+	return isABIValueType(ft.Result) || types.Equal(ft.Result, types.UnitType)
 }
 
 func isABIParamType(t types.Type) bool {
-	if isABIScalarType(t) {
+	if isABIValueType(t) {
 		return true
 	}
 	if _, ok := t.(types.Str); ok {
@@ -48,7 +61,27 @@ func isABIParamType(t types.Type) bool {
 }
 
 func isABIReturnType(t types.Type) bool {
-	return isABIScalarType(t) || types.Equal(t, types.UnitType)
+	return isABIValueType(t) || types.Equal(t, types.UnitType)
+}
+
+func (a *Analyzer) validateReprCStructFields(sym *typeSymbol, decl *ast.TypeDecl, underlying types.Type) {
+	st, ok := underlying.(*types.Struct)
+	if !ok || decl.Struct == nil {
+		return
+	}
+	for i, astField := range decl.Struct.Fields {
+		if i >= len(st.Fields) || astField == nil {
+			continue
+		}
+		fieldType := st.Fields[i].Type
+		if isABIFieldType(fieldType) {
+			continue
+		}
+		a.reporter.Report(report.NewError(
+			astField.Type.Position(), report.InvalidABIType,
+			"`@repr(c)` struct `%s` field `%s` has ABI-incompatible type `%s`", sym.hir.Name, st.Fields[i].Name, fieldType,
+		).WithHelp("`@repr(c)` struct fields must be scalar values, `@repr(c)` structs, or `@opaque` handles"))
+	}
 }
 
 func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
@@ -90,9 +123,9 @@ func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
 func abiTypeHelp(t types.Type) string {
 	if ft, ok := t.(*types.Function); ok {
 		_ = ft
-		return "function pointer types at the ABI boundary must have scalar parameters and a scalar or unit return type"
+		return "function pointer types at the ABI boundary must have ABI-compatible value parameters and a value or unit return type"
 	}
-	return "C ABI functions currently support scalar integer, float, bool, unit return, and scalar function pointer parameters"
+	return "C ABI functions support scalar values, unit returns, @repr(c) structs, and ABI-compatible function pointer parameters"
 }
 
 func (a *Analyzer) validateABIFunctionPointerArg(fn *hir.Function, paramType types.Type, value hir.Expr, valueType types.Type, pos reader.Position) {
@@ -111,5 +144,6 @@ func (a *Analyzer) validateABIFunctionPointerArg(fn *hir.Function, paramType typ
 			pos, report.InvalidABIType,
 			"ABI function pointer argument must be a named function without a captured environment",
 		).WithHelp("pass a top-level function name directly; closures and indirect function values cannot cross the C ABI boundary"))
+		return
 	}
 }

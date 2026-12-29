@@ -251,6 +251,23 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		if g.term {
 			return nil
 		}
+		if g.abiPlan != nil && g.abiPlan.sret {
+			if hasValue {
+				g.builder.Store(v, g.sretPtr)
+			}
+			g.builder.RetVoid()
+			g.term = true
+			return nil
+		}
+		if g.abiPlan != nil && g.abiPlan.result.kind == abiValueStructReg && hasValue {
+			packed, err := g.packABIStructResult(v, g.abiPlan)
+			if err != nil {
+				return err
+			}
+			g.builder.Ret(packed)
+			g.term = true
+			return nil
+		}
 		if !hasValue {
 			g.builder.RetVoid()
 		} else {

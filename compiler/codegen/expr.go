@@ -70,18 +70,46 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if e.Type == nil {
 			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
 		}
-		args := make([]llvm.AnyValue, len(e.Args))
-		for i, arg := range e.Args {
-			if isABIFunction(e.Callee) && i < len(e.Callee.Params) {
-				if _, ok := e.Callee.Params[i].Local.Type.(*types.Function); ok {
+		callee, ok := g.functions[e.Callee]
+		if !ok {
+			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
+		}
+		if isABIFunction(e.Callee) {
+			plan, ok := g.shared.abiPlans[e.Callee]
+			if !ok || plan == nil {
+				var err error
+				plan, err = g.shared.planABIForFunction(e.Callee)
+				if err != nil {
+					return value{}, false, err
+				}
+			}
+			argVals := make([]value, len(e.Args))
+			rawFnArgs := make(map[int]llvm.AnyValue)
+			for i, arg := range e.Args {
+				if i < len(plan.params) && plan.params[i].kind == abiValueFunctionPtr {
 					raw, err := g.abiFunctionPointerArgument(arg)
 					if err != nil {
 						return value{}, false, err
 					}
-					args[i] = raw
+					rawFnArgs[i] = raw
 					continue
 				}
+				v, hasValue, err := g.expr(arg)
+				if err != nil {
+					return value{}, false, err
+				}
+				if g.term {
+					return value{}, false, nil
+				}
+				if !hasValue {
+					return value{}, false, fmt.Errorf("call argument %d has no value", i)
+				}
+				argVals[i] = v
 			}
+			return g.callABIFunction(callee, plan, argVals, rawFnArgs)
+		}
+		args := make([]llvm.AnyValue, len(e.Args))
+		for i, arg := range e.Args {
 			v, hasValue, err := g.expr(arg)
 			if err != nil {
 				return value{}, false, err
@@ -93,10 +121,6 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 				return value{}, false, fmt.Errorf("call argument %d has no value", i)
 			}
 			args[i] = v
-		}
-		callee, ok := g.functions[e.Callee]
-		if !ok {
-			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
 		}
 		if types.Equal(e.Type, types.UnitType) {
 			g.builder.Call[llvm.VoidT](callee, args, "")

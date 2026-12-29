@@ -54,6 +54,8 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		closureDrops: make(map[*hir.Function]ir.Function),
 		globals:      make(map[*hir.Global]llvm.Value[llvm.PtrT]),
 		abiWrappers:  make(map[string]ir.Function),
+		abiPlans:     make(map[*hir.Function]*abiCallPlan),
+		abiThunks:    make(map[*hir.Function]ir.Function),
 	}
 
 	if err := declareGlobals(ctx, module, layout, program, shared.globals); err != nil {
@@ -63,38 +65,40 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 	// 先声明全部函数，支持任意顺序的前向调用。
 	for _, fn := range functionsHir {
 		abiFn := isABIFunction(fn)
-		paramTypes := make([]llvm.AnyType, 0, len(fn.Params)+1)
-		if fn.HiddenEnv {
-			paramTypes = append(paramTypes, ctx.Ptr(0))
-		}
-		for i, param := range fn.Params {
-			var t llvm.AnyType
-			var err error
-			if abiFn {
-				t, err = abiLLVMTypeOf(ctx, layout, param.Local.Type)
-			} else {
-				t, err = llvmTypeOf(ctx, layout, param.Local.Type)
-			}
-			if err != nil {
-				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
-			}
-			paramTypes = append(paramTypes, t)
-		}
-		resultType := functionResult(fn)
+		var plan *abiCallPlan
+		var paramTypes []llvm.AnyType
 		var retType llvm.AnyType
-		var err error
 		if abiFn {
-			retType, err = abiLLVMTypeOf(ctx, layout, resultType)
+			var err error
+			plan, err = shared.planABIForFunction(fn)
+			if err != nil {
+				return fmt.Errorf("function %s ABI signature: %w", fn.Name, err)
+			}
+			paramTypes = plan.paramTypes
+			retType = plan.result.llvmType
 		} else {
-			retType, err = llvmTypeOf(ctx, layout, resultType)
-		}
-		if err != nil {
-			return fmt.Errorf("function %s return type: %w", fn.Name, err)
+			paramTypes = make([]llvm.AnyType, 0, len(fn.Params)+1)
+			if fn.HiddenEnv {
+				paramTypes = append(paramTypes, ctx.Ptr(0))
+			}
+			for i, param := range fn.Params {
+				t, err := llvmTypeOf(ctx, layout, param.Local.Type)
+				if err != nil {
+					return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+				}
+				paramTypes = append(paramTypes, t)
+			}
+			var err error
+			retType, err = llvmTypeOf(ctx, layout, functionResult(fn))
+			if err != nil {
+				return fmt.Errorf("function %s return type: %w", fn.Name, err)
+			}
 		}
 		fnType := ctx.Fn(retType, paramTypes, false)
 		llvmFn := module.NewFunction(functionSymbol(fn), fnType)
 		if abiFn {
 			llvmFn.SetLinkage(llvm.LinkageExternal)
+			applyABIFunctionAttrs(ctx, llvmFn, plan)
 		} else {
 			llvmFn.SetLinkage(llvm.LinkageInternal)
 		}
@@ -129,6 +133,14 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			gen.env = llvmFn.ParamAs[llvm.PtrT](0)
 			paramOffset = 1
 		}
+		var abiPlan *abiCallPlan
+		if isABIFunction(fn) {
+			abiPlan = shared.abiPlans[fn]
+			gen.abiPlan = abiPlan
+			if abiPlan != nil && abiPlan.sret {
+				gen.sretPtr = llvmFn.ParamAs[llvm.PtrT](0)
+			}
+		}
 		for i, param := range fn.Params {
 			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
 			if err != nil {
@@ -136,12 +148,20 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			}
 			slot := builder.Alloca(t, param.Local.Name)
 			gen.slots[param.Local] = slot
-			paramValue := llvmFn.Param(uint(i) + paramOffset).Dyn()
-			if isABIFunction(fn) {
-				if ft, ok := param.Local.Type.(*types.Function); ok {
-					paramValue, err = gen.abiRawFunctionPointerToValue(paramValue, ft)
-					if err != nil {
-						return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+			var paramValue value
+			if abiPlan != nil && i < len(abiPlan.params) {
+				paramValue, err = gen.loadABIParameter(abiPlan.params[i])
+				if err != nil {
+					return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+				}
+			} else {
+				paramValue = llvmFn.Param(uint(i) + paramOffset).Dyn()
+				if isABIFunction(fn) {
+					if ft, ok := param.Local.Type.(*types.Function); ok {
+						paramValue, err = gen.abiRawFunctionPointerToValue(paramValue, ft)
+						if err != nil {
+							return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+						}
 					}
 				}
 			}
@@ -174,6 +194,13 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		shared.pendingABIWrappers = shared.pendingABIWrappers[1:]
 		if err := shared.emitABIWrapper(job); err != nil {
 			return fmt.Errorf("ABI callback wrapper: %w", err)
+		}
+	}
+	for len(shared.pendingABIThunks) > 0 {
+		job := shared.pendingABIThunks[0]
+		shared.pendingABIThunks = shared.pendingABIThunks[1:]
+		if err := shared.emitABIThunk(job); err != nil {
+			return fmt.Errorf("ABI thunk %s: %w", job.target.Name, err)
 		}
 	}
 	if shared.pendingABINoopDrop {
@@ -282,8 +309,12 @@ type sharedCodegen struct {
 	adapters            map[*hir.Function]ir.Function
 	globals             map[*hir.Global]llvm.Value[llvm.PtrT]
 	abiWrappers         map[string]ir.Function
+	abiPlans            map[*hir.Function]*abiCallPlan
+	abiThunks           map[*hir.Function]ir.Function
 	pendingABIWrappers  []abiWrapperJob
 	abiWrapperCounter   int
+	pendingABIThunks    []abiThunkJob
+	abiThunkCounter     int
 	abiNoopDrop         ir.Function
 	hasABINoopDrop      bool
 	pendingABINoopDrop  bool
@@ -343,6 +374,43 @@ func (s *sharedCodegen) ensureAdapter(target *hir.Function) (ir.Function, error)
 
 func (s *sharedCodegen) emitAdapter(job adapterJob) error {
 	s.builder.MoveToEnd(job.adapter.NewBlock("entry"))
+	if isABIFunction(job.hir) {
+		plan := s.abiPlans[job.hir]
+		if plan == nil {
+			var err error
+			plan, err = s.planABIForFunction(job.hir)
+			if err != nil {
+				return err
+			}
+		}
+		for _, param := range plan.params {
+			if param.kind == abiValueFunctionPtr {
+				return fmt.Errorf("cannot take address of ABI function %s with function pointer parameter as Sim function value", job.hir.Name)
+			}
+		}
+		gen := &functionGenerator{
+			ctx:       s.ctx,
+			builder:   s.builder,
+			module:    s.module,
+			shared:    s,
+			functions: s.functions,
+			layout:    s.layout,
+		}
+		argVals := make([]value, len(job.hir.Params))
+		for i := range job.hir.Params {
+			argVals[i] = job.adapter.Param(uint(i + 1)).Dyn()
+		}
+		v, hasValue, err := gen.callABIFunction(job.target, plan, argVals, nil)
+		if err != nil {
+			return err
+		}
+		if hasValue {
+			s.builder.Ret(v)
+		} else {
+			s.builder.RetVoid()
+		}
+		return nil
+	}
 	args := make([]llvm.AnyValue, len(job.hir.Params))
 	for i := range job.hir.Params {
 		args[i] = job.adapter.Param(uint(i + 1)).Dyn()
