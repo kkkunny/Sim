@@ -37,7 +37,11 @@ func negativeIntegerLiteralValue(tok token.Token, target types.Int) (uint64, boo
 	if magnitude > maxMagnitude {
 		return 0, false
 	}
-	return ^magnitude + 1, true
+	raw := ^magnitude + 1
+	if target.Bits < 64 {
+		raw &= (uint64(1) << target.Bits) - 1
+	}
+	return raw, true
 }
 
 func floatLiteralValue(tok token.Token, target types.Float) (float64, bool) {

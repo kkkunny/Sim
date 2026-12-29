@@ -412,6 +412,9 @@ func (ev *Evaluator) evalIf(e *hir.IfExpr) (hir.ConstValue, error) {
 
 func (ev *Evaluator) evalFor(e *hir.ForExpr) (hir.ConstValue, error) {
 	for {
+		if err := ev.step(e.Position()); err != nil {
+			return hir.ConstValue{}, err
+		}
 		if !e.Infinite {
 			cond, err := ev.evalExpr(e.Cond)
 			if err != nil || ev.abrupt() {

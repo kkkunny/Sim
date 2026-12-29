@@ -115,3 +115,17 @@ func TestEvaluatorErrorCarriesPositionAndKind(t *testing.T) {
 		t.Fatalf("error position = %+v, want %+v", evalErr.Pos, pos)
 	}
 }
+
+func TestEvaluatorLoopStepLimit(t *testing.T) {
+	ev := consteval.NewEvaluator(consteval.Limits{MaxSteps: 100, MaxDepth: 16})
+	expr := &hir.ForExpr{
+		Infinite: true,
+		Body:     &hir.Block{Type: types.UnitType},
+		Type:     types.UnitType,
+	}
+	_, err := ev.Eval(expr)
+	var evalErr *consteval.Error
+	if !errors.As(err, &evalErr) || evalErr.Kind != consteval.ErrorStepLimit {
+		t.Fatalf("Eval error = %v, want step limit", err)
+	}
+}

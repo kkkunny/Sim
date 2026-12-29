@@ -15,6 +15,8 @@ const C: Color = Color::Green(double(6))
 const E: i32 = { let x: i32 = 4; if x > 2 { x * 2 } else { 0 } }
 const F: Alias = F_RAW
 const F_RAW: i32 = 11
+const NEG: i32 = -7
+const NEG_COMPUTED: i32 = 0 - 7
 
 fn main() {
     let p: Point = P
@@ -25,7 +27,7 @@ fn main() {
     let f: i32 = F
     let g: i64 = (const BASE) + 2
     let h: i32 = const (double(5) + 1)
-    if p.x != 6 || p.y != 5 || t[0] != 7 || !t[1] || a[1] != 4 || e != 8 || f != 11 || g != 6 || h != 11 {
+    if p.x != 6 || p.y != 5 || t[0] != 7 || !t[1] || a[1] != 4 || e != 8 || f != 11 || g != 6 || h != 11 || NEG != NEG_COMPUTED || NEG != -7 {
         let boom: i32 = 1 / 0
         boom;
     }
