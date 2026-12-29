@@ -70,7 +70,7 @@ fn main() {
 type Err1 enum { Bad }
 type Err2 enum { Bad, Other }
 
-impl From<Err1> for Err2 {
+impl From::<Err1> for Err2 {
     fn from(e: Err1) -> Self {
         match e {
             Err1::Bad => Err2::Bad,
@@ -78,14 +78,14 @@ impl From<Err1> for Err2 {
     }
 }
 
-fn step(flag: bool) -> Result<i32, Err1> {
+fn step(flag: bool) -> Result::<i32, Err1> {
     if flag {
         return Result::Ok(7)
     }
     return Result::Err(Err1::Bad)
 }
 
-fn run(flag: bool) -> Result<i32, Err2> {
+fn run(flag: bool) -> Result::<i32, Err2> {
     let n: i32 = step(flag)?    // Err1 经 From 转为 Err2
     return Result::Ok(n + 1)
 }
@@ -112,7 +112,7 @@ fn main() {
 
 ```sim
 fn demo() {
-    let mut arena: Arena<i32> = Arena::new(4)
+    let mut arena: Arena::<i32> = Arena::new(4)
     let h = arena.alloc(10)
     let v: i32 = arena.with(&h, fn(x: &i32) -> i32 { return *x })
     let h2 = arena.alloc(v)
@@ -161,7 +161,7 @@ fn demo() -> i32 {
 ### 1.9 `Option` 与零值
 
 ```sim
-fn find(flag: bool) -> Option<i32> {
+fn find(flag: bool) -> Option::<i32> {
     if flag {
         return Option::Some(42)
     }
@@ -169,7 +169,7 @@ fn find(flag: bool) -> Option<i32> {
 }
 
 fn demo() -> i32 {
-    let x: Option<i32>                  // 零值为 None
+    let x: Option::<i32>                  // 零值为 None
     let _ = x
     return match find(true) {
         Option::None => 0,
@@ -341,7 +341,7 @@ fn bad() {
 ### 2.6 丢弃 `@must_use` 值（G3）
 
 ```sim
-fn fallible() -> Result<i32, i32> {
+fn fallible() -> Result::<i32, i32> {
     return Result::Ok(1)
 }
 
@@ -367,7 +367,7 @@ fn bad(e: E) -> i32 {
 
 ```sim
 // 假设本包既未定义 Show，也未定义 Option
-impl Show for Option<i32> {
+impl Show for Option::<i32> {
     fn show(self: &Self) -> str {
         return "opt"    // ERROR G10: 孤儿规则（trait 与类型都在 std）
     }
@@ -405,7 +405,7 @@ fn bad(x: usize) -> usize {
 ```sim
 fn bad() {
     let r: &i32           // ERROR G9: 引用类型没有零值
-    let h: Handle<i32>    // ERROR G9: Handle 没有零值
+    let h: Handle::<i32>    // ERROR G9: Handle 没有零值
     let _ = r
     let _ = h
 }
@@ -414,7 +414,7 @@ fn bad() {
 ### 2.12 `?` 与返回类型不匹配（G7）
 
 ```sim
-fn step() -> Result<i32, i32> {
+fn step() -> Result::<i32, i32> {
     return Result::Ok(1)
 }
 

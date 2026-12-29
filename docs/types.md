@@ -184,8 +184,8 @@ type Option<T> enum {
 
 ### 6.3 `Option` 与零值的边界
 
-- 引用类型与 arena 句柄 `Handle<T>` **没有零值**（D17 例外）；`let r: &T` 是编译错误。
-- "可能没有"用 `Option<T>`（`None` 在前，零值为 `None`）表达，并通过 `match`（穷尽）或
+- 引用类型与 arena 句柄 `Handle::<T>` **没有零值**（D17 例外）；`let r: &T` 是编译错误。
+- "可能没有"用 `Option::<T>`（`None` 在前，零值为 `None`）表达，并通过 `match`（穷尽）或
   `?`（强制处理）消除（见 [errors.md](./errors.md)）。
 
 ## 7. 零值
@@ -207,9 +207,9 @@ type Option<T> enum {
 | `type Name T` | 底层 `T` 的零值 |
 | 函数类型 `(T, ...) -> R` | 返回 `R` 零值的占位函数（`R` 无零值则函数类型无零值） |
 | `&T` / `&mut T` | **无零值**（使用即编译错误） |
-| `Handle<T>` | **无零值**（使用即编译错误） |
+| `Handle::<T>` | **无零值**（使用即编译错误） |
 | `@opaque type Name` | **无零值**（使用即编译错误） |
-| 标准库容器（`Arena<T>` 等） | 空容器（见 [stdlib.md](./stdlib.md)） |
+| 标准库容器（`Arena::<T>` 等） | 空容器（见 [stdlib.md](./stdlib.md)） |
 
 - 若 `T` 无零值，`let x: T` 是编译错误；必须提供初值。
 - `unit` 仅能作返回类型，不可存储，不参与零值规则。

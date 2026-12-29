@@ -9,7 +9,7 @@ type Box<T> struct {
     pub value: T,
 }
 
-impl<T> Show for Box<T> where T: Show {
+impl<T> Show for Box::<T> where T: Show {
     fn show(self: &Self) -> i32 {
         return 0
     }
@@ -20,7 +20,7 @@ fn show_it<T: Show>(x: &T) -> i32 {
 }
 
 fn main() {
-    let b: Box<i32> = Box { value: 1 }
+    let b: Box::<i32> = Box { value: 1 }
     let n: i32 = ⟦show_it(&b)⟧
     n;
     {}

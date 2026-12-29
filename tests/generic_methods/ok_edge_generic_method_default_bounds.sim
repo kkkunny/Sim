@@ -13,7 +13,7 @@ type A struct {
     x: i32,
 }
 
-impl Wrap<i32> for A {
+impl Wrap::<i32> for A {
     fn value(self: &Self) -> i32 {
         return self.x
     }

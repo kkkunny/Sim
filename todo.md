@@ -368,11 +368,11 @@
 ## 8. 泛型 **[进阶]**
 
 - [x] 97. 泛型函数
-  - 引入类型参数列表 `<T>` 语法与类型位置/表达式位置解析
-  - 类型位置直接书写 `Vec<i32>` / `Buffer<8>`；表达式位置 turbofish 显式泛型实参 `f::<i32>(x)`（引入 `::<...>` 语法）
+  - 引入类型参数列表 `<T>` 语法与统一 turbofish 泛型实参 `::<...>` 语法
+  - 类型位置与表达式位置统一写作 `Vec::<i32>` / `Buffer::<8>`、`f::<i32>(x)`（类型声明参数仍为 `<T>`）
   - 泛型参数推导：调用/构造时按实参类型与约束推导类型实参；泛型实参数目/种类不匹配检查；不引入 `infer` 语法
   - 单态化：不同实参组合独立实例；无运行时类型信息、无 `dyn`/trait 对象/虚表/动态分发
-  - 引用可作泛型函数参数实参（如 `fn f<T: Show>(x: &T)`）；实例化后引用不得进入存储位置（`Option<&T>`/`Vec<&T>` 非法，与 E2 检查联动）
+  - 引用可作泛型函数参数实参（如 `fn f<T: Show>(x: &T)`）；实例化后引用不得进入存储位置（`Option::<&T>`/`Vec::<&T>` 非法，与 E2 检查联动）
   - 前置实现：跨包引用改为显式符号引用（包路径 + 名字），替代直接持有其他包的 `*hir.Function`/`*hir.Const` 等节点；codegen 经程序符号表解析，为 trait/impl 一致性、孤儿规则与泛型单态化做准备；引入类型上下文（`TypeContext` 驻留与规范化），统一泛型实参与 `std::meta::struct_of`/`enum_of` 的类型身份判定，替代 `*types.Nominal` 指针相等
   - HIR、LLVM codegen、正向/负向/边界测试
 - [x] 98. 泛型结构体
@@ -396,7 +396,7 @@
   - 父 trait 方法在子 trait 约束下可用
   - 引入 `where` 关键字与 `where Type: Bounds` 子句
   - 约束在调用点/实例化点检查、不满足诊断指出缺失实现
-  - 禁止关联类型等式约束（如 `Iterator<Item = T>`）与约束求解递归回溯
+  - 禁止关联类型等式约束（如 `Iterator::<Item = T>`）与约束求解递归回溯
   - 单态化、LLVM codegen 与正向/负向/边界测试
 - [x] 103. 泛型 impl 与一致性
   - 泛型 impl 与孤儿/重叠规则联动
@@ -422,7 +422,7 @@
 - [x] 105. `const` 泛型参数 `<const N: Type>`
   - 引入 `const` 泛型参数 `<const N: Type>` 语法
   - const 泛型实参推导与显式 turbofish 传参
-  - 用于数组长度等编译期整数表达式（如 `Buffer<const N: usize> { data: [N]u8 }`）
+  - 用于数组长度等编译期整数表达式（如 `type Buffer<const N: usize> struct { data: [N]u8 }` 与 `Buffer::<4>`）
   - 单态化、LLVM codegen 与正向/负向/边界测试
 - [x] 106. `if const` 编译期分支
   - 引入 `if const cond { A } else { B }` 语法
@@ -435,7 +435,7 @@
 - [ ] 107. 类型值
   - 类型名作为编译期值：`type` 编译期专用类型、`const T: type`、类型值存入常量
   - 类型别名右侧 `const` 表达式求值出类型值
-  - 表达式位置引用类型值：简单类型名与 turbofish 泛型类型 `Result::<i32, str>`
+  - 类型值引用：简单类型名直接写（如 `i32`），泛型类型使用 turbofish（如 `Result::<i32, str>`）
   - 编译期值与类型值不得出现在运行期位置
   - 类型检查、编译期求值与正向/负向/边界测试
 - [ ] 108. 条件类型
@@ -447,12 +447,12 @@
 - [ ] 109. `TypeSet` 编译期类型集合与运算
   - `TypeSet` 编译期类型集合与 `T1 | T2` / `T1 & T2` 运算（复用 `|`/`&`，仅限编译期）
   - 联合类型能力：`TypeSet` 的 `|`；交叉类型能力：`TypeSet` 的 `&` / `Bounds` 中的 `&`
-  - 类型值/`TypeSet`/`Seq<T>` 仅限编译期上下文，用于运行期类型报错
+  - 类型值/`TypeSet`/`Seq::<T>` 仅限编译期上下文，用于运行期类型报错
   - 类型体操禁止编译期递归、拒绝无法有限步归约的计算（非图灵完备）
   - 不支持结构类型/模板字面量类型/声明合并/递归类型级程序
   - 类型检查、编译期求值与正向/负向/边界测试
-- [ ] 110. `Seq<T>` 编译期序列类型
-  - `Seq<T>` 编译期序列类型与内建索引 `s[i]`
+- [ ] 110. `Seq::<T>` 编译期序列类型
+  - `Seq::<T>` 编译期序列类型与内建索引 `s[i]`
   - 编译期 `for` 遍历
   - 索引访问类型能力：内省 + 编译期元组/数组索引
   - 类型检查、编译期求值与正向/负向/边界测试
@@ -460,10 +460,10 @@
   - `std::meta::name_of(T: type) -> str`
   - `std::meta::size_of(T: type) -> usize`
   - `std::meta::align_of(T: type) -> usize`
-  - `std::meta::fields_of(T: type) -> Seq<(str, type)>`（按声明顺序）
-  - `std::meta::variants_of(T: type) -> Seq<(str, type)>`（单元变体负载为 `()`）
+  - `std::meta::fields_of(T: type) -> Seq::<(str, type)>`（按声明顺序）
+  - `std::meta::variants_of(T: type) -> Seq::<(str, type)>`（单元变体负载为 `()`）
   - `std::meta::has_trait(T: type, Tr: type) -> bool`
-  - `std::meta::members_of(S: TypeSet) -> Seq<type>`
+  - `std::meta::members_of(S: TypeSet) -> Seq::<type>`
   - `keyof` 能力：`fields_of` / `variants_of`
   - `std::meta` 只读、不能修改已有类型或 trait 实现
   - 类型级计算不得影响运行期行为、不生成函数/代码
@@ -532,7 +532,7 @@
 - [x] 118. 引用不逃逸规则 E1–E7
   - E1 引用允许出现的位置（局部绑定、函数/方法/函数类型参数、临时表达式、调用实参）
   - E2 引用禁止位置（返回类型、struct 字段、enum 负载、元组/数组元素、类型别名、`const` 类型、模块级声明）
-  - E2 扩展：`Option<&T>`、`[&T]`、引用字段、引用负载均报错
+  - E2 扩展：`Option::<&T>`、`[&T]`、引用字段、引用负载均报错
   - E3 捕获引用的闭包不得返回、存入字段/容器/全局或逃逸当前函数
   - E4 只捕获所有权值的闭包可返回/存储/传参
   - E5 传给函数的引用仅在调用期间有效、被调函数不得保存
@@ -555,21 +555,21 @@
   - HIR、LLVM codegen、正向/负向/边界测试
 
 ### 10.6 Arena 与 Handle
-- [ ] 120. `Arena<T>` 与 `Handle<T>` 类型与表示
-  - `Arena<T>` 拥有型值类型、零值为空 arena
+- [ ] 120. `Arena::<T>` 与 `Handle::<T>` 类型与表示
+  - `Arena::<T>` 拥有型值类型、零值为空 arena
   - 显式容量创建无隐式分配；无隐式 arena 释放
   - 容器统一契约：显式分配来源、值/回调访问、引用不逃逸；迭代器只产出值/句柄/索引
-  - 其他容器 `Vec<T>`/`Map<K,V>`（后续扩展）遵守同一契约
-  - `Handle<T>` 不透明 Copy 值类型；可存储/传参/返回/作字段；无零值（`let h: Handle<T>` 报错）；不能解引用、不包含内存能力；可跨函数/跨结构体传递且无需生命周期标注；不透明表示包含 arena 身份与槽位
+  - 其他容器 `Vec::<T>`/`Map::<K,V>`（后续扩展）遵守同一契约
+  - `Handle::<T>` 不透明 Copy 值类型；可存储/传参/返回/作字段；无零值（`let h: Handle::<T>` 报错）；不能解引用、不包含内存能力；可跨函数/跨结构体传递且无需生命周期标注；不透明表示包含 arena 身份与槽位
   - HIR、LLVM codegen、正向/负向/边界测试
 - [ ] 121. `Arena::new` 与 `alloc`/`try_alloc`
-  - 引入显式容量参数契约 `Arena::new(cap: usize) -> Arena<T>`（固有关联函数）
-  - `Arena::alloc(self: &mut Self, value: T) -> Handle<T>` 移动值入 arena
-  - `alloc` 容量耗尽确定性 trap；`try_alloc -> Option<Handle<T>>` 不 trap
+  - 引入显式容量参数契约 `Arena::new(cap: usize) -> Arena::<T>`（固有关联函数）
+  - `Arena::alloc(self: &mut Self, value: T) -> Handle::<T>` 移动值入 arena
+  - `alloc` 容量耗尽确定性 trap；`try_alloc -> Option::<Handle::<T>>` 不 trap
   - HIR、LLVM codegen、正向/负向/边界测试
 - [ ] 122. `Arena::with` 与 `with_mut`
-  - `Arena::with<R>(&self, h: &Handle<T>, f: (&T) -> R) -> R`
-  - `Arena::with_mut<R>(&mut self, h: &Handle<T>, f: (&mut T) -> R) -> R`
+  - `Arena::with<R>(&self, h: &Handle::<T>, f: (&T) -> R) -> R`
+  - `Arena::with_mut<R>(&mut self, h: &Handle::<T>, f: (&mut T) -> R) -> R`
   - 回调引用受 E1–E7 限制、只能回调内使用、回调只能返回所有权值
   - 句柄携带 arena 身份与槽位、`with`/`with_mut` 校验归属与有效性 trap
   - HIR、LLVM codegen、正向/负向/边界测试
@@ -586,9 +586,9 @@
   - HIR、LLVM codegen、正向/负向/边界测试
 - [ ] 125. `?` 传播与 Try 协议
   - 引入 `?` token 后缀语法 `Expr?` 与最高优先级；不是三元运算符
-  - `Result<T, E1>`：`Ok(v)` 求值为 `v`，`Err(err)` 提前返回 `Err(From::from(err))`
-  - `?` 要求当前函数返回 `Result<_, E2>` 且 `E2: From<E1>`（或 `E1 == E2`）
-  - `Option<T>`：`Some(v)` 求值为 `v`，`None` 提前返回 `None`，要求当前函数返回 `Option<_>`
+  - `Result::<T, E1>`：`Ok(v)` 求值为 `v`，`Err(err)` 提前返回 `Err(From::from(err))`
+  - `?` 要求当前函数返回 `Result::<_, E2>` 且 `E2: From::<E1>`（或 `E1 == E2`）
+  - `Option::<T>`：`Some(v)` 求值为 `v`，`None` 提前返回 `None`，要求当前函数返回 `Option::<_>`
   - 禁止跨 `Result`/`Option` 传播（各自只在对应返回类型函数中）
   - `Try` trait 声明并由编译器识别 `?` 协议（本版只保证 `Result`/`Option` 支持）；用户自定义 `Try` 扩展 `?` 不属于本版要求
   - `?` 提前返回是正常返回路径、局部值正常 Drop
@@ -643,7 +643,7 @@
 ### 13.1 模块与 prelude
 - [ ] 132. `std::prelude` 自动导入与标准库根目录
   - `std::prelude` 自动导入每个包（`Option`/`Result`/常用 trait/`panic`/基础类型 trait 实现）
-  - `Option<T>`/`Result<T, E>`/`Ordering` 在 `std` 中声明并导出到 prelude
+  - `Option::<T>`/`Result::<T, E>`/`Ordering` 在 `std` 中声明并导出到 prelude
   - 标准库根目录与项目根解耦：`Options` 区分项目根、std 根与预导入路径，支持标准库随编译器分发而非依赖项目目录下的 `std/`
   - 包加载、分析、HIR、codegen 与正向/负向/边界测试
 - [ ] 133. 标准库模块划分与边界约束
@@ -686,7 +686,7 @@
   - 整数/浮点实现算术与位运算 trait；`bool` 等实现对应逻辑/一元 trait
   - 行为与类型规范一致，含 HIR、LLVM codegen 与正向/负向/边界测试
 - [ ] 141. `Iterator`/`IntoIterator` 与 `for-in`
-  - `Iterator` trait 声明（`type Item; fn next(self: &mut Self) -> Option<Self::Item>`）
+  - `Iterator` trait 声明（`type Item; fn next(self: &mut Self) -> Option::<Self::Item>`）
   - `IntoIterator` trait 声明（`type Iter: Iterator; fn into_iter(self: Self) -> Self::Iter`）
   - 引入 `in` 关键字：`for x in iter` / `for mut x in iter`，迭代变量默认不可变
   - `for-in` 脱糖：`IntoIterator::into_iter` + 循环 `Iterator::next`

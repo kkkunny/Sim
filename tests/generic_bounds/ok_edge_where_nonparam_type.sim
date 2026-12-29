@@ -1,4 +1,4 @@
-// 测试内容：where 子句可约束非类型参数的复合类型（如 Box<T>: Show）
+// 测试内容：where 子句可约束非类型参数的复合类型（如 Box::<T>: Show）
 // 期望：编译并运行成功
 //@ run
 trait Show {
@@ -19,21 +19,21 @@ impl Show for A {
     }
 }
 
-impl<T> Show for Box<T> where T: Show {
+impl<T> Show for Box::<T> where T: Show {
     fn show(self: &Self) -> i32 {
         return self.value.show()
     }
 }
 
-fn show_box<T>(b: &Box<T>) -> i32
+fn show_box<T>(b: &Box::<T>) -> i32
 where
-    Box<T>: Show
+    Box::<T>: Show
 {
     return b.show()
 }
 
 fn main() {
-    let b: Box<A> = Box { value: A { x: 8 } }
+    let b: Box::<A> = Box { value: A { x: 8 } }
     let n: i32 = show_box(&b)
     if n != 8 {
         let boom: i32 = 1 / 0

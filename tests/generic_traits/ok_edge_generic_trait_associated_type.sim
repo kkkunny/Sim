@@ -11,7 +11,7 @@ type Box<T> struct {
     pub value: T,
 }
 
-impl<T> Container<T> for Box<T> {
+impl<T> Container::<T> for Box::<T> {
     type Item = T
     fn get(self: &Self) -> T {
         return self.value
@@ -22,7 +22,7 @@ impl<T> Container<T> for Box<T> {
 }
 
 fn main() {
-    let b: Box<i32> = Box { value: 15 }
+    let b: Box::<i32> = Box { value: 15 }
     let x: i32 = b.get()
     let y: i32 = b.item()
     if x != 15 || y != 15 {

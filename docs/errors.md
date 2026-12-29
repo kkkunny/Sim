@@ -13,10 +13,10 @@ type Option<T> enum { None, Some: T }
 type Result<T, E> enum { Ok: T, Err: E }
 ```
 
-- 零值：`Option<T>` 的零值是 `None`（第一个变体）；`Result<T, E>` 的零值是 `Ok(T 的零值)`。
+- 零值：`Option::<T>` 的零值是 `None`（第一个变体）；`Result::<T, E>` 的零值是 `Ok(T 的零值)`。
 - 错误类型 `E` 就是普通类型（可以是 `enum`、`str`、具名类型等）；错误集合就是 `E` 的
   取值范围，无需专门的错误枚举语法。
-- `Option<T>` 用于"可能没有"（替代 null/空引用）；引用不可作为 `T` 放入 `Option`
+- `Option::<T>` 用于"可能没有"（替代 null/空引用）；引用不可作为 `T` 放入 `Option`
   （E2），需要"可能没有的引用"用局部 `if` 分支或 arena 句柄。
 
 ## 2. `@must_use`：强制处理（D6 的强制性）
@@ -43,12 +43,12 @@ match r { Result::Ok(v) => use_value(v), Result::Err(e) => handle(e) }
 规则：
 
 - `e?` 的 `e` 类型必须是下列之一：
-  - `Result<T, E1>`：若 `e` 是 `Result::Ok(v)`，整个表达式求值为 `v`；若为
+  - `Result::<T, E1>`：若 `e` 是 `Result::Ok(v)`，整个表达式求值为 `v`；若为
     `Result::Err(err)`，则**提前返回** `Result::Err(From::from(err))`。
-    要求当前函数的返回类型是 `Result<_, E2>` 且 `E2: From<E1>`（或 `E1 == E2`）；
+    要求当前函数的返回类型是 `Result::<_, E2>` 且 `E2: From::<E1>`（或 `E1 == E2`）；
     否则编译错误。
-  - `Option<T>`：若 `e` 是 `Option::Some(v)`，表达式求值为 `v`；若为 `Option::None`，
-    提前返回 `Option::None`。要求当前函数返回 `Option<_>`。
+  - `Option::<T>`：若 `e` 是 `Option::Some(v)`，表达式求值为 `v`；若为 `Option::None`，
+    提前返回 `Option::None`。要求当前函数返回 `Option::<_>`。
 - 不允许跨类型传播（`Result?` 在返回 `Option` 的函数中、`Option?` 在返回 `Result` 的
   函数中）——必须显式 `match`。
 - 提前返回是正常返回路径：局部值按 [ownership.md](./ownership.md) 规则正常 `Drop`。
@@ -61,7 +61,7 @@ type ParseErr enum { Empty, Invalid }
 
 type MyErr enum { NotFound, BadInput }
 
-impl From<ParseErr> for MyErr {
+impl From::<ParseErr> for MyErr {
     fn from(e: ParseErr) -> Self {
         return match e {
             ParseErr::Empty => MyErr::BadInput,
@@ -70,7 +70,7 @@ impl From<ParseErr> for MyErr {
     }
 }
 
-fn parse_all(s: str) -> Result<i32, MyErr> {
+fn parse_all(s: str) -> Result::<i32, MyErr> {
     let n: i32 = parse_i32(s)?;      // ParseErr -> MyErr（经 From）
     return Result::Ok(n)
 }
@@ -91,7 +91,7 @@ fn parse_all(s: str) -> Result<i32, MyErr> {
 
 ## 5. Try trait 的定位
 
-- 标准库声明 `Try` trait 供编译器识别 `?` 协议；规范**保证** `Result<T,E>` 与 `Option<T>`
+- 标准库声明 `Try` trait 供编译器识别 `?` 协议；规范**保证** `Result::<T,E>` 与 `Option::<T>`
   支持 `?`。
 - 用户自定义类型通过实现 `Try` 扩展 `?` 的能力属于后续版本议题；本版规范只要求上述两种
   标准库类型的语义与编译检查（见第 3 节）。

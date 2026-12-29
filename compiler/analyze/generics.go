@@ -702,7 +702,7 @@ func (a *Analyzer) reportUnexpectedTypeArgs(expr *ast.CallExpr, name string) {
 	a.reporter.Report(report.NewError(
 		pos, report.InvalidTypeArguments,
 		"function `%s` does not take type arguments", name,
-	).WithHelp("remove the `<...>` type arguments"))
+	).WithHelp("remove the `::<...>` type arguments"))
 }
 
 func resolveTypeWithSubst(owner *Analyzer, subst map[string]types.Type, expr ast.TypeExpr, pos typePosition) types.Type {

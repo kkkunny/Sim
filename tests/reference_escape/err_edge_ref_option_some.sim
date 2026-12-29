@@ -1,4 +1,4 @@
-// 测试内容：边界：Option::Some 推断出 Option<&T> 负载时报错
+// 测试内容：边界：Option::Some 推断出 Option::<&T> 负载时报错
 // 期望：编译错误 reference-escape，位置覆盖引用实参
 //@ error reference-escape
 fn main() {

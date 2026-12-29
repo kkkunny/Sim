@@ -51,7 +51,7 @@
 - 浮点转整数越界；
 - 数组/元组下标越界（下标 < 0 或 ≥ 长度；下标类型转换后按此检查）；
 - arena：`with`/`with_mut` 收到不属于该 arena 的句柄、已失效句柄；
-  `alloc` 容量耗尽（`try_alloc` 返回 `Option<Handle<T>>`，不 trap）；
+  `alloc` 容量耗尽（`try_alloc` 返回 `Option::<Handle::<T>>`，不 trap）；
 - `panic(...)` 调用（见 [errors.md](./errors.md)）。
 
 ### 2.3 无未定义行为

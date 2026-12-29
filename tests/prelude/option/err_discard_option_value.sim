@@ -1,7 +1,7 @@
-// 测试内容：Option<T> 标注 @must_use，丢弃其值报错
+// 测试内容：Option::<T> 标注 @must_use，丢弃其值报错
 // 期望：编译错误 unused-must-use
 //@ error unused-must-use
-fn find() -> Option<i32> { return Option::None }
+fn find() -> Option::<i32> { return Option::None }
 fn main() {
     ⟦find()⟧
 }

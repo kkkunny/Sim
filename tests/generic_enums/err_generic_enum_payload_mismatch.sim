@@ -7,7 +7,7 @@ type Maybe<T> enum {
 }
 
 fn main() {
-    let a: Maybe<i32> = Maybe::Some(⟦true⟧)
+    let a: Maybe::<i32> = Maybe::Some(⟦true⟧)
     a;
     {}
 }

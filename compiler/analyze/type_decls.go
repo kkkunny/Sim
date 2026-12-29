@@ -114,7 +114,7 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 			a.reporter.Report(report.NewError(
 				pathPosition(t.Segments), report.InvalidTypeArguments,
 				"type `%s` does not take type arguments", decl.Type,
-			).WithHelp("remove the `<...>` type arguments"))
+			).WithHelp("remove the `::<...>` type arguments"))
 			return nil
 		}
 		return decl.Type
@@ -262,7 +262,7 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 			a.reporter.Report(report.NewError(
 				name.Pos, report.InvalidTypeArguments,
 				"type `Self` does not take type arguments",
-			).WithHelp("remove the `<...>` type arguments"))
+			).WithHelp("remove the `::<...>` type arguments"))
 			return nil
 		}
 		if a.implSelf != nil {
@@ -286,21 +286,21 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 			a.reporter.Report(report.NewError(
 				name.Pos, report.InvalidTypeArguments,
 				"generic type `%s` requires %d type argument(s)", name.Text, arity,
-			).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+			).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
 			return nil
 		}
 		if tmpl, ok := a.genericTypes[name.Text]; ok {
 			a.reporter.Report(report.NewError(
 				name.Pos, report.InvalidTypeArguments,
 				"generic type `%s` requires %d type argument(s)", name.Text, len(tmpl.params),
-			).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+			).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
 			return nil
 		}
 		if tmpl, ok := a.globGenericTypes[name.Text]; ok {
 			a.reporter.Report(report.NewError(
 				name.Pos, report.InvalidTypeArguments,
 				"generic type `%s` requires %d type argument(s)", name.Text, len(tmpl.params),
-			).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+			).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
 			return nil
 		}
 		return a.resolveType(name)
@@ -374,7 +374,7 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 		a.reporter.Report(report.NewError(
 			name.Pos, report.InvalidTypeArguments,
 			"type `%s` does not take type arguments", name.Text,
-		).WithHelp("remove the `<...>` type arguments"))
+		).WithHelp("remove the `::<...>` type arguments"))
 		return nil
 	}
 	return a.resolveType(name)
@@ -430,7 +430,7 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 		a.reporter.Report(report.NewError(
 			name.Pos, report.InvalidTypeArguments,
 			"generic type `%s` requires %d type argument(s)", name.Text, len(sym.generic.params),
-		).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+		).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
 		return nil
 	}
 	if !ok {

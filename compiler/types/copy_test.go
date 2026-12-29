@@ -56,12 +56,12 @@ func TestIsCopyGenericNominalWithCopyArgs(t *testing.T) {
 	generic := ctx.GenericNominal(types.NominalKey{PackagePath: "std", Name: "Option"}, []types.Type{types.I32})
 	ctx.SetNominalInfo(generic, types.NominalInfo{CopyIfArgs: true})
 	if !ctx.IsCopy(generic) {
-		t.Fatal("Option<i32> should be Copy")
+		t.Fatal("Option::<i32> should be Copy")
 	}
 	moveArg := ctx.GenericNominal(types.NominalKey{PackagePath: "std", Name: "Option"}, []types.Type{types.StrType})
 	ctx.SetNominalInfo(moveArg, types.NominalInfo{CopyIfArgs: true})
 	if ctx.IsCopy(moveArg) {
-		t.Fatal("Option<str> must not be Copy")
+		t.Fatal("Option::<str> must not be Copy")
 	}
 }
 

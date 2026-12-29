@@ -5,23 +5,23 @@ type CopyBox<T> struct {
     pub value: T,
 }
 
-impl<T: Copy> Copy for CopyBox<T> {}
+impl<T: Copy> Copy for CopyBox::<T> {}
 
 type DropBox<T> struct {
     pub value: T,
 }
 
-impl<T: Copy> Drop for DropBox<T> {
+impl<T: Copy> Drop for DropBox::<T> {
     fn drop(self: &mut Self) {
         let _ = self.value
     }
 }
 
 fn main() {
-    let a: CopyBox<i32> = CopyBox { value: 3 }
-    let b: CopyBox<i32> = a
-    let c: CopyBox<i32> = a
-    let d: DropBox<i32> = DropBox { value: 4 }
+    let a: CopyBox::<i32> = CopyBox { value: 3 }
+    let b: CopyBox::<i32> = a
+    let c: CopyBox::<i32> = a
+    let d: DropBox::<i32> = DropBox { value: 4 }
     let n: i32 = d.value
     if b.value != 3 || c.value != 3 || n != 4 {
         let boom: i32 = 1 / 0

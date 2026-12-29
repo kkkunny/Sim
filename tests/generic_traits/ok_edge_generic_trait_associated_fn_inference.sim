@@ -13,13 +13,13 @@ type B struct {
     y: i32,
 }
 
-impl From<A> for B {
+impl From::<A> for B {
     fn from(a: A) -> B {
         return B { y: a.x + 1 }
     }
 }
 
-impl From<i32> for i32 {
+impl From::<i32> for i32 {
     fn from(x: i32) -> i32 {
         return x
     }

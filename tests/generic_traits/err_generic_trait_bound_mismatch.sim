@@ -9,13 +9,13 @@ type A struct {
     x: i32,
 }
 
-impl Convert<i32> for A {
+impl Convert::<i32> for A {
     fn convert(self: &Self) -> i32 {
         return self.x
     }
 }
 
-fn get<T: Convert<i64>>(x: &T) -> i64 {
+fn get<T: Convert::<i64>>(x: &T) -> i64 {
     return x.convert()
 }
 

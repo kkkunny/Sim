@@ -11,7 +11,7 @@ type Maybe<T> enum {
     Some: T,
 }
 
-fn pick<T>(e: Either<i32, T>, fallback: T) -> T {
+fn pick<T>(e: Either::<i32, T>, fallback: T) -> T {
     return match e {
         Either::Left(v) => {
             let _ = v
@@ -22,7 +22,7 @@ fn pick<T>(e: Either<i32, T>, fallback: T) -> T {
 }
 
 fn main() {
-    let a: Maybe<Either<i32, i64>> = Maybe::Some(Either::Right(9))
+    let a: Maybe::<Either::<i32, i64>> = Maybe::Some(Either::Right(9))
     let b = Maybe::<i32>::Some(4)
     let c = Maybe::<i32>::None
     let r: i64 = match a {

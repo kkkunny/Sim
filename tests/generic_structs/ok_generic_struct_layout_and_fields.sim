@@ -11,8 +11,8 @@ type Box<T> struct {
 }
 
 fn main() {
-    let p: Pair<i32, i64> = Pair { first: 3, second: 4 }
-    let mut b: Box<i32> = Box { value: 7 }
+    let p: Pair::<i32, i64> = Pair { first: 3, second: 4 }
+    let mut b: Box::<i32> = Box { value: 7 }
     b.value = 9
     let q = Pair { first: true, second: p.first }
     if !q.first || q.second != 3 || b.value != 9 {

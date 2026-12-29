@@ -13,7 +13,7 @@ type Box<T> struct {
     pub value: T,
 }
 
-impl<T> Child for ⟦Box⟧<T> {
+impl<T> Child for ⟦Box⟧::<T> {
     fn child(self: &Self) -> i32 {
         return 0
     }

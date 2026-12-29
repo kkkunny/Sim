@@ -6,6 +6,6 @@ type Either<L, R> enum {
     Right: R,
 }
 
-type Bad = ⟦Either⟧<i32>
+type Bad = ⟦Either⟧::<i32>
 
 fn main() {}

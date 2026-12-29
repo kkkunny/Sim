@@ -3,8 +3,8 @@
 //@ error unknown-type
 //@ error unknown-type
 //@ error unknown-type
-fn a(f: ⟦Fn⟧<i32>) {}
-fn b(f: ⟦FnMut⟧<i32>) {}
-fn c(f: ⟦FnOnce⟧<i32>) {}
+fn a(f: ⟦Fn⟧::<i32>) {}
+fn b(f: ⟦FnMut⟧::<i32>) {}
+fn c(f: ⟦FnOnce⟧::<i32>) {}
 
 fn main() {}

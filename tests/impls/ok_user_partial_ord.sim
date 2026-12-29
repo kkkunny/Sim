@@ -1,4 +1,4 @@
-// 测试内容：用户类型实现 PartialOrd 后可使用 < <= > >=，partial_cmp 返回 Option<Ordering>
+// 测试内容：用户类型实现 PartialOrd 后可使用 < <= > >=，partial_cmp 返回 Option::<Ordering>
 // 期望：编译并运行成功
 //@ run
 type Point struct {
@@ -14,7 +14,7 @@ impl PartialEq for Point {
 impl Eq for Point {}
 
 impl PartialOrd for Point {
-    fn partial_cmp(self: &Self, rhs: &Self) -> Option<Ordering> {
+    fn partial_cmp(self: &Self, rhs: &Self) -> Option::<Ordering> {
         if self.x < rhs.x {
             return Option::Some(Ordering::Less)
         }

@@ -6,7 +6,7 @@ type Buffer<const N: usize> struct {
 }
 
 fn main() {
-    let b: ⟦Buffer⟧<1, 2> = Buffer { data: [0] }
+    let b: ⟦Buffer⟧::<1, 2> = Buffer { data: [0] }
     b;
     {}
 }

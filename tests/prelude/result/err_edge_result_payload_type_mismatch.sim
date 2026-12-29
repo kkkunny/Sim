@@ -1,7 +1,7 @@
 // 测试内容：边界：Result 构造载荷类型与类型实参不匹配时报错
 // 期望：编译错误 argument-type-mismatch
 //@ error argument-type-mismatch
-fn bad() -> Result<i32, i32> {
+fn bad() -> Result::<i32, i32> {
     return Result::Ok(⟦true⟧)
 }
 fn main() {}

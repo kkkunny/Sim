@@ -14,7 +14,7 @@
   - 不实现 `Drop`；
   - 所有字段/负载/元素类型都是 `Copy`；
   - 引用类型中只有 `&T` 是内建 `Copy`；`&mut T` 不是。
-- 内建 `Copy` 类型：整数、浮点、`bool`、`()`、`&T`、`Handle<T>`、`@opaque` 外部句柄、
+- 内建 `Copy` 类型：整数、浮点、`bool`、`()`、`&T`、`Handle::<T>`、`@opaque` 外部句柄、
   以及元素全为 `Copy` 的元组/数组/`enum`/`struct`（需显式 `impl Copy`）。
 - `str` 是 Move 类型（拥有 UTF-8 存储），通过 `Clone` trait 显式复制。
 - `Copy` 类型赋值/传参按位复制；非 `Copy` 类型赋值/传参/返回/放入聚合值时**移动**
@@ -84,7 +84,7 @@ io::println(t)
 - 初始化器必须是编译期常量表达式（[compile-time.md](./compile-time.md)），在 `main`
   前静态初始化，不存在运行期初始化顺序或初始化 trap；省略初始化器时使用类型的零值，
   无零值则编译错误。
-- 类型必须是 `Copy` 类型；引用类型（E2）、`str`、`unit`、`Handle<T>` 与其他非 `Copy`
+- 类型必须是 `Copy` 类型；引用类型（E2）、`str`、`unit`、`Handle::<T>` 与其他非 `Copy`
   或实现 `Drop` 的类型不能作为全局变量类型。读取全局变量是复制，不发生 move。
 - 禁止对全局变量（含其字段/元素）取 `&` / `&mut`；全局变量只能直接读写。原因：全局
   place 的程序级生命周期与引用的局部借用区域规则不符，且跨函数独占借用无法静态追踪。
@@ -106,7 +106,7 @@ io::println(t)
   位置、临时表达式、调用实参。
 - **E2 禁止位置**：引用类型不得出现在：函数/方法的返回类型、struct 字段类型、enum
   变体负载类型、元组/数组元素类型、类型别名右侧、`const` 类型、任何模块级声明类型。
-  （因此 `Option<&T>`、`[&T]`、`type S struct { r: &T }` 都是编译错误。）
+  （因此 `Option::<&T>`、`[&T]`、`type S struct { r: &T }` 都是编译错误。）
 - **E3 闭包逃逸**：捕获了引用的闭包不得作为函数返回值、不得存入字段/容器/全局、不得
   逃逸出当前函数；它只能作为局部值或被当前函数直接调用。
 - **E4 按值捕获**：闭包只需拥有所有权的值捕获时（被移动进闭包或复制），可以作为返回值
@@ -153,21 +153,21 @@ fn ok(x: &i32) -> i32 {
 显式分配的最小机制（D2、D13、D17）：
 
 ```sim
-let mut arena: Arena<i32> = Arena::new(8) // 拥有分配的内存与其中的值
-let h: Handle<i32> = arena.alloc(42)      // 显式传入 allocator（arena 本身）
+let mut arena: Arena::<i32> = Arena::new(8) // 拥有分配的内存与其中的值
+let h: Handle::<i32> = arena.alloc(42)      // 显式传入 allocator（arena 本身）
 let v: i32 = arena.with(&h, fn(x: &i32) -> i32 { *x })
 ```
 
 规则：
 
-- `Arena<T>` 是拥有所有权的普通值类型；创建需要显式容量/分配参数，**不存在隐式分配**。
-- `alloc(&mut self, value: T) -> Handle<T>`：把值 move 进 arena 并返回句柄；分配失败
-  （容量耗尽）是确定性 trap（或由 `try_alloc` 返回 `Option<Handle<T>>`，标准库提供）。
-- `Handle<T>` 是不透明值类型：可 `Copy`、可存储、可传参、可返回、可作字段；**没有零值**
+- `Arena::<T>` 是拥有所有权的普通值类型；创建需要显式容量/分配参数，**不存在隐式分配**。
+- `alloc(&mut self, value: T) -> Handle::<T>`：把值 move 进 arena 并返回句柄；分配失败
+  （容量耗尽）是确定性 trap（或由 `try_alloc` 返回 `Option::<Handle::<T>>`，标准库提供）。
+- `Handle::<T>` 是不透明值类型：可 `Copy`、可存储、可传参、可返回、可作字段；**没有零值**
   （D17 例外）；不包含内存能力，不能解引用。
 - **访问必须经过 arena 的借用**：
-  - `with<R>(&self, h: &Handle<T>, f: (&T) -> R) -> R` 与
-    `with_mut<R>(&mut self, h: &Handle<T>, f: (&mut T) -> R) -> R` 形式的作用域回调；
+  - `with<R>(&self, h: &Handle::<T>, f: (&T) -> R) -> R` 与
+    `with_mut<R>(&mut self, h: &Handle::<T>, f: (&mut T) -> R) -> R` 形式的作用域回调；
   - 回调参数中的引用受 E1–E7 约束，只能在回调内使用；
   - 回调返回拥有所有权的值（不得返回引用）。
 - 句柄携带 arena 身份与槽位：`with` 校验句柄属于该 arena 且槽位有效；否则是确定性的

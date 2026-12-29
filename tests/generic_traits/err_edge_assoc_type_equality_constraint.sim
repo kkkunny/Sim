@@ -1,4 +1,4 @@
-// 测试内容：泛型 trait 关联类型等式约束（Trait<Item = T>）被禁止
+// 测试内容：泛型 trait 关联类型等式约束（Trait::<Item = T>）被禁止
 // 期望：编译错误 invalid-type-arguments，位置覆盖等号
 //@ error invalid-type-arguments
 trait Container {
@@ -6,7 +6,7 @@ trait Container {
     fn get(self: &Self) -> Self::Item
 }
 
-fn use_it<T: Container<Item ⟦=⟧ i32>>(x: &T) -> i32 {
+fn use_it<T: Container::<Item ⟦=⟧ i32>>(x: &T) -> i32 {
     return x.get()
 }
 

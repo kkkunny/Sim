@@ -8,7 +8,7 @@ type Holder<T> struct {
 
 fn main() {
     let v: i32 = 1
-    let h: Holder<⟦&i32⟧> = ⟦Holder⟧ { value: &v }
+    let h: Holder::<⟦&i32⟧> = ⟦Holder⟧ { value: &v }
     h;
     {}
 }

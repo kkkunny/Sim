@@ -4,7 +4,7 @@
 @must_use
 type Token struct { value: i32 }
 
-fn fallible() -> Result<i32, i32> { return Result::Ok(1) }
+fn fallible() -> Result::<i32, i32> { return Result::Ok(1) }
 
 fn main() {
     let _ = 1

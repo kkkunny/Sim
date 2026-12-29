@@ -438,7 +438,8 @@ func (p *Parser) parseTraitRef() *ast.TraitRef {
 		return nil
 	}
 	ref := &ast.TraitRef{Segments: segments}
-	if p.current.Kind == token.Lt {
+	if p.current.Kind == token.ColonColon && p.peekToken(1).Kind == token.Lt {
+		p.advance()
 		ref.Args = p.parseTypeArgs()
 		if p.failed {
 			return nil
@@ -850,7 +851,8 @@ func (p *Parser) parseType() ast.TypeExpr {
 			return nil
 		}
 		var args []ast.TypeExpr
-		if p.current.Kind == token.Lt {
+		if p.current.Kind == token.ColonColon && p.peekToken(1).Kind == token.Lt {
+			p.advance()
 			args = p.parseTypeArgs()
 			if p.failed {
 				return nil
@@ -983,7 +985,7 @@ func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 			p.reporter.Report(report.NewError(
 				p.current.Pos, report.InvalidTypeArguments,
 				"associated type equality constraints are not supported",
-			).WithHelp("use a generic method with an associated type projection instead of `Trait<Item = T>`"))
+			).WithHelp("use a generic method with an associated type projection instead of `Trait::<Item = T>`"))
 			p.failed = true
 			return nil
 		}
@@ -1028,6 +1030,39 @@ func isConstExprContinuation(kind token.Kind) bool {
 	}
 }
 
+// skipTypeArgTurbofish 从 `::<` 的 `::` 位置开始跳过整个 turbofish 实参列表，
+// 返回匹配 `>` 之后下一个 token 的偏移量。
+func (p *Parser) skipTypeArgTurbofish(colonOffset int) int {
+	depth := 0
+	for i := colonOffset + 1; i < colonOffset+512; i++ {
+		tok := p.peekToken(i)
+		switch tok.Kind {
+		case token.Lt:
+			depth++
+		case token.Gt:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		case token.Shr:
+			depth -= 2
+			if depth <= 0 {
+				return i + 1
+			}
+		case token.Eof, token.Illegal:
+			return i + 1
+		}
+	}
+	return colonOffset + 1
+}
+
+func (p *Parser) constArgSuffixStartsExpr(offset int) bool {
+	after := p.peekToken(offset)
+	return after.Kind == token.LParen || after.Kind == token.ColonColon ||
+		after.Kind == token.Dot || after.Kind == token.LBracket ||
+		isConstExprContinuation(after.Kind)
+}
+
 // startsConstExprArg 在解析泛型实参列表时判断当前位置是 const 值表达式还是类型。
 // 对裸路径保持为类型（分析器会按参数种类将其还原成 const 标识符/路径）。
 func (p *Parser) startsConstExprArg() bool {
@@ -1039,10 +1074,20 @@ func (p *Parser) startsConstExprArg() bool {
 		// 扫描配对括号内部，寻找表达式独有记号；箭头/逗号更偏向类型。
 		depth := 0
 		exprHint := false
-		for i := 0; i < 128; i++ {
-			tok := p.current
-			if i > 0 {
+		for i := 0; i < 256; i++ {
+			var tok token.Token
+			if i == 0 {
+				tok = p.current
+			} else {
 				tok = p.peekToken(i)
+			}
+			if depth > 0 && tok.Kind == token.ColonColon && p.peekToken(i+1).Kind == token.Lt {
+				afterIdx := p.skipTypeArgTurbofish(i)
+				if p.constArgSuffixStartsExpr(afterIdx) {
+					exprHint = true
+				}
+				i = afterIdx - 1
+				continue
 			}
 			switch tok.Kind {
 			case token.LParen:
@@ -1078,13 +1123,13 @@ func (p *Parser) startsConstExprArg() bool {
 	for {
 		tok := p.peekToken(i)
 		if tok.Kind == token.ColonColon {
-			i++
-			next := p.peekToken(i)
+			next := p.peekToken(i + 1)
 			if next.Kind == token.Lt {
-				return true
+				afterIdx := p.skipTypeArgTurbofish(i)
+				return p.constArgSuffixStartsExpr(afterIdx)
 			}
 			if next.Kind == token.Ident {
-				i++
+				i += 2
 				continue
 			}
 			return false

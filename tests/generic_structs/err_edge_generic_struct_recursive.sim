@@ -3,9 +3,9 @@
 //@ error recursive-type
 type Node<T> struct {
     value: T,
-    next: ⟦Node⟧<T>,
+    next: ⟦Node⟧::<T>,
 }
 
-type Bad = Node<i32>
+type Bad = Node::<i32>
 
 fn main() {}

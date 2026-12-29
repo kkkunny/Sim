@@ -19,14 +19,14 @@ impl Show for A {
     }
 }
 
-impl<T: Show> Show for Wrapper<T> {
+impl<T: Show> Show for Wrapper::<T> {
     fn show(self: &Self) -> i32 {
         return self.inner.show() + 1
     }
 }
 
 fn main() {
-    let w: Wrapper<Wrapper<A>> = Wrapper { inner: Wrapper { inner: A { x: 5 } } }
+    let w: Wrapper::<Wrapper::<A>> = Wrapper { inner: Wrapper { inner: A { x: 5 } } }
     let n: i32 = w.show()
     if n != 7 {
         let boom: i32 = 1 / 0

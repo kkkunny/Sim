@@ -196,7 +196,7 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 		a.reporter.Report(report.NewError(
 			ref.Position(), report.InvalidTypeArguments,
 			"trait `%s` does not take type arguments", name.Text,
-		).WithHelp("remove the `<...>` type arguments"))
+		).WithHelp("remove the `::<...>` type arguments"))
 		return nil
 	}
 	if len(ref.Segments) == 1 {
@@ -205,7 +205,7 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 				a.reporter.Report(report.NewError(
 					ref.Position(), report.InvalidTypeArguments,
 					"generic trait `%s` requires %d type argument(s)", name.Text, len(sym.generic.params),
-				).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+				).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
 				return nil
 			}
 			return sym.hir
@@ -217,7 +217,7 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 			a.reporter.Report(report.NewError(
 				ref.Position(), report.InvalidTypeArguments,
 				"generic trait `%s` requires %d type argument(s)", name.Text, len(tmpl.params),
-			).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+			).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
 			return nil
 		}
 		if trait := a.builtinTrait(name.Text); trait != nil {
@@ -247,7 +247,7 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 			a.reporter.Report(report.NewError(
 				ref.Position(), report.InvalidTypeArguments,
 				"generic trait `%s` requires %d type argument(s)", nameTok.Text, len(tmpl.params),
-			).WithHelp("write `%s<...>` with concrete type arguments", nameTok.Text))
+			).WithHelp("write `%s::<...>` with concrete type arguments", nameTok.Text))
 			return nil
 		}
 	}

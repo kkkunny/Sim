@@ -37,7 +37,7 @@ Zig 式显式分配与编译期求值，TS 式类型级计算——但没有任�
 | D3 | trait 是主要抽象机制，支持固有方法与关联函数；仅静态分发（单态化），无 `dyn`/虚表/继承/宏 | [traits.md](./traits.md) |
 | D4 | 词法作用域所有权；明确 move/copy；引用不得逃逸；无 lifetime 语法 | [ownership.md](./ownership.md) |
 | D5 | 纯编译期（`const`）求值子集；类型是编译期一等值；约束是编译期谓词；无宏/IO/源码生成 | [compile-time.md](./compile-time.md) |
-| D6 | 错误载体来自库（`Result<T,E>` 是 enum，传播由 trait 支撑），强制性来自编译器（`@must_use` 属性）；无异常/unwind/RTTI；`panic` 可编译期禁用 | [errors.md](./errors.md) |
+| D6 | 错误载体来自库（`Result::<T,E>` 是 enum，传播由 trait 支撑），强制性来自编译器（`@must_use` 属性）；无异常/unwind/RTTI；`panic` 可编译期禁用 | [errors.md](./errors.md) |
 | D7 | 显式关键字换确定性文法 | [lexical.md](./lexical.md) / [grammar.md](./grammar.md) |
 | D8 | `enum` 是唯一运行时和类型：单元变体=枚举，带负载变体=联合/ADT；`match` 表达式且强制穷尽 | [types.md](./types.md) |
 | D9 | `trait` + `impl Trait for Type` 与 `impl Type` 固有实现；允许固有方法和关联函数；孤儿规则 + 全局唯一性检查 | [traits.md](./traits.md) |
@@ -48,7 +48,7 @@ Zig 式显式分配与编译期求值，TS 式类型级计算——但没有任�
 | D14 | TS 类型体操 = 编译期（`const`）纯函数对类型值运算（内省、条件类型、映射构造）；名义为主；禁止图灵完备递归 | [compile-time.md](./compile-time.md) |
 | D15 | （已并入 D8：枚举/和类型统一用 `enum`，Rust 式声明） | [types.md](./types.md) |
 | D16 | 轻量隐式转换白名单：自动解引用、字面量适配、`&mut`→`&`、和类型注入、泛型推导；数值转换仍需 `as` | [types.md](./types.md) |
-| D17 | 除引用/借用类型与 arena 句柄外全部有编译期零值；"可能没有"用 `Option<T>` + 强制解包 | [types.md](./types.md) |
+| D17 | 除引用/借用类型与 arena 句柄外全部有编译期零值；"可能没有"用 `Option::<T>` + 强制解包 | [types.md](./types.md) |
 | D18 | 只有 `enum` 声明运行时值类型；`\|`/`&` 只作编译期类型集合与 trait 约束，不产生值类型 | [types.md](./types.md) / [compile-time.md](./compile-time.md) |
 | D19 | 关键字表与语法细节（所有命名类型统一用 `type` 定义：struct/enum/名义包装/别名；变体仅单元与带负载 `V: T`；块/`if`/`match`/`for` 表达式；注释/字面量补齐；右结合赋值；属性 `@import`/`@export`/`@repr(c)`/`@opaque`/`@must_use`） | [lexical.md](./lexical.md) / [grammar.md](./grammar.md) |
 | D20 | 标准库最小集与 trait 清单；无 RTTI/反射/异常/全局可变状态/隐式分配 | [stdlib.md](./stdlib.md) |

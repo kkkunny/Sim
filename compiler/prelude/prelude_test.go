@@ -18,18 +18,18 @@ func TestPreludeTypesAreContextOwned(t *testing.T) {
 	}
 	option, ok := prelude.Instantiate(ctx, "Option", []types.Type{types.I32})
 	if !ok || !ctx.IsMustUse(option) || !ctx.IsCopy(option) {
-		t.Fatal("Option<i32> should be MustUse and Copy")
+		t.Fatal("Option::<i32> should be MustUse and Copy")
 	}
 	again, _ := prelude.Instantiate(ctx, "Option", []types.Type{types.I32})
 	if option != again {
-		t.Fatal("Option<i32> must be interned")
+		t.Fatal("Option::<i32> must be interned")
 	}
 	moveOption, _ := prelude.Instantiate(ctx, "Option", []types.Type{types.StrType})
 	if ctx.IsCopy(moveOption) {
-		t.Fatal("Option<str> must not be Copy")
+		t.Fatal("Option::<str> must not be Copy")
 	}
 	if _, _, ok := prelude.GenericInstance(option, "Option"); !ok {
-		t.Fatal("Option<i32> must be recognized as a prelude generic instance")
+		t.Fatal("Option::<i32> must be recognized as a prelude generic instance")
 	}
 	if _, ok := prelude.Instantiate(ctx, "Option", []types.Type{types.I32, types.I32}); ok {
 		t.Fatal("wrong arity must be rejected")

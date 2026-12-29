@@ -1,8 +1,8 @@
 // 测试内容：边界：嵌套 Option 与透明别名仍保持泛型类型等价与穷尽匹配
 // 期望：编译并运行成功
 //@ run
-type IntOption = Option<i32>
-type Nested = Option<Option<i32>>
+type IntOption = Option::<i32>
+type Nested = Option::<Option::<i32>>
 
 fn wrap(v: i32) -> Nested {
     return Option::Some(Option::Some(v))

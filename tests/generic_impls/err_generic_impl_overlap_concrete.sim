@@ -9,13 +9,13 @@ type Box<T> struct {
     pub value: T,
 }
 
-impl<T> Show for Box<T> {
+impl<T> Show for Box::<T> {
     fn show(self: &Self) -> i32 {
         return 0
     }
 }
 
-impl Show for ⟦Box⟧<i32> {
+impl Show for ⟦Box⟧::<i32> {
     fn show(self: &Self) -> i32 {
         return 1
     }

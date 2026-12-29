@@ -21,9 +21,9 @@
 
 | 类型 | 含义 |
 | --- | --- |
-| `type` | 单个类型值，例如 `i32`、`Point`、`Option<i32>` |
+| `type` | 单个类型值，例如 `i32`、`Point`、`Option::<i32>` |
 | `TypeSet` | 类型集合，由 `|` / `&` 运算产生（D18） |
-| `Seq<T>` | 编译期序列（长度由值决定）；支持内建索引 `s[i]` 与 `for` 遍历，仅编译期存在 |
+| `Seq::<T>` | 编译期序列（长度由值决定）；支持内建索引 `s[i]` 与 `for` 遍历，仅编译期存在 |
 
 示例：
 
@@ -40,8 +40,8 @@ type Arr = [N]T
   `let` 本身不是编译期已知值：不得用于 `const` 表达式、类型位置、数组长度或作为其他全局
   变量的初始化器引用；在编译期求值中读取全局变量是编译错误。
 - `type Name = TypeExpr` 的右侧可以是类型或 `const` 表达式求值出的类型值。
-- 在**表达式位置**引用类型值的方式：简单类型名直接写（`i32`、`Point`）；带泛型实参的类型
-  用 turbofish（`Buffer::<2>`、`Result::<i32, str>`）。类型值与 `TypeSet` 只在编译期
+- 泛型类型的实参统一使用 turbofish：`Buffer::<2>`、`Result::<i32, str>`（类型位置与
+  表达式位置一致）。简单类型名可直接写（`i32`、`Point`）。类型值与 `TypeSet` 只在编译期
   存在，不能作为运行期值的类型或参数。
 
 ## 2. `const` 表达式与编译期分支
@@ -76,9 +76,9 @@ type A = const choose::<true>()    // A = i32
 - 函数、struct、enum、trait、impl 都可以带类型参数列表。
 - 约束 `Bounds`：`Trait1 & Trait2 & ...`（`&` 是约束组合，D18）；约束是编译期谓词，
   实参类型必须实现所列全部 trait，否则编译错误。
-- 类型位置直接写实例化 `Vec<i32>`、`Result<i32, str>`、`Buffer<8>`。
-- 表达式位置的显式实参用 turbofish：`f::<i32>(x)`、`f::<true>()`、`make_buf::<8>()`；
-  通常可由实参和约束推导而省略。
+- 类型位置与表达式位置的显式实参统一使用 turbofish：类型实例
+  `Vec::<i32>`、`Result::<i32, str>`、`Buffer::<8>`，调用
+  `f::<i32>(x)`、`f::<true>()`、`make_buf::<8>()`；通常可由实参和约束推导而省略。
 - 同一泛型不同实参组合**单态化**为独立实例；无运行时类型信息、无动态分发。
 - 泛型约束不满足、实参数目/种类不匹配都是编译错误，诊断必须指出失败的约束。
 
@@ -93,11 +93,11 @@ type Buffer<const N: usize> struct {
     pub data: [N]u8,
 }
 
-let b: Buffer<2> = Buffer { data: [0, 0] }
+let b: Buffer::<2> = Buffer { data: [0, 0] }
 ```
 
 - 引用类型可以作为泛型**函数参数**的实参（如 `fn f<T: Show>(x: &T)`），但实例化后不得
-  把引用放进 struct/enum 字段/元素等存储位置（E2；`Option<&T>`、`Vec<&T>` 非法）。
+  把引用放进 struct/enum 字段/元素等存储位置（E2；`Option::<&T>`、`Vec::<&T>` 非法）。
 - 约束不允许递归类型级求解；trait 求解只看显式 `impl` 与约束传播。
 
 ## 4. 编译期求值子集（纯度与终止性，D5）
@@ -131,19 +131,19 @@ let b: Buffer<2> = Buffer { data: [0, 0] }
 fn name_of(T: type) -> str
 fn size_of(T: type) -> usize
 fn align_of(T: type) -> usize
-fn fields_of(T: type) -> Seq<(str, type)>        // struct 字段名与类型（按声明顺序）
-fn variants_of(T: type) -> Seq<(str, type)>      // enum 变体名与负载类型（单元变体负载为 ()）
+fn fields_of(T: type) -> Seq::<(str, type)>        // struct 字段名与类型（按声明顺序）
+fn variants_of(T: type) -> Seq::<(str, type)>      // enum 变体名与负载类型（单元变体负载为 ()）
 fn has_trait(T: type, Tr: type) -> bool          // T 是否实现了 trait Tr
 
 // 类型集合
-fn members_of(S: TypeSet) -> Seq<type>
+fn members_of(S: TypeSet) -> Seq::<type>
 
 // 类型构造（映射类型）
 fn struct_of<const N: usize>(fields: [N](str, type)) -> type
 fn enum_of<const N: usize>(variants: [N](str, type)) -> type
 ```
 
-- 函数/类型表达式若包含 `type`、`TypeSet` 或 `Seq<T>`，只能在编译期上下文（`const`
+- 函数/类型表达式若包含 `type`、`TypeSet` 或 `Seq::<T>`，只能在编译期上下文（`const`
   表达式、`const` 初始化、类型别名右侧、`if const` 条件）中使用；拿它做运行期值的类型
   是编译错误。
 

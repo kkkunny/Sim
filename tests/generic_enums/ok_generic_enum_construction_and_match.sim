@@ -6,7 +6,7 @@ type Maybe<T> enum {
     Some: T,
 }
 
-fn unwrap<T>(m: Maybe<T>, fallback: T) -> T {
+fn unwrap<T>(m: Maybe::<T>, fallback: T) -> T {
     return match m {
         Maybe::None => fallback,
         Maybe::Some(v) => v,
@@ -14,8 +14,8 @@ fn unwrap<T>(m: Maybe<T>, fallback: T) -> T {
 }
 
 fn main() {
-    let a: Maybe<i32> = Maybe::Some(5)
-    let b: Maybe<i32> = Maybe::None
+    let a: Maybe::<i32> = Maybe::Some(5)
+    let b: Maybe::<i32> = Maybe::None
     let c = Maybe::Some(true)
     let x: i32 = unwrap(a, 0)
     let y: i32 = unwrap(b, 3)

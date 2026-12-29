@@ -56,7 +56,7 @@ TypeParams  = "<" TypeParam { "," TypeParam } [ "," ] ">" ;
 TypeParam   = Ident [ ":" Bounds ] | "const" Ident ":" Type ;
 
 Bounds      = TraitRef { "&" TraitRef } ;
-TraitRef    = Path [ TypeArgs ] ;
+TraitRef    = Path [ "::" TypeArgs ] ;
 
 WhereClause = "where" Constraint { "," Constraint } [ "," ] ;
 Constraint  = Type ":" Bounds ;
@@ -122,7 +122,7 @@ Param       = [ "mut" ] ( Ident | "self" ) ":" Type ;
 Type        = "&" [ "mut" ] Type
             | "[" Expr "]" Type
             | "(" [ Type { "," Type } [ "," ] ] ")" [ "->" Type ]
-            | Path [ TypeArgs ] ;
+            | Path [ "::" TypeArgs ] ;
 
 TypeArgs    = "<" TypeArg { "," TypeArg } [ "," ] ">" ;
 TypeArg     = Type | Expr ;   (* 语义：类型实参或编译期值实参 *)
@@ -145,8 +145,9 @@ Path        = ( Ident | "Self" ) { "::" Ident } ;
   不存在多级引用。
 - 类型位置不允许 `|` / `&` 组合：类型集合与约束组合只在编译期类型体操与 `Bounds` 中出现
   （D18）。
-- 类型位置的 `Name<Args>` 直接写泛型实参；表达式位置的显式泛型实参用 turbofish `::<Args>`
-  （见 3.2）。
+- 类型位置与表达式位置的显式泛型实参统一使用 turbofish `::<Args>`：类型实例写作
+  `Vec::<i32>`、`Result::<i32, str>`，表达式调用写作 `f::<i32>(x)`（见 3.2）。
+- 类型参数声明列表（`fn f<T>`、`type Name<T>`、`impl<T>`、`trait Tr<T>`）仍使用 `<...>`。
 
 ## 3. 表达式
 
@@ -234,8 +235,8 @@ FnExpr      = "fn" "(" [ Params ] ")" [ "->" Type ] Block ;
 - **struct 字面量与块的歧义**：在 `if` 条件、`for` 头部表达式、`match` 被匹配表达式中，
   顶层 struct 字面量必须用括号包住（例如 `if (Point { x: 1 }).x > 0 { ... }`）；
   括号、方括号、调用实参、块内部不受限制。
-- **路径消歧**：`Path` 会贪婪吃下 `:: Ident`；当 `::` 后紧跟 `<` 时归入后缀 turbofish，
-  例如 `f::<i32>(x)`。类型位置的泛型实参直接写 `Vec<i32>`。
+- **路径消歧**：`Path` 会贪婪吃下 `:: Ident`；当 `::` 后紧跟 `<` 时归入 turbofish 泛型实参，
+  例如表达式 `f::<i32>(x)` 与类型 `Vec::<i32>`。
 - **模式**：`_` 通配；裸标识符（无 `::`）永远是新的不可变绑定；enum 变体必须写全路径
   `Enum::Variant`；单元变体写 `Enum::Variant`；带负载变体写 `Enum::Variant(p)`（一个
   子模式匹配整个负载值，元组负载用元组模式 `Enum::Variant((a, b))`）；元组模式

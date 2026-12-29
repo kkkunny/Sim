@@ -5,7 +5,7 @@ type Box<T> struct {
     pub value: T,
 }
 
-impl Box<i32> {
+impl Box::<i32> {
     fn convert<U>(self: &Self, x: U) -> U {
         let _ = self.value
         return x
@@ -20,7 +20,7 @@ trait Map {
     fn id<T>(self: &Self, x: T) -> T
 }
 
-impl Map for Box<i32> {
+impl Map for Box::<i32> {
     fn id<T>(self: &Self, x: T) -> T {
         let _ = self.value
         return x
@@ -28,7 +28,7 @@ impl Map for Box<i32> {
 }
 
 fn main() {
-    let b: Box<i32> = Box { value: 3 }
+    let b: Box::<i32> = Box { value: 3 }
     let a: i32 = b.convert::<i32>(5)
     let c: i64 = b.convert(6)
     let d: i32 = Box::<i32>::make(7)

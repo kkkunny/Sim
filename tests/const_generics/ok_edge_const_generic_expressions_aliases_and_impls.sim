@@ -5,14 +5,14 @@ type Buffer<const N: usize> struct {
     pub data: [N]u8,
 }
 
-type DoubleBuffer<const N: usize> = Buffer<N * 2>
+type DoubleBuffer<const N: usize> = Buffer::<N * 2>
 
 type Arr<const N: usize> enum {
     Some: [N]u8,
     None,
 }
 
-impl<const N: usize> Buffer<N> {
+impl<const N: usize> Buffer::<N> {
     fn len(self: &Self) -> usize { return N }
 }
 
@@ -20,21 +20,21 @@ trait Fixed<const N: usize> {
     fn fixed_len(self: &Self) -> usize
 }
 
-impl<const N: usize> Fixed<N> for Buffer<N> {
+impl<const N: usize> Fixed::<N> for Buffer::<N> {
     fn fixed_len(self: &Self) -> usize { return N }
 }
 
-fn choose<const N: usize>() -> Buffer<N + 1> {
-    let b: Buffer<N + 1> = Buffer { data: [1, 2, 3, 4] }
+fn choose<const N: usize>() -> Buffer::<N + 1> {
+    let b: Buffer::<N + 1> = Buffer { data: [1, 2, 3, 4] }
     return b
 }
 
 fn main() {
-    let b: DoubleBuffer<2> = Buffer { data: [1, 2, 3, 4] }
-    let c: Buffer<4> = choose::<3>()
+    let b: DoubleBuffer::<2> = Buffer { data: [1, 2, 3, 4] }
+    let c: Buffer::<4> = choose::<3>()
     let l: usize = b.len()
     let f: usize = b.fixed_len()
-    let r: Arr<2> = Arr::Some([5, 6])
+    let r: Arr::<2> = Arr::Some([5, 6])
     let n: usize = match r {
         Arr::Some(v) => { let _ = v; 2 },
         Arr::None => 0,

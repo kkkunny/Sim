@@ -97,7 +97,7 @@ func (a *Analyzer) analyzePreludeVariantValue(expr *ast.PathExpr, expected types
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.TypeArgumentInference,
 			"cannot infer all %d type argument(s) of `%s`", arity, display,
-		).WithHelp("add a type annotation such as `%s<...>`", base))
+		).WithHelp("add a type annotation such as `%s::<...>`", base))
 		return nil, nil
 	}
 	if en.Variants[idx].Type != nil {
@@ -185,7 +185,7 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.TypeArgumentInference,
 			"cannot infer all type arguments of `%s`", display,
-		).WithHelp("add an expected `Result<T, E>` type at this position"))
+		).WithHelp("add an expected `Result::<T, E>` type at this position"))
 		return nil, nil
 	case "Option":
 		if len(expr.Args) != 1 {

@@ -7,7 +7,7 @@ type Outer struct {
     unit: UnitEnum,
     arr: [0]i32,
     tup: (i32, bool),
-    opt: Option<i32>,
+    opt: Option::<i32>,
 }
 
 type Inner struct {

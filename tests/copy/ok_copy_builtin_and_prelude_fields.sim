@@ -11,8 +11,8 @@ type Builtins struct {
     pair: (i32, bool),
     arr: [2]i32,
     zero: [0]i32,
-    opt: Option<i32>,
-    res: Result<i32, bool>,
+    opt: Option::<i32>,
+    res: Result::<i32, bool>,
     ord: Ordering,
 }
 

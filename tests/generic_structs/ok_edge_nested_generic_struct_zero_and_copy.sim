@@ -10,11 +10,11 @@ type Pair<T> struct {
     pub right: T,
 }
 
-impl Copy for Box<i32> {}
+impl Copy for Box::<i32> {}
 
 fn main() {
-    let a: Box<Box<i32>> = Box { value: Box { value: 5 } }
-    let z: Pair<Box<i32>>
+    let a: Box::<Box::<i32>> = Box { value: Box { value: 5 } }
+    let z: Pair::<Box::<i32>>
     let p = Pair { left: a.value, right: z.left }
     if p.left.value != 5 || p.right.value != 0 {
         let boom: i32 = 1 / 0

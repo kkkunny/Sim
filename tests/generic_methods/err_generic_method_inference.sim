@@ -5,14 +5,14 @@ type Box<T> struct {
     pub value: T,
 }
 
-impl Box<i32> {
+impl Box::<i32> {
     fn tag<U>(self: &Self) -> i32 {
         return 0
     }
 }
 
 fn main() {
-    let b: Box<i32> = Box { value: 1 }
+    let b: Box::<i32> = Box { value: 1 }
     let n: i32 = ⟦b.tag()⟧
     n;
     {}

@@ -52,7 +52,7 @@ impl Show for Point {
     }
 }
 
-impl<T: Show> Show for Wrapper<T> {
+impl<T: Show> Show for Wrapper::<T> {
     fn show(self: &Self) -> str {
         return self.inner.show()
     }
@@ -98,7 +98,7 @@ impl<T: Show> Show for Wrapper<T> {
 - `T: Trait1 & Trait2` 表示类型实参必须同时实现全部 trait；`&` 是约束组合。父 trait
   的方法在子 trait 约束下同样可用。
 - 约束检查在调用点/实例化点进行；不满足是编译错误并指明缺失实现。
-- 不支持关联类型等式约束（如 `I: Iterator<Item = T>`）与 blanket 自动推导之外的类型级
+- 不支持关联类型等式约束（如 `I: Iterator::<Item = T>`）与 blanket 自动推导之外的类型级
   逻辑；需要表达"迭代器产出 T"时使用泛型方法配合 `I::Item`（见标准库）。
 - 约束求解不含递归回溯；编译器只需按显式 `impl` 做直接匹配与父 trait 传递。
 
@@ -128,7 +128,7 @@ marker trait 没有方法，只表示编译期性质：
 | `a & b` `a \| b` `a ^ b` `a << b` `a >> b` | `BitAnd` `BitOr` `BitXor` `Shl` `Shr` | `fn bitand(self: Self, rhs: Self) -> Self`（同理） |
 | `-a` `!a` | `Neg` `Not` | `fn neg(self: Self) -> Self` / `fn not(self: Self) -> Self` |
 | `a == b` `a != b` | `PartialEq` | `fn eq(self: &Self, rhs: &Self) -> bool`（`!=` 为其否定） |
-| `a < b` 等 | `PartialOrd`（`Ord` 为全序） | `fn partial_cmp(self: &Self, rhs: &Self) -> Option<Ordering>` |
+| `a < b` 等 | `PartialOrd`（`Ord` 为全序） | `fn partial_cmp(self: &Self, rhs: &Self) -> Option::<Ordering>` |
 | `a[i]`（用户类型） | `Index` | `type Output; fn index(self: &Self, i: usize) -> Self::Output` |
 | `for x in e` | `IntoIterator` | 见标准库 |
 | `e?` | `Try` | 见 [errors.md](./errors.md) |

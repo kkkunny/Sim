@@ -1,7 +1,7 @@
-// 测试内容：Result<T,E> 标注 @must_use，丢弃其值报错
+// 测试内容：Result::<T,E> 标注 @must_use，丢弃其值报错
 // 期望：编译错误 unused-must-use
 //@ error unused-must-use
-fn fallible() -> Result<i32, i32> { return Result::Ok(1) }
+fn fallible() -> Result::<i32, i32> { return Result::Ok(1) }
 fn main() {
     ⟦fallible()⟧
 }

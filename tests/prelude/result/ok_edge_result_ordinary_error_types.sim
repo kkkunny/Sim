@@ -4,19 +4,19 @@
 type Msg str
 type Failure enum { Missing, Detail: i32 }
 
-fn string_err() -> Result<i32, Msg> {
+fn string_err() -> Result::<i32, Msg> {
     return Result::Err("bad input")
 }
 
-fn enum_err(flag: bool) -> Result<i32, Failure> {
+fn enum_err(flag: bool) -> Result::<i32, Failure> {
     if flag { return Result::Err(Failure::Detail(9)) }
     return Result::Ok(5)
 }
 
 fn main() {
-    let a: Result<i32, Msg> = string_err()
+    let a: Result::<i32, Msg> = string_err()
     let _ = a
-    let b: Result<i32, Failure> = enum_err(false)
+    let b: Result::<i32, Failure> = enum_err(false)
     let v: i32 = match b {
         Result::Ok(n) => n,
         Result::Err(e) => match e {

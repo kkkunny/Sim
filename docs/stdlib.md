@@ -32,8 +32,8 @@ type Result<T, E> enum {
 type Ordering enum { Less, Equal, Greater }
 ```
 
-- `Option<T>` 零值 `None`；`Result<T,E>` 零值 `Ok(T 零值)`；`Ordering` 零值 `Less`。
-- `Option<T>` / `Result<T,E>` 标注 `@must_use`（见 [errors.md](./errors.md)）。
+- `Option::<T>` 零值 `None`；`Result::<T,E>` 零值 `Ok(T 零值)`；`Ordering` 零值 `Less`。
+- `Option::<T>` / `Result::<T,E>` 标注 `@must_use`（见 [errors.md](./errors.md)）。
 - `str`：拥有 UTF-8 的值类型，零值 `""`；基本操作（长度等）由标准库 trait/方法提供，
   语言不内建 `str` 索引或拼接语法。
 - `[N]T`、`(T, U)`、`()` 是语言内建类型；数组/元组索引是语言内建表达式。
@@ -44,22 +44,22 @@ type Arena<T> struct { ... }      // 拥有存储；零值 = 空 arena
 type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 ```
 
-- `Arena<T>` 的配套操作由标准库以固有实现（如 `impl<T> Arena<T> { ... }`）提供（允许
+- `Arena::<T>` 的配套操作由标准库以固有实现（如 `impl<T> Arena::<T> { ... }`）提供（允许
   固有方法与关联函数），最小契约：
-  - `new(cap: usize) -> Arena<T>`（显式容量）
-  - `alloc(self: &mut Self, value: T) -> Handle<T>`
-  - `try_alloc(self: &mut Self, value: T) -> Option<Handle<T>>`
-  - `with(self: &Self, h: &Handle<T>, f: (&T) -> R) -> R`
-  - `with_mut(self: &mut Self, h: &Handle<T>, f: (&mut T) -> R) -> R`
+  - `new(cap: usize) -> Arena::<T>`（显式容量）
+  - `alloc(self: &mut Self, value: T) -> Handle::<T>`
+  - `try_alloc(self: &mut Self, value: T) -> Option::<Handle::<T>>`
+  - `with(self: &Self, h: &Handle::<T>, f: (&T) -> R) -> R`
+  - `with_mut(self: &mut Self, h: &Handle::<T>, f: (&mut T) -> R) -> R`
   - `clear(self: &mut Self)`
 - 句柄与引用规则见 [ownership.md](./ownership.md) 第 6 节：句柄可自由复制/存储/
   传递，无零值；访问经 arena 借用；回调返回所有权值；失效/跨 arena 句柄确定性 trap。
 
-- 拥有所有权的容器：本版最小集以 `Arena<T>` 作为拥有型容器（显式容量、句柄访问、
-  统一释放）。`Vec<T>`、`Map<K,V>` 作为后续标准库扩展，必须遵守同一契约：
+- 拥有所有权的容器：本版最小集以 `Arena::<T>` 作为拥有型容器（显式容量、句柄访问、
+  统一释放）。`Vec::<T>`、`Map::<K,V>` 作为后续标准库扩展，必须遵守同一契约：
   拥有存储、分配来源显式、元素访问通过作用域回调或值返回、引用不逃逸。
 - 迭代器产出**值或句柄/索引**，不得产出引用（E2 禁止引用出现在
-  `Option<Item>` 等 enum 负载中）。
+  `Option::<Item>` 等 enum 负载中）。
 
 ## 3. 核心 trait 清单
 
@@ -74,7 +74,7 @@ type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 | `Clone` | `fn clone(self: &Self) -> Self` | 显式复制（`str` 等 Move 类型） |
 | `PartialEq` | `fn eq(self: &Self, rhs: &Self) -> bool` | `==` / `!=` |
 | `Eq` | marker（父 `PartialEq`） | 等价关系 |
-| `PartialOrd` | `fn partial_cmp(self: &Self, rhs: &Self) -> Option<Ordering>` | `<` 等 |
+| `PartialOrd` | `fn partial_cmp(self: &Self, rhs: &Self) -> Option::<Ordering>` | `<` 等 |
 | `Ord` | `fn cmp(self: &Self, rhs: &Self) -> Ordering` | 全序，父 `PartialOrd & Eq` |
 | `Show` | `fn show(self: &Self) -> str` | 面向用户的文本表示 |
 | `Debug` | `fn debug(self: &Self) -> str` | 调试表示 |
@@ -85,7 +85,7 @@ type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 | `Neg` `Not` | 一元算术/逻辑 | 内建数值/`bool` 实现 |
 | `BitAnd` `BitOr` `BitXor` `Shl` `Shr` | 位运算 | 内建整数实现 |
 | `Index` | `type Output; fn index(self: &Self, i: usize) -> Self::Output` | 用户类型索引（返回值为原则） |
-| `Iterator` | `type Item; fn next(self: &mut Self) -> Option<Self::Item>` | 迭代器 |
+| `Iterator` | `type Item; fn next(self: &mut Self) -> Option::<Self::Item>` | 迭代器 |
 | `IntoIterator` | `type Iter: Iterator; fn into_iter(self: Self) -> Self::Iter` | `for ... in` 协议 |
 
 - `for x in e` 的语义：`let it = IntoIterator::into_iter(e);` 循环调用

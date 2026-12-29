@@ -6,7 +6,7 @@ type Box<T> struct {
 }
 
 fn main() {
-    let b: ⟦Box⟧<i32, i64> = Box { value: 1 }
+    let b: ⟦Box⟧::<i32, i64> = Box { value: 1 }
     b;
     {}
 }
