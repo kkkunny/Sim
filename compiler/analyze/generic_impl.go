@@ -249,6 +249,47 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 	}
 }
 
+func patternVarOccurs(name string, t types.Type, bindings map[string]types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if n, ok := isPatternVar(t); ok {
+		if n.Name == name {
+			return true
+		}
+		if bound, exists := bindings[n.Name]; exists {
+			return patternVarOccurs(name, bound, bindings)
+		}
+		return false
+	}
+	switch t := t.(type) {
+	case *types.Nominal:
+		for _, arg := range t.TypeArgs {
+			if patternVarOccurs(name, arg, bindings) {
+				return true
+			}
+		}
+	case *types.Tuple:
+		for _, elem := range t.Elems {
+			if patternVarOccurs(name, elem, bindings) {
+				return true
+			}
+		}
+	case *types.Array:
+		return patternVarOccurs(name, t.Elem, bindings)
+	case *types.Ref:
+		return patternVarOccurs(name, t.Elem, bindings)
+	case *types.Function:
+		for _, param := range t.Params {
+			if patternVarOccurs(name, param, bindings) {
+				return true
+			}
+		}
+		return patternVarOccurs(name, t.Result, bindings)
+	}
+	return false
+}
+
 // unifyTypePatterns 尝试让两个模式类型一致，并把模式变量绑定到另一个类型模式。
 func unifyTypePatterns(ctx *types.Context, left, right types.Type, bindings map[string]types.Type) bool {
 	follow := func(t types.Type) types.Type {
@@ -273,10 +314,16 @@ func unifyTypePatterns(ctx *types.Context, left, right types.Type, bindings map[
 		if rn, ok := isPatternVar(right); ok && ln.Name == rn.Name {
 			return true
 		}
+		if patternVarOccurs(ln.Name, right, bindings) {
+			return false
+		}
 		bindings[ln.Name] = right
 		return true
 	}
 	if rn, ok := isPatternVar(right); ok {
+		if patternVarOccurs(rn.Name, left, bindings) {
+			return false
+		}
 		bindings[rn.Name] = left
 		return true
 	}
@@ -492,6 +539,9 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			).WithHelp("implement the trait for a type defined in this package, or define the trait here"))
 			return
 		}
+		if a.checkBuiltinGenericImplConflict(gi) {
+			return
+		}
 	}
 	if gi.inherent {
 		for _, m := range a.globalMethods {
@@ -572,7 +622,7 @@ func (gi *genericImpl) traitName() string {
 func (a *Analyzer) genericImplOrphanOK(gi *genericImpl) bool {
 	traitLocal := false
 	if gi.traitTmpl != nil {
-		traitLocal = gi.traitTmpl.owner.packagePath == a.packagePath
+		traitLocal = gi.traitTmpl.packagePath == a.packagePath
 	} else if gi.trait != nil {
 		traitLocal = gi.trait.PackagePath == a.packagePath
 	}
@@ -600,7 +650,7 @@ func (a *Analyzer) traitMatchesConcrete(gi *genericImpl, impl *hir.TraitImpl, bi
 	}
 	if gi.traitTmpl != nil {
 		trait := a.traitByKey(impl.Trait)
-		if trait == nil || trait.PackagePath != gi.traitTmpl.owner.packagePath || trait.Name != gi.traitTmpl.name {
+		if trait == nil || trait.PackagePath != gi.traitTmpl.packagePath || trait.Name != gi.traitTmpl.name {
 			return false
 		}
 		if len(trait.GenericArgs) != len(gi.traitArgs) {
@@ -626,7 +676,7 @@ func (a *Analyzer) genericImplOverlapsGeneric(left, right *genericImpl) bool {
 		if left.traitTmpl == nil || right.traitTmpl == nil {
 			// 一个泛型 trait 模板与一个具体泛型 trait 实例（同一 trait 模板也可能）比较
 			if left.traitTmpl != nil && right.trait != nil {
-				if right.trait.PackagePath != left.traitTmpl.owner.packagePath || right.trait.Name != left.traitTmpl.name {
+				if right.trait.PackagePath != left.traitTmpl.packagePath || right.trait.Name != left.traitTmpl.name {
 					return false
 				}
 				bindings := make(map[string]types.Type)
@@ -645,7 +695,7 @@ func (a *Analyzer) genericImplOverlapsGeneric(left, right *genericImpl) bool {
 			}
 			return false
 		}
-		if left.traitTmpl != right.traitTmpl {
+		if !sameGenericTraitTemplate(left.traitTmpl, right.traitTmpl) {
 			return false
 		}
 		bindings := make(map[string]types.Type)
@@ -688,7 +738,7 @@ func (a *Analyzer) matchGenericImpl(gi *genericImpl, trait *hir.Trait, selfType 
 	}
 	bindings := make(map[string]types.Type)
 	if gi.traitTmpl != nil {
-		if trait.PackagePath != gi.traitTmpl.owner.packagePath || trait.Name != gi.traitTmpl.name {
+		if trait.PackagePath != gi.traitTmpl.packagePath || trait.Name != gi.traitTmpl.name {
 			return nil, false
 		}
 		if len(trait.GenericArgs) != len(gi.traitArgs) {
@@ -1367,7 +1417,7 @@ func (a *Analyzer) genericImplMatchesTrait(gi *genericImpl, trait *hir.Trait) bo
 		return false
 	}
 	if gi.traitTmpl != nil {
-		if trait.PackagePath != gi.traitTmpl.owner.packagePath || trait.Name != gi.traitTmpl.name {
+		if trait.PackagePath != gi.traitTmpl.packagePath || trait.Name != gi.traitTmpl.name {
 			return false
 		}
 		if len(trait.GenericArgs) != len(gi.traitArgs) {

@@ -580,7 +580,7 @@
 
 ## 11. 错误传播与转换 **[进阶]**
 
-- [ ] 124. `From<T>`/`Into<T>` 转换 trait 与 blanket impl
+- [x] 124. `From<T>`/`Into<T>` 转换 trait 与 blanket impl
   - `From<T>` trait 声明（`fn from(x: T) -> Self`，关联函数）与恒等/显式转换要求
   - `Into<T>` trait 声明（`fn into(self: Self) -> T`）及 `From` 的 blanket impl
   - HIR、LLVM codegen、正向/负向/边界测试

@@ -1,0 +1,42 @@
+// 测试内容：From<T> 显式实现、From::from 关联函数与 From 派生的 Into::into 方法均可运行
+// 期望：编译并运行成功
+//@ run
+type Source struct {
+    value: i32,
+}
+
+type Target struct {
+    value: i32,
+}
+
+impl From::<Source> for Target {
+    fn from(source: Source) -> Self {
+        return Target { value: source.value + 1 }
+    }
+}
+
+fn convert<T, U: From::<T>>(value: T) -> U {
+    return From::from(value)
+}
+
+fn convert_into<T, U: From::<T>>(value: T) -> U {
+    return value.into()
+}
+
+fn main() {
+    let a: Source = Source { value: 4 }
+    let b: Target = From::from(a)
+    let a2: Source = Source { value: 8 }
+    let b2: Target = a2.into()
+    let a3: Source = Source { value: 10 }
+    let b3: Target = convert::<Source, Target>(a3)
+    let a4: Source = Source { value: 12 }
+    let b4: Target = convert_into::<Source, Target>(a4)
+    let a5: Source = Source { value: 13 }
+    let b5: Target = Into::<Target>::into(a5)
+    if b.value != 5 || b2.value != 9 || b3.value != 11 || b4.value != 13 || b5.value != 14 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

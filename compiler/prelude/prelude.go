@@ -4,6 +4,8 @@
 package prelude
 
 import (
+	"strings"
+
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/types"
 )
@@ -122,6 +124,63 @@ func BuiltinTypeNames() []string {
 // IsBuiltinTypeName 报告名字是否是预导入的非泛型类型名。
 func IsBuiltinTypeName(name string) bool {
 	return name == "Ordering"
+}
+
+// BuiltinGenericTraitArity 返回预导入泛型 trait 的类型参数个数。
+func BuiltinGenericTraitArity(name string) (int, bool) {
+	switch name {
+	case "From", "Into":
+		return 1, true
+	default:
+		return 0, false
+	}
+}
+
+// BuiltinGenericTrait 返回预导入泛型 trait 的具体实例（From<T>/Into<T>）。
+func BuiltinGenericTrait(name string, args []types.Type) *hir.Trait {
+	arity, ok := BuiltinGenericTraitArity(name)
+	if !ok || len(args) != arity {
+		return nil
+	}
+	trait := &hir.Trait{
+		Name:        name,
+		PackagePath: PackagePath,
+		Pub:         true,
+		Builtin:     true,
+		TypeArgs:    builtinTypeArgsKey(args),
+		GenericArgs: append([]types.Type(nil), args...),
+	}
+	switch name {
+	case "From":
+		fn := &hir.Function{
+			Name:        "from",
+			DisplayName: "From::from",
+			Result:      types.SelfType,
+			Params: []*hir.Param{{
+				Local: &hir.Local{Name: "x", Type: args[0]},
+			}},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverNone}}
+	case "Into":
+		fn := &hir.Function{
+			Name:        "into",
+			DisplayName: "Into::into",
+			Result:      args[0],
+			Params: []*hir.Param{{
+				Local: &hir.Local{Name: "self", Type: types.SelfType},
+			}},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverValue}}
+	}
+	return trait
+}
+
+func builtinTypeArgsKey(args []types.Type) string {
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		parts[i] = types.Key(arg)
+	}
+	return strings.Join(parts, ",")
 }
 
 // BuiltinTrait 返回编译器内建声明的标准库 trait（Copy/Drop/运算符等）。

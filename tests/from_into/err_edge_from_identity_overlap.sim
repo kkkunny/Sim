@@ -1,0 +1,12 @@
+// 测试内容：用户显式实现 From<T> for T 与标准库恒等转换 impl 重叠
+// 期望：编译错误 trait-impl-conflict，位置覆盖 impl 目标类型
+//@ error trait-impl-conflict
+type Value struct {}
+
+impl From::<Value> for ⟦Value⟧ {
+    fn from(value: Value) -> Self {
+        return value
+    }
+}
+
+fn main() {}

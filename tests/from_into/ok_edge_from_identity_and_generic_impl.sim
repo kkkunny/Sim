@@ -1,0 +1,37 @@
+// 测试内容：From<T> 恒等转换、泛型 From impl 与泛型参数边界
+// 期望：编译并运行成功
+//@ run
+type Wrapper<T> struct {
+    pub value: T,
+}
+
+impl<T> From::<T> for Wrapper::<T> {
+    fn from(value: T) -> Self {
+        return Wrapper { value: value }
+    }
+}
+
+fn identity_from<T>(value: T) -> T {
+    return From::from(value)
+}
+
+fn identity_into<T>(value: T) -> T {
+    return value.into()
+}
+
+fn main() {
+    let n: i32 = 7
+    let same: i32 = From::from(n)
+    let same2: i32 = same.into()
+    let f: f32 = identity_from(1.5)
+    let c: u8 = identity_into('a')
+    let w: Wrapper::<i32> = From::from(same2)
+    let w2: Wrapper::<str> = From::from("text")
+    if w.value != 7 || f != 1.5 || c != 97 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let text: str = w2.value
+    let _ = text
+    {}
+}

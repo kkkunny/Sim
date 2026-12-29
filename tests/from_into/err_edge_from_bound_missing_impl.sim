@@ -1,0 +1,15 @@
+// 测试内容：泛型约束要求 From 实现但实参类型未实现时报错
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+type Source struct {}
+type Other struct {}
+
+fn convert<T: From::<Source>>(value: T) -> i32 {
+    let _ = value
+    return 0
+}
+
+fn main() {
+    let a: Other = Other {}
+    let _ = ⟦convert(a)⟧
+}

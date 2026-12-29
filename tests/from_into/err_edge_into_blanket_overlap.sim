@@ -1,0 +1,13 @@
+// 测试内容：用户为任意类型显式实现 Into 与标准库 blanket impl 重叠
+// 期望：编译错误 trait-impl-conflict，位置覆盖 impl 目标类型
+//@ error trait-impl-conflict
+type Source struct {}
+type Target struct {}
+
+impl Into::<Target> for ⟦Source⟧ {
+    fn into(self: Self) -> Target {
+        return Target {}
+    }
+}
+
+fn main() {}

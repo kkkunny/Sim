@@ -83,6 +83,9 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		).WithHelp("implement the trait for a type defined in this package, or define the trait here"))
 		return
 	}
+	if a.checkBuiltinConcreteImplConflict(trait, target, decl.Target.Position()) {
+		return
+	}
 	for _, existing := range a.globalImpls {
 		if existing != nil && sameTrait(existing.Trait, trait) && types.Equal(existing.SelfType, target) {
 			a.reporter.Report(report.NewError(

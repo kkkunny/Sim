@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -45,7 +46,10 @@ func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.Tra
 			return impl
 		}
 	}
-	return a.findGenericTraitImpl(trait, selfType)
+	if impl := a.findGenericTraitImpl(trait, selfType); impl != nil {
+		return impl
+	}
+	return a.findBuiltinTraitImpl(trait, selfType)
 }
 
 func (a *Analyzer) findTraitMethod(trait *hir.Trait, name string) *hir.TraitMethod {
@@ -140,6 +144,88 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 	if trait := a.lookupTraitByName(first.Text); trait != nil {
 		result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
 		return result, typ, true
+	}
+	if a.builtinGenericTraitAvailable(first.Text) {
+		arity, _ := prelude.BuiltinGenericTraitArity(first.Text)
+		if len(typeArgs) > 0 {
+			if len(typeArgs) != arity {
+				a.reporter.Report(report.NewError(
+					pathPosition(path), report.InvalidTypeArguments,
+					"generic trait `%s` expects %d type argument(s), found %d", first.Text, arity, len(typeArgs),
+				))
+				return nil, nil, true
+			}
+			args, ok := a.resolveBuiltinTraitArgs(typeArgs)
+			if !ok {
+				return nil, nil, true
+			}
+			trait := a.builtinGenericTrait(first.Text, args)
+			if trait == nil {
+				return nil, nil, true
+			}
+			result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
+			return result, typ, true
+		}
+		switch {
+		case first.Text == "From" && second.Text == "from":
+			if len(expr.Args) != 1 {
+				a.reporter.Report(report.NewError(
+					expr.Position(), report.ArgumentCount,
+					"function `From::from` expects 1 argument(s), found %d", len(expr.Args),
+				))
+				return nil, nil, true
+			}
+			argExpr := expr.Args[0]
+			_, charLit := argExpr.(*ast.CharLit)
+			var argType types.Type
+			if (isLiteralOnlyNumericExpr(argExpr) || charLit) && validBuiltinTraitArgType(expected) {
+				switch expected.(type) {
+				case types.Int, types.Float:
+					argType = expected
+				}
+			}
+			if argType == nil {
+				mark := a.reporter.Mark()
+				_, argType = a.analyzeExpr(argExpr, nil)
+				if argType == nil || mark.Changed() {
+					return nil, nil, true
+				}
+			}
+			if !validBuiltinTraitArgType(argType) {
+				a.reporter.Report(report.NewError(
+					expr.Args[0].Position(), report.InvalidTypeArguments,
+					"type `%s` cannot be used as a `From` trait argument", argType,
+				))
+				return nil, nil, true
+			}
+			trait := a.builtinGenericTrait("From", []types.Type{argType})
+			if trait == nil {
+				return nil, nil, true
+			}
+			result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
+			return result, typ, true
+		case first.Text == "Into" && second.Text == "into":
+			if len(expr.Args) != 1 {
+				a.reporter.Report(report.NewError(
+					expr.Position(), report.ArgumentCount,
+					"function `Into::into` expects 1 argument(s), found %d", len(expr.Args),
+				))
+				return nil, nil, true
+			}
+			if !validBuiltinTraitArgType(expected) {
+				a.reporter.Report(report.NewError(
+					pathPosition(path), report.TypeArgumentInference,
+					"cannot infer type argument `T` for `Into::into`",
+				).WithHelp("add an expected type or write `Into::<T>::into(x)`"))
+				return nil, nil, true
+			}
+			trait := a.builtinGenericTrait("Into", []types.Type{expected})
+			if trait == nil {
+				return nil, nil, true
+			}
+			result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
+			return result, typ, true
+		}
 	}
 	var selfType types.Type
 	if len(typeArgs) > 0 {
@@ -320,6 +406,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 		a.instantiateGenericTraitImplsFor(base)
 		candidates, genericCandidates = a.collectMethodCandidates(base, field.Field.Text)
 	}
+	candidates = append(candidates, a.builtinMethodCandidates(base, field.Field.Text, expected)...)
 	total := len(candidates) + len(genericCandidates)
 	if total == 1 {
 		if len(candidates) == 1 {
@@ -357,6 +444,13 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 			).WithHelp("call it as `%s::%s(...)`", tr.Name, field.Field.Text))
 			return nil, nil
 		}
+	}
+	if a.builtinGenericTraitAvailable("From") && field.Field.Text == "from" {
+		a.reporter.Report(report.NewError(
+			field.Field.Pos, report.AssociatedFunctionAsMethod,
+			"`From::from` is an associated function, not a method",
+		).WithHelp("call it as `From::from(...)`"))
+		return nil, nil
 	}
 	a.reporter.Report(report.NewError(
 		field.Field.Pos, report.MethodNotFound,
@@ -424,11 +518,11 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 	}
 	if trait.TypeArgs != "" {
 		if tmpl, ok := a.globGenericTraits[trait.Name]; ok &&
-			tmpl.owner.packagePath == trait.PackagePath {
+			tmpl.packagePath == trait.PackagePath {
 			return true
 		}
 		if tmpl, ok := a.genericTraits[trait.Name]; ok &&
-			tmpl.owner.packagePath == trait.PackagePath {
+			tmpl.packagePath == trait.PackagePath {
 			return true
 		}
 	}

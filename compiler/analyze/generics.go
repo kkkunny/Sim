@@ -35,12 +35,14 @@ type genericType struct {
 
 // genericTrait 是泛型 trait 模板（在 todo 101 中扩展）。
 type genericTrait struct {
-	owner  *Analyzer
-	pkg    *hir.Package
-	decl   *ast.TraitDecl
-	name   string
-	params []*ast.TypeParam
-	where  []*ast.Constraint
+	owner       *Analyzer
+	pkg         *hir.Package
+	decl        *ast.TraitDecl
+	name        string
+	params      []*ast.TypeParam
+	where       []*ast.Constraint
+	packagePath string
+	builtin     bool
 }
 
 func (a *Analyzer) validateGenericParams(params []*ast.TypeParam) bool {
@@ -1259,7 +1261,16 @@ func (a *Analyzer) lookupGenericTraitTemplate(ref *ast.TraitRef) *genericTrait {
 		if tmpl, ok := a.genericTraits[name]; ok {
 			return tmpl
 		}
-		return a.globGenericTraits[name]
+		if _, shadow := a.traitSymbols[name]; shadow {
+			return nil
+		}
+		if tmpl, ok := a.globGenericTraits[name]; ok {
+			return tmpl
+		}
+		if _, shadow := a.globTraits[name]; shadow {
+			return nil
+		}
+		return a.builtinGenericTraitTemplate(name)
 	}
 	exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
 	if !ok {

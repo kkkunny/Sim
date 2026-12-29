@@ -371,7 +371,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
 			if len(decl.TypeParams) > 0 {
-				tmpl := &genericTrait{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where}
+				tmpl := &genericTrait{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where, packagePath: a.packagePath}
 				if !a.validateGenericParams(tmpl.params) {
 					continue
 				}

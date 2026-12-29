@@ -162,6 +162,20 @@ func (a *Analyzer) resolveTraitRefs(refs []*ast.TraitRef) []hir.TraitKey {
 func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 	name := ref.Segments[len(ref.Segments)-1]
 	if tmpl := a.lookupGenericTraitTemplate(ref); tmpl != nil {
+		if tmpl.builtin {
+			if len(ref.Args) != len(tmpl.params) {
+				a.reporter.Report(report.NewError(
+					ref.Position(), report.InvalidTypeArguments,
+					"generic trait `%s` expects %d type argument(s), found %d", name.Text, len(tmpl.params), len(ref.Args),
+				).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
+				return nil
+			}
+			args, ok := a.resolveBuiltinTraitArgs(ref.Args)
+			if !ok {
+				return nil
+			}
+			return a.builtinGenericTrait(tmpl.name, args)
+		}
 		if len(ref.Segments) > 1 {
 			exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
 			if !ok {
@@ -412,6 +426,12 @@ func (a *Analyzer) traitByKey(key hir.TraitKey) *hir.Trait {
 		return nil
 	}
 	if key.Builtin {
+		if key.TypeArgs != "" {
+			if trait, ok := a.symbols.Trait(key); ok {
+				return trait
+			}
+			return nil
+		}
 		return a.builtinTrait(key.Name)
 	}
 	if trait, ok := a.symbols.Trait(key); ok {
