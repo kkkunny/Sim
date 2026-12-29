@@ -1,0 +1,38 @@
+// 测试内容：边界：条件分支中部分移动字段后，其余字段仍按各自状态析构
+// 期望：编译并运行成功
+//@ run
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+type Pair struct {
+    a: Guard,
+    b: Guard,
+}
+
+fn branch(flag: bool) {
+    let p = Pair { a: Guard { trap: true }, b: Guard { trap: false } }
+    if flag {
+        let mut moved = p.a
+        moved.trap = false
+        let seen: bool = moved.trap
+        let _ = seen
+    }
+    let rest: bool = p.b.trap
+    let _ = rest
+    {}
+}
+
+fn main() {
+    branch(true)
+    {}
+}

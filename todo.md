@@ -508,7 +508,7 @@
   - HIR、LLVM codegen、正向/负向/边界测试
 
 ### 10.3 Drop
-- [ ] 116. Drop trait 与 Drop 语义
+- [x] 116. Drop trait 与 Drop 语义
   - `Drop` trait 声明 `trait Drop { fn drop(self: &mut Self) }`
   - Drop 与 Copy 互斥（含 Copy 结构条件拒绝 Drop 类型）
   - 移动不触发 `Drop`、重新初始化先 Drop 旧值

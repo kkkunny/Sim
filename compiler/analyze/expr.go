@@ -184,7 +184,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 				value = a.buildCompoundAssignValue(e, target, targetType, value, rhsType)
 			}
 		}
-		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value}
+		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value, TargetType: targetType}
 		actual = types.UnitType
 	case *ast.BinaryExpr:
 		if e.Op.Kind == token.AndAnd || e.Op.Kind == token.OrOr {

@@ -39,6 +39,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		// 非 Copy 类型的移动由前端所有权分析标记（LocalRef.Move）并静态作废源位置，
 		// 这里只需生成一次值读取，不需要运行期所有权标记。
 		loaded := g.builder.Load[llvm.DynT](slot, t.DynType(), e.Local.Name)
+		if e.Move {
+			g.clearLocalDrop(e.Local)
+		}
 		return loaded.Value, true, nil
 	case *hir.FunctionValueExpr:
 		return g.functionValueExpr(e)
@@ -102,7 +105,14 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if err != nil {
 			return value{}, false, err
 		}
+		if err := g.dropPlaceOld(ptrVal, e.Target, e.TargetType); err != nil {
+			return value{}, false, err
+		}
 		g.builder.Store(v, ptrVal)
+		g.initPlaceDrop(e.Target)
+		if e.Restored != nil {
+			g.initLocalDrop(e.Restored)
+		}
 		return value{}, false, nil
 	case *hir.LogicalExpr:
 		return g.logical(e)
@@ -155,6 +165,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		}
 		if e.IsTuple {
 			result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.TupleIndex)}, "")
+			if e.Move {
+				g.clearPlaceDrop(e)
+			}
 			return result, true, nil
 		}
 		arrayType, ok := e.BaseType.(*types.Array)
@@ -191,6 +204,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		zero := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
 		ptr := g.builder.GEP(llvmArr, slot, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
 		loaded := g.builder.Load[llvm.DynT](ptr, elemLLVM.DynType(), "")
+		if e.Move {
+			g.clearPlaceDrop(e)
+		}
 		return loaded.Value, true, nil
 	case *hir.TupleLit:
 		tt, ok := e.Type.(*types.Tuple)
@@ -289,6 +305,9 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			return loaded.Value, true, nil
 		}
 		result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.FieldIndex)}, "")
+		if e.Move {
+			g.clearPlaceDrop(e)
+		}
 		return result, true, nil
 	case *hir.BorrowExpr:
 		ptr, err := g.addressOf(e.Value)

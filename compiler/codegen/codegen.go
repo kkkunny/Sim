@@ -50,6 +50,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		layout:    layout,
 		functions: functions,
 		adapters:  make(map[*hir.Function]ir.Function),
+		dropImpls: collectDropImpls(program),
 	}
 
 	// 先声明全部函数，支持任意顺序的前向调用。
@@ -99,6 +100,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			resultType:    functionResult(fn),
 			trapIntrinsic: trapIntrinsic,
 			slots:         make(map[*hir.Local]ir.Alloca),
+			dropStates:    make(map[*hir.Local]*dropNode),
 			stringCounter: &stringCounter,
 			layout:        layout,
 		}
@@ -115,6 +117,10 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			slot := builder.Alloca(t, param.Local.Name)
 			gen.slots[param.Local] = slot
 			builder.Store(llvmFn.Param(uint(i)+paramOffset).Dyn(), slot)
+			if err := gen.ensureLocalDrop(param.Local, slot); err != nil {
+				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+			}
+			gen.initLocalDrop(param.Local)
 		}
 		if err := gen.functionBody(fn.Body); err != nil {
 			return fmt.Errorf("function %s: %w", fn.Name, err)
@@ -167,6 +173,7 @@ type sharedCodegen struct {
 	adapterCounter  int
 	mallocFn        ir.Function
 	hasMalloc       bool
+	dropImpls       []dropImpl
 }
 
 func (s *sharedCodegen) mallocFunction() ir.Function {

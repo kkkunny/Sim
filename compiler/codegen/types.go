@@ -28,6 +28,8 @@ type functionGenerator struct {
 	resultType    types.Type
 	trapIntrinsic ir.Intrinsic
 	slots         map[*hir.Local]ir.Alloca
+	dropStates    map[*hir.Local]*dropNode
+	dropCounter   int
 
 	trapBlock     ir.Block
 	hasTrapBlock  bool

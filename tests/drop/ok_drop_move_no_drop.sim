@@ -1,0 +1,24 @@
+// 测试内容：移动不触发源值的 Drop，目标值接管析构义务
+// 期望：编译并运行成功
+//@ run
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn main() {
+    let source = Guard { trap: true }
+    let mut target = source
+    target.trap = false
+    let seen: bool = target.trap
+    let _ = seen
+    {}
+}

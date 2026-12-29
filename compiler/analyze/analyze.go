@@ -368,6 +368,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
 	a.checkMoves(pkg)
+	a.insertDrops(pkg)
 	return pkg
 }
 
@@ -474,7 +475,7 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ex
 		case *ast.ExprStmt:
 			value, typ := a.analyzeExprWith(s.Value, tailExpected)
 			if value != nil {
-				result.Stmts = append(result.Stmts, &hir.ExprStmt{Value: value, Pos: s.Position()})
+				result.Stmts = append(result.Stmts, &hir.ExprStmt{Value: value, Type: typ, Pos: s.Position()})
 			}
 			if types.IsMustUse(typ) && (!isTail || !tailUsed) {
 				diag := report.NewError(

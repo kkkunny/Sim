@@ -1,0 +1,31 @@
+// 测试内容：return 提前返回路径按正常路径 Drop 局部变量
+// 期望：编译成功并因提前返回路径上的 Drop trap
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn early(flag: bool) -> i32 {
+    let g = Guard { trap: true }
+    let seen: bool = g.trap
+    let _ = seen
+    if flag {
+        return 1
+    }
+    return 2
+}
+
+fn main() {
+    let n = early(true)
+    let _ = n
+    {}
+}

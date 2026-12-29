@@ -1,0 +1,32 @@
+// 测试内容：类型自身的 Drop 先于字段 Drop 执行
+// 期望：编译并运行成功
+//@ run
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+type Outer struct {
+    mut inner: Guard,
+}
+
+impl Drop for Outer {
+    fn drop(self: &mut Self) {
+        self.inner.trap = false
+    }
+}
+
+fn main() {
+    let outer = Outer { inner: Guard { trap: true } }
+    let seen: bool = outer.inner.trap
+    let _ = seen
+    {}
+}

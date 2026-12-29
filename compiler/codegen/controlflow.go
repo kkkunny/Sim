@@ -50,38 +50,56 @@ func (g *functionGenerator) ifExpr(expr *hir.IfExpr) (value, bool, error) {
 
 	g.builder.MoveToEnd(thenBlock)
 	g.term = false
-	thenValue, thenHas, err := g.blockValue(expr.Then)
-	if err != nil {
-		return value{}, false, err
-	}
-	thenTerm := g.term
-	if !thenTerm {
-		if needValue {
+	var thenTerm bool
+	if needValue {
+		thenValue, thenHas, err := g.blockValue(expr.Then)
+		if err != nil {
+			return value{}, false, err
+		}
+		thenTerm = g.term
+		if !thenTerm {
 			if !thenHas {
 				return value{}, false, fmt.Errorf("if then branch has no value")
 			}
 			g.builder.Store(thenValue, resultSlot)
+			g.builder.Br(mergeBlock)
 		}
-		g.builder.Br(mergeBlock)
+	} else {
+		if err := g.block(expr.Then); err != nil {
+			return value{}, false, err
+		}
+		thenTerm = g.term
+		if !thenTerm {
+			g.builder.Br(mergeBlock)
+		}
 	}
 
 	elseTerm := false
 	if expr.Else != nil {
 		g.builder.MoveToEnd(elseBlock)
 		g.term = false
-		elseValue, elseHas, err := g.expr(expr.Else)
-		if err != nil {
-			return value{}, false, err
-		}
-		elseTerm = g.term
-		if !elseTerm {
-			if needValue {
+		if needValue {
+			elseValue, elseHas, err := g.expr(expr.Else)
+			if err != nil {
+				return value{}, false, err
+			}
+			elseTerm = g.term
+			if !elseTerm {
 				if !elseHas {
 					return value{}, false, fmt.Errorf("if else branch has no value")
 				}
 				g.builder.Store(elseValue, resultSlot)
+				g.builder.Br(mergeBlock)
 			}
-			g.builder.Br(mergeBlock)
+		} else {
+			_, _, err := g.expr(expr.Else)
+			if err != nil {
+				return value{}, false, err
+			}
+			elseTerm = g.term
+			if !elseTerm {
+				g.builder.Br(mergeBlock)
+			}
 		}
 	}
 

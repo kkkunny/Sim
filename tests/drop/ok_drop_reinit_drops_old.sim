@@ -1,0 +1,23 @@
+// 测试内容：对已初始化绑定重新赋值时先 Drop 旧值
+// 期望：编译成功并因旧值的 Drop 检查 trap
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn main() {
+    let mut g = Guard { trap: true }
+    g = Guard { trap: false }
+    let seen: bool = g.trap
+    let _ = seen
+    {}
+}

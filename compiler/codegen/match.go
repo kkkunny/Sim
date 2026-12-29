@@ -9,6 +9,76 @@ import (
 	"github.com/kkkunny/go-llvm/ir"
 )
 
+type matchSource struct {
+	node    *dropNode
+	steps   []dropStep
+	cleared bool
+}
+
+func (s *matchSource) withStep(step dropStep) *matchSource {
+	if s == nil {
+		return nil
+	}
+	copied := *s
+	copied.steps = append(append([]dropStep(nil), s.steps...), step)
+	return &copied
+}
+
+func (s *matchSource) clearedCopy() *matchSource {
+	if s == nil {
+		return nil
+	}
+	copied := *s
+	copied.cleared = true
+	return &copied
+}
+
+func patternMovesValue(pattern hir.Pattern, typ types.Type) bool {
+	if pattern == nil || typ == nil || types.IsCopy(typ) {
+		return false
+	}
+	switch p := pattern.(type) {
+	case *hir.BindingPattern:
+		return true
+	case *hir.TuplePattern:
+		tuple, ok := typ.(*types.Tuple)
+		if !ok {
+			return false
+		}
+		for i, elem := range p.Elems {
+			if i < len(tuple.Elems) && patternMovesValue(elem, tuple.Elems[i]) {
+				return true
+			}
+		}
+		return false
+	case *hir.VariantPattern:
+		if p.Payload == nil {
+			return false
+		}
+		_, en, ok := types.AsEnum(p.EnumType)
+		if !ok || p.VariantIndex < 0 || p.VariantIndex >= len(en.Variants) {
+			return false
+		}
+		variant := en.Variants[p.VariantIndex]
+		if variant.Type == nil {
+			return false
+		}
+		return patternMovesValue(p.Payload, variant.Type)
+	default:
+		return false
+	}
+}
+
+func (g *functionGenerator) clearMatchSource(src *matchSource) {
+	if src == nil || src.cleared || src.node == nil {
+		return
+	}
+	node := findDropNode(src.node, src.steps)
+	if node != nil {
+		g.setNodeFlags(node, false)
+	}
+}
+
 func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) {
 	scrutinee, hasScrutinee, err := g.expr(expr.Scrutinee)
 	if err != nil {
@@ -19,6 +89,26 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 	}
 	if !hasScrutinee {
 		return value{}, false, fmt.Errorf("match scrutinee has no value")
+	}
+
+	var source *matchSource
+	if expr.ScrutineeTemp != nil {
+		scrutineeType, err := llvmTypeOf(g.ctx, g.layout, expr.ScrutineeTemp.Type)
+		if err != nil {
+			return value{}, false, err
+		}
+		slot := g.builder.Alloca(scrutineeType, expr.ScrutineeTemp.Name)
+		g.slots[expr.ScrutineeTemp] = slot
+		g.builder.Store(scrutinee, slot)
+		if err := g.ensureLocalDrop(expr.ScrutineeTemp, slot); err != nil {
+			return value{}, false, err
+		}
+		g.initLocalDrop(expr.ScrutineeTemp)
+		source = &matchSource{node: g.dropStates[expr.ScrutineeTemp]}
+	} else if g.shared.needsDrop(expr.ScrutineeType) {
+		if local, steps, ok := g.resolveLocalPlace(expr.Scrutinee); ok && g.dropStates[local] != nil {
+			source = &matchSource{node: g.dropStates[local], steps: steps}
+		}
 	}
 
 	needValue := !types.Equal(expr.Type, types.UnitType) && !types.IsNever(expr.Type)
@@ -36,7 +126,7 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 	for _, arm := range expr.Arms {
 		failBlock := g.fn.NewBlock("match.next")
 		successBlock := g.fn.NewBlock("match.arm")
-		if err := g.matchPattern(arm.Pattern, scrutinee, expr.ScrutineeType, failBlock, successBlock); err != nil {
+		if err := g.matchPattern(arm.Pattern, scrutinee, expr.ScrutineeType, failBlock, successBlock, source); err != nil {
 			return value{}, false, err
 		}
 		g.builder.MoveToEnd(successBlock)
@@ -44,6 +134,11 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 		armValue, hasValue, err := g.expr(arm.Value)
 		if err != nil {
 			return value{}, false, err
+		}
+		if !g.term {
+			if err := g.runCleanup(arm.Cleanup); err != nil {
+				return value{}, false, err
+			}
 		}
 		if !g.term {
 			if needValue {
@@ -72,6 +167,11 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 		return value{}, false, nil
 	}
 	g.term = false
+	if expr.ScrutineeTemp != nil {
+		if err := g.dropLocal(expr.ScrutineeTemp); err != nil {
+			return value{}, false, err
+		}
+	}
 	if needValue {
 		loaded := g.builder.Load[llvm.DynT](resultSlot, resultLLVMType.DynType(), "match.value")
 		return loaded.Value, true, nil
@@ -79,7 +179,7 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 	return value{}, false, nil
 }
 
-func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType types.Type, fail, success ir.Block) error {
+func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType types.Type, fail, success ir.Block, source *matchSource) error {
 	switch p := pattern.(type) {
 	case *hir.WildcardPattern:
 		g.builder.Br(success)
@@ -92,6 +192,13 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 		slot := g.builder.Alloca(slotType, p.Local.Name)
 		g.slots[p.Local] = slot
 		g.builder.Store(val, slot)
+		if err := g.ensureLocalDrop(p.Local, slot); err != nil {
+			return err
+		}
+		g.initLocalDrop(p.Local)
+		if !types.IsCopy(p.Local.Type) {
+			g.clearMatchSource(source)
+		}
 		g.builder.Br(success)
 		return nil
 	case *hir.LiteralPattern:
@@ -121,7 +228,11 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 				nextSuccess = nextBlock
 			}
 			elemVal := g.builder.ExtractValue[llvm.DynT](val, []uint32{uint32(i)}, "")
-			if err := g.matchPattern(elem, elemVal, tuple.Elems[i], fail, nextSuccess); err != nil {
+			var elemSource *matchSource
+			if source != nil {
+				elemSource = source.withStep(dropStep{kind: dropPathTuple, index: uint64(i)})
+			}
+			if err := g.matchPattern(elem, elemVal, tuple.Elems[i], fail, nextSuccess, elemSource); err != nil {
 				return err
 			}
 			if i < len(p.Elems)-1 {
@@ -146,7 +257,12 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 			if p.Payload == nil {
 				return fmt.Errorf("variant pattern %s is missing payload", variant.Name)
 			}
-			return g.matchPattern(p.Payload, val, variant.Type, fail, success)
+			childSource := source
+			if patternMovesValue(p.Payload, variant.Type) {
+				g.clearMatchSource(source)
+				childSource = source.clearedCopy()
+			}
+			return g.matchPattern(p.Payload, val, variant.Type, fail, success, childSource)
 		}
 		info, err := enumLLVMInfoOf(g.ctx, g.layout, en)
 		if err != nil {
@@ -170,7 +286,12 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 			if err != nil {
 				return err
 			}
-			return g.matchPattern(p.Payload, payload, variant.Type, fail, success)
+			childSource := source
+			if patternMovesValue(p.Payload, variant.Type) {
+				g.clearMatchSource(source)
+				childSource = source.clearedCopy()
+			}
+			return g.matchPattern(p.Payload, payload, variant.Type, fail, success, childSource)
 		}
 		g.builder.Br(success)
 		return nil

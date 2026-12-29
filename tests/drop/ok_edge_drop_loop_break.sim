@@ -1,0 +1,28 @@
+// 测试内容：边界：break 提前跳出循环时 Drop 循环体内局部变量
+// 期望：编译成功并因 break 路径上的 Drop trap
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn main() {
+    let mut count: i32 = 0
+    for {
+        let g = Guard { trap: true }
+        let seen: bool = g.trap
+        let _ = seen
+        count = count + 1
+        break
+    }
+    let _ = count
+    {}
+}

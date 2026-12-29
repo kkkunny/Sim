@@ -85,19 +85,52 @@ func (g *functionGenerator) blockValue(block *hir.Block) (value, bool, error) {
 		if g.term {
 			return value{}, false, nil
 		}
-		if i == len(stmts)-1 {
+		if isBlockValueStmt(stmt) && onlyDropStmts(stmts[i+1:]) {
+			var v value
+			var has bool
+			var err error
 			switch s := stmt.(type) {
 			case *hir.ExprStmt:
-				return g.expr(s.Value)
+				v, has, err = g.expr(s.Value)
 			case *hir.BlockStmt:
-				return g.blockValue(s.Block)
+				v, has, err = g.blockValue(s.Block)
 			}
+			if err != nil {
+				return value{}, false, err
+			}
+			if g.term {
+				return value{}, false, nil
+			}
+			for _, cleanup := range stmts[i+1:] {
+				if err := g.stmt(cleanup); err != nil {
+					return value{}, false, err
+				}
+			}
+			return v, has, nil
 		}
 		if err := g.stmt(stmt); err != nil {
 			return value{}, false, err
 		}
 	}
 	return value{}, false, nil
+}
+
+func isBlockValueStmt(stmt hir.Stmt) bool {
+	switch stmt.(type) {
+	case *hir.ExprStmt, *hir.BlockStmt:
+		return true
+	default:
+		return false
+	}
+}
+
+func onlyDropStmts(stmts []hir.Stmt) bool {
+	for _, stmt := range stmts {
+		if _, ok := stmt.(*hir.DropStmt); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *functionGenerator) block(block *hir.Block) error {
@@ -112,6 +145,31 @@ func (g *functionGenerator) block(block *hir.Block) error {
 	return nil
 }
 
+func (g *functionGenerator) runCleanup(cleanup []*hir.DropStmt) error {
+	for _, drop := range cleanup {
+		if g.term {
+			return nil
+		}
+		if err := g.dropLocal(drop.Local); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *functionGenerator) discardValue(v value, typ types.Type) error {
+	if typ == nil || !g.shared.needsDrop(typ) {
+		return nil
+	}
+	llvmType, err := llvmTypeOf(g.ctx, g.layout, typ)
+	if err != nil {
+		return err
+	}
+	slot := g.builder.Alloca(llvmType, "discard.tmp")
+	g.builder.Store(v, slot)
+	return g.dropValueAt(slot.Value, typ)
+}
+
 func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 	if g.term {
 		return nil
@@ -122,6 +180,12 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 	case *hir.ContinueStmt:
 		if len(g.loops) == 0 {
 			return fmt.Errorf("continue outside loop reached codegen")
+		}
+		if err := g.runCleanup(s.Cleanup); err != nil {
+			return err
+		}
+		if g.term {
+			return nil
 		}
 		loop := g.loops[len(g.loops)-1]
 		g.builder.Br(loop.continueBlock)
@@ -150,17 +214,35 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		} else if hasResult {
 			return fmt.Errorf("infinite loop result requires break value")
 		}
+		if err := g.runCleanup(s.Cleanup); err != nil {
+			return err
+		}
+		if g.term {
+			return nil
+		}
 		g.builder.Br(loop.breakBlock)
 		g.term = true
 		return nil
 	case *hir.ReturnStmt:
 		if s.Value == nil {
+			if err := g.runCleanup(s.Cleanup); err != nil {
+				return err
+			}
+			if g.term {
+				return nil
+			}
 			g.builder.RetVoid()
 			g.term = true
 			return nil
 		}
 		v, hasValue, err := g.expr(s.Value)
 		if err != nil {
+			return err
+		}
+		if g.term {
+			return nil
+		}
+		if err := g.runCleanup(s.Cleanup); err != nil {
 			return err
 		}
 		if g.term {
@@ -191,13 +273,31 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		slot := g.builder.Alloca(llvmType, s.Local.Name)
 		g.slots[s.Local] = slot
 		g.builder.Store(v, slot)
+		if err := g.ensureLocalDrop(s.Local, slot); err != nil {
+			return err
+		}
+		g.initLocalDrop(s.Local)
 		return nil
 	case *hir.ExprStmt:
-		_, _, err := g.expr(s.Value)
-		return err
+		v, hasValue, err := g.expr(s.Value)
+		if err != nil {
+			return err
+		}
+		if g.term || !hasValue {
+			return nil
+		}
+		return g.discardValue(v, s.Type)
 	case *hir.DiscardStmt:
-		_, _, err := g.expr(s.Value)
-		return err
+		v, hasValue, err := g.expr(s.Value)
+		if err != nil {
+			return err
+		}
+		if g.term || !hasValue {
+			return nil
+		}
+		return g.discardValue(v, s.Type)
+	case *hir.DropStmt:
+		return g.dropLocal(s.Local)
 	default:
 		return fmt.Errorf("unsupported statement %T", stmt)
 	}

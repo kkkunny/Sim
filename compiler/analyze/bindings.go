@@ -72,12 +72,12 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 				return nil
 			}
 			init = a.zeroExpr(declared, stmt.Name.Pos)
-			return &hir.DiscardStmt{Value: init, Pos: stmt.Position()}
+			return &hir.DiscardStmt{Value: init, Type: declared, Pos: stmt.Position()}
 		}
 		if init == nil || initType == nil {
 			return nil
 		}
-		return &hir.DiscardStmt{Value: init, Pos: stmt.Position()}
+		return &hir.DiscardStmt{Value: init, Type: initType, Pos: stmt.Position()}
 	}
 
 	if hasAnnotation && declared == nil {

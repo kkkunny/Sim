@@ -1,0 +1,29 @@
+// 测试内容：边界：match 的临时 enum  scrutinee 在匹配结束后按所有权 Drop
+// 期望：编译成功并因临时值活跃负载的 Drop trap
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+type Msg enum {
+    Empty,
+    Full: Guard,
+}
+
+fn main() {
+    let n: i32 = match Msg::Full(Guard { trap: true }) {
+        Msg::Empty => 0,
+        Msg::Full(_) => 1,
+    }
+    let _ = n
+    {}
+}

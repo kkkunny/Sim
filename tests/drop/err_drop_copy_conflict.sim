@@ -1,0 +1,12 @@
+// 测试内容：Drop 与 Copy 互斥，实现 Drop 的类型不能实现 Copy
+// 期望：编译错误 copy-drop-conflict，位置覆盖 Copy impl 的目标类型
+//@ error copy-drop-conflict
+type Guard struct {}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {}
+}
+
+impl Copy for ⟦Guard⟧ {}
+
+fn main() {}

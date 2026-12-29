@@ -391,7 +391,9 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 			}
 		}
 		if e.Target != nil {
-			c.assignTarget(e.Target, state)
+			if local := c.assignTarget(e.Target, state); local != nil && len(state.uninit[local]) == 0 {
+				e.Restored = local
+			}
 		}
 	case *hir.BinaryExpr:
 		c.evalExpr(e.Left, state, useValue)
@@ -459,25 +461,28 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 	}
 }
 
-func (c *moveChecker) assignTarget(target hir.Expr, state *moveState) {
+func (c *moveChecker) assignTarget(target hir.Expr, state *moveState) *hir.Local {
 	if target == nil || !state.reachable {
-		return
+		return nil
 	}
 	access := c.accessExpr(target, state)
 	if !state.reachable {
-		return
+		return nil
 	}
 	switch access.kind {
 	case accessPlace:
 		c.initializePlace(access.place, state)
+		return access.place.local
 	case accessRuntimeIndex:
 		// 当前赋值目标只允许局部变量与字段；运行期数组下标赋值不在此特性范围。
 		if access.base != nil {
 			c.initializePlace(*access.base, state)
+			return access.base.local
 		}
 	case accessBorrowed, accessRvalue:
 		// 通过引用字段赋值或其它非所有权 place：不改变当前函数的本地初始化状态。
 	}
+	return nil
 }
 
 func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {

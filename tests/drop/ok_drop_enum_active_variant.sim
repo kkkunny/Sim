@@ -1,0 +1,30 @@
+// 测试内容：enum 只 Drop 活跃变体的负载，非活跃变体负载不析构
+// 期望：编译并运行成功
+//@ run
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+type Msg enum {
+    Empty,
+    Full: Guard,
+}
+
+fn main() {
+    let msg = Msg::Empty
+    let ok: bool = match msg {
+        Msg::Empty => true,
+        Msg::Full(_) => false,
+    }
+    let _ = ok
+    {}
+}
