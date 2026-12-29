@@ -1,0 +1,18 @@
+// 测试内容：泛型 trait 引用省略类型实参是编译错误
+// 期望：编译错误 invalid-type-arguments，位置覆盖 trait 名
+//@ error invalid-type-arguments
+trait Convert<T> {
+    fn convert(self: &Self) -> T
+}
+
+type A struct {
+    x: i32,
+}
+
+impl ⟦Convert⟧ for A {
+    fn convert(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+fn main() {}

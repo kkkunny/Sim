@@ -1,0 +1,12 @@
+// 测试内容：泛型函数显式泛型实参数目与声明不匹配是编译错误
+// 期望：编译错误 invalid-type-arguments，位置覆盖第一个多余的泛型实参
+//@ error invalid-type-arguments
+fn identity<T>(x: T) -> T {
+    return x
+}
+
+fn main() {
+    let a: i32 = identity::<⟦i32⟧, i64>(1)
+    a;
+    {}
+}

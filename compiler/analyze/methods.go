@@ -28,6 +28,9 @@ func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
 		return t
 	}
 	if sym, ok := a.typeSymbols[name]; ok {
+		if sym.generic != nil {
+			return nil
+		}
 		if sym.resolved == nil {
 			a.resolveTypeSymbol(sym, sym.decl.Name.Pos)
 		}
@@ -38,11 +41,11 @@ func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
 
 func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
 	for _, impl := range a.globalImpls {
-		if sameTrait(impl.Trait, trait) && types.Equal(impl.SelfType, selfType) {
+		if impl != nil && sameTrait(impl.Trait, trait) && types.Equal(impl.SelfType, selfType) {
 			return impl
 		}
 	}
-	return nil
+	return a.findGenericTraitImpl(trait, selfType)
 }
 
 func (a *Analyzer) findTraitMethod(trait *hir.Trait, name string) *hir.TraitMethod {
@@ -56,7 +59,7 @@ func (a *Analyzer) findTraitMethod(trait *hir.Trait, name string) *hir.TraitMeth
 
 func (a *Analyzer) findInherentAssocFn(selfType types.Type, name string) *hir.Method {
 	for _, m := range a.globalMethods {
-		if m.Inherent && m.Receiver == hir.ReceiverNone && m.Name == name && types.Equal(m.SelfType, selfType) {
+		if m.Inherent && !m.Generic && m.Receiver == hir.ReceiverNone && m.Name == name && types.Equal(m.SelfType, selfType) {
 			return m
 		}
 	}
@@ -64,7 +67,7 @@ func (a *Analyzer) findInherentAssocFn(selfType types.Type, name string) *hir.Me
 }
 
 // tryAnalyzeAssociatedCall 处理 Type::func、Trait::func、Self::func 三类关联函数调用。
-func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type, bool) {
+func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Token, typeArgs []ast.TypeExpr, expected types.Type) (hir.Expr, types.Type, bool) {
 	if len(path) != 2 {
 		return nil, nil, false
 	}
@@ -73,13 +76,105 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 		result, typ := a.analyzeSelfAssociatedCall(expr, second, path)
 		return result, typ, true
 	}
+	if len(typeArgs) > 0 {
+		if tmpl := a.genericTraitTemplateForName(first.Text); tmpl != nil {
+			if len(typeArgs) != len(tmpl.params) {
+				a.reporter.Report(report.NewError(
+					pathPosition(path), report.InvalidTypeArguments,
+					"generic trait `%s` expects %d type argument(s), found %d", first.Text, len(tmpl.params), len(typeArgs),
+				))
+				return nil, nil, true
+			}
+			ref := &ast.TraitRef{Segments: []token.Token{first}, Args: typeArgs}
+			trait := a.resolveTraitRef(ref)
+			if trait == nil {
+				return nil, nil, true
+			}
+			result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
+			return result, typ, true
+		}
+	}
+	if tmpl := a.genericTraitTemplateForName(first.Text); tmpl != nil && len(typeArgs) == 0 {
+		if decl := a.genericTraitMethodDecl(tmpl, second.Text); decl != nil && len(decl.TypeParams) == 0 {
+			paramNames := make(map[string]bool, len(tmpl.params))
+			for _, p := range tmpl.params {
+				paramNames[p.Name.Text] = true
+			}
+			subst := make(map[string]types.Type, len(tmpl.params))
+			weak := make(map[string]bool)
+			if decl.Result != nil && expected != nil {
+				a.bindTypePattern(decl.Result, expected, subst, weak, paramNames, false)
+			}
+			recvOffset := 0
+			if len(decl.Params) > 0 && decl.Params[0].Name.Kind == token.Self {
+				recvOffset = 1
+			}
+			if len(expr.Args) == len(decl.Params)-recvOffset {
+				for i, argExpr := range expr.Args {
+					paramDecl := decl.Params[i+recvOffset]
+					value, actual := a.analyzeExpr(argExpr, nil)
+					_ = value
+					if actual == nil {
+						break
+					}
+					a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, isLiteralOnlyNumericExpr(argExpr))
+				}
+				args := make([]types.Type, len(tmpl.params))
+				all := true
+				for i, p := range tmpl.params {
+					t, ok := subst[p.Name.Text]
+					if !ok {
+						all = false
+						break
+					}
+					args[i] = t
+				}
+				if all {
+					trait := tmpl.owner.instantiateGenericTrait(tmpl, args, a, pathPosition(path))
+					if trait != nil {
+						result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
+						return result, typ, true
+					}
+				}
+			}
+		}
+	}
 	if trait := a.lookupTraitByName(first.Text); trait != nil {
 		result, typ := a.analyzeTraitAssociatedCall(expr, trait, second, path, expected)
 		return result, typ, true
 	}
-	if selfType := a.lookupTypeNoDiag(first.Text); selfType != nil {
+	var selfType types.Type
+	if len(typeArgs) > 0 {
+		if tmpl := a.genericTypeTemplateForName(first.Text); tmpl != nil {
+			if len(typeArgs) != len(tmpl.params) {
+				a.reporter.Report(report.NewError(
+					pathPosition(path), report.InvalidTypeArguments,
+					"generic type `%s` expects %d type argument(s), found %d", first.Text, len(tmpl.params), len(typeArgs),
+				))
+				return nil, nil, true
+			}
+			args := make([]types.Type, len(typeArgs))
+			for i, argExpr := range typeArgs {
+				arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
+				if arg == nil {
+					return nil, nil, true
+				}
+				args[i] = arg
+			}
+			selfType = tmpl.owner.instantiateGenericType(tmpl, args, a, pathPosition(path))
+		}
+	}
+	if selfType == nil {
+		selfType = a.lookupTypeNoDiag(first.Text)
+	}
+	if selfType != nil {
+		a.instantiateGenericInherentImplsFor(selfType)
 		if method := a.findInherentAssocFn(selfType, second.Text); method != nil {
 			result, typ := a.analyzeCallTarget(expr, method.Fn, selfType.String()+"::"+second.Text)
+			return result, typ, true
+		}
+		if gm := a.findGenericInherentAssocFn(selfType, second.Text); gm != nil {
+			result, typ := a.analyzeGenericMethodCall(expr, nil, nil, nil, gm, selfType, expected)
 			return result, typ, true
 		}
 	}
@@ -103,6 +198,9 @@ func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Toke
 		}
 		if method := a.findInherentAssocFn(a.implSelf, name.Text); method != nil {
 			return a.analyzeCallTarget(expr, method.Fn, a.implSelf.String()+"::"+name.Text)
+		}
+		if gm := a.findGenericInherentAssocFn(a.implSelf, name.Text); gm != nil {
+			return a.analyzeGenericMethodCall(expr, nil, nil, nil, gm, a.implSelf, nil)
 		}
 		a.reporter.Report(report.NewError(
 			pathPosition(path), report.UnknownAssociatedFunction,
@@ -172,7 +270,7 @@ func (a *Analyzer) inferSelfFromExpected(tm *hir.TraitMethod, expected types.Typ
 	return nil
 }
 
-func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, expected types.Type) (hir.Expr, types.Type) {
 	recv, recvType := a.analyzeExpr(field.Base, nil)
 	if recv == nil || recvType == nil {
 		return nil, nil
@@ -197,7 +295,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (
 	}
 	var inherent *hir.Method
 	for _, m := range a.globalMethods {
-		if m.Inherent && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {
+		if m.Inherent && !m.Generic && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {
 			inherent = m
 			break
 		}
@@ -205,35 +303,43 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (
 	if inherent != nil {
 		return a.buildMethodCall(expr, field, recv, recvType, inherent)
 	}
+	if gm := a.findGenericInherentMethod(base, field.Field.Text); gm != nil {
+		return a.analyzeGenericMethodCall(expr, field, recv, recvType, gm, base, expected)
+	}
+	a.instantiateGenericInherentImplsFor(base)
+	for _, m := range a.globalMethods {
+		if m.Inherent && !m.Generic && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {
+			return a.buildMethodCall(expr, field, recv, recvType, m)
+		}
+	}
+	if gm := a.findGenericInherentMethod(base, field.Field.Text); gm != nil {
+		return a.analyzeGenericMethodCall(expr, field, recv, recvType, gm, base, expected)
+	}
 	// trait 默认方法在 trait 声明上下文中按当前 trait 槽位解析。
 	if a.currentTrait != nil && a.currentImpl == nil && a.implSelf == nil && types.Equal(base, types.SelfType) {
 		if tm := a.findTraitMethod(a.currentTrait, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
 			return a.buildTraitSlotCall(expr, field, recv, recvType, a.currentTrait, tm)
 		}
 	}
-	var candidates []*hir.Method
-	seenTraits := make(map[hir.TraitKey]bool)
-	for _, m := range a.globalMethods {
-		if m.Inherent || m.Trait.IsZero() || m.Receiver == hir.ReceiverNone {
-			continue
-		}
-		if m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
-			continue
-		}
-		trait := a.traitByKey(m.Trait)
-		if trait == nil || !a.traitInScope(trait) || seenTraits[m.Trait] {
-			continue
-		}
-		seenTraits[m.Trait] = true
-		candidates = append(candidates, m)
+	candidates, genericCandidates := a.collectMethodCandidates(base, field.Field.Text)
+	if len(candidates)+len(genericCandidates) == 0 {
+		a.instantiateGenericTraitImplsFor(base)
+		candidates, genericCandidates = a.collectMethodCandidates(base, field.Field.Text)
 	}
-	if len(candidates) == 1 {
-		return a.buildMethodCall(expr, field, recv, recvType, candidates[0])
+	total := len(candidates) + len(genericCandidates)
+	if total == 1 {
+		if len(candidates) == 1 {
+			return a.buildMethodCall(expr, field, recv, recvType, candidates[0])
+		}
+		return a.analyzeGenericMethodCall(expr, field, recv, recvType, genericCandidates[0], base, expected)
 	}
-	if len(candidates) > 1 {
-		names := make([]string, len(candidates))
-		for i, c := range candidates {
-			names[i] = c.Trait.Name
+	if total > 1 {
+		names := make([]string, 0, total)
+		for _, c := range candidates {
+			names = append(names, c.Trait.Name)
+		}
+		for _, gm := range genericCandidates {
+			names = append(names, gm.trait.Name)
 		}
 		a.reporter.Report(report.NewError(
 			field.Field.Pos, report.AmbiguousMethod,
@@ -242,7 +348,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (
 		return nil, nil
 	}
 	// 找到同名关联函数时给出针对性的误用诊断。
-	if a.findInherentAssocFn(base, field.Field.Text) != nil {
+	if a.findInherentAssocFn(base, field.Field.Text) != nil || a.findGenericInherentAssocFn(base, field.Field.Text) != nil {
 		a.reporter.Report(report.NewError(
 			field.Field.Pos, report.AssociatedFunctionAsMethod,
 			"`%s` is an associated function, not a method", field.Field.Text,
@@ -265,9 +371,53 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (
 	return nil, nil
 }
 
+func (a *Analyzer) collectMethodCandidates(base types.Type, name string) ([]*hir.Method, []*genericMethod) {
+	var candidates []*hir.Method
+	var genericCandidates []*genericMethod
+	seenTraits := make(map[hir.TraitKey]bool)
+	for _, m := range a.globalMethods {
+		if m.Inherent || m.Generic || m.Trait.IsZero() || m.Receiver == hir.ReceiverNone {
+			continue
+		}
+		if m.Name != name || !types.Equal(m.SelfType, base) {
+			continue
+		}
+		trait := a.traitByKey(m.Trait)
+		if trait == nil || !a.traitInScope(trait) || seenTraits[m.Trait] {
+			continue
+		}
+		seenTraits[m.Trait] = true
+		candidates = append(candidates, m)
+	}
+	if a.genericMethodStore != nil {
+		for _, gm := range a.genericMethodStore.methods {
+			if gm == nil || gm.inherent || gm.trait == nil || gm.receiver == hir.ReceiverNone {
+				continue
+			}
+			if gm.name != name || gm.selfType == nil || !types.Equal(gm.selfType, base) {
+				continue
+			}
+			key := gm.trait.Key()
+			if seenTraits[key] || a.concreteTraitMethodExists(base, key, gm.name) {
+				continue
+			}
+			trait := a.traitByKey(key)
+			if trait == nil || !a.traitInScope(trait) {
+				continue
+			}
+			seenTraits[key] = true
+			genericCandidates = append(genericCandidates, gm)
+		}
+	}
+	return candidates, genericCandidates
+}
+
 func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 	if trait == nil {
 		return false
+	}
+	if a.boundTraits[trait.Key()] {
+		return true
 	}
 	if trait.PackagePath == a.packagePath {
 		return true
@@ -277,6 +427,16 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 	}
 	if tr, ok := a.globTraits[trait.Name]; ok && sameTrait(tr.Key(), trait) {
 		return true
+	}
+	if trait.TypeArgs != "" {
+		if tmpl, ok := a.globGenericTraits[trait.Name]; ok &&
+			tmpl.owner.packagePath == trait.PackagePath {
+			return true
+		}
+		if tmpl, ok := a.genericTraits[trait.Name]; ok &&
+			tmpl.owner.packagePath == trait.PackagePath {
+			return true
+		}
 	}
 	for cur := a.currentTrait; cur != nil; {
 		if sameTrait(cur.Key(), trait) || a.traitHasSupertrait(cur, trait) {

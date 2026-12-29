@@ -1,0 +1,12 @@
+// 测试内容：无法从实参或期望类型推导类型实参时报告类型推导错误
+// 期望：编译错误 type-argument-inference，位置覆盖调用表达式
+//@ error type-argument-inference
+fn tag<T>() -> i32 {
+    return 0
+}
+
+fn main() {
+    let n: i32 = ⟦tag()⟧
+    n;
+    {}
+}

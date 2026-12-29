@@ -1,0 +1,37 @@
+// 测试内容：泛型 trait 的关联函数可从参数与期望返回类型推导 trait 类型实参
+// 期望：编译并运行成功
+//@ run
+trait From<T> {
+    fn from(x: T) -> Self
+}
+
+type A struct {
+    x: i32,
+}
+
+type B struct {
+    y: i32,
+}
+
+impl From<A> for B {
+    fn from(a: A) -> B {
+        return B { y: a.x + 1 }
+    }
+}
+
+impl From<i32> for i32 {
+    fn from(x: i32) -> i32 {
+        return x
+    }
+}
+
+fn main() {
+    let a: A = A { x: 4 }
+    let b: B = From::from(a)
+    let c: i32 = From::<i32>::from(7)
+    if b.y != 5 || c != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

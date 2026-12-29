@@ -1,0 +1,41 @@
+// 测试内容：固有 impl 与 trait impl 的方法和关联函数支持类型参数并单态化
+// 期望：编译并运行成功
+//@ run
+type Box<T> struct {
+    pub value: T,
+}
+
+impl Box<i32> {
+    fn convert<U>(self: &Self, x: U) -> U {
+        let _ = self.value
+        return x
+    }
+
+    fn make<U>(x: U) -> U {
+        return x
+    }
+}
+
+trait Map {
+    fn id<T>(self: &Self, x: T) -> T
+}
+
+impl Map for Box<i32> {
+    fn id<T>(self: &Self, x: T) -> T {
+        let _ = self.value
+        return x
+    }
+}
+
+fn main() {
+    let b: Box<i32> = Box { value: 3 }
+    let a: i32 = b.convert::<i32>(5)
+    let c: i64 = b.convert(6)
+    let d: i32 = Box::<i32>::make(7)
+    let e: i32 = b.id(8)
+    if a != 5 || c != 6 || d != 7 || e != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

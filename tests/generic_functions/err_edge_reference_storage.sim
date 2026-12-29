@@ -1,0 +1,14 @@
+// 测试内容：泛型实例化后引用不得进入聚合类型的存储位置（E2）
+// 期望：编译错误 reference-escape，分别指出引用实参与实例化后的存储位置
+//@ error reference-escape
+//@ error reference-escape
+type Holder<T> struct {
+    value: T,
+}
+
+fn main() {
+    let v: i32 = 1
+    let h: Holder<⟦&i32⟧> = ⟦Holder⟧ { value: &v }
+    h;
+    {}
+}

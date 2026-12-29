@@ -243,6 +243,11 @@ func (*Function) typeNode() {}
 func (f *Function) String() string { return formatType(f, make(map[Type]bool)) }
 
 // formatType 渲染类型文本；visiting 记录递归路径，避免递归函数类型导致无限展开。
+// Key 返回类型的稳定规范键，用于泛型实例缓存与去重。
+func Key(t Type) string {
+	return typeKey(t, make(map[Type]bool))
+}
+
 func formatType(t Type, visiting map[Type]bool) string {
 	if t == nil {
 		return "<nil>"

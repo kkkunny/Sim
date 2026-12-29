@@ -34,7 +34,7 @@ func (a *Analyzer) resolveStructType(path []token.Token, pos reader.Position) (t
 }
 
 func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (hir.Expr, types.Type) {
-	structType, st, ok := a.resolveStructType(expr.Path, expr.Position())
+	structType, st, pre, ok := a.resolveStructLitType(expr, expected)
 	if !ok {
 		return nil, nil
 	}
@@ -98,11 +98,24 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 		}
 		fieldPos := a.fieldPos(st, i)
 		mark := a.reporter.Mark()
-		value, valueType := a.analyzeExprWith(init.Value, expectation{
-			typ:    field.Type,
-			pos:    fieldPos,
-			reason: fmt.Sprintf("field `%s` is declared with type `%s` here", field.Name, field.Type),
-		})
+		var value hir.Expr
+		var valueType types.Type
+		if p := pre[init]; p != nil {
+			value, valueType = p.value, p.typ
+			if !types.Equal(valueType, field.Type) && isLiteralOnlyNumericExpr(init.Value) {
+				value, valueType = a.analyzeExprWith(init.Value, expectation{
+					typ:    field.Type,
+					pos:    fieldPos,
+					reason: fmt.Sprintf("field `%s` is declared with type `%s` here", field.Name, field.Type),
+				})
+			}
+		} else {
+			value, valueType = a.analyzeExprWith(init.Value, expectation{
+				typ:    field.Type,
+				pos:    fieldPos,
+				reason: fmt.Sprintf("field `%s` is declared with type `%s` here", field.Name, field.Type),
+			})
+		}
 		if value == nil || valueType == nil {
 			okFields = false
 			continue

@@ -1,0 +1,12 @@
+// 测试内容：使用泛型结构体但省略类型实参数目是编译错误
+// 期望：编译错误 invalid-type-arguments，位置覆盖结构体类型名
+//@ error invalid-type-arguments
+type Box<T> struct {
+    pub value: T,
+}
+
+fn main() {
+    let b: ⟦Box⟧ = Box { value: 1 }
+    b;
+    {}
+}

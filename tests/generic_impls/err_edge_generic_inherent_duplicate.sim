@@ -1,0 +1,20 @@
+// 测试内容：泛型固有 impl 与具体固有 impl 在重叠目标上同名方法是重复定义
+// 期望：编译错误 duplicate-inherent-item，位置覆盖重复的固有方法名
+//@ error duplicate-inherent-item
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Box<T> {
+    fn get(self: &Self) -> T {
+        return self.value
+    }
+}
+
+impl Box<i32> {
+    fn ⟦get⟧(self: &Self) -> i32 {
+        return self.value
+    }
+}
+
+fn main() {}

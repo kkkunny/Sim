@@ -14,6 +14,7 @@ import (
 type traitSymbol struct {
 	decl     *ast.TraitDecl
 	hir      *hir.Trait
+	generic  *genericTrait
 	resolved bool
 }
 
@@ -56,11 +57,16 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 		switch it := item.(type) {
 		case *ast.TraitMethod:
 			decl := it.Decl
+			if len(decl.TypeParams) > 0 {
+				a.registerTraitGenericMethod(sym.hir, decl)
+				continue
+			}
 			fn, receiver := a.analyzeTraitMethodSignature(sym.hir, decl)
 			if fn != nil {
 				method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: decl.Body != nil}
 				sym.hir.Methods = append(sym.hir.Methods, method)
 				a.traitMethodDecls[method] = decl
+				a.traitDeclStore.decls[method] = decl
 				if decl.Body != nil {
 					a.pendingTraitMethods = append(a.pendingTraitMethods, pendingTraitMethod{
 						decl: decl, trait: sym.hir, method: method,
@@ -159,6 +165,48 @@ func (a *Analyzer) resolveTraitRefs(refs []*ast.TraitRef) []hir.TraitKey {
 
 func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 	name := ref.Segments[len(ref.Segments)-1]
+	if tmpl := a.lookupGenericTraitTemplate(ref); tmpl != nil {
+		if len(ref.Segments) > 1 {
+			exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
+			if !ok {
+				a.reporter.Report(report.NewError(
+					ref.Position(), report.UnknownPath,
+					"unknown trait path `%s`", joinTokenText(ref.Segments, "::"),
+				))
+				return nil
+			}
+			if !tmpl.decl.Pub {
+				a.reporter.Report(report.NewError(
+					ref.Position(), report.PrivateItem,
+					"trait `%s` in package `%s` is private", nameTok.Text, exp.Path,
+				).WithHelp("mark the trait with `pub` or use it inside its declaring package"))
+				return nil
+			}
+		}
+		if len(ref.Args) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				ref.Position(), report.InvalidTypeArguments,
+				"generic trait `%s` expects %d type argument(s), found %d", name.Text, len(tmpl.params), len(ref.Args),
+			).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
+			return nil
+		}
+		args := make([]types.Type, len(ref.Args))
+		for i, argExpr := range ref.Args {
+			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
+			if arg == nil {
+				return nil
+			}
+			if types.Equal(arg, types.UnitType) {
+				a.reporter.Report(report.NewError(
+					argExpr.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				))
+				return nil
+			}
+			args[i] = arg
+		}
+		return tmpl.owner.instantiateGenericTrait(tmpl, args, a, ref.Position())
+	}
 	if len(ref.Args) != 0 {
 		a.reporter.Report(report.NewError(
 			ref.Position(), report.InvalidTypeArguments,
@@ -168,10 +216,24 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 	}
 	if len(ref.Segments) == 1 {
 		if sym, ok := a.traitSymbols[name.Text]; ok {
+			if sym.generic != nil {
+				a.reporter.Report(report.NewError(
+					ref.Position(), report.InvalidTypeArguments,
+					"generic trait `%s` requires %d type argument(s)", name.Text, len(sym.generic.params),
+				).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+				return nil
+			}
 			return sym.hir
 		}
 		if trait, ok := a.globTraits[name.Text]; ok {
 			return trait
+		}
+		if tmpl, ok := a.globGenericTraits[name.Text]; ok {
+			a.reporter.Report(report.NewError(
+				ref.Position(), report.InvalidTypeArguments,
+				"generic trait `%s` requires %d type argument(s)", name.Text, len(tmpl.params),
+			).WithHelp("write `%s<...>` with concrete type arguments", name.Text))
+			return nil
 		}
 		if trait := a.builtinTrait(name.Text); trait != nil {
 			return trait
@@ -195,6 +257,13 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 				return nil
 			}
 			return trait
+		}
+		if tmpl, ok := exp.GenericTraits[nameTok.Text]; ok {
+			a.reporter.Report(report.NewError(
+				ref.Position(), report.InvalidTypeArguments,
+				"generic trait `%s` requires %d type argument(s)", nameTok.Text, len(tmpl.params),
+			).WithHelp("write `%s<...>` with concrete type arguments", nameTok.Text))
+			return nil
 		}
 	}
 	a.reporter.Report(report.NewError(

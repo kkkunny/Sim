@@ -1,0 +1,19 @@
+// 测试内容：泛型方法无法从接收者或实参推导类型实参时报告推导错误
+// 期望：编译错误 type-argument-inference，位置覆盖方法调用表达式
+//@ error type-argument-inference
+type Box<T> struct {
+    pub value: T,
+}
+
+impl Box<i32> {
+    fn tag<U>(self: &Self) -> i32 {
+        return 0
+    }
+}
+
+fn main() {
+    let b: Box<i32> = Box { value: 1 }
+    let n: i32 = ⟦b.tag()⟧
+    n;
+    {}
+}

@@ -1,0 +1,18 @@
+// 测试内容：impl 的泛型方法签名与 trait 声明的泛型方法不匹配是编译错误
+// 期望：编译错误 trait-signature-mismatch，位置覆盖 impl 方法名
+//@ error trait-signature-mismatch
+trait Map {
+    fn id<T>(self: &Self, x: T) -> T
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Map for A {
+    fn ⟦id⟧<U>(self: &Self, x: U) -> i32 {
+        return self.x
+    }
+}
+
+fn main() {}

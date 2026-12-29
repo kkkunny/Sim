@@ -1,0 +1,62 @@
+// 测试内容：组合约束、where 子句与父 trait 方法在子 trait 约束下可用
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+trait Name {
+    fn name_len(self: &Self) -> i32
+}
+
+trait Loud: Show {
+    fn loud(self: &Self) -> i32
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Copy for A {}
+
+impl Show for A {
+    fn show(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+impl Name for A {
+    fn name_len(self: &Self) -> i32 {
+        return 2
+    }
+}
+
+impl Loud for A {
+    fn loud(self: &Self) -> i32 {
+        return self.show() + 1
+    }
+}
+
+fn both<T: Show & Name>(x: &T) -> i32 {
+    return x.show() + x.name_len()
+}
+
+fn child_only<T: Loud>(x: &T) -> i32 {
+    return x.show() + x.loud()
+}
+
+fn where_show<T>(x: &T) -> i32 where T: Show {
+    return x.show()
+}
+
+fn main() {
+    let a: A = A { x: 5 }
+    let n: i32 = both(&a)
+    let m: i32 = child_only(&a)
+    let k: i32 = where_show(&a)
+    if n != 7 || m != 11 || k != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

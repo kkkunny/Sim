@@ -17,9 +17,14 @@ type pendingImplMethod struct {
 	selfType types.Type
 	trait    *hir.Trait
 	method   *hir.Method
+	subst    map[string]types.Type
 }
 
 func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
+	if len(decl.TypeParams) > 0 {
+		a.registerGenericImpl(decl, pkg)
+		return
+	}
 	if decl.Trait == nil {
 		a.processInherentImpl(decl, pkg)
 		return
@@ -61,6 +66,19 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				decl.Target.Position(), report.TraitImplConflict,
 				"conflicting implementation of trait `%s` for type `%s`", trait.Name, target,
 			).WithHelp("a trait/type pair may have only one impl; remove the duplicate implementation"))
+			return
+		}
+	}
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent {
+			continue
+		}
+		probe := &hir.TraitImpl{Trait: trait.Key(), SelfType: target}
+		if a.genericImplOverlapsConcrete(gi, probe) {
+			a.reporter.Report(report.NewError(
+				decl.Target.Position(), report.TraitImplConflict,
+				"conflicting implementation of trait `%s` for type `%s`", trait.Name, target,
+			).WithHelp("generic impls that may cover the same trait/type pair overlap; remove one or specialize explicitly"))
 			return
 		}
 	}
@@ -156,6 +174,37 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 					nameTok.Pos, report.UnknownTraitItem,
 					"trait `%s` has no item `%s`", trait.Name, nameTok.Text,
 				).WithHelp("remove this item or declare it in the trait"))
+				continue
+			}
+			if len(it.Decl.TypeParams) > 0 {
+				receiver := receiverKindFromAST(it.Decl)
+				if receiver != tm.Receiver {
+					a.reporter.Report(report.NewError(
+						it.Decl.Name.Pos, report.TraitSignatureMismatch,
+						"method `%s` has receiver kind `%s`, but trait `%s` requires `%s`",
+						nameTok.Text, receiverKindName(receiver), trait.Name, receiverKindName(tm.Receiver),
+					).WithHelp("match the receiver declared in the trait"))
+					continue
+				}
+				gmTrait := a.findTraitGenericTemplateForMethod(trait, nameTok.Text)
+				if gmTrait == nil || !a.genericMethodSignatureMatches(trait, tm, gmTrait, decl, impl, target, it.Decl) {
+					a.reporter.Report(report.NewError(
+						it.Decl.Name.Pos, report.TraitSignatureMismatch,
+						"method `%s` signature does not match trait `%s`", nameTok.Text, trait.Name,
+					).WithHelp("match the parameter and return types declared in the trait"))
+					continue
+				}
+				a.genericMethodStore.add(&genericMethod{
+					owner: a, pkg: a.pkg, decl: it.Decl, name: nameTok.Text,
+					selfType: target, trait: trait, traitKey: trait.Key(), impl: impl, receiver: receiver,
+				})
+				continue
+			}
+			if a.findTraitGenericTemplateForMethod(trait, nameTok.Text) != nil {
+				a.reporter.Report(report.NewError(
+					it.Decl.Name.Pos, report.TraitSignatureMismatch,
+					"method `%s` signature does not match trait `%s`", nameTok.Text, trait.Name,
+				).WithHelp("match the type parameters declared in the trait"))
 				continue
 			}
 			fn, receiver := a.analyzeImplFnSignature(trait, decl, it.Decl, target)
@@ -256,14 +305,32 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		}
 	}
 	for _, tm := range trait.Methods {
-		if !tm.HasBody || impl.Methods[tm.Fn.Name] != nil {
+		if !tm.HasBody {
 			continue
 		}
-		methodDecl := a.traitMethodDecls[tm]
+		if gmTrait := a.findTraitGenericTemplateForMethod(trait, tm.Fn.Name); gmTrait != nil {
+			if seen[tm.Fn.Name] {
+				continue
+			}
+			a.genericMethodStore.add(&genericMethod{
+				owner: gmTrait.owner, pkg: gmTrait.pkg, decl: gmTrait.decl, name: tm.Fn.Name,
+				selfType: target, trait: trait, traitKey: trait.Key(), impl: impl,
+				receiver: tm.Receiver, baseSubst: copyTypeSubst(gmTrait.baseSubst), defaultBody: true,
+			})
+			continue
+		}
+		if impl.Methods[tm.Fn.Name] != nil {
+			continue
+		}
+		methodDecl := a.findTraitMethodDecl(tm)
 		if methodDecl == nil {
 			continue
 		}
+		traitSubst := a.traitMethodSubstitution(tm)
+		prevSubst := a.typeSubst
+		a.typeSubst = traitSubst
 		fn, receiver := a.analyzeImplFnSignature(trait, decl, methodDecl, target)
+		a.typeSubst = prevSubst
 		if fn == nil {
 			continue
 		}
@@ -282,7 +349,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		a.globalMethods = append(a.globalMethods, method)
 		pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
 		a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
-			decl: methodDecl, impl: impl, selfType: target, trait: trait, method: method,
+			decl: methodDecl, impl: impl, selfType: target, trait: trait, method: method, subst: traitSubst,
 		})
 	}
 }
@@ -522,11 +589,18 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				continue
 			}
 			seen[nameTok.Text] = true
-			if a.findInherentMethod(target, nameTok.Text) != nil {
+			if a.findInherentMethod(target, nameTok.Text) != nil || a.findGenericInherentMethod(target, nameTok.Text) != nil || a.genericInherentImplHasItem(target, nameTok.Text) {
 				a.reporter.Report(report.NewError(
 					nameTok.Pos, report.DuplicateInherentItem,
 					"type `%s` already has an inherent item named `%s`", target, nameTok.Text,
 				).WithHelp("remove the duplicate or merge the inherent impl blocks"))
+				continue
+			}
+			if len(it.Decl.TypeParams) > 0 {
+				a.genericMethodStore.add(&genericMethod{
+					owner: a, pkg: a.pkg, decl: it.Decl, name: nameTok.Text,
+					selfType: target, inherent: true, receiver: receiverKindFromAST(it.Decl),
+				})
 				continue
 			}
 			fn, receiver := a.analyzeImplFnSignature(nil, decl, it.Decl, target)
@@ -566,6 +640,11 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 }
 
 func (a *Analyzer) isLocalNominal(t types.Type) bool {
+	if n, ok := t.(*types.Nominal); ok && n.PackagePath == a.packagePath {
+		if sym := a.typeSymbols[n.Name]; sym != nil && (sym.nominal != nil || sym.generic != nil) {
+			return true
+		}
+	}
 	for _, sym := range a.typeSymbols {
 		if sym.nominal != nil && types.Equal(sym.nominal, t) {
 			return true
@@ -576,7 +655,7 @@ func (a *Analyzer) isLocalNominal(t types.Type) bool {
 
 func (a *Analyzer) findInherentMethod(selfType types.Type, name string) *hir.Method {
 	for _, m := range a.globalMethods {
-		if m.Inherent && m.Name == name && types.Equal(m.SelfType, selfType) {
+		if m.Inherent && !m.Generic && m.Name == name && types.Equal(m.SelfType, selfType) {
 			return m
 		}
 	}

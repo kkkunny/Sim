@@ -351,6 +351,19 @@ func (p *Parser) skipNewlines() {
 	}
 }
 
+func (p *Parser) skipNewlinesIfNext(kind token.Kind) {
+	if p.current.Kind != token.Newline {
+		return
+	}
+	n := 1
+	for p.peekToken(n).Kind == token.Newline {
+		n++
+	}
+	if p.peekToken(n).Kind == kind {
+		p.skipNewlines()
+	}
+}
+
 func isSeparator(kind token.Kind) bool {
 	return kind == token.Newline || kind == token.Semicolon
 }

@@ -1,0 +1,11 @@
+// 测试内容：泛型枚举实例化类型实参数目错误时报告 invalid-type-arguments
+// 期望：编译错误 invalid-type-arguments，位置覆盖枚举类型名
+//@ error invalid-type-arguments
+type Either<L, R> enum {
+    Left: L,
+    Right: R,
+}
+
+type Bad = ⟦Either⟧<i32>
+
+fn main() {}

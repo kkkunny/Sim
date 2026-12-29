@@ -1,0 +1,13 @@
+// 测试内容：无负载的泛型枚举单元变体在无法推导类型实参时报告推导错误
+// 期望：编译错误 type-argument-inference，位置覆盖变体路径
+//@ error type-argument-inference
+type Maybe<T> enum {
+    None,
+    Some: T,
+}
+
+fn main() {
+    let a = ⟦Maybe::None⟧
+    a;
+    {}
+}

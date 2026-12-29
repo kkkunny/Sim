@@ -222,7 +222,13 @@ func (a *Analyzer) analyzeVariantPattern(pattern *ast.VariantPattern, expected t
 	if a.isPreludeEnumPath(pattern.Path) {
 		return a.analyzePreludeVariantPattern(pattern, expected, scope)
 	}
-	ref, ok := a.resolveEnumVariantPath(pattern.Path, pattern.Position())
+	var ref enumVariantRef
+	var ok bool
+	if tmpl := a.genericEnumTemplateForPath(pattern.Path); tmpl != nil {
+		ref, ok = a.resolveGenericEnumVariantPath(tmpl, pattern.Path, expected, pattern.Position())
+	} else {
+		ref, ok = a.resolveEnumVariantPath(pattern.Path, pattern.Position())
+	}
 	if !ok {
 		return nil, false
 	}

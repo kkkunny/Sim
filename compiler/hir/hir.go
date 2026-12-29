@@ -50,7 +50,10 @@ type Trait struct {
 	PackagePath string
 	// Builtin 标记由编译器内建声明的标准库 trait（Copy/Drop/运算符等），
 	// 用于区分用户在同一包中声明的同名 trait。
-	Builtin     bool
+	Builtin bool
+	// TypeArgs 是泛型 trait 实例化实参的规范键；GenericArgs 保留具体类型实参。
+	TypeArgs    string
+	GenericArgs []types.Type
 	Supertraits []TraitKey
 	Methods     []*TraitMethod
 	AssocTypes  []*TraitAssocType
@@ -58,18 +61,20 @@ type Trait struct {
 }
 
 func (t *Trait) Key() TraitKey {
-	return TraitKey{PackagePath: t.PackagePath, Name: t.Name, Builtin: t.Builtin}
+	return TraitKey{PackagePath: t.PackagePath, Name: t.Name, Builtin: t.Builtin, TypeArgs: t.TypeArgs}
 }
 
 // Method 是一个可被静态解析调用的方法或关联函数：既包括固有项，也包括 trait impl 的具体项。
 type Method struct {
-	Fn          *Function
-	Name        string
-	NamePos     reader.Position
-	SelfType    types.Type
-	Trait       TraitKey // 零值表示固有方法/关联函数
-	Receiver    ReceiverKind
-	Inherent    bool
+	Fn       *Function
+	Name     string
+	NamePos  reader.Position
+	SelfType types.Type
+	Trait    TraitKey // 零值表示固有方法/关联函数
+	Receiver ReceiverKind
+	Inherent bool
+	// Generic 标记由泛型方法单态化生成的实例；实例不参与普通方法查找，避免遮蔽其他实参组合。
+	Generic     bool
 	PackagePath string
 }
 

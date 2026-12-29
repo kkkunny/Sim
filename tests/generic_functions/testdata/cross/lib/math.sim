@@ -1,0 +1,7 @@
+pub type Box<T> struct {
+    pub value: T,
+}
+
+pub fn id<T>(x: T) -> T {
+    return x
+}

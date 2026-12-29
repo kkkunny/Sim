@@ -11,11 +11,15 @@ func (p *Parser) parseImpl() *ast.ImplDecl {
 	if p.failed {
 		return nil
 	}
+	typeParams := p.parseTypeParams()
+	if p.failed {
+		return nil
+	}
 	first := p.parseType()
 	if p.failed {
 		return nil
 	}
-	impl := &ast.ImplDecl{Impl: implTok}
+	impl := &ast.ImplDecl{Impl: implTok, TypeParams: typeParams}
 	if p.current.Kind == token.For {
 		traitRef := typeExprAsTraitRef(first)
 		if traitRef == nil {
@@ -35,6 +39,14 @@ func (p *Parser) parseImpl() *ast.ImplDecl {
 		}
 	} else {
 		impl.Target = first
+	}
+	p.skipNewlinesIfNext(token.Where)
+	impl.Where = p.parseWhereClause()
+	if p.failed {
+		return nil
+	}
+	if len(impl.Where) > 0 {
+		p.skipNewlinesIfNext(token.LBrace)
 	}
 	lbrace := p.expect(token.LBrace, "`{`")
 	if p.failed {

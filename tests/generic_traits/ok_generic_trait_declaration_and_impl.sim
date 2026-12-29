@@ -1,0 +1,30 @@
+// 测试内容：泛型 trait 声明、具体实例化 impl 与约束方法调用
+// 期望：编译并运行成功
+//@ run
+trait Convert<T> {
+    fn convert(self: &Self) -> T
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Convert<i32> for A {
+    fn convert(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+fn get<T: Convert<i32>>(x: &T) -> i32 {
+    return x.convert()
+}
+
+fn main() {
+    let a: A = A { x: 12 }
+    let n: i32 = get(&a)
+    if n != 12 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

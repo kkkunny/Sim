@@ -64,6 +64,28 @@ type Analyzer struct {
 	restrictedLocals        map[*hir.Local]bool
 	indirectDepth           int
 	allowABIFunctionValue   int
+	pkg                     *hir.Package
+	typeSubst               map[string]types.Type
+	genericFuncs            map[string]*genericFn
+	genericTypes            map[string]*genericType
+	genericTraits           map[string]*genericTrait
+	globGenericFuncs        map[string]*genericFn
+	globGenericTypes        map[string]*genericType
+	globGenericTraits       map[string]*genericTrait
+	genericFnInstances      map[*genericFn]map[string]*hir.Function
+	genericTypeInstances    map[*genericType]map[string]types.Type
+	genericTypeStates       map[string]int
+	genericTraitInstances   map[*genericTrait]map[string]*hir.Trait
+	genericMethodStore      *genericMethodStore
+	genericMethodInstances  map[*genericMethod]map[string]*hir.Method
+	traitGenericMethods     map[*hir.TraitMethod]*genericMethod
+	genericImplStore        *genericImplStore
+	genericImplInstances    map[*genericImpl]map[string]*hir.TraitImpl
+	traitMethodSubst        map[*hir.TraitMethod]map[string]types.Type
+	boundTraits             map[hir.TraitKey]bool
+	traitDeclStore          *traitDeclStore
+	hasNewFunctions         bool
+	genericImplSolving      map[string]bool
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -72,29 +94,68 @@ func New(reporter *report.Reporter) *Analyzer {
 
 func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir.SymbolTable) *Analyzer {
 	return &Analyzer{
-		reporter:         reporter,
-		typeCtx:          typeCtx,
-		symbols:          symbols,
-		structFieldPos:   make(map[*types.Struct][]reader.Position),
-		enumVariantPos:   make(map[*types.Enum][]reader.Position),
-		functions:        make(map[string]*hir.Function),
-		consts:           make(map[string]*constSymbol),
-		typeSymbols:      make(map[string]*typeSymbol),
-		traitSymbols:     make(map[string]*traitSymbol),
-		traitMethodDecls: make(map[*hir.TraitMethod]*ast.FnDecl),
-		imports:          make(map[string]*packageExports),
-		globConsts:       make(map[string]*hir.Const),
-		globals:          make(map[string]*globalSymbol),
-		globGlobals:      make(map[string]*hir.Global),
-		globTypes:        make(map[string]types.Type),
-		globTraits:       make(map[string]*hir.Trait),
-		builtinTraits:    make(map[string]*hir.Trait),
-		globFunctions:    make(map[string]*hir.Function),
+		reporter:               reporter,
+		typeCtx:                typeCtx,
+		symbols:                symbols,
+		structFieldPos:         make(map[*types.Struct][]reader.Position),
+		enumVariantPos:         make(map[*types.Enum][]reader.Position),
+		functions:              make(map[string]*hir.Function),
+		consts:                 make(map[string]*constSymbol),
+		typeSymbols:            make(map[string]*typeSymbol),
+		traitSymbols:           make(map[string]*traitSymbol),
+		traitMethodDecls:       make(map[*hir.TraitMethod]*ast.FnDecl),
+		imports:                make(map[string]*packageExports),
+		globConsts:             make(map[string]*hir.Const),
+		globals:                make(map[string]*globalSymbol),
+		globGlobals:            make(map[string]*hir.Global),
+		globTypes:              make(map[string]types.Type),
+		globTraits:             make(map[string]*hir.Trait),
+		builtinTraits:          make(map[string]*hir.Trait),
+		globFunctions:          make(map[string]*hir.Function),
+		genericFuncs:           make(map[string]*genericFn),
+		genericTypes:           make(map[string]*genericType),
+		genericTraits:          make(map[string]*genericTrait),
+		globGenericFuncs:       make(map[string]*genericFn),
+		globGenericTypes:       make(map[string]*genericType),
+		globGenericTraits:      make(map[string]*genericTrait),
+		genericFnInstances:     make(map[*genericFn]map[string]*hir.Function),
+		genericTypeInstances:   make(map[*genericType]map[string]types.Type),
+		genericTypeStates:      make(map[string]int),
+		genericTraitInstances:  make(map[*genericTrait]map[string]*hir.Trait),
+		genericMethodStore:     &genericMethodStore{},
+		genericMethodInstances: make(map[*genericMethod]map[string]*hir.Method),
+		traitGenericMethods:    make(map[*hir.TraitMethod]*genericMethod),
+		genericImplStore:       &genericImplStore{},
+		genericImplInstances:   make(map[*genericImpl]map[string]*hir.TraitImpl),
+		traitMethodSubst:       make(map[*hir.TraitMethod]map[string]types.Type),
+		traitDeclStore:         newTraitDeclStore(),
 	}
 }
 
 func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	pkg := &hir.Package{}
+	a.pkg = pkg
+	a.typeSubst = nil
+	a.genericFuncs = make(map[string]*genericFn)
+	a.genericTypes = make(map[string]*genericType)
+	a.genericTraits = make(map[string]*genericTrait)
+	a.genericFnInstances = make(map[*genericFn]map[string]*hir.Function)
+	a.genericTypeInstances = make(map[*genericType]map[string]types.Type)
+	a.genericTypeStates = make(map[string]int)
+	a.genericTraitInstances = make(map[*genericTrait]map[string]*hir.Trait)
+	a.genericMethodInstances = make(map[*genericMethod]map[string]*hir.Method)
+	a.traitGenericMethods = make(map[*hir.TraitMethod]*genericMethod)
+	a.genericImplInstances = make(map[*genericImpl]map[string]*hir.TraitImpl)
+	a.traitMethodSubst = make(map[*hir.TraitMethod]map[string]types.Type)
+	if a.traitDeclStore == nil {
+		a.traitDeclStore = newTraitDeclStore()
+	}
+	if a.genericImplStore == nil {
+		a.genericImplStore = &genericImplStore{}
+	}
+	if a.genericMethodStore == nil {
+		a.genericMethodStore = &genericMethodStore{}
+	}
 	defined := make(map[string]bool)
 	declPositions := make(map[string]reader.Position)
 	hasMain := false
@@ -140,6 +201,14 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			}
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
+			if len(decl.TypeParams) > 0 {
+				tmpl := &genericFn{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where}
+				if !a.validateGenericParams(tmpl.params) {
+					continue
+				}
+				a.genericFuncs[name] = tmpl
+				continue
+			}
 			if name == "main" && a.packagePath == "" {
 				hasMain = true
 			}
@@ -236,6 +305,15 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			}
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
+			if len(decl.TypeParams) > 0 {
+				tmpl := &genericType{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where, attrs: attrs}
+				if !a.validateGenericParams(tmpl.params) {
+					continue
+				}
+				a.genericTypes[name] = tmpl
+				a.typeSymbols[name] = &typeSymbol{decl: decl, generic: tmpl, attrs: attrs}
+				continue
+			}
 			hirDecl := &hir.TypeDecl{
 				Name:        name,
 				PackagePath: a.packagePath,
@@ -271,6 +349,15 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			}
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
+			if len(decl.TypeParams) > 0 {
+				tmpl := &genericTrait{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where}
+				if !a.validateGenericParams(tmpl.params) {
+					continue
+				}
+				a.genericTraits[name] = tmpl
+				a.traitSymbols[name] = &traitSymbol{decl: decl, generic: tmpl}
+				continue
+			}
 			hirTrait := &hir.Trait{
 				Name:        name,
 				NamePos:     decl.Name.Pos,
@@ -388,6 +475,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		a.processImpl(decl, pkg)
 	}
 	a.checkImplSupertraits()
+	a.checkGenericImplSupertraits()
 	a.checkCopyImpls()
 	a.checkCopyDropConflicts()
 
@@ -415,7 +503,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		a.currentImpl = item.impl
 		a.implSelf = item.selfType
 		a.currentTrait = item.trait
+		prevSubst := a.typeSubst
+		a.typeSubst = item.subst
 		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
+		a.typeSubst = prevSubst
 		a.currentImpl = prevImpl
 		a.implSelf = prevSelf
 		a.currentTrait = prevTrait

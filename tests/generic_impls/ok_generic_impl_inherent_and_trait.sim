@@ -1,0 +1,56 @@
+// 测试内容：泛型固有 impl 与泛型 trait impl 均可单态化并生成代码
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Box<T> {
+    fn get(self: &Self) -> T {
+        return self.value
+    }
+
+    fn make(x: T) -> Box<T> {
+        return Box { value: x }
+    }
+}
+
+type Wrapper<T> struct {
+    pub inner: T,
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Show for A {
+    fn show(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+impl<T: Show> Show for Wrapper<T> {
+    fn show(self: &Self) -> i32 {
+        return self.inner.show()
+    }
+}
+
+fn get_show<T: Show>(x: &T) -> i32 {
+    return x.show()
+}
+
+fn main() {
+    let b: Box<i32> = Box::<i32>::make(6)
+    let n: i32 = b.get()
+    let w: Wrapper<A> = Wrapper { inner: A { x: 4 } }
+    let m: i32 = get_show(&w)
+    if n != 6 || m != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

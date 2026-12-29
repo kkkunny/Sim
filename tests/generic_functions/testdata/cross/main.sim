@@ -1,0 +1,12 @@
+use lib as .
+
+fn main() {
+    let b: Box<i32> = Box { value: 8 }
+    let n: i32 = id(b.value)
+    let m: i64 = id(9)
+    if n != 8 || m != 9 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

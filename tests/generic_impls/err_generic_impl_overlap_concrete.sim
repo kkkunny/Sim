@@ -1,0 +1,24 @@
+// 测试内容：具体 impl 与可能覆盖其类型的泛型 impl 重叠时静态拒绝
+// 期望：编译错误 trait-impl-conflict，位置覆盖具体 impl 的目标类型
+//@ error trait-impl-conflict
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Show for Box<T> {
+    fn show(self: &Self) -> i32 {
+        return 0
+    }
+}
+
+impl Show for ⟦Box⟧<i32> {
+    fn show(self: &Self) -> i32 {
+        return 1
+    }
+}
+
+fn main() {}

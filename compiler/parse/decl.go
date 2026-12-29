@@ -75,9 +75,101 @@ func (p *Parser) parseFnParams() (token.Token, []*ast.Param, token.Token, bool) 
 	return lparen, params, rparen, true
 }
 
+func (p *Parser) parseTypeParams() []*ast.TypeParam {
+	if p.current.Kind != token.Lt {
+		return nil
+	}
+	p.advance()
+	var params []*ast.TypeParam
+	for {
+		param := &ast.TypeParam{}
+		if p.current.Kind == token.Const {
+			param.Const = p.current
+			param.IsConst = true
+			p.advance()
+		}
+		param.Name = p.expect(token.Ident, "type parameter name")
+		if p.failed {
+			return nil
+		}
+		if param.IsConst {
+			param.Colon = p.expect(token.Colon, "`:`")
+			if p.failed {
+				return nil
+			}
+			param.Type = p.parseType()
+			if p.failed {
+				return nil
+			}
+		} else if p.current.Kind == token.Colon {
+			param.Colon = p.current
+			p.advance()
+			param.Bounds = p.parseTraitBounds()
+			if p.failed {
+				return nil
+			}
+		}
+		params = append(params, param)
+		if p.current.Kind == token.Comma {
+			p.advance()
+			if p.current.Kind == token.Gt || p.current.Kind == token.Shr {
+				break
+			}
+			continue
+		}
+		break
+	}
+	if !p.consumeTypeArgGt() {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `>`, found %s", describeToken(p.current))
+		p.failed = true
+		return nil
+	}
+	return params
+}
+
+func (p *Parser) parseWhereClause() []*ast.Constraint {
+	if p.current.Kind != token.Where {
+		return nil
+	}
+	p.advance()
+	p.skipNewlines()
+	var constraints []*ast.Constraint
+	for {
+		typ := p.parseType()
+		if p.failed {
+			return nil
+		}
+		colon := p.expect(token.Colon, "`:`")
+		if p.failed {
+			return nil
+		}
+		p.skipNewlines()
+		bounds := p.parseTraitBounds()
+		if p.failed {
+			return nil
+		}
+		constraints = append(constraints, &ast.Constraint{Type: typ, Colon: colon, Bounds: bounds})
+		if p.current.Kind == token.Comma {
+			p.advance()
+			p.skipNewlines()
+			if p.current.Kind == token.LBrace || p.current.Kind == token.RBrace {
+				break
+			}
+			continue
+		}
+		break
+	}
+	return constraints
+}
+
 func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 	fn := p.expect(token.Fn, "`fn`")
 	name := p.expect(token.Ident, "function name")
+	typeParams := p.parseTypeParams()
+	if p.failed {
+		return nil
+	}
 	lparen, params, rparen, ok := p.parseFnParams()
 	if !ok {
 		return nil
@@ -93,10 +185,18 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 			return nil
 		}
 	}
+	p.skipNewlinesIfNext(token.Where)
+	where := p.parseWhereClause()
+	if p.failed {
+		return nil
+	}
+	if len(where) > 0 {
+		p.skipNewlinesIfNext(token.LBrace)
+	}
 
 	if p.current.Kind != token.LBrace {
 		if allowNoBody {
-			return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result}
+			return &ast.FnDecl{Fn: fn, Name: name, TypeParams: typeParams, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Where: where}
 		}
 		p.expect(token.LBrace, "`{`")
 		return nil
@@ -107,7 +207,7 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 	if p.failed {
 		return nil
 	}
-	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Body: body}
+	return &ast.FnDecl{Fn: fn, Name: name, TypeParams: typeParams, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Where: where, Body: body}
 }
 
 func (p *Parser) parseFnExpr() ast.Expr {
@@ -191,6 +291,7 @@ func (p *Parser) parseUse() *ast.UseDecl {
 func (p *Parser) parseTrait() *ast.TraitDecl {
 	traitTok := p.expect(token.Trait, "`trait`")
 	name := p.expect(token.Ident, "trait name")
+	typeParams := p.parseTypeParams()
 	if p.failed {
 		return nil
 	}
@@ -204,11 +305,19 @@ func (p *Parser) parseTrait() *ast.TraitDecl {
 			return nil
 		}
 	}
+	p.skipNewlinesIfNext(token.Where)
+	where := p.parseWhereClause()
+	if p.failed {
+		return nil
+	}
+	if len(where) > 0 {
+		p.skipNewlinesIfNext(token.LBrace)
+	}
 	lbrace := p.expect(token.LBrace, "`{`")
 	if p.failed {
 		return nil
 	}
-	trait := &ast.TraitDecl{Trait: traitTok, Name: name, Colon: colon, Supertraits: supertraits, LBrace: lbrace}
+	trait := &ast.TraitDecl{Trait: traitTok, Name: name, TypeParams: typeParams, Colon: colon, Supertraits: supertraits, Where: where, LBrace: lbrace}
 	p.skipSeparators()
 	for p.current.Kind != token.RBrace {
 		if p.current.Kind == token.Eof {
@@ -341,6 +450,10 @@ func (p *Parser) parseTraitRef() *ast.TraitRef {
 func (p *Parser) parseTraitMethodSig() *ast.FnDecl {
 	fn := p.expect(token.Fn, "`fn`")
 	name := p.expect(token.Ident, "method name")
+	typeParams := p.parseTypeParams()
+	if p.failed {
+		return nil
+	}
 	lparen, params, rparen, ok := p.parseFnParams()
 	if !ok {
 		return nil
@@ -355,6 +468,14 @@ func (p *Parser) parseTraitMethodSig() *ast.FnDecl {
 			return nil
 		}
 	}
+	p.skipNewlinesIfNext(token.Where)
+	where := p.parseWhereClause()
+	if p.failed {
+		return nil
+	}
+	if len(where) > 0 {
+		p.skipNewlinesIfNext(token.LBrace)
+	}
 	var body *ast.Block
 	if p.current.Kind == token.LBrace {
 		lbrace := p.current
@@ -364,12 +485,13 @@ func (p *Parser) parseTraitMethodSig() *ast.FnDecl {
 			return nil
 		}
 	}
-	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Body: body}
+	return &ast.FnDecl{Fn: fn, Name: name, TypeParams: typeParams, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Where: where, Body: body}
 }
 
 func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 	typeTok := p.expect(token.Type, "`type`")
 	name := p.expect(token.Ident, "type name")
+	typeParams := p.parseTypeParams()
 	if p.failed {
 		return nil
 	}
@@ -379,9 +501,10 @@ func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 			return nil
 		}
 		return &ast.TypeDecl{
-			Type:   typeTok,
-			Name:   name,
-			Struct: body,
+			Type:       typeTok,
+			Name:       name,
+			TypeParams: typeParams,
+			Struct:     body,
 		}
 	}
 	if p.current.Kind == token.Enum {
@@ -390,15 +513,17 @@ func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 			return nil
 		}
 		return &ast.TypeDecl{
-			Type: typeTok,
-			Name: name,
-			Enum: body,
+			Type:       typeTok,
+			Name:       name,
+			TypeParams: typeParams,
+			Enum:       body,
 		}
 	}
 	if allowNoBody && (isSeparator(p.current.Kind) || p.current.Kind == token.Eof) {
 		return &ast.TypeDecl{
-			Type: typeTok,
-			Name: name,
+			Type:       typeTok,
+			Name:       name,
+			TypeParams: typeParams,
 		}
 	}
 	var assign token.Token
@@ -413,6 +538,7 @@ func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 	return &ast.TypeDecl{
 		Type:       typeTok,
 		Name:       name,
+		TypeParams: typeParams,
 		Assign:     assign,
 		Underlying: underlying,
 	}
@@ -842,6 +968,14 @@ func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 			return nil
 		}
 		args = append(args, arg)
+		if p.current.Kind == token.Assign {
+			p.reporter.Report(report.NewError(
+				p.current.Pos, report.InvalidTypeArguments,
+				"associated type equality constraints are not supported",
+			).WithHelp("use a generic method with an associated type projection instead of `Trait<Item = T>`"))
+			p.failed = true
+			return nil
+		}
 		if p.current.Kind == token.Comma {
 			p.advance()
 			if p.current.Kind == token.Gt || p.current.Kind == token.Shr {

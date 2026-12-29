@@ -23,7 +23,13 @@ type enumVariantRef struct {
 
 func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
 	if sym, ok := a.typeSymbols[name]; ok {
+		if sym.generic != nil {
+			return nil, true
+		}
 		return a.resolveTypeSymbol(sym, sym.decl.Name.Pos), true
+	}
+	if _, ok := a.genericTypes[name]; ok {
+		return nil, true
 	}
 	if t, ok := a.globTypes[name]; ok {
 		return t, true
@@ -36,6 +42,12 @@ func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
 
 func (a *Analyzer) hasNamedType(name string) bool {
 	if _, ok := a.typeSymbols[name]; ok {
+		return true
+	}
+	if _, ok := a.genericTypes[name]; ok {
+		return true
+	}
+	if _, ok := a.globGenericTypes[name]; ok {
 		return true
 	}
 	_, ok := a.globTypes[name]
@@ -295,6 +307,9 @@ func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr, expected types.Ty
 	if a.isPreludeEnumPath(expr.Path) {
 		return a.analyzePreludeVariantValue(expr, expected)
 	}
+	if tmpl := a.genericEnumTemplateForPath(expr.Path); tmpl != nil {
+		return a.analyzeGenericEnumVariantValue(expr, tmpl, expected)
+	}
 	ref, ok := a.resolveEnumVariantPath(expr.Path, expr.Position())
 	if !ok {
 		return nil, nil
@@ -314,9 +329,12 @@ func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr, expected types.Ty
 	}, ref.typ
 }
 
-func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type) {
+func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Token, typeArgs []ast.TypeExpr, expected types.Type) (hir.Expr, types.Type) {
 	if a.isPreludeEnumPath(path) {
 		return a.analyzePreludeConstruction(expr, path, expected)
+	}
+	if tmpl := a.genericEnumTemplateForPath(path); tmpl != nil {
+		return a.analyzeGenericEnumConstruction(expr, path, tmpl, typeArgs, expected)
 	}
 	ref, ok := a.resolveEnumVariantPath(path, expr.Position())
 	if !ok {

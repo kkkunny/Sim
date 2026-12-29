@@ -1,0 +1,4 @@
+// 测试内容：泛型固有 impl 只能为当前包定义的类型编写
+// 期望：编译错误 inherent-impl-foreign，位置覆盖 impl 目标类型
+//@ project testdata/inherent_foreign
+//@ error inherent-impl-foreign

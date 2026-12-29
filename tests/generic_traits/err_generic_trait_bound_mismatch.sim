@@ -1,0 +1,27 @@
+// 测试内容：泛型 trait 不同类型实参是不同 trait 实例，约束不满足时报告缺失实现
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+trait Convert<T> {
+    fn convert(self: &Self) -> T
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Convert<i32> for A {
+    fn convert(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+fn get<T: Convert<i64>>(x: &T) -> i64 {
+    return x.convert()
+}
+
+fn main() {
+    let a: A = A { x: 1 }
+    let n: i64 = ⟦get(&a)⟧
+    n;
+    {}
+}

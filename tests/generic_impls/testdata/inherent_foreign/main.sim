@@ -1,0 +1,9 @@
+use lib as .
+
+impl<T> ⟦Box⟧<T> {
+    fn get(self: &Self) -> T {
+        return self.value
+    }
+}
+
+fn main() {}

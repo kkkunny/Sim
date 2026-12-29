@@ -23,22 +23,37 @@ type exportedType struct {
 }
 
 type packageExports struct {
-	Path      string
-	Functions map[string]*hir.Function
-	Consts    map[string]*hir.Const
-	Globals   map[string]*hir.Global
-	Types     map[string]exportedType
-	Traits    map[string]*hir.Trait
+	Path             string
+	Functions        map[string]*hir.Function
+	GenericFunctions map[string]*genericFn
+	Consts           map[string]*hir.Const
+	Globals          map[string]*hir.Global
+	Types            map[string]exportedType
+	GenericTypes     map[string]*genericType
+	Traits           map[string]*hir.Trait
+	GenericTraits    map[string]*genericTrait
 }
 
 func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 	exp := &packageExports{
-		Path:      pkg.Path,
-		Functions: make(map[string]*hir.Function),
-		Consts:    make(map[string]*hir.Const),
-		Globals:   make(map[string]*hir.Global),
-		Types:     make(map[string]exportedType),
-		Traits:    make(map[string]*hir.Trait),
+		Path:             pkg.Path,
+		Functions:        make(map[string]*hir.Function),
+		GenericFunctions: make(map[string]*genericFn),
+		Consts:           make(map[string]*hir.Const),
+		Globals:          make(map[string]*hir.Global),
+		Types:            make(map[string]exportedType),
+		GenericTypes:     make(map[string]*genericType),
+		Traits:           make(map[string]*hir.Trait),
+		GenericTraits:    make(map[string]*genericTrait),
+	}
+	for name, tmpl := range a.genericFuncs {
+		exp.GenericFunctions[name] = tmpl
+	}
+	for name, tmpl := range a.genericTypes {
+		exp.GenericTypes[name] = tmpl
+	}
+	for name, tmpl := range a.genericTraits {
+		exp.GenericTraits[name] = tmpl
 	}
 	for _, fn := range pkg.Functions {
 		exp.Functions[fn.Name] = fn
@@ -70,10 +85,18 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 	typeCtx := types.NewContext()
 	symbols := hir.NewSymbolTable()
 	program := &hir.Program{Types: typeCtx, Symbols: symbols}
+	var analyzers []*Analyzer
 	var globalImpls []*hir.TraitImpl
 	var globalMethods []*hir.Method
+	methodStore := &genericMethodStore{}
+	implStore := &genericImplStore{}
+	traitStore := newTraitDeclStore()
 	for _, input := range inputs {
 		a := newAnalyzer(reporter, typeCtx, symbols)
+		analyzers = append(analyzers, a)
+		a.genericMethodStore = methodStore
+		a.genericImplStore = implStore
+		a.traitDeclStore = traitStore
 		a.packagePath = input.Path
 		a.projectPackages = exports
 		a.globalImpls = append(a.globalImpls, globalImpls...)
@@ -92,6 +115,16 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 		globalMethods = append(globalMethods, pkg.Methods...)
 		exports[input.Path] = a.buildPackageExports(pkg)
 		program.Packages = append(program.Packages, pkg)
+	}
+	if !reporter.HasErrors() {
+		for _, a := range analyzers {
+			if a == nil || a.pkg == nil || !a.hasNewFunctions {
+				continue
+			}
+			a.analyzeClosures(a.pkg)
+			a.checkMoves(a.pkg)
+			a.checkBorrows(a.pkg)
+		}
 	}
 	return program
 }
@@ -189,13 +222,16 @@ func tokenTexts(segments []token.Token) []string {
 }
 
 type exportedItem struct {
-	name  string
-	kind  int // 0 func, 1 const, 2 type, 3 trait, 4 global
-	fn    *hir.Function
-	c     *hir.Const
-	g     *hir.Global
-	typ   types.Type
-	trait *hir.Trait
+	name         string
+	kind         int // 0 func, 1 const, 2 type, 3 trait, 4 global, 5 generic fn, 6 generic type, 7 generic trait
+	fn           *hir.Function
+	c            *hir.Const
+	g            *hir.Global
+	typ          types.Type
+	trait        *hir.Trait
+	genericFn    *genericFn
+	genericType  *genericType
+	genericTrait *genericTrait
 }
 
 func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
@@ -222,6 +258,11 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				items = append(items, exportedItem{name: name, kind: 0, fn: fn})
 			}
 		}
+		for name, tmpl := range exp.GenericFunctions {
+			if tmpl.decl.Pub {
+				items = append(items, exportedItem{name: name, kind: 5, genericFn: tmpl})
+			}
+		}
 		for name, c := range exp.Consts {
 			if c.Pub {
 				items = append(items, exportedItem{name: name, kind: 1, c: c})
@@ -237,9 +278,19 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				items = append(items, exportedItem{name: name, kind: 2, typ: t.Type})
 			}
 		}
+		for name, tmpl := range exp.GenericTypes {
+			if tmpl.decl.Pub {
+				items = append(items, exportedItem{name: name, kind: 6, genericType: tmpl})
+			}
+		}
 		for name, tr := range exp.Traits {
 			if tr.Pub {
 				items = append(items, exportedItem{name: name, kind: 3, trait: tr})
+			}
+		}
+		for name, tmpl := range exp.GenericTraits {
+			if tmpl.decl.Pub {
+				items = append(items, exportedItem{name: name, kind: 7, genericTrait: tmpl})
 			}
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
@@ -263,6 +314,15 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			if !conflict {
 				_, conflict = a.globTraits[item.name]
 			}
+			if !conflict {
+				_, conflict = a.globGenericFuncs[item.name]
+			}
+			if !conflict {
+				_, conflict = a.globGenericTypes[item.name]
+			}
+			if !conflict {
+				_, conflict = a.globGenericTraits[item.name]
+			}
 			if conflict {
 				a.reporter.Report(report.NewError(
 					use.Position(), report.ImportConflict,
@@ -281,6 +341,12 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				a.globTraits[item.name] = item.trait
 			case 4:
 				a.globGlobals[item.name] = item.g
+			case 5:
+				a.globGenericFuncs[item.name] = item.genericFn
+			case 6:
+				a.globGenericTypes[item.name] = item.genericType
+			case 7:
+				a.globGenericTraits[item.name] = item.genericTrait
 			}
 		}
 		return
@@ -308,6 +374,15 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 	}
 	if !conflict {
 		_, conflict = a.globTraits[alias]
+	}
+	if !conflict {
+		_, conflict = a.globGenericFuncs[alias]
+	}
+	if !conflict {
+		_, conflict = a.globGenericTypes[alias]
+	}
+	if !conflict {
+		_, conflict = a.globGenericTraits[alias]
 	}
 	if conflict {
 		a.reporter.Report(report.NewError(

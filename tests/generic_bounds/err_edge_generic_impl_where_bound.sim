@@ -1,0 +1,27 @@
+// 测试内容：泛型 impl 的 where 约束不满足时该 impl 不成立，相关约束报告缺失实现
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Show for Box<T> where T: Show {
+    fn show(self: &Self) -> i32 {
+        return 0
+    }
+}
+
+fn show_it<T: Show>(x: &T) -> i32 {
+    return x.show()
+}
+
+fn main() {
+    let b: Box<i32> = Box { value: 1 }
+    let n: i32 = ⟦show_it(&b)⟧
+    n;
+    {}
+}

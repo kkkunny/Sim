@@ -1,0 +1,15 @@
+// 测试内容：where 子句中的约束同样在实例化点检查并报告缺失实现
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+fn need<T>() where T: Show {
+    let _ = 0
+}
+
+fn main() {
+    ⟦need::<i32>()⟧
+    {}
+}

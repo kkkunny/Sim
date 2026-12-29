@@ -10,17 +10,23 @@ type TraitKey struct {
 	PackagePath string
 	Name        string
 	Builtin     bool
+	// TypeArgs 是泛型 trait 实例化实参的规范键；非泛型 trait 为空。
+	TypeArgs string
 }
 
 func (k TraitKey) String() string {
-	if k.PackagePath == "" {
-		return k.Name
+	name := k.Name
+	if k.TypeArgs != "" {
+		name += "<" + k.TypeArgs + ">"
 	}
-	return k.PackagePath + "::" + k.Name
+	if k.PackagePath == "" {
+		return name
+	}
+	return k.PackagePath + "::" + name
 }
 
 func (k TraitKey) IsZero() bool {
-	return k.PackagePath == "" && k.Name == "" && !k.Builtin
+	return k.PackagePath == "" && k.Name == "" && !k.Builtin && k.TypeArgs == ""
 }
 
 // SymbolTable 是程序级符号索引，后端的符号引用都经由这里解析。

@@ -1,0 +1,20 @@
+// 测试内容：泛型方法显式泛型实参数目错误时报告 invalid-type-arguments
+// 期望：编译错误 invalid-type-arguments，位置覆盖第一个泛型实参
+//@ error invalid-type-arguments
+type Box<T> struct {
+    pub value: T,
+}
+
+impl Box<i32> {
+    fn convert<U>(self: &Self, x: U) -> U {
+        let _ = self.value
+        return x
+    }
+}
+
+fn main() {
+    let b: Box<i32> = Box { value: 1 }
+    let n: i32 = b.convert::<⟦i32⟧, i64>(2)
+    n;
+    {}
+}

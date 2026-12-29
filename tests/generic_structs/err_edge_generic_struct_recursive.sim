@@ -1,0 +1,11 @@
+// 测试内容：泛型结构体按值直接自包含仍属于递归类型错误
+// 期望：编译错误 recursive-type，位置覆盖字段中的自引用类型名
+//@ error recursive-type
+type Node<T> struct {
+    value: T,
+    next: ⟦Node⟧<T>,
+}
+
+type Bad = Node<i32>
+
+fn main() {}

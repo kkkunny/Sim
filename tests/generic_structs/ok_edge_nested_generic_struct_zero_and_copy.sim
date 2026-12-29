@@ -1,0 +1,24 @@
+// 测试内容：嵌套泛型结构体实例化、零值与按值复制语义相互独立
+// 期望：编译并运行成功
+//@ run
+type Box<T> struct {
+    pub value: T,
+}
+
+type Pair<T> struct {
+    pub left: T,
+    pub right: T,
+}
+
+impl Copy for Box<i32> {}
+
+fn main() {
+    let a: Box<Box<i32>> = Box { value: Box { value: 5 } }
+    let z: Pair<Box<i32>>
+    let p = Pair { left: a.value, right: z.left }
+    if p.left.value != 5 || p.right.value != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

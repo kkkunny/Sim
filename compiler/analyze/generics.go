@@ -1,0 +1,1939 @@
+package analyze
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+// genericFn 是泛型函数模板；实际 HIR 函数在单态化实例化时生成。
+type genericFn struct {
+	owner  *Analyzer
+	pkg    *hir.Package
+	decl   *ast.FnDecl
+	name   string
+	params []*ast.TypeParam
+	where  []*ast.Constraint
+}
+
+// genericType 是泛型类型（struct/enum/别名/新类型）模板。
+type genericType struct {
+	owner  *Analyzer
+	pkg    *hir.Package
+	decl   *ast.TypeDecl
+	name   string
+	params []*ast.TypeParam
+	where  []*ast.Constraint
+	attrs  declAttrInfo
+}
+
+// genericTrait 是泛型 trait 模板（在 todo 101 中扩展）。
+type genericTrait struct {
+	owner  *Analyzer
+	pkg    *hir.Package
+	decl   *ast.TraitDecl
+	name   string
+	params []*ast.TypeParam
+	where  []*ast.Constraint
+}
+
+func (a *Analyzer) validateGenericParams(params []*ast.TypeParam) bool {
+	seen := make(map[string]bool, len(params))
+	ok := true
+	for _, param := range params {
+		if seen[param.Name.Text] {
+			a.reporter.Report(report.NewError(
+				param.Name.Pos, report.DuplicateDeclaration,
+				"generic parameter `%s` is already defined", param.Name.Text,
+			))
+			ok = false
+		}
+		seen[param.Name.Text] = true
+	}
+	return ok
+}
+
+func genericParamNames(params []*ast.TypeParam) []string {
+	names := make([]string, len(params))
+	for i, p := range params {
+		names[i] = p.Name.Text
+	}
+	return names
+}
+
+func (a *Analyzer) genericParamIndex(params []*ast.TypeParam, name string) int {
+	for i, p := range params {
+		if p.Name.Text == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func typeArgKey(args []types.Type) string {
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		parts[i] = types.Key(arg)
+	}
+	return strings.Join(parts, ",")
+}
+
+func typeListString(args []types.Type) string {
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		parts[i] = arg.String()
+	}
+	return strings.Join(parts, ", ")
+}
+
+// typeSubstLookup 在泛型实例化上下文中查询类型参数替换。
+func (a *Analyzer) typeSubstLookup(name string) (types.Type, bool) {
+	if a.typeSubst == nil {
+		return nil, false
+	}
+	t, ok := a.typeSubst[name]
+	return t, ok
+}
+
+// typeExprContainsUnbound 报告类型表达式是否还含有尚未绑定的类型参数。
+func typeExprContainsUnbound(expr ast.TypeExpr, subst map[string]types.Type, paramNames map[string]bool) bool {
+	if expr == nil {
+		return false
+	}
+	switch t := expr.(type) {
+	case *ast.TypeName:
+		if len(t.Args) == 0 && paramNames[t.Name.Text] {
+			_, ok := subst[t.Name.Text]
+			return !ok
+		}
+		for _, arg := range t.Args {
+			if typeExprContainsUnbound(arg, subst, paramNames) {
+				return true
+			}
+		}
+		return false
+	case *ast.TypePath:
+		for _, arg := range t.Args {
+			if typeExprContainsUnbound(arg, subst, paramNames) {
+				return true
+			}
+		}
+		return false
+	case *ast.RefType:
+		return typeExprContainsUnbound(t.Elem, subst, paramNames)
+	case *ast.ArrayType:
+		return typeExprContainsUnbound(t.Elem, subst, paramNames)
+	case *ast.TupleType:
+		for _, elem := range t.Elems {
+			if typeExprContainsUnbound(elem, subst, paramNames) {
+				return true
+			}
+		}
+		return false
+	case *ast.FunctionType:
+		for _, p := range t.Params {
+			if typeExprContainsUnbound(p, subst, paramNames) {
+				return true
+			}
+		}
+		return typeExprContainsUnbound(t.Result, subst, paramNames)
+	default:
+		return false
+	}
+}
+
+// bindTypePattern 将参数类型模式（可能含类型参数）与实参类型匹配，把绑定的类型参数写入 subst。
+// weak 记录由无上下文数值字面量推导出的弱绑定，后续更强的实参类型可以覆盖它。
+func (a *Analyzer) bindTypePattern(expr ast.TypeExpr, actual types.Type, subst map[string]types.Type, weak map[string]bool, paramNames map[string]bool, actualWeak bool) bool {
+	if expr == nil || actual == nil {
+		return false
+	}
+	switch pat := expr.(type) {
+	case *ast.TypeName:
+		if len(pat.Args) == 0 && paramNames[pat.Name.Text] {
+			name := pat.Name.Text
+			if existing, ok := subst[name]; ok {
+				if types.Equal(existing, actual) {
+					if weak[name] && !actualWeak {
+						weak[name] = false
+					}
+					return true
+				}
+				if weak[name] && !actualWeak {
+					subst[name] = actual
+					weak[name] = false
+					return true
+				}
+				return false
+			}
+			subst[name] = actual
+			weak[name] = actualWeak
+			return true
+		}
+		// 具体名义类型/预导入泛型类型模式：递归匹配类型实参。
+		if len(pat.Args) > 0 {
+			n, ok := actual.(*types.Nominal)
+			if !ok || n.Name != pat.Name.Text {
+				return false
+			}
+			if len(n.TypeArgs) != len(pat.Args) {
+				return false
+			}
+			for i, argExpr := range pat.Args {
+				if !a.bindTypePattern(argExpr, n.TypeArgs[i], subst, weak, paramNames, actualWeak) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	case *ast.TypePath:
+		if len(pat.Args) > 0 {
+			n, ok := actual.(*types.Nominal)
+			if !ok || len(n.TypeArgs) != len(pat.Args) {
+				return false
+			}
+			last := pat.Segments[len(pat.Segments)-1].Text
+			if n.Name != last {
+				return false
+			}
+			for i, argExpr := range pat.Args {
+				if !a.bindTypePattern(argExpr, n.TypeArgs[i], subst, weak, paramNames, actualWeak) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	case *ast.RefType:
+		ref, ok := actual.(*types.Ref)
+		if !ok || ref.Mutable != pat.Mutable {
+			return false
+		}
+		return a.bindTypePattern(pat.Elem, ref.Elem, subst, weak, paramNames, actualWeak)
+	case *ast.TupleType:
+		tuple, ok := actual.(*types.Tuple)
+		if !ok || len(tuple.Elems) != len(pat.Elems) {
+			return false
+		}
+		for i, elem := range pat.Elems {
+			if !a.bindTypePattern(elem, tuple.Elems[i], subst, weak, paramNames, actualWeak) {
+				return false
+			}
+		}
+		return true
+	case *ast.ArrayType:
+		arr, ok := actual.(*types.Array)
+		if !ok {
+			return false
+		}
+		return a.bindTypePattern(pat.Elem, arr.Elem, subst, weak, paramNames, actualWeak)
+	case *ast.FunctionType:
+		fn, ok := actual.(*types.Function)
+		if !ok || len(fn.Params) != len(pat.Params) {
+			return false
+		}
+		for i, p := range pat.Params {
+			if !a.bindTypePattern(p, fn.Params[i], subst, weak, paramNames, actualWeak) {
+				return false
+			}
+		}
+		return a.bindTypePattern(pat.Result, fn.Result, subst, weak, paramNames, actualWeak)
+	default:
+		return false
+	}
+}
+
+func (a *Analyzer) resolveBoundTraits(tmplOwner *Analyzer, params []*ast.TypeParam, subst map[string]types.Type) map[string][]*hir.Trait {
+	result := make(map[string][]*hir.Trait)
+	savedSubst := tmplOwner.typeSubst
+	tmplOwner.typeSubst = subst
+	defer func() { tmplOwner.typeSubst = savedSubst }()
+	for _, param := range params {
+		for _, ref := range param.Bounds {
+			if trait := tmplOwner.resolveTraitRef(ref); trait != nil {
+				result[param.Name.Text] = append(result[param.Name.Text], trait)
+			}
+		}
+	}
+	return result
+}
+
+func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
+	if trait == nil || t == nil {
+		return false
+	}
+	if isCopyTrait(trait.Key()) {
+		return a.typeCtx.IsCopy(t)
+	}
+	if a.findTraitImpl(trait, t) != nil {
+		return true
+	}
+	// 父 trait 传递：实现子 trait 即满足父 trait。
+	for _, impl := range a.globalImpls {
+		if impl == nil || !types.Equal(impl.SelfType, t) {
+			continue
+		}
+		implTrait := a.traitByKey(impl.Trait)
+		if implTrait != nil && a.traitHasSupertrait(implTrait, trait) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypeParam, where []*ast.Constraint, subst map[string]types.Type, pos reader.Position, reportMissing bool) (bool, map[hir.TraitKey]bool) {
+	bounds := make(map[string][]*hir.Trait)
+	savedSubst := tmplOwner.typeSubst
+	tmplOwner.typeSubst = subst
+	defer func() { tmplOwner.typeSubst = savedSubst }()
+	for _, param := range params {
+		for _, ref := range param.Bounds {
+			if trait := tmplOwner.resolveTraitRef(ref); trait != nil {
+				bounds[param.Name.Text] = append(bounds[param.Name.Text], trait)
+			}
+		}
+	}
+	boundTraits := make(map[hir.TraitKey]bool)
+	var addTrait func(t *hir.Trait)
+	addTrait = func(t *hir.Trait) {
+		if t == nil || boundTraits[t.Key()] {
+			return
+		}
+		boundTraits[t.Key()] = true
+		for _, parentKey := range t.Supertraits {
+			if p := tmplOwner.traitByKey(parentKey); p != nil {
+				addTrait(p)
+			}
+		}
+	}
+	ok := true
+	for _, param := range params {
+		arg := subst[param.Name.Text]
+		for _, trait := range bounds[param.Name.Text] {
+			addTrait(trait)
+			if arg == nil {
+				continue
+			}
+			if !a.typeImplementsTrait(trait, arg) {
+				ok = false
+				if reportMissing {
+					a.reporter.Report(report.NewError(
+						pos, report.MissingTraitImpl,
+						"type `%s` does not implement trait `%s` required by `%s`", arg, trait.Name, param.Name.Text,
+					).WithHelp("implement `%s` for `%s` or relax the bound", trait.Name, arg))
+				}
+			}
+		}
+	}
+	for _, constraint := range where {
+		if constraint == nil {
+			continue
+		}
+		var typ types.Type
+		if constraint.Type != nil {
+			saved := tmplOwner.typeSubst
+			tmplOwner.typeSubst = subst
+			typ = tmplOwner.resolveTypeExprAt(constraint.Type, typePosForbidden)
+			tmplOwner.typeSubst = saved
+		}
+		if typ == nil {
+			continue
+		}
+		for _, ref := range constraint.Bounds {
+			trait := tmplOwner.resolveTraitRef(ref)
+			if trait == nil {
+				continue
+			}
+			addTrait(trait)
+			if !a.typeImplementsTrait(trait, typ) {
+				ok = false
+				if reportMissing {
+					a.reporter.Report(report.NewError(
+						pos, report.MissingTraitImpl,
+						"type `%s` does not implement trait `%s`", typ, trait.Name,
+					).WithHelp("implement `%s` for `%s` or add the required implementation", trait.Name, typ))
+				}
+			}
+		}
+	}
+	return ok, boundTraits
+}
+
+func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requester *Analyzer, pos reader.Position) *hir.Function {
+	if tmpl == nil || len(args) != len(tmpl.params) {
+		a.reporter.Report(report.NewError(
+			pos, report.InvalidTypeArguments,
+			"generic function `%s` expects %d type argument(s), found %d", tmpl.name, len(tmpl.params), len(args),
+		))
+		return nil
+	}
+	owner := tmpl.owner
+	key := typeArgKey(args)
+	if owner.genericFnInstances[tmpl] == nil {
+		owner.genericFnInstances[tmpl] = make(map[string]*hir.Function)
+	}
+	if existing := owner.genericFnInstances[tmpl][key]; existing != nil {
+		return existing
+	}
+
+	name := fmt.Sprintf("$generic$%s$%d", tmpl.name, owner.hiddenCounter)
+	owner.hiddenCounter++
+	fn := &hir.Function{
+		Name:           name,
+		NamePos:        tmpl.decl.Name.Pos,
+		PackagePath:    owner.packagePath,
+		ExplicitResult: tmpl.decl.Result != nil,
+		Result:         types.UnitType,
+		Pos:            tmpl.decl.Position(),
+		DisplayName:    tmpl.name + "<" + typeListString(args) + ">",
+	}
+	owner.symbols.AddFunction(fn)
+	owner.hasNewFunctions = true
+	if owner.pkg != nil {
+		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
+	}
+	owner.genericFnInstances[tmpl][key] = fn
+
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for i, param := range tmpl.params {
+		subst[param.Name.Text] = args[i]
+	}
+	savedSubst := owner.typeSubst
+	savedFn := owner.currentFunction
+	savedScope := owner.scope
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	savedLoops := owner.loops
+	savedConst := owner.constMode
+	savedGlobImpls := owner.globalImpls
+	savedGlobMethods := owner.globalMethods
+	savedHiddenLen := len(owner.hiddenFunctions)
+	owner.typeSubst = subst
+	owner.currentFunction = nil
+	owner.scope = nil
+	owner.currentTrait = nil
+	owner.currentImpl = nil
+	owner.implSelf = nil
+	owner.loops = nil
+	owner.constMode = false
+	if requester != nil && requester != owner {
+		// 跨包实例化时使用调用方可见的最新 impl/method 集合。
+		owner.globalImpls = requester.globalImpls
+		owner.globalMethods = requester.globalMethods
+	}
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentFunction = savedFn
+		owner.scope = savedScope
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+		owner.loops = savedLoops
+		owner.constMode = savedConst
+		owner.globalImpls = savedGlobImpls
+		owner.globalMethods = savedGlobMethods
+	}()
+
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	if ok, bound := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true); !ok {
+		return nil
+	} else {
+		savedBounds := owner.boundTraits
+		merged := make(map[hir.TraitKey]bool)
+		for k := range savedBounds {
+			merged[k] = true
+		}
+		if requester != nil {
+			for k := range requester.boundTraits {
+				merged[k] = true
+			}
+		}
+		for k := range bound {
+			merged[k] = true
+		}
+		owner.boundTraits = merged
+		defer func() { owner.boundTraits = savedBounds }()
+	}
+	if tmpl.decl.Result != nil {
+		result := owner.resolveTypeExprAt(tmpl.decl.Result, typePosForbidden)
+		if result != nil {
+			fn.Result = result
+			if typeContainsForbiddenRef(result) {
+				owner.reportReferenceEscape(tmpl.decl.Result.Position(), "reference type is not allowed in a function return type")
+			}
+		} else {
+			fn.Result = nil
+		}
+	}
+	seen := make(map[string]bool, len(tmpl.decl.Params))
+	for _, param := range tmpl.decl.Params {
+		if param.Name.Kind == token.Self {
+			owner.reporter.Report(report.NewError(
+				param.Name.Pos, report.InvalidSelfContext,
+				"`self` is only allowed as a receiver in trait or impl methods",
+			))
+			continue
+		}
+		paramType := owner.resolveTypeExprAt(param.Type, typePosParam)
+		if paramType == nil {
+			continue
+		}
+		if types.Equal(paramType, types.UnitType) {
+			owner.reporter.Report(report.NewError(
+				param.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			))
+			continue
+		}
+		if seen[param.Name.Text] {
+			owner.reporter.Report(report.NewError(
+				param.Name.Pos, report.DuplicateParameter,
+				"parameter `%s` is already defined", param.Name.Text,
+			))
+			continue
+		}
+		seen[param.Name.Text] = true
+		fn.Params = append(fn.Params, &hir.Param{
+			Local: &hir.Local{
+				Name:    param.Name.Text,
+				Pos:     param.Name.Pos,
+				Type:    paramType,
+				Mutable: param.Mut,
+			},
+			Pos: param.Position(),
+		})
+	}
+	if tmpl.decl.Body == nil {
+		fn.Body = &hir.Block{Pos: tmpl.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
+	} else {
+		fn.Body = owner.analyzeFunctionBody(tmpl.decl, fn)
+	}
+	// 泛型函数体中新生成的闭包/零值函数登记到所属包。
+	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
+		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
+	}
+	return fn
+}
+
+func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, requester *Analyzer, pos reader.Position) types.Type {
+	if tmpl == nil || len(args) != len(tmpl.params) {
+		a.reporter.Report(report.NewError(
+			pos, report.InvalidTypeArguments,
+			"generic type `%s` expects %d type argument(s), found %d", tmpl.name, len(tmpl.params), len(args),
+		))
+		return nil
+	}
+	owner := tmpl.owner
+	key := typeArgKey(args)
+	if owner.genericTypeInstances[tmpl] == nil {
+		owner.genericTypeInstances[tmpl] = make(map[string]types.Type)
+	}
+	if existing := owner.genericTypeInstances[tmpl][key]; existing != nil {
+		return existing
+	}
+	stateKey := fmt.Sprintf("%p:%s", tmpl, key)
+	if owner.genericTypeStates[stateKey] == 1 {
+		if owner.indirectDepth > 0 {
+			return owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
+		}
+		owner.reporter.Report(report.NewError(
+			pos, report.RecursiveType,
+			"type `%s` is defined recursively", tmpl.name,
+		).WithHelp("remove the by-value recursive reference; recursive types have infinite size"))
+		return nil
+	}
+	owner.genericTypeStates[stateKey] = 1
+	defer delete(owner.genericTypeStates, stateKey)
+
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for i, param := range tmpl.params {
+		subst[param.Name.Text] = args[i]
+	}
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true); !ok {
+		return nil
+	}
+	savedSubst := owner.typeSubst
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	savedGlobImpls := owner.globalImpls
+	savedGlobMethods := owner.globalMethods
+	owner.typeSubst = subst
+	owner.currentTrait = nil
+	owner.currentImpl = nil
+	owner.implSelf = nil
+	if requester != nil && requester != owner {
+		owner.globalImpls = requester.globalImpls
+		owner.globalMethods = requester.globalMethods
+	}
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+		owner.globalImpls = savedGlobImpls
+		owner.globalMethods = savedGlobMethods
+	}()
+
+	decl := tmpl.decl
+	if decl.Assign.Kind == token.Assign {
+		resolved := owner.resolveTypeExprAt(decl.Underlying, typePosForbidden)
+		if resolved != nil {
+			owner.genericTypeInstances[tmpl][key] = resolved
+		}
+		return resolved
+	}
+	nominal := owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
+	if nominal.Underlying != nil {
+		owner.genericTypeInstances[tmpl][key] = nominal
+		return nominal
+	}
+	var underlying types.Type
+	switch {
+	case decl.Struct != nil:
+		st, ok := owner.resolveStructFields(decl)
+		if !ok {
+			return nil
+		}
+		underlying = st
+	case decl.Enum != nil:
+		en, ok := owner.resolveEnumVariants(decl)
+		if !ok {
+			return nil
+		}
+		underlying = en
+	case decl.Underlying != nil:
+		underlying = owner.resolveTypeExprAt(decl.Underlying, typePosForbidden)
+		if underlying == nil {
+			return nil
+		}
+	case tmpl.attrs.opaquePresent:
+		underlying = nil
+	default:
+		owner.reporter.Report(report.NewError(
+			decl.Name.Pos, report.MissingTypeBody,
+			"type `%s` requires a body", decl.Name.Text,
+		))
+		return nil
+	}
+	if underlying != nil && typeContainsForbiddenRef(underlying) {
+		owner.reportReferenceEscape(pos, "reference type is not allowed in a generic type's storage")
+		return nil
+	}
+	owner.typeCtx.SetNominalUnderlying(nominal, underlying)
+	info := types.NominalInfo{MustUse: tmpl.attrs.mustUse}
+	if tmpl.attrs.reprC {
+		info.ReprC = true
+	}
+	if tmpl.attrs.opaquePresent {
+		info.Opaque = true
+	}
+	owner.typeCtx.SetNominalInfo(nominal, info)
+	owner.genericTypeInstances[tmpl][key] = nominal
+	checker.applyGenericMarkerImpls(nominal, pos)
+	return nominal
+}
+
+func (a *Analyzer) reportUnexpectedTypeArgs(expr *ast.CallExpr, name string) {
+	pos := expr.Position()
+	if typeArgs := callTypeArgs(expr); len(typeArgs) > 0 {
+		pos = typeArgs[0].Position()
+	}
+	a.reporter.Report(report.NewError(
+		pos, report.InvalidTypeArguments,
+		"function `%s` does not take type arguments", name,
+	).WithHelp("remove the `<...>` type arguments"))
+}
+
+func resolveTypeWithSubst(owner *Analyzer, subst map[string]types.Type, expr ast.TypeExpr, pos typePosition) types.Type {
+	saved := owner.typeSubst
+	owner.typeSubst = subst
+	defer func() { owner.typeSubst = saved }()
+	return owner.resolveTypeExprAt(expr, pos)
+}
+
+func (a *Analyzer) analyzeGenericCall(expr *ast.CallExpr, tmpl *genericFn, displayName string, expected types.Type) (hir.Expr, types.Type) {
+	if len(expr.Args) != len(tmpl.decl.Params) {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"function `%s` expects %d argument(s), found %d", displayName, len(tmpl.decl.Params), len(expr.Args),
+		).WithHelp("pass exactly %d argument(s)", len(tmpl.decl.Params)))
+		return nil, nil
+	}
+	paramNames := make(map[string]bool, len(tmpl.params))
+	for _, p := range tmpl.params {
+		paramNames[p.Name.Text] = true
+	}
+	subst := make(map[string]types.Type, len(tmpl.params))
+	weak := make(map[string]bool)
+	typeArgs := callTypeArgs(expr)
+	if len(typeArgs) > 0 {
+		if len(typeArgs) != len(tmpl.params) {
+			pos := typeArgs[0].Position()
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidTypeArguments,
+				"generic function `%s` expects %d type argument(s), found %d",
+				displayName, len(tmpl.params), len(typeArgs),
+			).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
+			return nil, nil
+		}
+		for i, argExpr := range typeArgs {
+			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
+			if arg == nil {
+				return nil, nil
+			}
+			if types.Equal(arg, types.UnitType) {
+				a.reporter.Report(report.NewError(
+					argExpr.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("use a value type as a type argument"))
+				return nil, nil
+			}
+			subst[tmpl.params[i].Name.Text] = arg
+		}
+	}
+	if tmpl.decl.Result != nil && expected != nil && !types.Equal(expected, types.NeverType) {
+		a.bindTypePattern(tmpl.decl.Result, expected, subst, weak, paramNames, false)
+	}
+
+	args := make([]hir.Expr, len(expr.Args))
+	actualTypes := make([]types.Type, len(expr.Args))
+	for i, argExpr := range expr.Args {
+		paramDecl := tmpl.decl.Params[i]
+		if !typeExprContainsUnbound(paramDecl.Type, subst, paramNames) {
+			paramType := resolveTypeWithSubst(tmpl.owner, subst, paramDecl.Type, typePosParam)
+			if paramType == nil {
+				return nil, nil
+			}
+			mark := a.reporter.Mark()
+			value, actual := a.analyzeExprWith(argExpr, expectation{
+				typ:    paramType,
+				pos:    paramDecl.Type.Position(),
+				reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", paramDecl.Name.Text, displayName, paramType),
+				code:   report.ArgumentTypeMismatch,
+			})
+			if mark.Changed() || value == nil || actual == nil {
+				return nil, nil
+			}
+			args[i] = value
+			actualTypes[i] = actual
+			continue
+		}
+		value, actual := a.analyzeExpr(argExpr, nil)
+		if value == nil || actual == nil {
+			return nil, nil
+		}
+		args[i] = value
+		actualTypes[i] = actual
+		actualWeak := isLiteralOnlyNumericExpr(argExpr)
+		a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, actualWeak)
+	}
+
+	argsOrdered := make([]types.Type, len(tmpl.params))
+	for i, p := range tmpl.params {
+		t, ok := subst[p.Name.Text]
+		if !ok {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.TypeArgumentInference,
+				"cannot infer type argument `%s` for `%s`", p.Name.Text, displayName,
+			).WithHelp("add a type annotation or explicit generic arguments `::<...>`"))
+			return nil, nil
+		}
+		argsOrdered[i] = t
+	}
+	fn := tmpl.owner.instantiateGenericFn(tmpl, argsOrdered, a, expr.Position())
+	if fn == nil || len(fn.Params) != len(args) {
+		return nil, nil
+	}
+	for i, argExpr := range expr.Args {
+		paramType := fn.Params[i].Local.Type
+		value := args[i]
+		actual := actualTypes[i]
+		if value == nil || actual == nil {
+			return nil, nil
+		}
+		if !types.Equal(actual, paramType) {
+			if isLiteralOnlyNumericExpr(argExpr) {
+				mark := a.reporter.Mark()
+				value, actual = a.analyzeExprWith(argExpr, expectation{
+					typ:    paramType,
+					pos:    fn.Params[i].Pos,
+					reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", fn.Params[i].Local.Name, displayName, paramType),
+					code:   report.ArgumentTypeMismatch,
+				})
+				if mark.Changed() || value == nil || actual == nil {
+					return nil, nil
+				}
+				args[i] = value
+			}
+			if !types.Equal(actual, paramType) {
+				a.reportTypeMismatch(argExpr.Position(), expectation{
+					typ:    paramType,
+					pos:    fn.Params[i].Pos,
+					reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", fn.Params[i].Local.Name, displayName, paramType),
+					code:   report.ArgumentTypeMismatch,
+				}, actual)
+				return nil, nil
+			}
+		}
+		value, _ = a.adaptCallRefArg(expr.Position(), value, actual, paramType)
+		args[i] = value
+	}
+	return &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
+		Args:       args,
+		Type:       fn.Result,
+	}, fn.Result
+}
+
+type preAnalyzedExpr struct {
+	value hir.Expr
+	typ   types.Type
+}
+
+func (a *Analyzer) genericTypeTemplateForName(name string) *genericType {
+	if tmpl, ok := a.genericTypes[name]; ok {
+		return tmpl
+	}
+	return a.globGenericTypes[name]
+}
+
+func (a *Analyzer) genericTypeTemplateForPath(path []token.Token) (*genericType, bool) {
+	if len(path) == 1 {
+		if tmpl := a.genericTypeTemplateForName(path[0].Text); tmpl != nil {
+			return tmpl, true
+		}
+		return nil, false
+	}
+	exp, nameTok, ok := a.resolveExternalPackage(path)
+	if !ok {
+		return nil, false
+	}
+	tmpl, ok := exp.GenericTypes[nameTok.Text]
+	if !ok || !tmpl.decl.Pub {
+		return nil, false
+	}
+	return tmpl, true
+}
+
+func (a *Analyzer) expectedGenericInstance(tmpl *genericType, expected types.Type) (*types.Nominal, bool) {
+	n, ok := expected.(*types.Nominal)
+	if !ok || n.PackagePath != tmpl.owner.packagePath || n.Name != tmpl.name || len(n.TypeArgs) != len(tmpl.params) {
+		return nil, false
+	}
+	return n, true
+}
+
+// inferGenericTypeFromFields 从 struct 字面量字段表达式推导泛型实参，并返回已分析的字段值。
+func (a *Analyzer) inferGenericTypeFromFields(tmpl *genericType, expr *ast.StructLit) ([]types.Type, map[*ast.StructFieldInit]*preAnalyzedExpr, bool) {
+	if tmpl.decl.Struct == nil {
+		return nil, nil, false
+	}
+	paramNames := make(map[string]bool, len(tmpl.params))
+	for _, p := range tmpl.params {
+		paramNames[p.Name.Text] = true
+	}
+	subst := make(map[string]types.Type, len(tmpl.params))
+	weak := make(map[string]bool)
+	fieldDecls := make(map[string]*ast.Field)
+	for _, field := range tmpl.decl.Struct.Fields {
+		fieldDecls[field.Name.Text] = field
+	}
+	pre := make(map[*ast.StructFieldInit]*preAnalyzedExpr)
+	for _, init := range expr.Fields {
+		fieldDecl := fieldDecls[init.Name.Text]
+		if fieldDecl == nil {
+			continue
+		}
+		value, actual := a.analyzeExpr(init.Value, nil)
+		if value == nil || actual == nil {
+			return nil, nil, false
+		}
+		pre[init] = &preAnalyzedExpr{value: value, typ: actual}
+		a.bindTypePattern(fieldDecl.Type, actual, subst, weak, paramNames, isLiteralOnlyNumericExpr(init.Value))
+	}
+	args := make([]types.Type, len(tmpl.params))
+	for i, p := range tmpl.params {
+		t, ok := subst[p.Name.Text]
+		if !ok {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.TypeArgumentInference,
+				"cannot infer type argument `%s` for `%s`", p.Name.Text, tmpl.name,
+			).WithHelp("add a type annotation or explicit generic arguments `::<...>`"))
+			return nil, nil, false
+		}
+		args[i] = t
+	}
+	return args, pre, true
+}
+
+func (a *Analyzer) resolveStructLitType(expr *ast.StructLit, expected types.Type) (types.Type, *types.Struct, map[*ast.StructFieldInit]*preAnalyzedExpr, bool) {
+	tmpl, isGeneric := a.genericTypeTemplateForPath(expr.Path)
+	if !isGeneric {
+		typ, st, ok := a.resolveStructType(expr.Path, expr.Position())
+		return typ, st, nil, ok
+	}
+	if tmpl.decl.Struct == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.NotStruct,
+			"type `%s` is not a struct", tmpl.name,
+		).WithHelp("struct literals and field access require a struct type"))
+		return nil, nil, nil, false
+	}
+	var args []types.Type
+	var pre map[*ast.StructFieldInit]*preAnalyzedExpr
+	if n, ok := a.expectedGenericInstance(tmpl, expected); ok {
+		args = n.TypeArgs
+	} else {
+		inferred, analyzed, ok := a.inferGenericTypeFromFields(tmpl, expr)
+		if !ok {
+			return nil, nil, nil, false
+		}
+		args, pre = inferred, analyzed
+	}
+	typ := tmpl.owner.instantiateGenericType(tmpl, args, a, expr.Path[0].Pos)
+	if typ == nil {
+		return nil, nil, nil, false
+	}
+	_, st, ok := types.AsStruct(typ)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.NotStruct,
+			"type `%s` is not a struct", typ,
+		).WithHelp("struct literals and field access require a struct type"))
+		return nil, nil, nil, false
+	}
+	return typ, st, pre, true
+}
+
+func (a *Analyzer) genericEnumTemplateForPath(path []token.Token) *genericType {
+	var tmpl *genericType
+	switch len(path) {
+	case 2:
+		tmpl = a.genericTypeTemplateForName(path[0].Text)
+	case 3:
+		if exp, ok := a.imports[path[0].Text]; ok {
+			tmpl = exp.GenericTypes[path[1].Text]
+		}
+	default:
+		return nil
+	}
+	if tmpl == nil || tmpl.decl.Enum == nil {
+		return nil
+	}
+	return tmpl
+}
+
+func (a *Analyzer) resolveGenericEnumVariantPath(tmpl *genericType, path []token.Token, expected types.Type, pos reader.Position) (enumVariantRef, bool) {
+	n, ok := a.expectedGenericInstance(tmpl, expected)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			pos, report.TypeArgumentInference,
+			"cannot infer type arguments of generic enum `%s`", tmpl.name,
+		).WithHelp("add an expected type such as `%s<...>`", tmpl.name))
+		return enumVariantRef{}, false
+	}
+	typ := tmpl.owner.instantiateGenericType(tmpl, n.TypeArgs, a, pos)
+	if typ == nil {
+		return enumVariantRef{}, false
+	}
+	_, en, ok := types.AsEnum(typ)
+	if !ok {
+		return enumVariantRef{}, false
+	}
+	variantTok := path[len(path)-1]
+	idx := en.VariantIndex(variantTok.Text)
+	if idx < 0 {
+		diag := report.NewError(
+			variantTok.Pos, report.UnknownVariant,
+			"enum `%s` has no variant `%s`", typ, variantTok.Text,
+		)
+		candidates := enumVariantCandidates(en)
+		a.addDidYouMean(diag, variantTok.Text, candidates)
+		addAvailableNames(diag, "variants of this enum", candidates)
+		a.reporter.Report(diag)
+		return enumVariantRef{}, false
+	}
+	return enumVariantRef{typ: typ, enum: en, index: idx, variant: en.Variants[idx], pos: a.variantPos(en, idx)}, true
+}
+
+func (a *Analyzer) genericEnumVariantDecl(tmpl *genericType, name string) *ast.Variant {
+	if tmpl == nil || tmpl.decl.Enum == nil {
+		return nil
+	}
+	for _, v := range tmpl.decl.Enum.Variants {
+		if v.Name.Text == name {
+			return v
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) analyzeGenericEnumVariantValue(expr *ast.PathExpr, tmpl *genericType, expected types.Type) (hir.Expr, types.Type) {
+	var ref enumVariantRef
+	var ok bool
+	if len(expr.TypeArgs) > 0 {
+		if len(expr.TypeArgs) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.InvalidTypeArguments,
+				"generic enum `%s` expects %d type argument(s), found %d", tmpl.name, len(tmpl.params), len(expr.TypeArgs),
+			))
+			return nil, nil
+		}
+		args := make([]types.Type, len(expr.TypeArgs))
+		for i, argExpr := range expr.TypeArgs {
+			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
+			if arg == nil {
+				return nil, nil
+			}
+			args[i] = arg
+		}
+		typ := tmpl.owner.instantiateGenericType(tmpl, args, a, expr.Path[0].Pos)
+		if typ == nil {
+			return nil, nil
+		}
+		_, en, isEnum := types.AsEnum(typ)
+		if !isEnum {
+			return nil, nil
+		}
+		variantTok := expr.Path[len(expr.Path)-1]
+		idx := en.VariantIndex(variantTok.Text)
+		if idx < 0 {
+			a.reporter.Report(report.NewError(variantTok.Pos, report.UnknownVariant,
+				"enum `%s` has no variant `%s`", typ, variantTok.Text))
+			return nil, nil
+		}
+		ref = enumVariantRef{typ: typ, enum: en, index: idx, variant: en.Variants[idx], pos: a.variantPos(en, idx)}
+		ok = true
+	} else {
+		ref, ok = a.resolveGenericEnumVariantPath(tmpl, expr.Path, expected, expr.Position())
+	}
+	if !ok {
+		return nil, nil
+	}
+	display := strings.Join(tokenTexts(expr.Path), "::")
+	if ref.variant.Type != nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` requires one argument", display,
+		).WithHelp("construct it as `%s(value)`", display))
+		return nil, nil
+	}
+	return &hir.EnumLit{Pos: expr.Position(), Type: ref.typ, VariantIndex: ref.index}, ref.typ
+}
+
+func (a *Analyzer) analyzeGenericEnumConstruction(expr *ast.CallExpr, path []token.Token, tmpl *genericType, typeArgs []ast.TypeExpr, expected types.Type) (hir.Expr, types.Type) {
+	display := strings.Join(tokenTexts(path), "::")
+	variantDecl := a.genericEnumVariantDecl(tmpl, path[len(path)-1].Text)
+	if variantDecl == nil {
+		a.reporter.Report(report.NewError(
+			path[len(path)-1].Pos, report.UnknownVariant,
+			"enum `%s` has no variant `%s`", tmpl.name, path[len(path)-1].Text,
+		))
+		return nil, nil
+	}
+	var n *types.Nominal
+	if len(typeArgs) > 0 {
+		if len(typeArgs) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				pathPosition(path), report.InvalidTypeArguments,
+				"generic enum `%s` expects %d type argument(s), found %d", tmpl.name, len(tmpl.params), len(typeArgs),
+			))
+			return nil, nil
+		}
+		args := make([]types.Type, len(typeArgs))
+		for i, argExpr := range typeArgs {
+			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
+			if arg == nil {
+				return nil, nil
+			}
+			args[i] = arg
+		}
+		typ := tmpl.owner.instantiateGenericType(tmpl, args, a, path[0].Pos)
+		if typ == nil {
+			return nil, nil
+		}
+		n, _ = typ.(*types.Nominal)
+		if n == nil {
+			return nil, nil
+		}
+	} else if matched, ok := a.expectedGenericInstance(tmpl, expected); ok {
+		n = matched
+	} else if variantDecl.Type == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.TypeArgumentInference,
+			"cannot infer type arguments of generic enum `%s`", tmpl.name,
+		).WithHelp("add an expected type such as `%s<...>`", tmpl.name))
+		return nil, nil
+	} else {
+		if len(expr.Args) != 1 {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.VariantArgCount,
+				"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
+			).WithHelp("pass exactly one payload argument"))
+			return nil, nil
+		}
+		paramNames := make(map[string]bool, len(tmpl.params))
+		for _, p := range tmpl.params {
+			paramNames[p.Name.Text] = true
+		}
+		subst := make(map[string]types.Type, len(tmpl.params))
+		weak := make(map[string]bool)
+		payload, payloadType := a.analyzeExpr(expr.Args[0], nil)
+		if payload == nil || payloadType == nil {
+			return nil, nil
+		}
+		a.bindTypePattern(variantDecl.Type, payloadType, subst, weak, paramNames, isLiteralOnlyNumericExpr(expr.Args[0]))
+		args := make([]types.Type, len(tmpl.params))
+		for i, p := range tmpl.params {
+			t, ok := subst[p.Name.Text]
+			if !ok {
+				a.reporter.Report(report.NewError(
+					expr.Position(), report.TypeArgumentInference,
+					"cannot infer type argument `%s` for `%s`", p.Name.Text, tmpl.name,
+				).WithHelp("add an expected type annotation"))
+				return nil, nil
+			}
+			args[i] = t
+		}
+		typ := tmpl.owner.instantiateGenericType(tmpl, args, a, path[0].Pos)
+		if typ == nil {
+			return nil, nil
+		}
+		n, _ = typ.(*types.Nominal)
+		if n == nil {
+			return nil, nil
+		}
+		_, en, _ := types.AsEnum(n)
+		idx := en.VariantIndex(variantDecl.Name.Text)
+		fieldType := en.Variants[idx].Type
+		if !types.Equal(payloadType, fieldType) {
+			if isLiteralOnlyNumericExpr(expr.Args[0]) {
+				mark := a.reporter.Mark()
+				payload, payloadType = a.analyzeExprWith(expr.Args[0], expectation{
+					typ:    fieldType,
+					pos:    variantDecl.Type.Position(),
+					reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, fieldType),
+					code:   report.ArgumentTypeMismatch,
+				})
+				if mark.Changed() || payload == nil || payloadType == nil {
+					return nil, nil
+				}
+			}
+			if !types.Equal(payloadType, fieldType) {
+				a.reportTypeMismatch(expr.Args[0].Position(), expectation{
+					typ:    fieldType,
+					pos:    variantDecl.Type.Position(),
+					reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, fieldType),
+					code:   report.ArgumentTypeMismatch,
+				}, payloadType)
+				return nil, nil
+			}
+		}
+		if a.isRestrictedExpr(payload) {
+			a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
+			return nil, nil
+		}
+		return &hir.EnumLit{Pos: expr.Position(), Type: n, VariantIndex: idx, Payload: payload}, n
+	}
+	typ := tmpl.owner.instantiateGenericType(tmpl, n.TypeArgs, a, path[0].Pos)
+	if typ == nil {
+		return nil, nil
+	}
+	_, en, ok := types.AsEnum(typ)
+	if !ok {
+		return nil, nil
+	}
+	idx := en.VariantIndex(variantDecl.Name.Text)
+	if en.Variants[idx].Type == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"unit variant `%s` does not take a payload", display,
+		).WithHelp("write `%s` without parentheses", display))
+		return nil, nil
+	}
+	if len(expr.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
+		).WithHelp("pass exactly one payload argument"))
+		return nil, nil
+	}
+	fieldType := en.Variants[idx].Type
+	mark := a.reporter.Mark()
+	payload, payloadType := a.analyzeExprWith(expr.Args[0], expectation{
+		typ:    fieldType,
+		pos:    a.variantPos(en, idx),
+		reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, fieldType),
+		code:   report.ArgumentTypeMismatch,
+	})
+	if payload == nil || payloadType == nil || mark.Changed() || !types.Equal(payloadType, fieldType) {
+		return nil, nil
+	}
+	if a.isRestrictedExpr(payload) {
+		a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
+		return nil, nil
+	}
+	return &hir.EnumLit{Pos: expr.Position(), Type: typ, VariantIndex: idx, Payload: payload}, typ
+}
+
+func (a *Analyzer) lookupGenericTraitTemplate(ref *ast.TraitRef) *genericTrait {
+	name := ref.Segments[len(ref.Segments)-1].Text
+	if len(ref.Segments) == 1 {
+		if tmpl, ok := a.genericTraits[name]; ok {
+			return tmpl
+		}
+		return a.globGenericTraits[name]
+	}
+	exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
+	if !ok {
+		return nil
+	}
+	return exp.GenericTraits[nameTok.Text]
+}
+
+func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type, requester *Analyzer, pos reader.Position) *hir.Trait {
+	if tmpl == nil || len(args) != len(tmpl.params) {
+		a.reporter.Report(report.NewError(
+			pos, report.InvalidTypeArguments,
+			"generic trait `%s` expects %d type argument(s), found %d", tmpl.name, len(tmpl.params), len(args),
+		))
+		return nil
+	}
+	owner := tmpl.owner
+	key := typeArgKey(args)
+	if owner.genericTraitInstances[tmpl] == nil {
+		owner.genericTraitInstances[tmpl] = make(map[string]*hir.Trait)
+	}
+	if existing := owner.genericTraitInstances[tmpl][key]; existing != nil {
+		return existing
+	}
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for i, param := range tmpl.params {
+		subst[param.Name.Text] = args[i]
+	}
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	okBounds, bound := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true)
+	if !okBounds {
+		return nil
+	}
+	trait := &hir.Trait{
+		Name:        tmpl.name,
+		NamePos:     tmpl.decl.Name.Pos,
+		Pos:         tmpl.decl.Position(),
+		Pub:         tmpl.decl.Pub,
+		PackagePath: owner.packagePath,
+		TypeArgs:    key,
+		GenericArgs: append([]types.Type(nil), args...),
+	}
+	owner.genericTraitInstances[tmpl][key] = trait
+	owner.symbols.AddTrait(trait)
+
+	savedSubst := owner.typeSubst
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	savedFn := owner.currentFunction
+	savedScope := owner.scope
+	savedLoops := owner.loops
+	savedConst := owner.constMode
+	savedGlobImpls := owner.globalImpls
+	savedGlobMethods := owner.globalMethods
+	savedHiddenLen := len(owner.hiddenFunctions)
+	savedBounds := owner.boundTraits
+	mergedBounds := make(map[hir.TraitKey]bool)
+	for k := range savedBounds {
+		mergedBounds[k] = true
+	}
+	if requester != nil {
+		for k := range requester.boundTraits {
+			mergedBounds[k] = true
+		}
+	}
+	for k := range bound {
+		mergedBounds[k] = true
+	}
+	owner.boundTraits = mergedBounds
+	owner.typeSubst = subst
+	owner.currentTrait = trait
+	owner.currentImpl = nil
+	owner.implSelf = nil
+	owner.currentFunction = nil
+	owner.scope = nil
+	owner.loops = nil
+	owner.constMode = false
+	if requester != nil && requester != owner {
+		owner.globalImpls = requester.globalImpls
+		owner.globalMethods = requester.globalMethods
+	}
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+		owner.currentFunction = savedFn
+		owner.scope = savedScope
+		owner.loops = savedLoops
+		owner.constMode = savedConst
+		owner.globalImpls = savedGlobImpls
+		owner.globalMethods = savedGlobMethods
+		owner.boundTraits = savedBounds
+	}()
+
+	trait.Supertraits = owner.resolveTraitRefs(tmpl.decl.Supertraits)
+	type pendingDefault struct {
+		decl   *ast.FnDecl
+		method *hir.TraitMethod
+	}
+	var defaults []pendingDefault
+	seen := make(map[string]bool)
+	for _, item := range tmpl.decl.Items {
+		switch it := item.(type) {
+		case *ast.TraitMethod:
+			name := it.Decl.Name.Text
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if len(it.Decl.TypeParams) > 0 {
+				// 泛型方法模板的 trait 实例化在 todo 100 的通用方法设施中处理。
+				owner.registerTraitGenericMethod(trait, it.Decl)
+				continue
+			}
+			fn, receiver := owner.analyzeTraitMethodSignature(trait, it.Decl)
+			if fn == nil {
+				continue
+			}
+			method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: it.Decl.Body != nil}
+			trait.Methods = append(trait.Methods, method)
+			owner.traitMethodDecls[method] = it.Decl
+			owner.traitMethodSubst[method] = copyTypeSubst(subst)
+			owner.traitDeclStore.decls[method] = it.Decl
+			owner.traitDeclStore.substs[method] = copyTypeSubst(subst)
+			if it.Decl.Body != nil {
+				defaults = append(defaults, pendingDefault{decl: it.Decl, method: method})
+			}
+		case *ast.TraitAssocType:
+			assoc := &hir.TraitAssocType{
+				Name:    it.Name.Text,
+				NamePos: it.Name.Pos,
+				Pos:     it.Position(),
+				Bounds:  owner.resolveTraitRefs(it.Bounds),
+			}
+			trait.AssocTypes = append(trait.AssocTypes, assoc)
+		case *ast.TraitConst:
+			if assoc := owner.analyzeTraitConst(trait, it); assoc != nil {
+				trait.AssocConsts = append(trait.AssocConsts, assoc)
+			}
+		}
+	}
+	for _, item := range defaults {
+		item.method.Fn.Body = owner.analyzeFunctionBody(item.decl, item.method.Fn)
+	}
+	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
+		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
+	}
+	return trait
+}
+
+type genericMethodStore struct {
+	methods []*genericMethod
+}
+
+func (s *genericMethodStore) add(m *genericMethod) {
+	if s == nil || m == nil {
+		return
+	}
+	s.methods = append(s.methods, m)
+}
+
+// genericMethod 是带自身类型参数的方法模板（属于 trait、trait impl 或固有 impl）。
+type genericMethod struct {
+	owner       *Analyzer
+	pkg         *hir.Package
+	decl        *ast.FnDecl
+	name        string
+	selfType    types.Type
+	trait       *hir.Trait
+	traitKey    hir.TraitKey
+	impl        *hir.TraitImpl
+	inherent    bool
+	receiver    hir.ReceiverKind
+	baseSubst   map[string]types.Type
+	defaultBody bool
+}
+
+func receiverKindFromAST(decl *ast.FnDecl) hir.ReceiverKind {
+	if decl == nil || len(decl.Params) == 0 || decl.Params[0].Name.Kind != token.Self {
+		return hir.ReceiverNone
+	}
+	typ := decl.Params[0].Type
+	switch t := typ.(type) {
+	case *ast.TypeName:
+		if t.Name.Kind == token.SelfType {
+			return hir.ReceiverValue
+		}
+	case *ast.RefType:
+		elem, ok := t.Elem.(*ast.TypeName)
+		if ok && elem.Name.Kind == token.SelfType {
+			if t.Mutable {
+				return hir.ReceiverMutable
+			}
+			return hir.ReceiverShared
+		}
+	}
+	return hir.ReceiverNone
+}
+
+func copyTypeSubst(base map[string]types.Type) map[string]types.Type {
+	if len(base) == 0 {
+		return make(map[string]types.Type)
+	}
+	out := make(map[string]types.Type, len(base))
+	for k, v := range base {
+		out[k] = v
+	}
+	return out
+}
+
+// registerTraitGenericMethod 在 trait（或具体实例化 trait）中登记泛型方法模板并返回占位项。
+func (a *Analyzer) registerTraitGenericMethod(trait *hir.Trait, decl *ast.FnDecl) *hir.TraitMethod {
+	if trait == nil || decl == nil {
+		return nil
+	}
+	fn := &hir.Function{
+		Name:           decl.Name.Text,
+		NamePos:        decl.Name.Pos,
+		PackagePath:    a.packagePath,
+		ExplicitResult: decl.Result != nil,
+		Result:         types.UnitType,
+		Pos:            decl.Position(),
+		DisplayName:    trait.Name + "::" + decl.Name.Text,
+	}
+	method := &hir.TraitMethod{Fn: fn, Receiver: receiverKindFromAST(decl), HasBody: decl.Body != nil}
+	trait.Methods = append(trait.Methods, method)
+	base := map[string]types.Type(nil)
+	if len(trait.GenericArgs) > 0 {
+		// 具体泛型 trait 实例的方法模板需要带上 trait 实参替换。
+		if a.typeSubst != nil {
+			base = copyTypeSubst(a.typeSubst)
+		}
+	}
+	gm := &genericMethod{
+		owner:       a,
+		pkg:         a.pkg,
+		decl:        decl,
+		name:        decl.Name.Text,
+		trait:       trait,
+		traitKey:    trait.Key(),
+		receiver:    method.Receiver,
+		baseSubst:   base,
+		defaultBody: decl.Body != nil,
+	}
+	a.genericMethodStore.add(gm)
+	a.traitGenericMethods[method] = gm
+	return method
+}
+
+func (a *Analyzer) findGenericInherentMethod(selfType types.Type, name string) *genericMethod {
+	for _, gm := range a.genericMethodStore.methods {
+		if gm != nil && gm.inherent && gm.name == name && gm.selfType != nil && types.Equal(gm.selfType, selfType) {
+			return gm
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) findGenericInherentAssocFn(selfType types.Type, name string) *genericMethod {
+	for _, gm := range a.genericMethodStore.methods {
+		if gm != nil && gm.inherent && gm.receiver == hir.ReceiverNone && gm.name == name &&
+			gm.selfType != nil && types.Equal(gm.selfType, selfType) {
+			return gm
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) concreteTraitMethodExists(selfType types.Type, traitKey hir.TraitKey, name string) bool {
+	for _, m := range a.globalMethods {
+		if m != nil && !m.Inherent && !m.Generic && m.Name == name && m.Trait == traitKey && types.Equal(m.SelfType, selfType) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) resolveGenericMethodSignature(owner *Analyzer, decl *ast.FnDecl, trait *hir.Trait, impl *hir.TraitImpl, implSelf types.Type, subst map[string]types.Type) (*hir.Function, hir.ReceiverKind, bool) {
+	savedSubst := owner.typeSubst
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	owner.typeSubst = subst
+	owner.currentTrait = trait
+	owner.currentImpl = impl
+	owner.implSelf = implSelf
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+	}()
+	displayOwner := "inherent"
+	if trait != nil {
+		displayOwner = trait.Name
+	}
+	fn := &hir.Function{
+		Name:           decl.Name.Text,
+		NamePos:        decl.Name.Pos,
+		PackagePath:    owner.packagePath,
+		ExplicitResult: decl.Result != nil,
+		Result:         types.UnitType,
+		Pos:            decl.Position(),
+		DisplayName:    displayOwner + "::" + decl.Name.Text,
+	}
+	if decl.Result != nil {
+		result := owner.resolveTypeExprAt(decl.Result, typePosForbidden)
+		if result == nil {
+			return nil, hir.ReceiverNone, false
+		}
+		fn.Result = result
+	}
+	seen := make(map[string]bool, len(decl.Params))
+	receiver := hir.ReceiverNone
+	ok := true
+	for i, param := range decl.Params {
+		if seen[param.Name.Text] {
+			owner.reporter.Report(report.NewError(
+				param.Name.Pos, report.DuplicateParameter,
+				"parameter `%s` is already defined", param.Name.Text,
+			))
+			ok = false
+			continue
+		}
+		seen[param.Name.Text] = true
+		paramType := owner.resolveTypeExprAt(param.Type, typePosParam)
+		if paramType == nil {
+			ok = false
+			continue
+		}
+		if types.Equal(paramType, types.UnitType) {
+			owner.reporter.Report(report.NewError(
+				param.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("remove `unit` from this parameter; parameters must have a value type"))
+			ok = false
+			continue
+		}
+		if param.Name.Kind == token.Self {
+			if i != 0 {
+				owner.reporter.Report(report.NewError(
+					param.Name.Pos, report.InvalidSelfReceiver,
+					"`self` must be the first parameter of a method",
+				).WithHelp("move the receiver to the first parameter position"))
+				ok = false
+				continue
+			}
+			kind, valid := receiverKindFor(paramType, implSelf)
+			if !valid {
+				owner.reporter.Report(report.NewError(
+					param.Type.Position(), report.InvalidSelfReceiver,
+					"method receiver must have type `Self`, `&Self`, or `&mut Self`",
+				).WithHelp("write `self: Self`, `self: &Self`, or `self: &mut Self`"))
+				ok = false
+				continue
+			}
+			receiver = kind
+		}
+		fn.Params = append(fn.Params, &hir.Param{
+			Local: &hir.Local{
+				Name:    param.Name.Text,
+				Pos:     param.Name.Pos,
+				Type:    paramType,
+				Mutable: param.Mut,
+			},
+			Pos: param.Position(),
+		})
+	}
+	return fn, receiver, ok
+}
+
+func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Type, args []types.Type, requester *Analyzer, pos reader.Position) *hir.Method {
+	if gm == nil || len(args) != len(gm.decl.TypeParams) {
+		if gm != nil {
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidTypeArguments,
+				"generic method `%s` expects %d type argument(s), found %d", gm.name, len(gm.decl.TypeParams), len(args),
+			))
+		}
+		return nil
+	}
+	owner := gm.owner
+	effSelf := gm.selfType
+	if effSelf == nil {
+		effSelf = selfType
+	}
+	if effSelf == nil {
+		effSelf = types.SelfType
+	}
+	key := types.Key(effSelf) + "|" + typeArgKey(args)
+	if owner.genericMethodInstances[gm] == nil {
+		owner.genericMethodInstances[gm] = make(map[string]*hir.Method)
+	}
+	if existing := owner.genericMethodInstances[gm][key]; existing != nil {
+		return existing
+	}
+	subst := copyTypeSubst(gm.baseSubst)
+	for i, p := range gm.decl.TypeParams {
+		subst[p.Name.Text] = args[i]
+	}
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	if okBounds, bound := checker.checkTemplateBounds(owner, gm.decl.TypeParams, gm.decl.Where, subst, pos, true); !okBounds {
+		return nil
+	} else {
+		savedBounds := owner.boundTraits
+		merged := make(map[hir.TraitKey]bool)
+		for k := range savedBounds {
+			merged[k] = true
+		}
+		if requester != nil {
+			for k := range requester.boundTraits {
+				merged[k] = true
+			}
+		}
+		for k := range bound {
+			merged[k] = true
+		}
+		owner.boundTraits = merged
+		defer func() { owner.boundTraits = savedBounds }()
+	}
+
+	savedSubst := owner.typeSubst
+	savedFn := owner.currentFunction
+	savedScope := owner.scope
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	savedLoops := owner.loops
+	savedConst := owner.constMode
+	savedGlobImpls := owner.globalImpls
+	savedGlobMethods := owner.globalMethods
+	savedHiddenLen := len(owner.hiddenFunctions)
+	owner.typeSubst = subst
+	owner.currentFunction = nil
+	owner.scope = nil
+	owner.currentTrait = gm.trait
+	owner.currentImpl = gm.impl
+	owner.implSelf = effSelf
+	owner.loops = nil
+	owner.constMode = false
+	if requester != nil && requester != owner {
+		owner.globalImpls = requester.globalImpls
+		owner.globalMethods = requester.globalMethods
+	}
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentFunction = savedFn
+		owner.scope = savedScope
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+		owner.loops = savedLoops
+		owner.constMode = savedConst
+		owner.globalImpls = savedGlobImpls
+	}()
+
+	fn, receiver, ok := a.resolveGenericMethodSignature(owner, gm.decl, gm.trait, gm.impl, effSelf, subst)
+	if !ok || fn == nil {
+		return nil
+	}
+	name := fmt.Sprintf("$method$%d", owner.hiddenCounter)
+	owner.hiddenCounter++
+	fn.Name = name
+	fn.PackagePath = owner.packagePath
+	fn.DisplayName = gm.name + "<" + typeListString(args) + ">"
+	method := &hir.Method{
+		Fn:          fn,
+		Name:        gm.name,
+		NamePos:     gm.decl.Name.Pos,
+		SelfType:    effSelf,
+		Receiver:    receiver,
+		Inherent:    gm.inherent,
+		Generic:     true,
+		PackagePath: owner.packagePath,
+	}
+	if gm.trait != nil {
+		method.Trait = gm.trait.Key()
+	} else {
+		method.Trait = gm.traitKey
+	}
+	owner.symbols.AddFunction(fn)
+	owner.hasNewFunctions = true
+	if owner.pkg != nil {
+		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
+		owner.pkg.Methods = append(owner.pkg.Methods, method)
+	}
+	owner.globalMethods = append(owner.globalMethods, method)
+	if gm.impl != nil {
+		gm.impl.Methods[gm.name] = method
+	}
+	owner.genericMethodInstances[gm][key] = method
+	if requester != nil && requester != owner {
+		requester.globalMethods = append(requester.globalMethods, method)
+		if requester.pkg != nil {
+			requester.pkg.Methods = append(requester.pkg.Methods, method)
+		}
+	}
+	if gm.decl.Body != nil {
+		fn.Body = owner.analyzeFunctionBody(gm.decl, fn)
+	} else {
+		fn.Body = &hir.Block{Pos: gm.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
+	}
+	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
+		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
+	}
+	_ = savedGlobMethods
+	return method
+}
+
+func dummyMethodTypeArgs(ctx *types.Context, n int) []types.Type {
+	args := make([]types.Type, n)
+	for i := range args {
+		args[i] = ctx.GenericNominal(types.NominalKey{PackagePath: "$generic", Name: fmt.Sprintf("M%d", i)}, nil)
+	}
+	return args
+}
+
+func (a *Analyzer) genericMethodSignatureMatches(trait *hir.Trait, tm *hir.TraitMethod, traitGM *genericMethod, implDecl *ast.ImplDecl, impl *hir.TraitImpl, target types.Type, implFn *ast.FnDecl) bool {
+	if traitGM == nil || len(traitGM.decl.TypeParams) != len(implFn.TypeParams) {
+		return false
+	}
+	dummies := dummyMethodTypeArgs(a.typeCtx, len(implFn.TypeParams))
+	traitSubst := copyTypeSubst(traitGM.baseSubst)
+	implSubst := make(map[string]types.Type)
+	for i, p := range traitGM.decl.TypeParams {
+		traitSubst[p.Name.Text] = dummies[i]
+	}
+	for i, p := range implFn.TypeParams {
+		implSubst[p.Name.Text] = dummies[i]
+	}
+	wantFn, wantRecv, ok := a.resolveGenericMethodSignature(traitGM.owner, traitGM.decl, trait, impl, target, traitSubst)
+	if !ok || wantFn == nil {
+		return false
+	}
+	gotFn, gotRecv, ok := a.resolveGenericMethodSignature(traitGM.owner, implFn, trait, impl, target, implSubst)
+	if !ok || gotFn == nil {
+		return false
+	}
+	if wantRecv != gotRecv || len(wantFn.Params) != len(gotFn.Params) || !types.Equal(wantFn.Result, gotFn.Result) {
+		return false
+	}
+	for i := range wantFn.Params {
+		if !types.Equal(wantFn.Params[i].Local.Type, gotFn.Params[i].Local.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Analyzer) analyzeGenericMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, gm *genericMethod, base types.Type, expected types.Type) (hir.Expr, types.Type) {
+	displayName := gm.name
+	if gm.trait != nil {
+		displayName = gm.trait.Name + "::" + gm.name
+	} else if base != nil {
+		displayName = base.String() + "::" + gm.name
+	}
+	hasReceiver := field != nil && recv != nil
+	paramDecls := gm.decl.Params
+	recvOffset := 0
+	if hasReceiver || (gm.receiver != hir.ReceiverNone && len(paramDecls) > 0 && paramDecls[0].Name.Kind == token.Self) {
+		recvOffset = 1
+	}
+	expectedArgs := len(paramDecls) - recvOffset
+	if len(expr.Args) != expectedArgs {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"method `%s` expects %d argument(s), found %d", displayName, expectedArgs, len(expr.Args),
+		).WithHelp("pass exactly %d argument(s)", expectedArgs))
+		return nil, nil
+	}
+	paramNames := make(map[string]bool, len(gm.baseSubst)+len(gm.decl.TypeParams))
+	for name := range gm.baseSubst {
+		paramNames[name] = true
+	}
+	for _, p := range gm.decl.TypeParams {
+		paramNames[p.Name.Text] = true
+	}
+	subst := copyTypeSubst(gm.baseSubst)
+	weak := make(map[string]bool)
+	typeArgs := callTypeArgs(expr)
+	if len(typeArgs) > 0 {
+		if len(typeArgs) != len(gm.decl.TypeParams) {
+			pos := typeArgs[0].Position()
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidTypeArguments,
+				"generic method `%s` expects %d type argument(s), found %d",
+				displayName, len(gm.decl.TypeParams), len(typeArgs),
+			).WithHelp("provide exactly %d type argument(s)", len(gm.decl.TypeParams)))
+			return nil, nil
+		}
+		for i, argExpr := range typeArgs {
+			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
+			if arg == nil {
+				return nil, nil
+			}
+			if types.Equal(arg, types.UnitType) {
+				a.reporter.Report(report.NewError(
+					argExpr.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				))
+				return nil, nil
+			}
+			subst[gm.decl.TypeParams[i].Name.Text] = arg
+		}
+	}
+	if gm.decl.Result != nil && expected != nil && !types.Equal(expected, types.NeverType) {
+		a.bindTypePattern(gm.decl.Result, expected, subst, weak, paramNames, false)
+	}
+	args := make([]hir.Expr, len(expr.Args))
+	actualTypes := make([]types.Type, len(expr.Args))
+	for i, argExpr := range expr.Args {
+		paramDecl := paramDecls[i+recvOffset]
+		if !typeExprContainsUnbound(paramDecl.Type, subst, paramNames) {
+			paramType := resolveTypeWithSubst(gm.owner, subst, paramDecl.Type, typePosParam)
+			if paramType == nil {
+				return nil, nil
+			}
+			mark := a.reporter.Mark()
+			value, actual := a.analyzeExprWith(argExpr, expectation{
+				typ:    paramType,
+				pos:    paramDecl.Type.Position(),
+				reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", paramDecl.Name.Text, displayName, paramType),
+				code:   report.ArgumentTypeMismatch,
+			})
+			if mark.Changed() || value == nil || actual == nil {
+				return nil, nil
+			}
+			args[i] = value
+			actualTypes[i] = actual
+			continue
+		}
+		value, actual := a.analyzeExpr(argExpr, nil)
+		if value == nil || actual == nil {
+			return nil, nil
+		}
+		args[i] = value
+		actualTypes[i] = actual
+		a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, isLiteralOnlyNumericExpr(argExpr))
+	}
+	argsOrdered := make([]types.Type, len(gm.decl.TypeParams))
+	for i, p := range gm.decl.TypeParams {
+		t, ok := subst[p.Name.Text]
+		if !ok {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.TypeArgumentInference,
+				"cannot infer type argument `%s` for `%s`", p.Name.Text, displayName,
+			).WithHelp("add a type annotation or explicit generic arguments `::<...>`"))
+			return nil, nil
+		}
+		argsOrdered[i] = t
+	}
+	method := gm.owner.instantiateGenericMethod(gm, base, argsOrdered, a, expr.Position())
+	if method == nil || method.Fn == nil {
+		return nil, nil
+	}
+	fn := method.Fn
+	hirArgs := make([]hir.Expr, 0, len(args)+1)
+	if hasReceiver {
+		recvArg, ok := a.adaptReceiver(expr.Position(), field.Base, recv, recvType, method)
+		if !ok {
+			return nil, nil
+		}
+		hirArgs = append(hirArgs, recvArg)
+	}
+	paramBase := recvOffset
+	if len(fn.Params) < paramBase+len(args) {
+		return nil, nil
+	}
+	for i, argExpr := range expr.Args {
+		paramType := fn.Params[paramBase+i].Local.Type
+		value := args[i]
+		actual := actualTypes[i]
+		if value == nil || actual == nil {
+			return nil, nil
+		}
+		if !types.Equal(actual, paramType) {
+			if isLiteralOnlyNumericExpr(argExpr) {
+				mark := a.reporter.Mark()
+				value, actual = a.analyzeExprWith(argExpr, expectation{
+					typ:    paramType,
+					pos:    fn.Params[paramBase+i].Pos,
+					reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", fn.Params[paramBase+i].Local.Name, displayName, paramType),
+					code:   report.ArgumentTypeMismatch,
+				})
+				if mark.Changed() || value == nil || actual == nil {
+					return nil, nil
+				}
+			}
+			if !types.Equal(actual, paramType) {
+				a.reportTypeMismatch(argExpr.Position(), expectation{
+					typ:    paramType,
+					pos:    fn.Params[paramBase+i].Pos,
+					reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", fn.Params[paramBase+i].Local.Name, displayName, paramType),
+					code:   report.ArgumentTypeMismatch,
+				}, actual)
+				return nil, nil
+			}
+		}
+		value, _ = a.adaptCallRefArg(expr.Position(), value, actual, paramType)
+		hirArgs = append(hirArgs, value)
+	}
+	return &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
+		Args:       hirArgs,
+		Type:       fn.Result,
+	}, fn.Result
+}
+
+func (a *Analyzer) genericTraitTemplateForName(name string) *genericTrait {
+	if tmpl, ok := a.genericTraits[name]; ok {
+		return tmpl
+	}
+	return a.globGenericTraits[name]
+}
+
+func (a *Analyzer) genericTraitMethodDecl(tmpl *genericTrait, name string) *ast.FnDecl {
+	if tmpl == nil {
+		return nil
+	}
+	for _, item := range tmpl.decl.Items {
+		if m, ok := item.(*ast.TraitMethod); ok && m.Decl != nil && m.Decl.Name.Text == name {
+			return m.Decl
+		}
+	}
+	return nil
+}

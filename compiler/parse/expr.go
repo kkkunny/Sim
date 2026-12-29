@@ -330,7 +330,26 @@ func (p *Parser) parsePostfix() ast.Expr {
 			p.advance()
 			expr = &ast.IndexExpr{Base: expr, LBracket: lbracket, Index: index, RBracket: rbracket}
 		case token.LParen:
-			expr = p.parseCall(expr)
+			expr = p.parseCall(expr, nil)
+			if p.failed {
+				return nil
+			}
+		case token.ColonColon:
+			if p.peekToken(1).Kind != token.Lt {
+				return expr
+			}
+			p.advance()
+			typeArgs := p.parseTypeArgs()
+			if p.failed {
+				return nil
+			}
+			if p.current.Kind != token.LParen {
+				p.reporter.Error(p.current.Pos, report.ExpectedToken,
+					"expected `(` after generic arguments, found %s", describeToken(p.current))
+				p.failed = true
+				return nil
+			}
+			expr = p.parseCall(expr, typeArgs)
 			if p.failed {
 				return nil
 			}
@@ -410,6 +429,9 @@ func (p *Parser) parseStructLit(path []token.Token) ast.Expr {
 func (p *Parser) parsePathTail(first token.Token) []token.Token {
 	segments := []token.Token{first}
 	for p.current.Kind == token.ColonColon {
+		if p.peekToken(1).Kind == token.Lt {
+			break
+		}
 		p.advance()
 		segment := p.expect(token.Ident, "path segment")
 		if p.failed {
@@ -434,6 +456,44 @@ func (p *Parser) parsePrimary() ast.Expr {
 		}
 		segments := p.parsePathTail(tok)
 		if p.failed {
+			return nil
+		}
+		if p.current.Kind == token.ColonColon && p.peekToken(1).Kind == token.Lt {
+			p.advance()
+			typeArgs := p.parseTypeArgs()
+			if p.failed {
+				return nil
+			}
+			if p.current.Kind == token.ColonColon {
+				p.advance()
+				segment := p.expect(token.Ident, "path segment")
+				if p.failed {
+					return nil
+				}
+				segments = append(segments, segment)
+				more := p.parsePathTail(segment)
+				if p.failed {
+					return nil
+				}
+				segments = append(segments[:len(segments)-1], more...)
+				path := &ast.PathExpr{Path: segments, TypeArgs: typeArgs}
+				if p.current.Kind == token.LParen {
+					return p.parseCall(path, nil)
+				}
+				return path
+			}
+			var callee ast.Expr
+			if len(segments) == 1 {
+				callee = &ast.IdentExpr{Name: tok}
+			} else {
+				callee = &ast.PathExpr{Path: segments}
+			}
+			if p.current.Kind == token.LParen {
+				return p.parseCall(callee, typeArgs)
+			}
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected `(` after generic arguments, found %s", describeToken(p.current))
+			p.failed = true
 			return nil
 		}
 		if !p.failed && !p.noStructLit && p.current.Kind == token.LBrace {
@@ -578,7 +638,7 @@ func (p *Parser) parseArrayLit() ast.Expr {
 	return &ast.ArrayLit{LBracket: lbracket, Elems: elems, RBracket: rbracket}
 }
 
-func (p *Parser) parseCall(callee ast.Expr) ast.Expr {
+func (p *Parser) parseCall(callee ast.Expr, typeArgs []ast.TypeExpr) ast.Expr {
 	lparen := p.current
 	p.parenDepth++
 	p.advance()
@@ -616,7 +676,7 @@ func (p *Parser) parseCall(callee ast.Expr) ast.Expr {
 	rparen := p.current
 	p.parenDepth--
 	p.advance()
-	return &ast.CallExpr{Callee: callee, LParen: lparen, Args: args, RParen: rparen}
+	return &ast.CallExpr{Callee: callee, TypeArgs: typeArgs, LParen: lparen, Args: args, RParen: rparen}
 }
 
 func (p *Parser) parseGroup() ast.Expr {

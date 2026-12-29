@@ -367,17 +367,19 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 
 func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Expr, types.Type) {
 	if field, ok := expr.Callee.(*ast.FieldExpr); ok {
-		return a.analyzeMethodCall(expr, field)
+		return a.analyzeMethodCall(expr, field, expected)
 	}
 	path, isPath := callPath(expr.Callee)
 	if !isPath {
 		return a.analyzeCallThroughExpr(expr)
 	}
-	if result, typ, handled := a.tryAnalyzeAssociatedCall(expr, path, expected); handled {
+	headTypeArgs := pathHeadTypeArgs(expr)
+	typeArgs := callTypeArgs(expr)
+	if result, typ, handled := a.tryAnalyzeAssociatedCall(expr, path, headTypeArgs, expected); handled {
 		return result, typ
 	}
 	if a.isEnumPath(path) {
-		return a.analyzeEnumConstruction(expr, path, expected)
+		return a.analyzeEnumConstruction(expr, path, headTypeArgs, expected)
 	}
 	if len(path) > 1 {
 		exp, nameTok, ok := a.resolveExternalPackage(path)
@@ -391,14 +393,26 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 			a.reporter.Report(diag)
 			return nil, nil
 		}
+		if tmpl, ok := exp.GenericFunctions[nameTok.Text]; ok {
+			if !tmpl.decl.Pub {
+				a.reporter.Report(report.NewError(
+					pathPosition(path), report.PrivateItem,
+					"function `%s` in package `%s` is private", nameTok.Text, exp.Path,
+				).WithHelp("mark the function with `pub` or move the call into its package"))
+				return nil, nil
+			}
+			return a.analyzeGenericCall(expr, tmpl, strings.Join(tokenTexts(path), "::"), expected)
+		}
 		fn, ok := exp.Functions[nameTok.Text]
 		if !ok {
 			diag := report.NewError(
 				pathPosition(path), report.UnknownPath,
 				"package `%s` has no function `%s`", exp.Path, nameTok.Text,
 			)
-			a.addDidYouMean(diag, nameTok.Text, mapKeys(exp.Functions))
-			addAvailableNames(diag, "functions in this package", mapKeys(exp.Functions))
+			names := mapKeys(exp.Functions)
+			names = append(names, mapKeys(exp.GenericFunctions)...)
+			a.addDidYouMean(diag, nameTok.Text, names)
+			addAvailableNames(diag, "functions in this package", names)
 			a.reporter.Report(diag)
 			return nil, nil
 		}
@@ -407,6 +421,10 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 				pathPosition(path), report.PrivateItem,
 				"function `%s` in package `%s` is private", nameTok.Text, exp.Path,
 			).WithHelp("mark the function with `pub` or move the call into its package"))
+			return nil, nil
+		}
+		if len(typeArgs) > 0 {
+			a.reportUnexpectedTypeArgs(expr, strings.Join(tokenTexts(path), "::"))
 			return nil, nil
 		}
 		return a.analyzeCallTarget(expr, fn, strings.Join(tokenTexts(path), "::"))
@@ -433,6 +451,12 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 		).WithHelp("only functions can be called"))
 		return nil, nil
 	}
+	if tmpl, ok := a.genericFuncs[nameTok.Text]; ok {
+		return a.analyzeGenericCall(expr, tmpl, nameTok.Text, expected)
+	}
+	if tmpl, ok := a.globGenericFuncs[nameTok.Text]; ok {
+		return a.analyzeGenericCall(expr, tmpl, nameTok.Text, expected)
+	}
 	fn, ok := a.functions[nameTok.Text]
 	if !ok {
 		if fn, ok = a.globFunctions[nameTok.Text]; !ok {
@@ -440,12 +464,36 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 				nameTok.Pos, report.UnknownIdentifier,
 				"unknown function `%s`", nameTok.Text,
 			)
-			a.addDidYouMean(diag, nameTok.Text, a.functionCandidates())
+			names := a.functionCandidates()
+			names = append(names, mapKeys(a.genericFuncs)...)
+			names = append(names, mapKeys(a.globGenericFuncs)...)
+			a.addDidYouMean(diag, nameTok.Text, names)
 			a.reporter.Report(diag)
 			return nil, nil
 		}
 	}
+	if len(typeArgs) > 0 {
+		a.reportUnexpectedTypeArgs(expr, nameTok.Text)
+		return nil, nil
+	}
 	return a.analyzeCallTarget(expr, fn, nameTok.Text)
+}
+
+func callTypeArgs(expr *ast.CallExpr) []ast.TypeExpr {
+	if expr == nil {
+		return nil
+	}
+	return expr.TypeArgs
+}
+
+func pathHeadTypeArgs(expr *ast.CallExpr) []ast.TypeExpr {
+	if expr == nil {
+		return nil
+	}
+	if path, ok := expr.Callee.(*ast.PathExpr); ok {
+		return path.TypeArgs
+	}
+	return nil
 }
 
 func callPath(callee ast.Expr) ([]token.Token, bool) {

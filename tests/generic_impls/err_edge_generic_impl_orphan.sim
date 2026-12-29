@@ -1,0 +1,4 @@
+// 测试内容：泛型 impl 同样受孤儿规则约束，禁止为外部 trait 与外部类型实现
+// 期望：编译错误 orphan-impl，位置覆盖 impl 目标类型
+//@ project testdata/orphan
+//@ error orphan-impl

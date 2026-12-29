@@ -42,17 +42,61 @@ func (p *Param) Position() reader.Position {
 	return reader.Mix(p.Name.Pos, p.Type.Position())
 }
 
+// TypeParam 是泛型参数：类型参数 <T: Bounds> 或编译期值参数 <const N: Type>。
+type TypeParam struct {
+	Const   token.Token
+	IsConst bool
+	Name    token.Token
+	Colon   token.Token
+	Bounds  []*TraitRef
+	Type    TypeExpr
+}
+
+func (p *TypeParam) Position() reader.Position {
+	end := p.Name.Pos
+	if p.Type != nil {
+		end = p.Type.Position()
+	} else if len(p.Bounds) > 0 {
+		end = p.Bounds[len(p.Bounds)-1].Position()
+	}
+	start := p.Name.Pos
+	if p.IsConst {
+		start = p.Const.Pos
+	}
+	return reader.Mix(start, end)
+}
+
+// Constraint 是 where 子句中的一条 Type: Bounds 约束。
+type Constraint struct {
+	Type   TypeExpr
+	Colon  token.Token
+	Bounds []*TraitRef
+}
+
+func (c *Constraint) Position() reader.Position {
+	if c == nil || c.Type == nil {
+		return reader.Position{}
+	}
+	end := c.Type.Position()
+	if len(c.Bounds) > 0 {
+		end = c.Bounds[len(c.Bounds)-1].Position()
+	}
+	return reader.Mix(c.Type.Position(), end)
+}
+
 type FnDecl struct {
-	Pub    bool
-	Attrs  []*Attr
-	Fn     token.Token
-	Name   token.Token
-	LParen token.Token
-	Params []*Param
-	RParen token.Token
-	Arrow  token.Token
-	Result TypeExpr
-	Body   *Block
+	Pub        bool
+	Attrs      []*Attr
+	Fn         token.Token
+	Name       token.Token
+	TypeParams []*TypeParam
+	LParen     token.Token
+	Params     []*Param
+	RParen     token.Token
+	Arrow      token.Token
+	Result     TypeExpr
+	Where      []*Constraint
+	Body       *Block
 }
 
 func (*FnDecl) declNode() {}
@@ -299,15 +343,17 @@ func (c *ImplConst) Position() reader.Position {
 }
 
 type ImplDecl struct {
-	Pub    bool
-	Attrs  []*Attr
-	Impl   token.Token
-	Trait  *TraitRef
-	For    token.Token
-	Target TypeExpr
-	LBrace token.Token
-	Items  []ImplItem
-	RBrace token.Token
+	Pub        bool
+	Attrs      []*Attr
+	Impl       token.Token
+	TypeParams []*TypeParam
+	Trait      *TraitRef
+	For        token.Token
+	Target     TypeExpr
+	Where      []*Constraint
+	LBrace     token.Token
+	Items      []ImplItem
+	RBrace     token.Token
 }
 
 func (*ImplDecl) declNode() {}
@@ -323,8 +369,10 @@ type TraitDecl struct {
 	Attrs       []*Attr
 	Trait       token.Token
 	Name        token.Token
+	TypeParams  []*TypeParam
 	Colon       token.Token
 	Supertraits []*TraitRef
+	Where       []*Constraint
 	LBrace      token.Token
 	Items       []TraitItem
 	RBrace      token.Token
@@ -345,6 +393,8 @@ type TypeDecl struct {
 	Attrs      []*Attr
 	Type       token.Token
 	Name       token.Token
+	TypeParams []*TypeParam
+	Where      []*Constraint
 	Assign     token.Token
 	Underlying TypeExpr
 	Struct     *StructBody
@@ -564,7 +614,8 @@ func (e *IdentExpr) Position() reader.Position {
 }
 
 type PathExpr struct {
-	Path []token.Token
+	Path     []token.Token
+	TypeArgs []TypeExpr
 }
 
 func (*PathExpr) exprNode() {}
@@ -574,10 +625,11 @@ func (e *PathExpr) Position() reader.Position {
 }
 
 type CallExpr struct {
-	Callee Expr
-	LParen token.Token
-	Args   []Expr
-	RParen token.Token
+	Callee   Expr
+	TypeArgs []TypeExpr
+	LParen   token.Token
+	Args     []Expr
+	RParen   token.Token
 }
 
 func (*CallExpr) exprNode() {}

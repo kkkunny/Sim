@@ -1,0 +1,33 @@
+// 测试内容：泛型 trait 的关联类型可在泛型 impl 中具体化并用于方法签名
+// 期望：编译并运行成功
+//@ run
+trait Container<T> {
+    type Item
+    fn get(self: &Self) -> T
+    fn item(self: &Self) -> Self::Item
+}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Container<T> for Box<T> {
+    type Item = T
+    fn get(self: &Self) -> T {
+        return self.value
+    }
+    fn item(self: &Self) -> Self::Item {
+        return self.value
+    }
+}
+
+fn main() {
+    let b: Box<i32> = Box { value: 15 }
+    let x: i32 = b.get()
+    let y: i32 = b.item()
+    if x != 15 || y != 15 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

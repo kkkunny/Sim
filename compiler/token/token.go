@@ -61,6 +61,8 @@ func LookupIdent(s string) Kind {
 		return Use
 	case "as":
 		return As
+	case "where":
+		return Where
 	case "break":
 		return Break
 	case "continue":

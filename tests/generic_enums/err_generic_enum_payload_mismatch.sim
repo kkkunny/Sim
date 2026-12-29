@@ -1,0 +1,13 @@
+// 测试内容：泛型枚举变体负载类型与实例化后的负载类型不匹配是编译错误
+// 期望：编译错误 argument-type-mismatch，位置覆盖不匹配的负载实参
+//@ error argument-type-mismatch
+type Maybe<T> enum {
+    None,
+    Some: T,
+}
+
+fn main() {
+    let a: Maybe<i32> = Maybe::Some(⟦true⟧)
+    a;
+    {}
+}

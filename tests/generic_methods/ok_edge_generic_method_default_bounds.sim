@@ -1,0 +1,45 @@
+// 测试内容：泛型 trait 方法的默认实现与带约束的泛型方法可单态化调用
+// 期望：编译并运行成功
+//@ run
+trait Wrap<T> {
+    fn value(self: &Self) -> T
+    fn keep<U>(self: &Self, x: U) -> U {
+        let _ = self.value()
+        return x
+    }
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Wrap<i32> for A {
+    fn value(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+impl Show for A {
+    fn show(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+fn show_twice<T: Show>(x: &T) -> i32 {
+    return x.show() + x.show()
+}
+
+fn main() {
+    let a: A = A { x: 4 }
+    let n: i64 = a.keep::<i64>(9)
+    let m: i32 = show_twice(&a)
+    if n != 9 || m != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -1,0 +1,23 @@
+// 测试内容：泛型结构体支持类型参数、字段类型实例化、布局与单态化代码生成
+// 期望：编译并运行成功
+//@ run
+type Pair<T, U> struct {
+    pub first: T,
+    pub second: U,
+}
+
+type Box<T> struct {
+    pub mut value: T,
+}
+
+fn main() {
+    let p: Pair<i32, i64> = Pair { first: 3, second: 4 }
+    let mut b: Box<i32> = Box { value: 7 }
+    b.value = 9
+    let q = Pair { first: true, second: p.first }
+    if !q.first || q.second != 3 || b.value != 9 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

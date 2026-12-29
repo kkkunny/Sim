@@ -1,0 +1,40 @@
+// 测试内容：泛型函数可递归单态化，并接受引用作为泛型函数参数实参
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Copy for A {}
+
+impl Show for A {
+    fn show(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+fn count<T>(n: i32, x: T) -> i32 {
+    if n <= 0 {
+        return 0
+    }
+    return 1 + count::<T>(n - 1, x)
+}
+
+fn show_it<T: Show>(x: &T) -> i32 {
+    return x.show()
+}
+
+fn main() {
+    let a: A = A { x: 9 }
+    let n: i32 = count::<A>(3, a)
+    let m: i32 = show_it(&a)
+    if n != 3 || m != 9 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
