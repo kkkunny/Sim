@@ -186,20 +186,9 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 			).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
 			return nil
 		}
-		args := make([]types.Type, len(ref.Args))
-		for i, argExpr := range ref.Args {
-			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-			if arg == nil {
-				return nil
-			}
-			if types.Equal(arg, types.UnitType) {
-				a.reporter.Report(report.NewError(
-					argExpr.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type",
-				))
-				return nil
-			}
-			args[i] = arg
+		args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, ref.Args)
+		if !ok {
+			return nil
 		}
 		return tmpl.owner.instantiateGenericTrait(tmpl, args, a, ref.Position())
 	}

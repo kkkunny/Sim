@@ -1,0 +1,47 @@
+// 测试内容：const 泛型实参支持编译期表达式、别名、枚举以及泛型 impl/trait 单态化
+// 期望：编译并运行成功
+//@ run
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+type DoubleBuffer<const N: usize> = Buffer<N * 2>
+
+type Arr<const N: usize> enum {
+    Some: [N]u8,
+    None,
+}
+
+impl<const N: usize> Buffer<N> {
+    fn len(self: &Self) -> usize { return N }
+}
+
+trait Fixed<const N: usize> {
+    fn fixed_len(self: &Self) -> usize
+}
+
+impl<const N: usize> Fixed<N> for Buffer<N> {
+    fn fixed_len(self: &Self) -> usize { return N }
+}
+
+fn choose<const N: usize>() -> Buffer<N + 1> {
+    let b: Buffer<N + 1> = Buffer { data: [1, 2, 3, 4] }
+    return b
+}
+
+fn main() {
+    let b: DoubleBuffer<2> = Buffer { data: [1, 2, 3, 4] }
+    let c: Buffer<4> = choose::<3>()
+    let l: usize = b.len()
+    let f: usize = b.fixed_len()
+    let r: Arr<2> = Arr::Some([5, 6])
+    let n: usize = match r {
+        Arr::Some(v) => { let _ = v; 2 },
+        Arr::None => 0,
+    }
+    if b.data[3] != 4 || c.data[2] != 3 || l != 4 || f != 4 || n != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

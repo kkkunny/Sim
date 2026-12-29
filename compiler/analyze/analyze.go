@@ -88,6 +88,8 @@ type Analyzer struct {
 	genericImplSolving      map[string]bool
 	pendingFnDecls          map[*hir.Function]*ast.FnDecl
 	fnBodyStates            map[*hir.Function]fnBodyState
+	constParamTypes         map[*ast.TypeParam]types.Type
+	constParamChecked       map[*ast.TypeParam]bool
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -133,6 +135,8 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		traitDeclStore:         newTraitDeclStore(),
 		pendingFnDecls:         make(map[*hir.Function]*ast.FnDecl),
 		fnBodyStates:           make(map[*hir.Function]fnBodyState),
+		constParamTypes:        make(map[*ast.TypeParam]types.Type),
+		constParamChecked:      make(map[*ast.TypeParam]bool),
 	}
 }
 
@@ -187,6 +191,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.indirectDepth = 0
 	a.pendingFnDecls = make(map[*hir.Function]*ast.FnDecl)
 	a.fnBodyStates = make(map[*hir.Function]fnBodyState)
+	a.constParamTypes = make(map[*ast.TypeParam]types.Type)
+	a.constParamChecked = make(map[*ast.TypeParam]bool)
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
@@ -396,6 +402,16 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	// 阶段二：解析所有类型声明（按需递归解析依赖）。
 	for _, sym := range a.typeOrder {
 		a.resolveTypeSymbol(sym, sym.decl.Name.Pos)
+	}
+
+	for _, tmpl := range a.genericFuncs {
+		a.validateConstParamTypes(tmpl.params)
+	}
+	for _, tmpl := range a.genericTypes {
+		a.validateConstParamTypes(tmpl.params)
+	}
+	for _, tmpl := range a.genericTraits {
+		a.validateConstParamTypes(tmpl.params)
 	}
 
 	for _, sym := range a.traitOrder {

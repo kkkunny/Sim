@@ -102,7 +102,7 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 		var valueType types.Type
 		if p := pre[init]; p != nil {
 			value, valueType = p.value, p.typ
-			if !types.Equal(valueType, field.Type) && isLiteralOnlyNumericExpr(init.Value) {
+			if !types.Equal(valueType, field.Type) && isAdaptableLiteralExpr(init.Value) {
 				value, valueType = a.analyzeExprWith(init.Value, expectation{
 					typ:    field.Type,
 					pos:    fieldPos,

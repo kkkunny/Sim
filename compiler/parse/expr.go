@@ -165,6 +165,9 @@ func (p *Parser) parseRel() ast.Expr {
 	}
 	for p.current.Kind == token.Lt || p.current.Kind == token.Le ||
 		p.current.Kind == token.Gt || p.current.Kind == token.Ge {
+		if p.typeArgExpr > 0 && p.current.Kind == token.Gt {
+			break
+		}
 		op := p.current
 		p.advance()
 		right := p.parseShift()
@@ -187,6 +190,9 @@ func (p *Parser) parseShift() ast.Expr {
 		return nil
 	}
 	for p.current.Kind == token.Shl || p.current.Kind == token.Shr {
+		if p.typeArgExpr > 0 && p.current.Kind == token.Shr {
+			break
+		}
 		op := p.current
 		p.advance()
 		right := p.parseAdd()
@@ -690,6 +696,9 @@ func (p *Parser) parseCall(callee ast.Expr, typeArgs []ast.TypeExpr) ast.Expr {
 func (p *Parser) parseGroup() ast.Expr {
 	lparen := p.current
 	p.parenDepth++
+	savedTypeArgExpr := p.typeArgExpr
+	p.typeArgExpr = 0
+	defer func() { p.typeArgExpr = savedTypeArgExpr }()
 	p.advance()
 	if p.failed || p.current.Kind == token.Illegal {
 		p.parenDepth--

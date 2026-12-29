@@ -1,0 +1,12 @@
+// 测试内容：泛型类型 const 实参数量不匹配报错
+// 期望：编译错误 invalid-type-arguments，位置覆盖泛型类型名
+//@ error invalid-type-arguments
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+fn main() {
+    let b: ⟦Buffer⟧<1, 2> = Buffer { data: [0] }
+    b;
+    {}
+}

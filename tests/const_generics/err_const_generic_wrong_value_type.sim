@@ -1,0 +1,12 @@
+// 测试内容：const 泛型实参必须符合参数声明的编译期类型
+// 期望：编译错误 invalid-type-arguments，位置覆盖实参表达式
+//@ error invalid-type-arguments
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+fn main() {
+    let b: Buffer<⟦true⟧> = Buffer { data: [0] }
+    b;
+    {}
+}

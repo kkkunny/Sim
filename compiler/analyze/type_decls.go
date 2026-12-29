@@ -46,6 +46,12 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 
 func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.Type {
 	switch t := expr.(type) {
+	case *ast.ConstArgExpr:
+		a.reporter.Report(report.NewError(
+			t.Position(), report.InvalidTypeArguments,
+			"expected a type expression, found a compile-time value expression",
+		).WithHelp("pass a type argument such as `i32` here"))
+		return nil
 	case *ast.TypeName:
 		return a.resolveTypeRef(t.Name, t.Args)
 	case *ast.TypePath:
@@ -78,24 +84,9 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 				).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
 				return nil
 			}
-			args := make([]types.Type, len(t.Args))
-			for i, argExpr := range t.Args {
-				arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-				if arg == nil {
-					return nil
-				}
-				if types.Equal(arg, types.UnitType) {
-					a.reporter.Report(report.NewError(
-						argExpr.Position(), report.UnitNotReturnType,
-						"unit is only allowed as a function return type",
-					))
-					return nil
-				}
-				if typeContainsForbiddenRef(arg) {
-					a.reportReferenceEscape(argExpr.Position(), "reference type is not allowed as a generic type argument")
-					return nil
-				}
-				args[i] = arg
+			args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, t.Args)
+			if !ok {
+				return nil
 			}
 			return tmpl.owner.instantiateGenericType(tmpl, args, a, pathPosition(t.Segments))
 		}
@@ -281,6 +272,13 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 	}
 	if len(argExprs) == 0 {
 		if t, ok := a.typeSubstLookup(name.Text); ok {
+			if _, isConst := t.(*types.ConstArg); isConst {
+				a.reporter.Report(report.NewError(
+					name.Pos, report.InvalidTypeArguments,
+					"const generic parameter `%s` is not a type", name.Text,
+				).WithHelp("use the const parameter in a compile-time value expression instead"))
+				return nil
+			}
 			return t
 		}
 		if prelude.IsGenericName(name.Text) && !a.hasNamedType(name.Text) {
@@ -314,6 +312,34 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 		))
 		return nil
 	}
+	if tmpl, ok := a.genericTypes[name.Text]; ok {
+		if len(argExprs) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				name.Pos, report.InvalidTypeArguments,
+				"generic type `%s` expects %d generic argument(s), found %d", name.Text, len(tmpl.params), len(argExprs),
+			).WithHelp("provide exactly %d generic argument(s)", len(tmpl.params)))
+			return nil
+		}
+		args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, argExprs)
+		if !ok {
+			return nil
+		}
+		return tmpl.owner.instantiateGenericType(tmpl, args, a, name.Pos)
+	}
+	if tmpl, ok := a.globGenericTypes[name.Text]; ok {
+		if len(argExprs) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				name.Pos, report.InvalidTypeArguments,
+				"generic type `%s` expects %d generic argument(s), found %d", name.Text, len(tmpl.params), len(argExprs),
+			).WithHelp("provide exactly %d generic argument(s)", len(tmpl.params)))
+			return nil
+		}
+		args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, argExprs)
+		if !ok {
+			return nil
+		}
+		return tmpl.owner.instantiateGenericType(tmpl, args, a, name.Pos)
+	}
 	args := make([]types.Type, len(argExprs))
 	for i, argExpr := range argExprs {
 		argType := a.resolveTypeExprAt(argExpr, typePosForbidden)
@@ -332,12 +358,6 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 			return nil
 		}
 		args[i] = argType
-	}
-	if tmpl, ok := a.genericTypes[name.Text]; ok {
-		return tmpl.owner.instantiateGenericType(tmpl, args, a, name.Pos)
-	}
-	if tmpl, ok := a.globGenericTypes[name.Text]; ok {
-		return tmpl.owner.instantiateGenericType(tmpl, args, a, name.Pos)
 	}
 	if prelude.IsGenericName(name.Text) && !a.hasNamedType(name.Text) {
 		if instance, ok := prelude.Instantiate(a.typeCtx, name.Text, args); ok {

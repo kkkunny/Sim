@@ -433,6 +433,7 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	if !a.validateGenericParams(decl.TypeParams) {
 		return
 	}
+	a.validateConstParamTypes(decl.TypeParams)
 	gi := &genericImpl{
 		owner:    a,
 		pkg:      pkg,

@@ -260,6 +260,10 @@ func walkType(t TypeExpr, visitor Visitor) {
 			walkType(param, visitor)
 		}
 		walkType(typ.Result, visitor)
+	case *ConstArgExpr:
+		if typ != nil && typ.Value != nil {
+			walkExpr(typ.Value, visitor)
+		}
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported type expression %T", t))
 	}

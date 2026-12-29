@@ -419,7 +419,7 @@
   - 禁止源码生成/宏展开/第二套元语言
   - 求值失败提供源码位置与原因、结果完全确定（不依赖随机/地址/未指定顺序）
   - 类型检查、HIR 常量折叠、无运行期求值代码、正向/负向/边界测试
-- [ ] 105. `const` 泛型参数 `<const N: Type>`
+- [x] 105. `const` 泛型参数 `<const N: Type>`
   - 引入 `const` 泛型参数 `<const N: Type>` 语法
   - const 泛型实参推导与显式 turbofish 传参
   - 用于数组长度等编译期整数表达式（如 `Buffer<const N: usize> { data: [N]u8 }`）

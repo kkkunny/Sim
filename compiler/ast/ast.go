@@ -488,6 +488,16 @@ func (t *ArrayType) Position() reader.Position {
 	return reader.Mix(t.LBracket.Pos, t.Elem.Position())
 }
 
+// ConstArgExpr 表示泛型实参位置上的编译期值表达式（如 Buffer<2> / f::<N + 1>）。
+// 它在语法上占据 TypeExpr 位置，由分析器按对应 const 泛型参数解析为编译期值。
+type ConstArgExpr struct {
+	Value Expr
+}
+
+func (*ConstArgExpr) typeNode() {}
+
+func (t *ConstArgExpr) Position() reader.Position { return t.Value.Position() }
+
 type TypePath struct {
 	Segments []token.Token
 	Args     []TypeExpr

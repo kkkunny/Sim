@@ -1,0 +1,10 @@
+// 测试内容：const 泛型参数类型必须是标量编译期值类型
+// 期望：编译错误 invalid-type-arguments，位置覆盖参数类型
+//@ error invalid-type-arguments
+type Bad<const N: ⟦unit⟧> struct {
+    pub x: i32,
+}
+
+fn main() {
+    {}
+}

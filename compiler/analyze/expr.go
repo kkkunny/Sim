@@ -119,6 +119,16 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			actual = b.local.Type
 			break
 		}
+		if a.typeSubst != nil {
+			if c, ok := a.typeSubst[e.Name.Text].(*types.ConstArg); ok && c != nil {
+				if c.ValueType == nil {
+					return nil, nil
+				}
+				result = &hir.ConstRef{Pos: e.Position(), Type: c.ValueType, Value: typesConstValueToHIR(c.Value)}
+				actual = c.ValueType
+				break
+			}
+		}
 		if sym, ok := a.consts[e.Name.Text]; ok {
 			if !a.resolveConst(sym) {
 				return nil, nil

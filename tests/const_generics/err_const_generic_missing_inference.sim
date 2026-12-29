@@ -1,0 +1,12 @@
+// 测试内容：无法推导且未显式提供的 const 泛型实参报错
+// 期望：编译错误 type-argument-inference，位置覆盖调用表达式
+//@ error type-argument-inference
+fn size<const N: usize>() -> usize {
+    return N
+}
+
+fn main() {
+    let n: usize = ⟦size()⟧
+    n;
+    {}
+}

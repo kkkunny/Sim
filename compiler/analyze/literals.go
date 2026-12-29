@@ -3,6 +3,7 @@ package analyze
 import (
 	"math"
 
+	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
@@ -60,4 +61,45 @@ func intValueFits(value uint64, target types.Int) bool {
 		return value <= (uint64(1)<<target.Bits)-1
 	}
 	return true
+}
+
+// isAdaptableLiteralExpr 报告表达式是否由字面量/字面量聚合递归构成，
+// 可在泛型实参推断完成后按具体期望类型重新分析以完成字面量适配。
+func isAdaptableLiteralExpr(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	switch e := expr.(type) {
+	case *ast.IntegerLit, *ast.FloatLit, *ast.CharLit, *ast.StringLit, *ast.BoolLit:
+		return true
+	case *ast.GroupExpr:
+		return isAdaptableLiteralExpr(e.Value)
+	case *ast.UnaryExpr:
+		return isLiteralOnlyNumericExpr(expr)
+	case *ast.BinaryExpr:
+		return isLiteralOnlyNumericExpr(expr)
+	case *ast.ArrayLit:
+		for _, elem := range e.Elems {
+			if !isAdaptableLiteralExpr(elem) {
+				return false
+			}
+		}
+		return true
+	case *ast.TupleLit:
+		for _, elem := range e.Elems {
+			if !isAdaptableLiteralExpr(elem) {
+				return false
+			}
+		}
+		return true
+	case *ast.StructLit:
+		for _, field := range e.Fields {
+			if !isAdaptableLiteralExpr(field.Value) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }

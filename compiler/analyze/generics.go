@@ -101,48 +101,59 @@ func (a *Analyzer) typeSubstLookup(name string) (types.Type, bool) {
 	return t, ok
 }
 
-// typeExprContainsUnbound 报告类型表达式是否还含有尚未绑定的类型参数。
-func typeExprContainsUnbound(expr ast.TypeExpr, subst map[string]types.Type, paramNames map[string]bool) bool {
+// typeExprContainsUnbound 报告类型表达式是否还含有尚未绑定的类型参数或 const 参数。
+func typeExprContainsUnbound(expr ast.TypeExpr, subst map[string]types.Type, paramNames map[string]bool, constParams map[string]*ast.TypeParam) bool {
 	if expr == nil {
 		return false
 	}
 	switch t := expr.(type) {
 	case *ast.TypeName:
-		if len(t.Args) == 0 && paramNames[t.Name.Text] {
-			_, ok := subst[t.Name.Text]
-			return !ok
+		if len(t.Args) == 0 {
+			if paramNames[t.Name.Text] {
+				_, ok := subst[t.Name.Text]
+				return !ok
+			}
+			if constParams[t.Name.Text] != nil {
+				_, ok := subst[t.Name.Text].(*types.ConstArg)
+				return !ok
+			}
 		}
 		for _, arg := range t.Args {
-			if typeExprContainsUnbound(arg, subst, paramNames) {
+			if typeExprContainsUnbound(arg, subst, paramNames, constParams) {
 				return true
 			}
 		}
 		return false
 	case *ast.TypePath:
 		for _, arg := range t.Args {
-			if typeExprContainsUnbound(arg, subst, paramNames) {
+			if typeExprContainsUnbound(arg, subst, paramNames, constParams) {
 				return true
 			}
 		}
 		return false
+	case *ast.ConstArgExpr:
+		return exprContainsUnboundConst(t.Value, subst, constParams)
 	case *ast.RefType:
-		return typeExprContainsUnbound(t.Elem, subst, paramNames)
+		return typeExprContainsUnbound(t.Elem, subst, paramNames, constParams)
 	case *ast.ArrayType:
-		return typeExprContainsUnbound(t.Elem, subst, paramNames)
+		if exprContainsUnboundConst(t.Length, subst, constParams) {
+			return true
+		}
+		return typeExprContainsUnbound(t.Elem, subst, paramNames, constParams)
 	case *ast.TupleType:
 		for _, elem := range t.Elems {
-			if typeExprContainsUnbound(elem, subst, paramNames) {
+			if typeExprContainsUnbound(elem, subst, paramNames, constParams) {
 				return true
 			}
 		}
 		return false
 	case *ast.FunctionType:
 		for _, p := range t.Params {
-			if typeExprContainsUnbound(p, subst, paramNames) {
+			if typeExprContainsUnbound(p, subst, paramNames, constParams) {
 				return true
 			}
 		}
-		return typeExprContainsUnbound(t.Result, subst, paramNames)
+		return typeExprContainsUnbound(t.Result, subst, paramNames, constParams)
 	default:
 		return false
 	}
@@ -150,7 +161,7 @@ func typeExprContainsUnbound(expr ast.TypeExpr, subst map[string]types.Type, par
 
 // bindTypePattern 将参数类型模式（可能含类型参数）与实参类型匹配，把绑定的类型参数写入 subst。
 // weak 记录由无上下文数值字面量推导出的弱绑定，后续更强的实参类型可以覆盖它。
-func (a *Analyzer) bindTypePattern(expr ast.TypeExpr, actual types.Type, subst map[string]types.Type, weak map[string]bool, paramNames map[string]bool, actualWeak bool) bool {
+func (a *Analyzer) bindTypePattern(expr ast.TypeExpr, actual types.Type, subst map[string]types.Type, weak map[string]bool, paramNames map[string]bool, constParams map[string]*ast.TypeParam, actualWeak bool) bool {
 	if expr == nil || actual == nil {
 		return false
 	}
@@ -186,7 +197,13 @@ func (a *Analyzer) bindTypePattern(expr ast.TypeExpr, actual types.Type, subst m
 				return false
 			}
 			for i, argExpr := range pat.Args {
-				if !a.bindTypePattern(argExpr, n.TypeArgs[i], subst, weak, paramNames, actualWeak) {
+				if isConstPatternArg(argExpr, constParams) {
+					if !a.bindConstPatternArg(argExpr, n.TypeArgs[i], subst, constParams) {
+						return false
+					}
+					continue
+				}
+				if !a.bindTypePattern(argExpr, n.TypeArgs[i], subst, weak, paramNames, constParams, actualWeak) {
 					return false
 				}
 			}
@@ -204,26 +221,34 @@ func (a *Analyzer) bindTypePattern(expr ast.TypeExpr, actual types.Type, subst m
 				return false
 			}
 			for i, argExpr := range pat.Args {
-				if !a.bindTypePattern(argExpr, n.TypeArgs[i], subst, weak, paramNames, actualWeak) {
+				if isConstPatternArg(argExpr, constParams) {
+					if !a.bindConstPatternArg(argExpr, n.TypeArgs[i], subst, constParams) {
+						return false
+					}
+					continue
+				}
+				if !a.bindTypePattern(argExpr, n.TypeArgs[i], subst, weak, paramNames, constParams, actualWeak) {
 					return false
 				}
 			}
 			return true
 		}
 		return false
+	case *ast.ConstArgExpr:
+		return a.bindConstPatternArg(pat, actual, subst, constParams)
 	case *ast.RefType:
 		ref, ok := actual.(*types.Ref)
 		if !ok || ref.Mutable != pat.Mutable {
 			return false
 		}
-		return a.bindTypePattern(pat.Elem, ref.Elem, subst, weak, paramNames, actualWeak)
+		return a.bindTypePattern(pat.Elem, ref.Elem, subst, weak, paramNames, constParams, actualWeak)
 	case *ast.TupleType:
 		tuple, ok := actual.(*types.Tuple)
 		if !ok || len(tuple.Elems) != len(pat.Elems) {
 			return false
 		}
 		for i, elem := range pat.Elems {
-			if !a.bindTypePattern(elem, tuple.Elems[i], subst, weak, paramNames, actualWeak) {
+			if !a.bindTypePattern(elem, tuple.Elems[i], subst, weak, paramNames, constParams, actualWeak) {
 				return false
 			}
 		}
@@ -233,18 +258,21 @@ func (a *Analyzer) bindTypePattern(expr ast.TypeExpr, actual types.Type, subst m
 		if !ok {
 			return false
 		}
-		return a.bindTypePattern(pat.Elem, arr.Elem, subst, weak, paramNames, actualWeak)
+		if !a.bindConstLengthPattern(pat.Length, arr.Length, subst, constParams) {
+			return false
+		}
+		return a.bindTypePattern(pat.Elem, arr.Elem, subst, weak, paramNames, constParams, actualWeak)
 	case *ast.FunctionType:
 		fn, ok := actual.(*types.Function)
 		if !ok || len(fn.Params) != len(pat.Params) {
 			return false
 		}
 		for i, p := range pat.Params {
-			if !a.bindTypePattern(p, fn.Params[i], subst, weak, paramNames, actualWeak) {
+			if !a.bindTypePattern(p, fn.Params[i], subst, weak, paramNames, constParams, actualWeak) {
 				return false
 			}
 		}
-		return a.bindTypePattern(pat.Result, fn.Result, subst, weak, paramNames, actualWeak)
+		return a.bindTypePattern(pat.Result, fn.Result, subst, weak, paramNames, constParams, actualWeak)
 	default:
 		return false
 	}
@@ -256,6 +284,9 @@ func (a *Analyzer) resolveBoundTraits(tmplOwner *Analyzer, params []*ast.TypePar
 	tmplOwner.typeSubst = subst
 	defer func() { tmplOwner.typeSubst = savedSubst }()
 	for _, param := range params {
+		if param.IsConst {
+			continue
+		}
 		for _, ref := range param.Bounds {
 			if trait := tmplOwner.resolveTraitRef(ref); trait != nil {
 				result[param.Name.Text] = append(result[param.Name.Text], trait)
@@ -294,6 +325,9 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 	tmplOwner.typeSubst = subst
 	defer func() { tmplOwner.typeSubst = savedSubst }()
 	for _, param := range params {
+		if param.IsConst {
+			continue
+		}
 		for _, ref := range param.Bounds {
 			if trait := tmplOwner.resolveTraitRef(ref); trait != nil {
 				bounds[param.Name.Text] = append(bounds[param.Name.Text], trait)
@@ -315,6 +349,9 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 	}
 	ok := true
 	for _, param := range params {
+		if param.IsConst {
+			continue
+		}
 		arg := subst[param.Name.Text]
 		for _, trait := range bounds[param.Name.Text] {
 			addTrait(trait)
@@ -375,6 +412,10 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 		return nil
 	}
 	owner := tmpl.owner
+	args, ok := owner.instantiateConstGenericArgs(owner, tmpl.params, args, pos)
+	if !ok {
+		return nil
+	}
 	key := typeArgKey(args)
 	if owner.genericFnInstances[tmpl] == nil {
 		owner.genericFnInstances[tmpl] = make(map[string]*hir.Function)
@@ -535,6 +576,10 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		return nil
 	}
 	owner := tmpl.owner
+	args, ok := owner.instantiateConstGenericArgs(owner, tmpl.params, args, pos)
+	if !ok {
+		return nil
+	}
 	key := typeArgKey(args)
 	if owner.genericTypeInstances[tmpl] == nil {
 		owner.genericTypeInstances[tmpl] = make(map[string]types.Type)
@@ -675,10 +720,8 @@ func (a *Analyzer) analyzeGenericCall(expr *ast.CallExpr, tmpl *genericFn, displ
 		).WithHelp("pass exactly %d argument(s)", len(tmpl.decl.Params)))
 		return nil, nil
 	}
-	paramNames := make(map[string]bool, len(tmpl.params))
-	for _, p := range tmpl.params {
-		paramNames[p.Name.Text] = true
-	}
+	paramNames := typeParamsOnly(tmpl.params)
+	constParams := constParamsMap(tmpl.params)
 	subst := make(map[string]types.Type, len(tmpl.params))
 	weak := make(map[string]bool)
 	typeArgs := callTypeArgs(expr)
@@ -687,35 +730,28 @@ func (a *Analyzer) analyzeGenericCall(expr *ast.CallExpr, tmpl *genericFn, displ
 			pos := typeArgs[0].Position()
 			a.reporter.Report(report.NewError(
 				pos, report.InvalidTypeArguments,
-				"generic function `%s` expects %d type argument(s), found %d",
+				"generic function `%s` expects %d generic argument(s), found %d",
 				displayName, len(tmpl.params), len(typeArgs),
-			).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
+			).WithHelp("provide exactly %d generic argument(s)", len(tmpl.params)))
 			return nil, nil
 		}
-		for i, argExpr := range typeArgs {
-			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-			if arg == nil {
-				return nil, nil
-			}
-			if types.Equal(arg, types.UnitType) {
-				a.reporter.Report(report.NewError(
-					argExpr.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type",
-				).WithHelp("use a value type as a type argument"))
-				return nil, nil
-			}
+		resolved, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, typeArgs)
+		if !ok {
+			return nil, nil
+		}
+		for i, arg := range resolved {
 			subst[tmpl.params[i].Name.Text] = arg
 		}
 	}
 	if tmpl.decl.Result != nil && expected != nil && !types.Equal(expected, types.NeverType) {
-		a.bindTypePattern(tmpl.decl.Result, expected, subst, weak, paramNames, false)
+		a.bindTypePattern(tmpl.decl.Result, expected, subst, weak, paramNames, constParams, false)
 	}
 
 	args := make([]hir.Expr, len(expr.Args))
 	actualTypes := make([]types.Type, len(expr.Args))
 	for i, argExpr := range expr.Args {
 		paramDecl := tmpl.decl.Params[i]
-		if !typeExprContainsUnbound(paramDecl.Type, subst, paramNames) {
+		if !typeExprContainsUnbound(paramDecl.Type, subst, paramNames, constParams) {
 			paramType := resolveTypeWithSubst(tmpl.owner, subst, paramDecl.Type, typePosParam)
 			if paramType == nil {
 				return nil, nil
@@ -741,17 +777,36 @@ func (a *Analyzer) analyzeGenericCall(expr *ast.CallExpr, tmpl *genericFn, displ
 		args[i] = value
 		actualTypes[i] = actual
 		actualWeak := isLiteralOnlyNumericExpr(argExpr)
-		a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, actualWeak)
+		a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, constParams, actualWeak)
 	}
 
 	argsOrdered := make([]types.Type, len(tmpl.params))
 	for i, p := range tmpl.params {
 		t, ok := subst[p.Name.Text]
 		if !ok {
+			kind := "type"
+			if p.IsConst {
+				kind = "const"
+			}
 			a.reporter.Report(report.NewError(
 				expr.Position(), report.TypeArgumentInference,
-				"cannot infer type argument `%s` for `%s`", p.Name.Text, displayName,
+				"cannot infer %s argument `%s` for `%s`", kind, p.Name.Text, displayName,
 			).WithHelp("add a type annotation or explicit generic arguments `::<...>`"))
+			return nil, nil
+		}
+		if p.IsConst {
+			if _, ok := t.(*types.ConstArg); !ok {
+				a.reporter.Report(report.NewError(
+					expr.Position(), report.TypeArgumentInference,
+					"const argument `%s` for `%s` is not a compile-time value", p.Name.Text, displayName,
+				))
+				return nil, nil
+			}
+		} else if _, isConst := t.(*types.ConstArg); isConst {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.TypeArgumentInference,
+				"type argument `%s` for `%s` is not a type", p.Name.Text, displayName,
+			))
 			return nil, nil
 		}
 		argsOrdered[i] = t
@@ -768,7 +823,7 @@ func (a *Analyzer) analyzeGenericCall(expr *ast.CallExpr, tmpl *genericFn, displ
 			return nil, nil
 		}
 		if !types.Equal(actual, paramType) {
-			if isLiteralOnlyNumericExpr(argExpr) {
+			if isAdaptableLiteralExpr(argExpr) {
 				mark := a.reporter.Mark()
 				value, actual = a.analyzeExprWith(argExpr, expectation{
 					typ:    paramType,
@@ -846,10 +901,8 @@ func (a *Analyzer) inferGenericTypeFromFields(tmpl *genericType, expr *ast.Struc
 	if tmpl.decl.Struct == nil {
 		return nil, nil, false
 	}
-	paramNames := make(map[string]bool, len(tmpl.params))
-	for _, p := range tmpl.params {
-		paramNames[p.Name.Text] = true
-	}
+	paramNames := typeParamsOnly(tmpl.params)
+	constParams := constParamsMap(tmpl.params)
 	subst := make(map[string]types.Type, len(tmpl.params))
 	weak := make(map[string]bool)
 	fieldDecls := make(map[string]*ast.Field)
@@ -867,15 +920,19 @@ func (a *Analyzer) inferGenericTypeFromFields(tmpl *genericType, expr *ast.Struc
 			return nil, nil, false
 		}
 		pre[init] = &preAnalyzedExpr{value: value, typ: actual}
-		a.bindTypePattern(fieldDecl.Type, actual, subst, weak, paramNames, isLiteralOnlyNumericExpr(init.Value))
+		a.bindTypePattern(fieldDecl.Type, actual, subst, weak, paramNames, constParams, isLiteralOnlyNumericExpr(init.Value))
 	}
 	args := make([]types.Type, len(tmpl.params))
 	for i, p := range tmpl.params {
 		t, ok := subst[p.Name.Text]
 		if !ok {
+			kind := "type"
+			if p.IsConst {
+				kind = "const"
+			}
 			a.reporter.Report(report.NewError(
 				expr.Position(), report.TypeArgumentInference,
-				"cannot infer type argument `%s` for `%s`", p.Name.Text, tmpl.name,
+				"cannot infer %s argument `%s` for `%s`", kind, p.Name.Text, tmpl.name,
 			).WithHelp("add a type annotation or explicit generic arguments `::<...>`"))
 			return nil, nil, false
 		}
@@ -997,13 +1054,9 @@ func (a *Analyzer) analyzeGenericEnumVariantValue(expr *ast.PathExpr, tmpl *gene
 			))
 			return nil, nil
 		}
-		args := make([]types.Type, len(expr.TypeArgs))
-		for i, argExpr := range expr.TypeArgs {
-			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-			if arg == nil {
-				return nil, nil
-			}
-			args[i] = arg
+		args, resolved := a.resolveGenericArgs(tmpl.owner, tmpl.params, expr.TypeArgs)
+		if !resolved {
+			return nil, nil
 		}
 		typ := tmpl.owner.instantiateGenericType(tmpl, args, a, expr.Path[0].Pos)
 		if typ == nil {
@@ -1058,13 +1111,9 @@ func (a *Analyzer) analyzeGenericEnumConstruction(expr *ast.CallExpr, path []tok
 			))
 			return nil, nil
 		}
-		args := make([]types.Type, len(typeArgs))
-		for i, argExpr := range typeArgs {
-			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-			if arg == nil {
-				return nil, nil
-			}
-			args[i] = arg
+		args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, typeArgs)
+		if !ok {
+			return nil, nil
 		}
 		typ := tmpl.owner.instantiateGenericType(tmpl, args, a, path[0].Pos)
 		if typ == nil {
@@ -1090,24 +1139,22 @@ func (a *Analyzer) analyzeGenericEnumConstruction(expr *ast.CallExpr, path []tok
 			).WithHelp("pass exactly one payload argument"))
 			return nil, nil
 		}
-		paramNames := make(map[string]bool, len(tmpl.params))
-		for _, p := range tmpl.params {
-			paramNames[p.Name.Text] = true
-		}
+		paramNames := typeParamsOnly(tmpl.params)
+		constParams := constParamsMap(tmpl.params)
 		subst := make(map[string]types.Type, len(tmpl.params))
 		weak := make(map[string]bool)
 		payload, payloadType := a.analyzeExpr(expr.Args[0], nil)
 		if payload == nil || payloadType == nil {
 			return nil, nil
 		}
-		a.bindTypePattern(variantDecl.Type, payloadType, subst, weak, paramNames, isLiteralOnlyNumericExpr(expr.Args[0]))
+		a.bindTypePattern(variantDecl.Type, payloadType, subst, weak, paramNames, constParams, isLiteralOnlyNumericExpr(expr.Args[0]))
 		args := make([]types.Type, len(tmpl.params))
 		for i, p := range tmpl.params {
 			t, ok := subst[p.Name.Text]
 			if !ok {
 				a.reporter.Report(report.NewError(
 					expr.Position(), report.TypeArgumentInference,
-					"cannot infer type argument `%s` for `%s`", p.Name.Text, tmpl.name,
+					"cannot infer generic argument `%s` for `%s`", p.Name.Text, tmpl.name,
 				).WithHelp("add an expected type annotation"))
 				return nil, nil
 			}
@@ -1218,6 +1265,10 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		return nil
 	}
 	owner := tmpl.owner
+	args, ok := owner.instantiateConstGenericArgs(owner, tmpl.params, args, pos)
+	if !ok {
+		return nil
+	}
 	key := typeArgKey(args)
 	if owner.genericTraitInstances[tmpl] == nil {
 		owner.genericTraitInstances[tmpl] = make(map[string]*hir.Trait)
@@ -1363,6 +1414,9 @@ type genericMethodStore struct {
 func (s *genericMethodStore) add(m *genericMethod) {
 	if s == nil || m == nil {
 		return
+	}
+	if m.owner != nil && m.decl != nil {
+		m.owner.validateConstParamTypes(m.decl.TypeParams)
 	}
 	s.methods = append(s.methods, m)
 }
@@ -1588,6 +1642,10 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 		return nil
 	}
 	owner := gm.owner
+	args, ok := owner.instantiateConstGenericArgs(owner, gm.decl.TypeParams, args, pos)
+	if !ok {
+		return nil
+	}
 	effSelf := gm.selfType
 	if effSelf == nil {
 		effSelf = selfType
@@ -1779,12 +1837,13 @@ func (a *Analyzer) analyzeGenericMethodCall(expr *ast.CallExpr, field *ast.Field
 		).WithHelp("pass exactly %d argument(s)", expectedArgs))
 		return nil, nil
 	}
-	paramNames := make(map[string]bool, len(gm.baseSubst)+len(gm.decl.TypeParams))
-	for name := range gm.baseSubst {
+	paramNames := typeParamsOnly(gm.decl.TypeParams)
+	constParams := constParamsMap(gm.decl.TypeParams)
+	for name, value := range gm.baseSubst {
+		if _, isConst := value.(*types.ConstArg); isConst {
+			continue
+		}
 		paramNames[name] = true
-	}
-	for _, p := range gm.decl.TypeParams {
-		paramNames[p.Name.Text] = true
 	}
 	subst := copyTypeSubst(gm.baseSubst)
 	weak := make(map[string]bool)
@@ -1799,29 +1858,22 @@ func (a *Analyzer) analyzeGenericMethodCall(expr *ast.CallExpr, field *ast.Field
 			).WithHelp("provide exactly %d type argument(s)", len(gm.decl.TypeParams)))
 			return nil, nil
 		}
-		for i, argExpr := range typeArgs {
-			arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-			if arg == nil {
-				return nil, nil
-			}
-			if types.Equal(arg, types.UnitType) {
-				a.reporter.Report(report.NewError(
-					argExpr.Position(), report.UnitNotReturnType,
-					"unit is only allowed as a function return type",
-				))
-				return nil, nil
-			}
+		resolved, ok := a.resolveGenericArgs(gm.owner, gm.decl.TypeParams, typeArgs)
+		if !ok {
+			return nil, nil
+		}
+		for i, arg := range resolved {
 			subst[gm.decl.TypeParams[i].Name.Text] = arg
 		}
 	}
 	if gm.decl.Result != nil && expected != nil && !types.Equal(expected, types.NeverType) {
-		a.bindTypePattern(gm.decl.Result, expected, subst, weak, paramNames, false)
+		a.bindTypePattern(gm.decl.Result, expected, subst, weak, paramNames, constParams, false)
 	}
 	args := make([]hir.Expr, len(expr.Args))
 	actualTypes := make([]types.Type, len(expr.Args))
 	for i, argExpr := range expr.Args {
 		paramDecl := paramDecls[i+recvOffset]
-		if !typeExprContainsUnbound(paramDecl.Type, subst, paramNames) {
+		if !typeExprContainsUnbound(paramDecl.Type, subst, paramNames, constParams) {
 			paramType := resolveTypeWithSubst(gm.owner, subst, paramDecl.Type, typePosParam)
 			if paramType == nil {
 				return nil, nil
@@ -1846,7 +1898,7 @@ func (a *Analyzer) analyzeGenericMethodCall(expr *ast.CallExpr, field *ast.Field
 		}
 		args[i] = value
 		actualTypes[i] = actual
-		a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, isLiteralOnlyNumericExpr(argExpr))
+		a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, constParams, isLiteralOnlyNumericExpr(argExpr))
 	}
 	argsOrdered := make([]types.Type, len(gm.decl.TypeParams))
 	for i, p := range gm.decl.TypeParams {
@@ -1885,7 +1937,7 @@ func (a *Analyzer) analyzeGenericMethodCall(expr *ast.CallExpr, field *ast.Field
 			return nil, nil
 		}
 		if !types.Equal(actual, paramType) {
-			if isLiteralOnlyNumericExpr(argExpr) {
+			if isAdaptableLiteralExpr(argExpr) {
 				mark := a.reporter.Mark()
 				value, actual = a.analyzeExprWith(argExpr, expectation{
 					typ:    paramType,

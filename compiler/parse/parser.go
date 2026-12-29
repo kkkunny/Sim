@@ -15,6 +15,7 @@ type Parser struct {
 	failed      bool
 	parenDepth  int
 	noStructLit bool
+	typeArgExpr int
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {

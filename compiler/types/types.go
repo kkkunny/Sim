@@ -37,6 +37,54 @@ func (t Int) String() string {
 }
 
 // Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
+// ConstKind 是编译期泛型实参值的类别（仅标量编译期值可作泛型实参）。
+type ConstKind uint8
+
+const (
+	ConstInt ConstKind = iota + 1
+	ConstBool
+	ConstFloat
+	ConstStr
+)
+
+// ConstValue 是编译期标量值的类型无关表示。
+type ConstValue struct {
+	Kind  ConstKind
+	Int   uint64
+	Bool  bool
+	Float float64
+	Str   string
+}
+
+// ConstArg 把编译期值编码为类型实参，供泛型实例化、规范键与相等判定使用。
+type ConstArg struct {
+	Value     ConstValue
+	ValueType Type
+}
+
+func (*ConstArg) typeNode() {}
+func (c *ConstArg) String() string {
+	if c == nil {
+		return "<const>"
+	}
+	switch c.Value.Kind {
+	case ConstBool:
+		if c.Value.Bool {
+			return "true"
+		}
+		return "false"
+	case ConstStr:
+		return fmt.Sprintf("%q", c.Value.Str)
+	case ConstFloat:
+		return fmt.Sprintf("%g", c.Value.Float)
+	default:
+		if t, ok := c.ValueType.(Int); ok && t.Signed {
+			return fmt.Sprintf("%d", int64(c.Value.Int))
+		}
+		return fmt.Sprintf("%d", c.Value.Int)
+	}
+}
+
 // Nominal 表示名义新类型 type Name T 或 struct/enum 声明：与底层类型不同，按包路径与
 // 名字（以及泛型实参）判定等价。属性由 types.Context 持有与查询。
 type Nominal struct {
@@ -350,6 +398,8 @@ func formatType(t Type, visiting map[Type]bool) string {
 			return result + "unit"
 		}
 		return result + formatType(t.Result, visiting)
+	case *ConstArg:
+		return t.String()
 	default:
 		return fmt.Sprintf("<%T>", t)
 	}
@@ -509,6 +559,17 @@ func equalTypes(a, b Type, seen map[[2]Type]bool) bool {
 			}
 		}
 		return true
+	}
+	if ca, ok := a.(*ConstArg); ok {
+		cb, ok := b.(*ConstArg)
+		if !ok || ca == nil || cb == nil {
+			return ca == cb
+		}
+		if ca.Value.Kind != cb.Value.Kind || ca.Value.Int != cb.Value.Int ||
+			ca.Value.Bool != cb.Value.Bool || ca.Value.Float != cb.Value.Float || ca.Value.Str != cb.Value.Str {
+			return false
+		}
+		return equalTypes(ca.ValueType, cb.ValueType, seen)
 	}
 	return a == b
 }

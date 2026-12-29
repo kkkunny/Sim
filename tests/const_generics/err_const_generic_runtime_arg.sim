@@ -1,0 +1,13 @@
+// 测试内容：const 泛型实参不能使用运行期局部变量
+// 期望：编译错误 const-eval-error，位置覆盖运行期变量引用
+//@ error const-eval-error
+fn size<const N: usize>() -> usize {
+    return N
+}
+
+fn main() {
+    let x: usize = 2
+    let n: usize = size::<⟦x⟧>()
+    n;
+    {}
+}

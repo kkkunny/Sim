@@ -495,6 +495,10 @@ func astTypeString(t ast.TypeExpr) string {
 			result += astTypeString(typ.Result)
 		}
 		return result
+	case *ast.ConstArgExpr:
+		var b strings.Builder
+		printASTExpr(&b, typ.Value)
+		return b.String()
 	default:
 		return "<type>"
 	}

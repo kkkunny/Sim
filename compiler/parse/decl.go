@@ -963,9 +963,20 @@ func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 	}
 	var args []ast.TypeExpr
 	for {
-		arg := p.parseType()
-		if p.failed {
-			return nil
+		var arg ast.TypeExpr
+		if p.startsConstExprArg() {
+			p.typeArgExpr++
+			expr := p.parseExpr()
+			p.typeArgExpr--
+			if p.failed {
+				return nil
+			}
+			arg = &ast.ConstArgExpr{Value: expr}
+		} else {
+			arg = p.parseType()
+			if p.failed {
+				return nil
+			}
 		}
 		args = append(args, arg)
 		if p.current.Kind == token.Assign {
@@ -992,6 +1003,100 @@ func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 		return nil
 	}
 	return args
+}
+
+func isConstExprStarter(kind token.Kind) bool {
+	switch kind {
+	case token.Integer, token.Float, token.Char, token.String, token.True, token.False,
+		token.Minus, token.Plus, token.Bang, token.Const, token.If, token.For, token.Match, token.Fn:
+		return true
+	default:
+		return false
+	}
+}
+
+func isConstExprContinuation(kind token.Kind) bool {
+	switch kind {
+	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
+		token.Eq, token.Ne, token.Le, token.Ge, token.AndAnd, token.OrOr,
+		token.Shl, token.BitAnd, token.BitOr, token.BitXor,
+		token.LParen, token.Dot, token.LBracket, token.LBrace,
+		token.As:
+		return true
+	default:
+		return false
+	}
+}
+
+// startsConstExprArg 在解析泛型实参列表时判断当前位置是 const 值表达式还是类型。
+// 对裸路径保持为类型（分析器会按参数种类将其还原成 const 标识符/路径）。
+func (p *Parser) startsConstExprArg() bool {
+	first := p.current.Kind
+	if isConstExprStarter(first) {
+		return true
+	}
+	if first == token.LParen {
+		// 扫描配对括号内部，寻找表达式独有记号；箭头/逗号更偏向类型。
+		depth := 0
+		exprHint := false
+		for i := 0; i < 128; i++ {
+			tok := p.current
+			if i > 0 {
+				tok = p.peekToken(i)
+			}
+			switch tok.Kind {
+			case token.LParen:
+				depth++
+			case token.RParen:
+				depth--
+				if depth == 0 {
+					next := p.peekToken(i + 1)
+					if next.Kind == token.Arrow {
+						return false
+					}
+					return exprHint
+				}
+			case token.Eof, token.Illegal:
+				return exprHint
+			}
+			if depth > 0 && i > 0 {
+				if isConstExprStarter(tok.Kind) && tok.Kind != token.Ident && tok.Kind != token.SelfType {
+					exprHint = true
+				}
+				if isConstExprContinuation(tok.Kind) || tok.Kind == token.Gt {
+					exprHint = true
+				}
+			}
+		}
+		return exprHint
+	}
+	if first != token.Ident && first != token.SelfType {
+		return false
+	}
+	// 扫描路径段；路径后的表达式延续记号表明它是 const 表达式。
+	i := 1
+	for {
+		tok := p.peekToken(i)
+		if tok.Kind == token.ColonColon {
+			i++
+			next := p.peekToken(i)
+			if next.Kind == token.Lt {
+				return true
+			}
+			if next.Kind == token.Ident {
+				i++
+				continue
+			}
+			return false
+		}
+		if tok.Kind == token.Lt || tok.Kind == token.Gt || tok.Kind == token.Shr || tok.Kind == token.Assign {
+			return false
+		}
+		if isConstExprContinuation(tok.Kind) {
+			return true
+		}
+		return false
+	}
 }
 
 func (p *Parser) consumeTypeArgGt() bool {

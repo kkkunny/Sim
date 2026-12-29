@@ -412,6 +412,15 @@ func typeKey(t Type, visiting map[Type]bool) string {
 		b.WriteString(")->")
 		writeKeyPart(&b, typeKey(t.Result, visiting))
 		return b.String()
+	case *ConstArg:
+		if t == nil {
+			return "const:nil"
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "C%d:%d:%t:%g:", t.Value.Kind, t.Value.Int, t.Value.Bool, t.Value.Float)
+		writeKeyPart(&b, t.Value.Str)
+		writeKeyPart(&b, typeKey(t.ValueType, visiting))
+		return b.String()
 	default:
 		return fmt.Sprintf("%T", t)
 	}

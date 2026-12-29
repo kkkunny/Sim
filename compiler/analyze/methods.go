@@ -96,14 +96,12 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 	}
 	if tmpl := a.genericTraitTemplateForName(first.Text); tmpl != nil && len(typeArgs) == 0 {
 		if decl := a.genericTraitMethodDecl(tmpl, second.Text); decl != nil && len(decl.TypeParams) == 0 {
-			paramNames := make(map[string]bool, len(tmpl.params))
-			for _, p := range tmpl.params {
-				paramNames[p.Name.Text] = true
-			}
+			paramNames := typeParamsOnly(tmpl.params)
+			constParams := constParamsMap(tmpl.params)
 			subst := make(map[string]types.Type, len(tmpl.params))
 			weak := make(map[string]bool)
 			if decl.Result != nil && expected != nil {
-				a.bindTypePattern(decl.Result, expected, subst, weak, paramNames, false)
+				a.bindTypePattern(decl.Result, expected, subst, weak, paramNames, constParams, false)
 			}
 			recvOffset := 0
 			if len(decl.Params) > 0 && decl.Params[0].Name.Kind == token.Self {
@@ -117,7 +115,7 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 					if actual == nil {
 						break
 					}
-					a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, isLiteralOnlyNumericExpr(argExpr))
+					a.bindTypePattern(paramDecl.Type, actual, subst, weak, paramNames, constParams, isLiteralOnlyNumericExpr(argExpr))
 				}
 				args := make([]types.Type, len(tmpl.params))
 				all := true
@@ -153,13 +151,9 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 				))
 				return nil, nil, true
 			}
-			args := make([]types.Type, len(typeArgs))
-			for i, argExpr := range typeArgs {
-				arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
-				if arg == nil {
-					return nil, nil, true
-				}
-				args[i] = arg
+			args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, typeArgs)
+			if !ok {
+				return nil, nil, true
 			}
 			selfType = tmpl.owner.instantiateGenericType(tmpl, args, a, pathPosition(path))
 		}
