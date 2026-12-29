@@ -1,0 +1,21 @@
+// 测试内容：match 绑定非 Copy 负载移动 enum 后，再使用该 enum 报错
+// 期望：编译错误 use-after-move，位置覆盖 match 后的 enum 使用
+//@ error use-after-move
+type Msg enum {
+    Empty,
+    Text: str,
+}
+
+fn main() {
+    let m = Msg::Text("x")
+    let out: i32 = match m {
+        Msg::Empty => 0,
+        Msg::Text(s) => match s {
+            _ => 1,
+        },
+    }
+    let _ = out
+    let again = ⟦m⟧
+    let _ = again
+    {}
+}

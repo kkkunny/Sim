@@ -1,0 +1,89 @@
+// 测试内容：边界：分支返回路径、循环内重新初始化与 mut 参数重新初始化
+// 期望：编译并运行成功
+//@ run
+fn choose(flag: bool) -> str {
+    let mut s: str = "base"
+    if flag {
+        return s
+    }
+    return s
+}
+
+fn take_mut(mut s: str) -> str {
+    let t = s
+    s = "restored"
+    let ok: bool = match t {
+        _ => true,
+    }
+    if ok {
+        return s
+    }
+    return t
+}
+
+fn reinit_both(flag: bool) -> str {
+    let mut s: str = "a"
+    let t: str = s
+    let _ = t
+    if flag {
+        s = "yes"
+    } else {
+        s = "no"
+    }
+    return s
+}
+
+fn loop_reinit() -> i32 {
+    let mut s: str = "loop"
+    let mut i: i32 = 0
+    for i < 3 {
+        let t = s
+        let ok: bool = match t {
+            "loop" => true,
+            _ => false,
+        }
+        let _ = ok
+        s = "next"
+        i = i + 1
+    }
+    let rest: str = s
+    let rest_ok: bool = match rest {
+        _ => true,
+    }
+    if rest_ok {
+        return i
+    }
+    return 0
+}
+
+fn main() {
+    let a: str = choose(true)
+    let b: str = choose(false)
+    let c: str = take_mut("arg")
+    let d: str = reinit_both(true)
+    let e: str = reinit_both(false)
+    let n: i32 = loop_reinit()
+    let ok: bool = match a {
+        "base" => true,
+        _ => false,
+    } && match b {
+        "base" => true,
+        _ => false,
+    } && match c {
+        "restored" => true,
+        _ => false,
+    } && match d {
+        "yes" => true,
+        _ => false,
+    } && match e {
+        "no" => true,
+        _ => false,
+    } && n == 3
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

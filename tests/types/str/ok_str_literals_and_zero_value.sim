@@ -12,6 +12,6 @@ fn main() {
     let d: str = "a b"
     let e: str = identity(c)
     let empty: str = ""
-    a; b; c; d; e; empty;
+    a; b; d; e; empty;
     {}
 }

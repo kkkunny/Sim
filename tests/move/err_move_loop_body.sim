@@ -1,0 +1,12 @@
+// 测试内容：循环体内移动后没有重新初始化，下一次迭代使用报错
+// 期望：编译错误 use-after-move，位置覆盖循环体内的源变量使用
+//@ error use-after-move
+fn main() {
+    let run: bool = true
+    let s: str = "a"
+    for run {
+        let t = ⟦s⟧
+        let _ = t
+    }
+    {}
+}

@@ -20,6 +20,7 @@ fn main() {
         let boom: i32 = 1 / 0
         boom;
     }
+    f = fn(x: i32) -> i32 { return x + 2 }
     let funcs: [2](i32) -> i32 = [inc, f]
     if funcs[0](5) + funcs[1](5) != 13 {
         let boom: i32 = 1 / 0

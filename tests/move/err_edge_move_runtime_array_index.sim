@@ -1,0 +1,10 @@
+// 测试内容：边界：运行期下标不能移动非 Copy 数组元素
+// 期望：编译错误 invalid-move，位置覆盖运行期下标访问表达式
+//@ error invalid-move
+fn main() {
+    let arr: [2]str = ["a", "b"]
+    let i: usize = 0
+    let s = ⟦arr[i]⟧
+    let _ = s
+    {}
+}

@@ -1,0 +1,13 @@
+// 测试内容：传参按值移动后调用者的实参源位置不可再用
+// 期望：编译错误 use-after-move，位置覆盖调用后的源变量使用
+//@ error use-after-move
+fn take(s: str) {
+    let _ = s
+}
+
+fn main() {
+    let s: str = "arg"
+    take(s)
+    ⟦s⟧;
+    {}
+}

@@ -1,0 +1,13 @@
+// 测试内容：条件分支中移动后，未返回路径上的后续使用视为可能已移动
+// 期望：编译错误 use-after-move，位置覆盖分支后的源变量使用
+//@ error use-after-move
+fn main() {
+    let flag: bool = true
+    let s: str = "a"
+    if flag {
+        let t = s
+        let _ = t
+    }
+    let _ = ⟦s⟧
+    {}
+}

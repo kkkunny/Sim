@@ -107,6 +107,8 @@ const (
 	MissingSupertraitImpl      Code = "missing-supertrait-impl"
 	NotCopy                    Code = "not-copy"
 	CopyDropConflict           Code = "copy-drop-conflict"
+	UseAfterMove               Code = "use-after-move"
+	InvalidMove                Code = "invalid-move"
 	UnusedMustUse              Code = "unused-must-use"
 )
 
@@ -154,7 +156,7 @@ func CategoryFor(code Code) Category {
 		return CategoryG3
 	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
 		return CategoryG6
-	case ImmutableAssignment, InvalidAssignmentTarget:
+	case ImmutableAssignment, InvalidAssignmentTarget, UseAfterMove, InvalidMove:
 		return CategoryG4
 	case ReturnTypeMismatch, MissingReturn, MissingMain,
 		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:

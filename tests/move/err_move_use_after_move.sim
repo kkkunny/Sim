@@ -1,0 +1,11 @@
+// 测试内容：移到新绑定后再次使用源位置报错
+// 期望：编译错误 use-after-move，位置覆盖再次使用的源变量
+//@ error use-after-move
+fn main() {
+    let s: str = "hello"
+    let t = s
+    let _ = t
+    let u = ⟦s⟧
+    let _ = u
+    {}
+}

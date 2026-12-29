@@ -1,0 +1,56 @@
+// 测试内容：非 Copy struct 整体/部分移动、未移动字段访问与整体及字段重新初始化
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    text: str,
+    num: i32,
+}
+
+type Box struct {
+    pair: Pair,
+    flag: bool,
+}
+
+fn make_pair() -> Pair {
+    return Pair { text: "p", num: 1 }
+}
+
+fn take_box(b: Box) -> i32 {
+    return b.pair.num
+}
+
+fn main() {
+    let mut p = Pair { text: "hello", num: 7 }
+    let moved_text: str = p.text
+    let n: i32 = p.num
+    p.text = "again"
+    let restored = p
+    let restored_ok: bool = match restored.text {
+        "again" => true,
+        _ => false,
+    } && restored.num == 7
+    let whole = Pair { text: moved_text, num: n }
+    let ok: bool = restored_ok && match whole.text {
+        "hello" => true,
+        _ => false,
+    } && whole.num == 7
+    let mut b = Box { pair: make_pair(), flag: true }
+    let inner_num: i32 = b.pair.num
+    let other = Box { pair: b.pair, flag: false }
+    let flag_ok: bool = b.flag
+    let _ = flag_ok
+    b = Box { pair: make_pair(), flag: true }
+    let total: i32 = take_box(b) + inner_num
+    let other_ok: bool = match other.pair.text {
+        "p" => true,
+        _ => false,
+    }
+    let _ = other_ok
+    if ok && total == 2 {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

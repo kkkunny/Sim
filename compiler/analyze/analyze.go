@@ -367,6 +367,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		item.fn.Body = a.analyzeFunctionBody(item.decl, item.fn)
 	}
 	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
+	a.checkMoves(pkg)
 	return pkg
 }
 

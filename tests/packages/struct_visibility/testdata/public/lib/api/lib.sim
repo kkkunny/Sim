@@ -8,6 +8,8 @@ pub type Mixed struct {
     b: i32,
 }
 
+impl Copy for Mixed {}
+
 pub fn make_mixed() -> Mixed {
     return Mixed { a: 1, b: 2 }
 }

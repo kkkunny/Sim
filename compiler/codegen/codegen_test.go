@@ -259,3 +259,42 @@ fn main() {
 		t.Fatalf("copy struct assignment was not lowered by value:\n%s", text)
 	}
 }
+
+func TestGenerateMoveWithoutRuntimeOwnershipHelpers(t *testing.T) {
+	program := frontendProgram(t, `type Pair struct { text: str, n: i32 }
+fn make() -> Pair {
+    return Pair { text: "x", n: 1 }
+}
+fn take(p: Pair) -> i32 {
+    return p.n
+}
+fn main() {
+    let mut p = make()
+    let q = p
+    p = make()
+    let r = take(q)
+    let ok: bool = r == 1
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "move")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, forbidden := range []string{"malloc", "free", "drop", "clone"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("move lowering emitted unexpected runtime helper %q:\n%s", forbidden, text)
+		}
+	}
+}

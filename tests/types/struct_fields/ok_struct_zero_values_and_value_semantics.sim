@@ -1,4 +1,4 @@
-// 测试内容：struct 零值逐字段生成、struct 值语义复制、字段赋值要求可变 place
+// 测试内容：struct 零值逐字段生成、显式 Copy 值复制与字段赋值要求可变 place
 // 期望：编译并运行成功
 //@ run
 type Point struct {
@@ -11,6 +11,8 @@ type Holder struct {
     pub arr: [2]i32,
     pub s: str,
 }
+
+impl Copy for Point {}
 
 fn bump(mut p: Point) {
     p.x = 7
@@ -26,17 +28,17 @@ fn main() {
     bump(a)
     let mut m: Holder
     m.p.x = 5
+    let before: bool = m.p.x == 5
     let copy = m
-    m.p.x = 9
     let ok: bool = z.x == 0 && !z.y && h.p.x == 0 && !h.p.y &&
         h.arr[0] == 0 && h.arr[1] == 0 && a.x == 2 && !a.y &&
-        b.x == 1 && !b.y && m.p.x == 9 && copy.p.x == 5
+        b.x == 1 && !b.y && before && copy.p.x == 5
     if ok {
     } else {
         let bad: i32 = 1 / 0
         bad;
         {}
     }
-    z; h; a; b; m; copy; ok;
+    z; h; a; b; copy; ok;
     {}
 }

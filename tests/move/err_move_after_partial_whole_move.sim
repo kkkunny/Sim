@@ -1,0 +1,16 @@
+// 测试内容：字段移动后整体移动父值报错
+// 期望：编译错误 use-after-move，位置覆盖整体移动的源值
+//@ error use-after-move
+type Pair struct {
+    text: str,
+    num: i32,
+}
+
+fn main() {
+    let p = Pair { text: "x", num: 1 }
+    let a = p.text
+    let _ = a
+    let b = ⟦p⟧
+    let _ = b
+    {}
+}

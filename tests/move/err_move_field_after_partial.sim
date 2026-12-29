@@ -1,0 +1,16 @@
+// 测试内容：字段移动后整个值不能整体使用
+// 期望：编译错误 use-after-move，位置覆盖整体使用的位置
+//@ error use-after-move
+type Pair struct {
+    text: str,
+    num: i32,
+}
+
+fn main() {
+    let p = Pair { text: "x", num: 1 }
+    let t = p.text
+    let _ = t
+    let whole = ⟦p⟧
+    let _ = whole
+    {}
+}

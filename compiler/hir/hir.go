@@ -322,6 +322,8 @@ func (e *ConstRef) Position() reader.Position { return e.Pos }
 type LocalRef struct {
 	Pos   reader.Position
 	Local *Local
+	// Move 标记该 place 读取执行所有权移动（非 Copy 类型按值使用时由语义分析标记）。
+	Move bool
 }
 
 func (*LocalRef) exprNode()                   {}
@@ -553,6 +555,8 @@ type IndexExpr struct {
 	Type       types.Type
 	IsTuple    bool
 	TupleIndex int
+	// Move 标记该 place 读取执行所有权移动（语义分析设置）。
+	Move bool
 }
 
 func (*IndexExpr) exprNode()                   {}
@@ -603,6 +607,8 @@ type FieldExpr struct {
 	FieldIndex int
 	Type       types.Type
 	AutoDeref  bool
+	// Move 标记该 place 读取执行所有权移动（语义分析设置）。
+	Move bool
 }
 
 func (*FieldExpr) exprNode()                   {}

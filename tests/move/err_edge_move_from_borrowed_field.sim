@@ -1,0 +1,12 @@
+// 测试内容：边界：不能从借用视图字段移出非 Copy 值
+// 期望：编译错误 invalid-move，位置覆盖字段访问表达式
+//@ error invalid-move
+type Pair struct {
+    text: str,
+}
+
+fn steal(r: &Pair) -> str {
+    return ⟦r.text⟧
+}
+
+fn main() {}

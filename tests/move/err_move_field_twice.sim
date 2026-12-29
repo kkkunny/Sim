@@ -1,0 +1,16 @@
+// 测试内容：同一个非 Copy 字段被移动两次报错
+// 期望：编译错误 use-after-move，位置覆盖第二次字段移动
+//@ error use-after-move
+type Pair struct {
+    text: str,
+    num: i32,
+}
+
+fn main() {
+    let p = Pair { text: "x", num: 1 }
+    let a = p.text
+    let _ = a
+    let b = ⟦p.text⟧
+    let _ = b
+    {}
+}

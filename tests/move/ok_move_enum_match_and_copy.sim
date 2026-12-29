@@ -1,0 +1,61 @@
+// 测试内容：非 Copy enum 通过 match 按值绑定负载移动，Copy enum 可重复复制使用
+// 期望：编译并运行成功
+//@ run
+type Msg enum {
+    Empty,
+    Text: str,
+    Pair: (str, i32),
+}
+
+type Code enum {
+    A,
+    B: i64,
+}
+
+impl Copy for Code {}
+
+fn consume(m: Msg) -> i32 {
+    return match m {
+        Msg::Empty => 0,
+        Msg::Text(s) => match s {
+            "" => 1,
+            _ => 2,
+        },
+        Msg::Pair((s, n)) => match s {
+            "" => n,
+            _ => n + 1,
+        },
+    }
+}
+
+fn main() {
+    let a = Msg::Text("hi")
+    let v1 = consume(a)
+    let b = Msg::Empty
+    let b1: i32 = match b {
+        Msg::Empty => 3,
+        _ => 4,
+    }
+    let b2: i32 = match b {
+        Msg::Empty => 5,
+        _ => 6,
+    }
+    let c = Code::A
+    let d = c
+    let e = c
+    let cv: i64 = match d {
+        Code::A => 5,
+        Code::B(n) => n,
+    } + match e {
+        Code::A => 6,
+        Code::B(n) => n,
+    }
+    let ok: bool = v1 == 2 && b1 == 3 && b2 == 5 && cv == 11
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

@@ -18,6 +18,6 @@ fn main() {
     let a = One::Only(7)
     let b = UnitOne::One
     let w = Wrap::A(a)
-    a; b; w;
+    b; w;
     {}
 }

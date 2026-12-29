@@ -1,2 +1,4 @@
 pub type Number i32
+
+impl Copy for Number {}
 pub const OFFSET: i32 = 4

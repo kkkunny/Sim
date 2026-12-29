@@ -1,0 +1,36 @@
+// 测试内容：str 默认按 Move 传递，可变绑定可重新初始化后再次使用
+// 期望：编译并运行成功
+//@ run
+fn pass(s: str) -> str {
+    return s
+}
+
+fn main() {
+    let a: str = "hello"
+    let b = a
+    let c: str = pass(b)
+    let ok: bool = match c {
+        "hello" => true,
+        _ => false,
+    }
+    let _ = ok
+    let mut s: str = "first"
+    s = s
+    let t: str = s
+    s = "second"
+    let u: str = pass(s)
+    let ok2: bool = match t {
+        "first" => true,
+        _ => false,
+    } && match u {
+        "second" => true,
+        _ => false,
+    }
+    if ok2 {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

@@ -14,7 +14,8 @@ fn main() {
     let n2: Name = s as Name
     let f: Flag = true as Flag
     let b: bool = f as bool
-    take(n as str)
-    s; n2; b;
+    let n3: Name = "bob"
+    let taken: str = take(n3 as str)
+    n2; b; taken;
     {}
 }

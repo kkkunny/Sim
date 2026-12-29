@@ -1,0 +1,1106 @@
+package analyze
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/kkkunny/Sim/compiler/consteval"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+// Move 检查是纯静态的所有权状态分析：非 Copy 类型的值在按值使用时被移动，
+// 源 place 进入未初始化状态；支持字段/元组/常量数组下标的精确部分移动与重新初始化。
+// 代码生成仍然只处理已经通过检查的 HIR，不需要运行期所有权标记或 GC。
+
+type moveStepKind uint8
+
+const (
+	moveFieldStep moveStepKind = iota + 1
+	moveTupleStep
+	moveArrayStep
+)
+
+type moveStep struct {
+	kind  moveStepKind
+	index uint64
+	name  string // 仅用于字段的诊断显示
+}
+
+type movePlace struct {
+	local *hir.Local
+	steps []moveStep
+}
+
+type uninitEntry struct {
+	steps []moveStep
+	pos   reader.Position
+}
+
+type uninitSet map[string]uninitEntry
+
+type moveState struct {
+	reachable bool
+	uninit    map[*hir.Local]uninitSet
+}
+
+func newMoveState() *moveState {
+	return &moveState{reachable: true, uninit: make(map[*hir.Local]uninitSet)}
+}
+
+func (s *moveState) clone() *moveState {
+	if s == nil {
+		return newMoveState()
+	}
+	out := &moveState{reachable: s.reachable, uninit: make(map[*hir.Local]uninitSet, len(s.uninit))}
+	for local, set := range s.uninit {
+		if len(set) == 0 {
+			continue
+		}
+		copied := make(uninitSet, len(set))
+		for key, entry := range set {
+			copied[key] = entry
+		}
+		out.uninit[local] = copied
+	}
+	return out
+}
+
+func (s *moveState) equal(other *moveState) bool {
+	if s == nil || other == nil {
+		return s == other
+	}
+	if s.reachable != other.reachable {
+		return false
+	}
+	if len(s.uninit) != len(other.uninit) {
+		return false
+	}
+	for local, set := range s.uninit {
+		otherSet := other.uninit[local]
+		if len(set) != len(otherSet) {
+			return false
+		}
+		for key := range set {
+			if _, ok := otherSet[key]; !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// joinMoveStates 合并多个可达路径：某 place 只有在所有路径都已初始化时才算已初始化，
+// 因此未初始化集合取并集，并按路径前缀关系归一化（祖先未初始化覆盖后代）。
+func joinMoveStates(states []*moveState) *moveState {
+	var reachable []*moveState
+	for _, s := range states {
+		if s != nil && s.reachable {
+			reachable = append(reachable, s)
+		}
+	}
+	if len(reachable) == 0 {
+		return &moveState{reachable: false, uninit: make(map[*hir.Local]uninitSet)}
+	}
+	result := &moveState{reachable: true, uninit: make(map[*hir.Local]uninitSet)}
+	locals := make(map[*hir.Local]bool)
+	for _, s := range reachable {
+		for local := range s.uninit {
+			locals[local] = true
+		}
+	}
+	for local := range locals {
+		var entries []uninitEntry
+		for _, s := range reachable {
+			for _, entry := range s.uninit[local] {
+				entries = append(entries, entry)
+			}
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		sort.SliceStable(entries, func(i, j int) bool {
+			if len(entries[i].steps) != len(entries[j].steps) {
+				return len(entries[i].steps) < len(entries[j].steps)
+			}
+			ki, kj := moveStepsKey(entries[i].steps), moveStepsKey(entries[j].steps)
+			if ki != kj {
+				return ki < kj
+			}
+			return entries[i].pos.Begin < entries[j].pos.Begin
+		})
+		set := make(uninitSet)
+		for _, entry := range entries {
+			subsumed := false
+			for _, kept := range set {
+				if moveStepsPrefix(kept.steps, entry.steps) {
+					subsumed = true
+					break
+				}
+			}
+			if subsumed {
+				continue
+			}
+			set[moveStepsKey(entry.steps)] = entry
+		}
+		if len(set) != 0 {
+			result.uninit[local] = set
+		}
+	}
+	return result
+}
+
+func moveStepsKey(steps []moveStep) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, step := range steps {
+		if i > 0 {
+			b.WriteByte('/')
+		}
+		switch step.kind {
+		case moveFieldStep:
+			fmt.Fprintf(&b, "f%d", step.index)
+		case moveTupleStep:
+			fmt.Fprintf(&b, "t%d", step.index)
+		case moveArrayStep:
+			fmt.Fprintf(&b, "a%d", step.index)
+		}
+	}
+	return b.String()
+}
+
+func moveStepsEqual(a, b []moveStep) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].kind != b[i].kind || a[i].index != b[i].index {
+			return false
+		}
+	}
+	return true
+}
+
+func moveStepsPrefix(prefix, full []moveStep) bool {
+	if len(prefix) > len(full) {
+		return false
+	}
+	for i := range prefix {
+		if prefix[i].kind != full[i].kind || prefix[i].index != full[i].index {
+			return false
+		}
+	}
+	return true
+}
+
+func appendMoveSteps(steps []moveStep, extra ...moveStep) []moveStep {
+	out := make([]moveStep, 0, len(steps)+len(extra))
+	out = append(out, steps...)
+	out = append(out, extra...)
+	return out
+}
+
+func placeDisplay(p movePlace) string {
+	if p.local == nil {
+		return "<value>"
+	}
+	var b strings.Builder
+	b.WriteString(p.local.Name)
+	for _, step := range p.steps {
+		switch step.kind {
+		case moveFieldStep:
+			b.WriteByte('.')
+			if step.name != "" {
+				b.WriteString(step.name)
+			} else {
+				fmt.Fprintf(&b, "%d", step.index)
+			}
+		case moveTupleStep, moveArrayStep:
+			fmt.Fprintf(&b, "[%d]", step.index)
+		}
+	}
+	return b.String()
+}
+
+type moveLoop struct {
+	breakStates    []*moveState
+	continueStates []*moveState
+}
+
+type moveChecker struct {
+	reporter *report.Reporter
+	loops    []*moveLoop
+}
+
+type useMode uint8
+
+const (
+	useValue useMode = iota
+	useCallee
+	useBorrow
+)
+
+type accessKind uint8
+
+const (
+	accessPlace accessKind = iota
+	accessRvalue
+	accessBorrowed
+	accessRuntimeIndex
+)
+
+type exprAccess struct {
+	kind  accessKind
+	place movePlace
+	base  *movePlace
+	typ   types.Type
+}
+
+func (c *moveChecker) checkPackage(pkg *hir.Package) {
+	if pkg == nil {
+		return
+	}
+	seen := make(map[*hir.Function]bool)
+	for _, fn := range pkg.Functions {
+		c.checkFunction(fn, seen)
+	}
+	for _, fn := range pkg.HiddenFunctions {
+		c.checkFunction(fn, seen)
+	}
+}
+
+func (c *moveChecker) checkFunction(fn *hir.Function, seen map[*hir.Function]bool) {
+	if fn == nil || fn.Body == nil || seen[fn] {
+		return
+	}
+	seen[fn] = true
+	state := newMoveState()
+	// 参数和函数入口绑定都视为已初始化。
+	c.checkBlock(fn.Body, state)
+}
+
+func (c *moveChecker) checkBlock(block *hir.Block, state *moveState) {
+	if block == nil {
+		return
+	}
+	for _, stmt := range block.Stmts {
+		if !state.reachable {
+			return
+		}
+		c.checkStmt(stmt, state)
+	}
+}
+
+func (c *moveChecker) checkStmt(stmt hir.Stmt, state *moveState) {
+	switch s := stmt.(type) {
+	case *hir.BlockStmt:
+		c.checkBlock(s.Block, state)
+	case *hir.LetStmt:
+		if s.Init != nil {
+			c.evalExpr(s.Init, state, useValue)
+		}
+		if state.reachable && s.Local != nil {
+			c.initLocal(s.Local, state)
+		}
+	case *hir.DiscardStmt:
+		if s.Value != nil {
+			c.evalExpr(s.Value, state, useValue)
+		}
+	case *hir.ExprStmt:
+		if s.Value != nil {
+			c.evalExpr(s.Value, state, useValue)
+		}
+	case *hir.ReturnStmt:
+		if s.Value != nil {
+			c.evalExpr(s.Value, state, useValue)
+		}
+		state.reachable = false
+	case *hir.BreakStmt:
+		if s.Value != nil {
+			c.evalExpr(s.Value, state, useValue)
+		}
+		if state.reachable && len(c.loops) > 0 {
+			loop := c.loops[len(c.loops)-1]
+			loop.breakStates = append(loop.breakStates, state.clone())
+		}
+		state.reachable = false
+	case *hir.ContinueStmt:
+		if state.reachable && len(c.loops) > 0 {
+			loop := c.loops[len(c.loops)-1]
+			loop.continueStates = append(loop.continueStates, state.clone())
+		}
+		state.reachable = false
+	}
+}
+
+func (c *moveChecker) initLocal(local *hir.Local, state *moveState) {
+	if local == nil || state == nil {
+		return
+	}
+	delete(state.uninit, local)
+}
+
+func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
+	if expr == nil || state == nil || !state.reachable {
+		return
+	}
+	switch e := expr.(type) {
+	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
+		*hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef:
+		return
+	case *hir.LocalRef, *hir.FieldExpr, *hir.IndexExpr:
+		access := c.accessExpr(expr, state)
+		if !state.reachable {
+			return
+		}
+		c.applyAccess(access, expr.Position(), state, mode)
+		if mode == useValue && access.kind == accessPlace &&
+			access.typ != nil && !types.IsCopy(access.typ) {
+			markHIRMove(expr)
+		}
+	case *hir.BorrowExpr:
+		access := c.accessExpr(e.Value, state)
+		if !state.reachable {
+			return
+		}
+		c.checkAccessInitialized(access, e.Value.Position(), state)
+	case *hir.CallExpr:
+		if e.CalleeValue != nil {
+			c.evalExpr(e.CalleeValue, state, useCallee)
+			if !state.reachable {
+				return
+			}
+		}
+		for _, arg := range e.Args {
+			c.evalExpr(arg, state, useValue)
+			if !state.reachable {
+				return
+			}
+		}
+	case *hir.AssignExpr:
+		// 求值顺序：先右值，再目标 place。
+		if e.Value != nil {
+			c.evalExpr(e.Value, state, useValue)
+			if !state.reachable {
+				return
+			}
+		}
+		if e.Target != nil {
+			c.assignTarget(e.Target, state)
+		}
+	case *hir.BinaryExpr:
+		c.evalExpr(e.Left, state, useValue)
+		if !state.reachable {
+			return
+		}
+		c.evalExpr(e.Right, state, useValue)
+	case *hir.LogicalExpr:
+		c.evalExpr(e.Left, state, useValue)
+		if !state.reachable {
+			return
+		}
+		leftState := state.clone()
+		rightState := state.clone()
+		c.evalExpr(e.Right, rightState, useValue)
+		*state = *joinMoveStates([]*moveState{leftState, rightState})
+	case *hir.UnaryExpr:
+		c.evalExpr(e.Operand, state, useValue)
+	case *hir.CastExpr:
+		c.evalExpr(e.Value, state, useValue)
+	case *hir.TupleLit:
+		for _, elem := range e.Elems {
+			c.evalExpr(elem, state, useValue)
+			if !state.reachable {
+				return
+			}
+		}
+	case *hir.ArrayLit:
+		for _, elem := range e.Elems {
+			c.evalExpr(elem, state, useValue)
+			if !state.reachable {
+				return
+			}
+		}
+	case *hir.StructLit:
+		for _, field := range e.Fields {
+			c.evalExpr(field, state, useValue)
+			if !state.reachable {
+				return
+			}
+		}
+	case *hir.EnumLit:
+		if e.Payload != nil {
+			c.evalExpr(e.Payload, state, useValue)
+		}
+	case *hir.IfExpr:
+		c.evalExpr(e.Cond, state, useValue)
+		if !state.reachable {
+			return
+		}
+		base := state.clone()
+		thenState := base.clone()
+		c.checkBlock(e.Then, thenState)
+		elseState := base.clone()
+		if e.Else != nil {
+			c.evalExpr(e.Else, elseState, useValue)
+		}
+		*state = *joinMoveStates([]*moveState{thenState, elseState})
+	case *hir.MatchExpr:
+		c.evalMatch(e, state)
+	case *hir.ForExpr:
+		c.evalFor(e, state)
+	case *hir.BlockExpr:
+		c.checkBlock(e.Block, state)
+	}
+}
+
+func (c *moveChecker) assignTarget(target hir.Expr, state *moveState) {
+	if target == nil || !state.reachable {
+		return
+	}
+	access := c.accessExpr(target, state)
+	if !state.reachable {
+		return
+	}
+	switch access.kind {
+	case accessPlace:
+		c.initializePlace(access.place, state)
+	case accessRuntimeIndex:
+		// 当前赋值目标只允许局部变量与字段；运行期数组下标赋值不在此特性范围。
+		if access.base != nil {
+			c.initializePlace(*access.base, state)
+		}
+	case accessBorrowed, accessRvalue:
+		// 通过引用字段赋值或其它非所有权 place：不改变当前函数的本地初始化状态。
+	}
+}
+
+func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
+	if expr == nil || state == nil || !state.reachable {
+		return exprAccess{kind: accessRvalue}
+	}
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		if e.Local == nil {
+			return exprAccess{kind: accessRvalue}
+		}
+		return exprAccess{
+			kind:  accessPlace,
+			place: movePlace{local: e.Local},
+			typ:   e.Local.Type,
+		}
+	case *hir.FieldExpr:
+		base := c.accessExpr(e.Base, state)
+		if !state.reachable {
+			return exprAccess{kind: accessRvalue}
+		}
+		if e.AutoDeref {
+			c.checkAccessInitialized(base, e.Base.Position(), state)
+			return exprAccess{kind: accessBorrowed, typ: e.Type}
+		}
+		switch base.kind {
+		case accessPlace:
+			steps := appendMoveSteps(base.place.steps, moveStep{
+				kind: moveFieldStep, index: uint64(e.FieldIndex), name: e.Field,
+			})
+			return exprAccess{
+				kind:  accessPlace,
+				place: movePlace{local: base.place.local, steps: steps},
+				typ:   e.Type,
+			}
+		case accessBorrowed:
+			return exprAccess{kind: accessBorrowed, typ: e.Type}
+		case accessRuntimeIndex:
+			return exprAccess{kind: accessBorrowed, typ: e.Type}
+		default:
+			return exprAccess{kind: accessRvalue, typ: e.Type}
+		}
+	case *hir.IndexExpr:
+		base := c.accessExpr(e.Base, state)
+		if !state.reachable {
+			return exprAccess{kind: accessRvalue}
+		}
+		if !e.IsTuple && e.Index != nil {
+			c.evalExpr(e.Index, state, useValue)
+			if !state.reachable {
+				return exprAccess{kind: accessRvalue}
+			}
+		}
+		if base.kind == accessPlace {
+			if e.IsTuple {
+				steps := appendMoveSteps(base.place.steps, moveStep{
+					kind: moveTupleStep, index: uint64(e.TupleIndex),
+				})
+				return exprAccess{
+					kind:  accessPlace,
+					place: movePlace{local: base.place.local, steps: steps},
+					typ:   e.Type,
+				}
+			}
+			if index, ok := constantArrayIndex(e.Index); ok {
+				steps := appendMoveSteps(base.place.steps, moveStep{
+					kind: moveArrayStep, index: index,
+				})
+				return exprAccess{
+					kind:  accessPlace,
+					place: movePlace{local: base.place.local, steps: steps},
+					typ:   e.Type,
+				}
+			}
+			if e.Type != nil && types.IsCopy(e.Type) {
+				c.requirePlaceInitialized(base.place, e.Base.Position(), state)
+				return exprAccess{kind: accessRvalue, typ: e.Type}
+			}
+			basePlace := base.place
+			return exprAccess{kind: accessRuntimeIndex, typ: e.Type, base: &basePlace}
+		}
+		if base.kind == accessBorrowed || base.kind == accessRuntimeIndex {
+			return exprAccess{kind: accessBorrowed, typ: e.Type}
+		}
+		return exprAccess{kind: accessRvalue, typ: e.Type}
+	default:
+		c.evalExpr(expr, state, useValue)
+		return exprAccess{kind: accessRvalue, typ: exprType(expr)}
+	}
+}
+
+func constantArrayIndex(expr hir.Expr) (uint64, bool) {
+	if expr == nil {
+		return 0, false
+	}
+	value, err := consteval.Eval(expr)
+	if err != nil || value.Kind != hir.ConstInt {
+		return 0, false
+	}
+	return value.Int, true
+}
+
+func markHIRMove(expr hir.Expr) {
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		e.Move = true
+	case *hir.FieldExpr:
+		e.Move = true
+	case *hir.IndexExpr:
+		e.Move = true
+	}
+}
+
+func exprType(expr hir.Expr) types.Type {
+	switch e := expr.(type) {
+	case *hir.IntLit:
+		return e.Type
+	case *hir.BoolLit:
+		return types.BoolType
+	case *hir.FloatLit:
+		return e.Type
+	case *hir.StrLit:
+		return e.Type
+	case *hir.ConstRef:
+		if e.Const != nil {
+			return e.Const.Type
+		}
+	case *hir.LocalRef:
+		if e.Local != nil {
+			return e.Local.Type
+		}
+	case *hir.FunctionValueExpr:
+		return e.Type
+	case *hir.FnExpr:
+		return e.Type
+	case *hir.CaptureRef:
+		return e.Type
+	case *hir.CallExpr:
+		return e.Type
+	case *hir.BinaryExpr:
+		return e.Type
+	case *hir.ForExpr:
+		return e.Type
+	case *hir.MatchExpr:
+		return e.Type
+	case *hir.LogicalExpr:
+		return e.Type
+	case *hir.IndexExpr:
+		return e.Type
+	case *hir.ArrayLit:
+		return e.Type
+	case *hir.TupleLit:
+		return e.Type
+	case *hir.StructLit:
+		return e.Type
+	case *hir.EnumLit:
+		return e.Type
+	case *hir.FieldExpr:
+		return e.Type
+	case *hir.BorrowExpr:
+		return e.Type
+	case *hir.CastExpr:
+		return e.Type
+	case *hir.UnaryExpr:
+		return e.Type
+	case *hir.BlockExpr:
+		return e.Type
+	case *hir.IfExpr:
+		return e.Type
+	}
+	return nil
+}
+
+func (c *moveChecker) applyAccess(access exprAccess, pos reader.Position, state *moveState, mode useMode) {
+	if !state.reachable {
+		return
+	}
+	switch access.kind {
+	case accessPlace:
+		if mode == useValue && access.typ != nil && !types.IsCopy(access.typ) {
+			c.movePlace(access.place, pos, state)
+		} else {
+			c.requirePlaceInitialized(access.place, pos, state)
+		}
+	case accessBorrowed:
+		if mode == useValue && access.typ != nil && !types.IsCopy(access.typ) {
+			c.reporter.Report(report.NewError(
+				pos, report.InvalidMove,
+				"cannot move out of borrowed content of type `%s`", access.typ,
+			).WithHelp("clone the value or use a value owned by the current scope"))
+		}
+	case accessRuntimeIndex:
+		if mode == useValue {
+			c.reporter.Report(report.NewError(
+				pos, report.InvalidMove,
+				"cannot move out of array element with a runtime index",
+			).WithHelp("use a constant index, or reinitialize the whole array"))
+		} else if access.base != nil {
+			c.requirePlaceInitialized(*access.base, pos, state)
+		}
+	}
+}
+
+func (c *moveChecker) checkAccessInitialized(access exprAccess, pos reader.Position, state *moveState) {
+	if !state.reachable {
+		return
+	}
+	switch access.kind {
+	case accessPlace:
+		c.requirePlaceInitialized(access.place, pos, state)
+	case accessRuntimeIndex:
+		if access.base != nil {
+			c.requirePlaceInitialized(*access.base, pos, state)
+		}
+	}
+}
+
+func (c *moveChecker) movePlace(place movePlace, pos reader.Position, state *moveState) {
+	if !state.reachable || place.local == nil {
+		return
+	}
+	if entry, relation, ok := c.blockingEntry(state, place); ok {
+		c.reportUseAfterMove(pos, place, entry, relation)
+		return
+	}
+	set := state.uninit[place.local]
+	if set == nil {
+		set = make(uninitSet)
+		state.uninit[place.local] = set
+	}
+	entry := uninitEntry{steps: append([]moveStep(nil), place.steps...), pos: pos}
+	set[moveStepsKey(place.steps)] = entry
+}
+
+func (c *moveChecker) requirePlaceInitialized(place movePlace, pos reader.Position, state *moveState) bool {
+	if !state.reachable || place.local == nil {
+		return true
+	}
+	if entry, relation, ok := c.blockingEntry(state, place); ok {
+		c.reportUseAfterMove(pos, place, entry, relation)
+		return false
+	}
+	return true
+}
+
+type uninitRelation uint8
+
+const (
+	uninitWhole uninitRelation = iota
+	uninitPartial
+)
+
+func (c *moveChecker) blockingEntry(state *moveState, place movePlace) (uninitEntry, uninitRelation, bool) {
+	set := state.uninit[place.local]
+	if len(set) == 0 {
+		return uninitEntry{}, uninitWhole, false
+	}
+	var ancestors []uninitEntry
+	var descendants []uninitEntry
+	for _, entry := range set {
+		if moveStepsPrefix(entry.steps, place.steps) {
+			ancestors = append(ancestors, entry)
+		} else if moveStepsPrefix(place.steps, entry.steps) {
+			descendants = append(descendants, entry)
+		}
+	}
+	sortEntries := func(entries []uninitEntry) {
+		sort.SliceStable(entries, func(i, j int) bool {
+			if len(entries[i].steps) != len(entries[j].steps) {
+				return len(entries[i].steps) < len(entries[j].steps)
+			}
+			return moveStepsKey(entries[i].steps) < moveStepsKey(entries[j].steps)
+		})
+	}
+	if len(ancestors) > 0 {
+		sortEntries(ancestors)
+		return ancestors[0], uninitWhole, true
+	}
+	if len(descendants) > 0 {
+		sortEntries(descendants)
+		return descendants[0], uninitPartial, true
+	}
+	return uninitEntry{}, uninitWhole, false
+}
+
+func (c *moveChecker) reportUseAfterMove(pos reader.Position, place movePlace, entry uninitEntry, relation uninitRelation) {
+	var diag *report.Diagnostic
+	if relation == uninitPartial {
+		diag = report.NewError(
+			pos, report.UseAfterMove,
+			"use of partially moved value `%s`", placeDisplay(place),
+		)
+	} else {
+		diag = report.NewError(
+			pos, report.UseAfterMove,
+			"use of moved value `%s`", placeDisplay(place),
+		)
+	}
+	if entry.pos.Source != nil {
+		movedPlace := movePlace{local: place.local, steps: entry.steps}
+		diag.WithLabel(entry.pos, "`%s` was moved here", placeDisplay(movedPlace))
+	}
+	diag.WithHelp("reinitialize the value before using it, or do not move from this place")
+	c.reporter.Report(diag)
+}
+
+func (c *moveChecker) initializePlace(place movePlace, state *moveState) {
+	if !state.reachable || place.local == nil {
+		return
+	}
+	set := state.uninit[place.local]
+	if len(set) == 0 {
+		return
+	}
+	var ancestor *uninitEntry
+	for _, entry := range set {
+		if len(entry.steps) < len(place.steps) && moveStepsPrefix(entry.steps, place.steps) {
+			copied := entry
+			ancestor = &copied
+			break
+		}
+	}
+	if ancestor != nil {
+		delete(set, moveStepsKey(ancestor.steps))
+		if len(set) == 0 {
+			delete(state.uninit, place.local)
+		}
+		typ := moveTypeAt(place.local.Type, ancestor.steps)
+		if typ != nil {
+			c.expandUninitForInit(state, place.local, ancestor.steps, typ, ancestor.pos, place.steps)
+		}
+		set = state.uninit[place.local]
+		for key, entry := range set {
+			if moveStepsPrefix(place.steps, entry.steps) {
+				delete(set, key)
+			}
+		}
+		if len(set) == 0 {
+			delete(state.uninit, place.local)
+		}
+		return
+	}
+	for key, entry := range set {
+		if moveStepsPrefix(place.steps, entry.steps) {
+			delete(set, key)
+		}
+	}
+	if len(set) == 0 {
+		delete(state.uninit, place.local)
+	}
+}
+
+type moveChild struct {
+	step moveStep
+	typ  types.Type
+}
+
+func (c *moveChecker) expandUninitForInit(state *moveState, local *hir.Local, baseSteps []moveStep, baseType types.Type, pos reader.Position, target []moveStep) {
+	for _, child := range moveChildren(baseType) {
+		full := appendMoveSteps(baseSteps, child.step)
+		if len(full) <= len(target) && moveStepsPrefix(full, target) {
+			if len(full) == len(target) {
+				continue
+			}
+			c.expandUninitForInit(state, local, full, child.typ, pos, target)
+			continue
+		}
+		set := state.uninit[local]
+		if set == nil {
+			set = make(uninitSet)
+			state.uninit[local] = set
+		}
+		set[moveStepsKey(full)] = uninitEntry{steps: full, pos: pos}
+	}
+}
+
+func moveChildren(t types.Type) []moveChild {
+	if t == nil {
+		return nil
+	}
+	if _, st, ok := types.AsStruct(t); ok {
+		children := make([]moveChild, 0, len(st.Fields))
+		for i, field := range st.Fields {
+			children = append(children, moveChild{
+				step: moveStep{kind: moveFieldStep, index: uint64(i), name: field.Name},
+				typ:  field.Type,
+			})
+		}
+		return children
+	}
+	switch t := t.(type) {
+	case *types.Tuple:
+		children := make([]moveChild, 0, len(t.Elems))
+		for i, elem := range t.Elems {
+			children = append(children, moveChild{
+				step: moveStep{kind: moveTupleStep, index: uint64(i)},
+				typ:  elem,
+			})
+		}
+		return children
+	case *types.Array:
+		if t.Length == 0 || t.Length > 4096 {
+			return nil
+		}
+		children := make([]moveChild, 0, t.Length)
+		for i := uint64(0); i < t.Length; i++ {
+			children = append(children, moveChild{
+				step: moveStep{kind: moveArrayStep, index: i},
+				typ:  t.Elem,
+			})
+		}
+		return children
+	}
+	return nil
+}
+
+func moveTypeAt(root types.Type, steps []moveStep) types.Type {
+	t := root
+	for _, step := range steps {
+		if t == nil {
+			return nil
+		}
+		switch step.kind {
+		case moveFieldStep:
+			_, st, ok := types.AsStruct(t)
+			if !ok || step.index >= uint64(len(st.Fields)) {
+				return nil
+			}
+			t = st.Fields[step.index].Type
+		case moveTupleStep:
+			tuple, ok := t.(*types.Tuple)
+			if !ok || step.index >= uint64(len(tuple.Elems)) {
+				return nil
+			}
+			t = tuple.Elems[step.index]
+		case moveArrayStep:
+			arr, ok := t.(*types.Array)
+			if !ok {
+				return nil
+			}
+			t = arr.Elem
+		}
+	}
+	return t
+}
+
+func (c *moveChecker) evalMatch(expr *hir.MatchExpr, state *moveState) {
+	if !state.reachable {
+		return
+	}
+	var source *movePlace
+	access := c.accessExpr(expr.Scrutinee, state)
+	if !state.reachable {
+		return
+	}
+	switch access.kind {
+	case accessPlace:
+		if c.requirePlaceInitialized(access.place, expr.Scrutinee.Position(), state) {
+			p := access.place
+			source = &p
+		}
+	case accessRuntimeIndex:
+		if access.base != nil {
+			c.requirePlaceInitialized(*access.base, expr.Scrutinee.Position(), state)
+		}
+	}
+	var armStates []*moveState
+	for _, arm := range expr.Arms {
+		armState := state.clone()
+		moved := c.applyPattern(arm.Pattern, expr.ScrutineeType, source, armState)
+		if moved && source == nil && access.kind == accessBorrowed {
+			c.reporter.Report(report.NewError(
+				expr.Scrutinee.Position(), report.InvalidMove,
+				"cannot move out of borrowed content of type `%s`", expr.ScrutineeType,
+			).WithHelp("clone the value or use a value owned by the current scope"))
+		}
+		if moved && source == nil && access.kind == accessRuntimeIndex &&
+			expr.ScrutineeType != nil && !types.IsCopy(expr.ScrutineeType) {
+			c.reporter.Report(report.NewError(
+				expr.Scrutinee.Position(), report.InvalidMove,
+				"cannot move out of array element with a runtime index",
+			).WithHelp("use a constant index, or reinitialize the whole array"))
+		}
+		if arm.Value != nil {
+			c.evalExpr(arm.Value, armState, useValue)
+		}
+		armStates = append(armStates, armState)
+	}
+	if len(expr.Arms) == 0 {
+		state.reachable = false
+		return
+	}
+	*state = *joinMoveStates(armStates)
+}
+
+func (c *moveChecker) applyPattern(pattern hir.Pattern, typ types.Type, source *movePlace, state *moveState) bool {
+	if pattern == nil {
+		return false
+	}
+	switch p := pattern.(type) {
+	case *hir.WildcardPattern, *hir.LiteralPattern:
+		return false
+	case *hir.BindingPattern:
+		if p.Local != nil {
+			c.initLocal(p.Local, state)
+		}
+		if typ != nil && !types.IsCopy(typ) {
+			if source != nil {
+				c.movePlace(*source, p.Pos, state)
+			}
+			return true
+		}
+		return false
+	case *hir.TuplePattern:
+		var elemTypes []types.Type
+		if tuple, ok := typ.(*types.Tuple); ok {
+			elemTypes = tuple.Elems
+		}
+		moved := false
+		for i, elem := range p.Elems {
+			var child *movePlace
+			if source != nil {
+				steps := appendMoveSteps(source.steps, moveStep{kind: moveTupleStep, index: uint64(i)})
+				child = &movePlace{local: source.local, steps: steps}
+			}
+			var elemType types.Type
+			if i < len(elemTypes) {
+				elemType = elemTypes[i]
+			}
+			if c.applyPattern(elem, elemType, child, state) {
+				moved = true
+			}
+		}
+		return moved
+	case *hir.VariantPattern:
+		if p.Payload == nil {
+			return false
+		}
+		var payloadType types.Type
+		if _, en, ok := types.AsEnum(p.EnumType); ok &&
+			p.VariantIndex >= 0 && p.VariantIndex < len(en.Variants) {
+			payloadType = en.Variants[p.VariantIndex].Type
+		}
+		moved := c.applyPattern(p.Payload, payloadType, nil, state)
+		if moved {
+			if source != nil {
+				c.movePlace(*source, p.Pos, state)
+			}
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
+	if !state.reachable {
+		return
+	}
+	entry := state.clone()
+	header := entry.clone()
+	var finalExits []*moveState
+	const maxIterations = 64
+	for iter := 0; iter < maxIterations; iter++ {
+		var exits []*moveState
+		var backs []*moveState
+
+		condState := header.clone()
+		if !expr.Infinite {
+			c.evalExpr(expr.Cond, condState, useValue)
+			if condState.reachable {
+				// 条件为假时退出循环的路径。
+				exits = append(exits, condState.clone())
+			}
+		}
+		if condState.reachable || expr.Infinite {
+			bodyState := condState.clone()
+			if expr.Infinite {
+				bodyState = header.clone()
+			}
+			loop := &moveLoop{}
+			c.loops = append(c.loops, loop)
+			c.checkBlock(expr.Body, bodyState)
+			c.loops = c.loops[:len(c.loops)-1]
+			if bodyState.reachable {
+				backs = append(backs, bodyState)
+			}
+			backs = append(backs, loop.continueStates...)
+			exits = append(exits, loop.breakStates...)
+		}
+		if !expr.Infinite {
+			// 下一轮循环头部可能来自初始入口，也可能来自上一轮 body/continue。
+			nextInputs := []*moveState{entry}
+			nextInputs = append(nextInputs, backs...)
+			nextHeader := joinMoveStates(nextInputs)
+			if nextHeader.equal(header) {
+				finalExits = exits
+				header = nextHeader
+				break
+			}
+			header = nextHeader
+			finalExits = exits
+			if !header.reachable {
+				break
+			}
+			continue
+		}
+		nextHeader := joinMoveStates(backs)
+		if nextHeader.equal(header) {
+			finalExits = exits
+			header = nextHeader
+			break
+		}
+		header = nextHeader
+		finalExits = exits
+		if !header.reachable {
+			break
+		}
+	}
+	*state = *joinMoveStates(finalExits)
+}
+
+func (a *Analyzer) checkMoves(pkg *hir.Package) {
+	checker := &moveChecker{reporter: a.reporter}
+	checker.checkPackage(pkg)
+}

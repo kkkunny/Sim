@@ -5,6 +5,8 @@ type Num struct {
     value: i32,
 }
 
+impl Copy for Num {}
+
 impl Add for Num {
     fn add(self: Self, rhs: Self) -> Self {
         return Num { value: self.value + rhs.value }

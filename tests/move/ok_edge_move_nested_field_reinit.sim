@@ -1,0 +1,36 @@
+// 测试内容：边界：嵌套字段部分移动后访问未移动字段，字段重新初始化恢复整体使用
+// 期望：编译并运行成功
+//@ run
+type Inner struct {
+    text: str,
+    n: i32,
+}
+
+type Outer struct {
+    inner: Inner,
+    flag: bool,
+}
+
+fn main() {
+    let mut o = Outer { inner: Inner { text: "x", n: 3 }, flag: true }
+    let t: str = o.inner.text
+    let n: i32 = o.inner.n
+    let f: bool = o.flag
+    o.inner.text = "y"
+    let whole = o
+    let ok: bool = whole.inner.n == 3 && whole.flag && n == 3 && f &&
+        match t {
+            "x" => true,
+            _ => false,
+        } && match whole.inner.text {
+            "y" => true,
+            _ => false,
+        }
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

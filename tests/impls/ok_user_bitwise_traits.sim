@@ -5,6 +5,8 @@ type Bits struct {
     value: i32,
 }
 
+impl Copy for Bits {}
+
 impl BitAnd for Bits {
     fn bitand(self: Self, rhs: Self) -> Self {
         return Bits { value: self.value & rhs.value }

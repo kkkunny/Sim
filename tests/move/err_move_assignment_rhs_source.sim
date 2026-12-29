@@ -1,0 +1,12 @@
+// 测试内容：赋值右侧的非 Copy 值被移动后，右侧源变量不可再用
+// 期望：编译错误 use-after-move，位置覆盖赋值后的源变量使用
+//@ error use-after-move
+fn main() {
+    let mut a: str = "a"
+    let b: str = "b"
+    a = b
+    let c = ⟦b⟧
+    let _ = c
+    let _ = a
+    {}
+}

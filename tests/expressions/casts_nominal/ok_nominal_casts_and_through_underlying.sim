@@ -5,6 +5,10 @@ type UserId u64
 type RawId u64
 type Count i32
 
+impl Copy for UserId {}
+impl Copy for RawId {}
+impl Copy for Count {}
+
 fn main() {
     let raw: u64 = 42
     let uid: UserId = raw as UserId

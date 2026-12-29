@@ -1,0 +1,9 @@
+// 测试内容：let _ = 显式丢弃非 Copy 值同样消费并移动源变量
+// 期望：编译错误 use-after-move，位置覆盖丢弃后的源变量使用
+//@ error use-after-move
+fn main() {
+    let s: str = "a"
+    let _ = s
+    ⟦s⟧;
+    {}
+}

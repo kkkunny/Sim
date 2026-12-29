@@ -1,0 +1,10 @@
+// 测试内容：不可变绑定移动后不能重新初始化恢复使用
+// 期望：编译错误 immutable-assignment，位置覆盖赋值目标
+//@ error immutable-assignment
+fn main() {
+    let s: str = "a"
+    let t = s
+    let _ = t
+    ⟦s⟧ = "b"
+    {}
+}

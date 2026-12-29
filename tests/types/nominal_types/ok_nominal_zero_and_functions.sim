@@ -5,6 +5,8 @@ type UserId u64
 type Flag bool
 type Name str
 
+impl Copy for UserId {}
+
 fn id_of(x: UserId) -> UserId {
     return x
 }
