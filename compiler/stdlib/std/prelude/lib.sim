@@ -762,6 +762,15 @@ impl str {
         return self.len() == 0
     }
 
+    // get 返回指定字节；越界时返回 None（可恢复失败）。
+    fn get(self: &Self, i: usize) -> Option::<u8> {
+        if i >= self.len() {
+            return Option::None
+        }
+        return Option::Some(__sim_str_byte(self, i))
+    }
+
+    // byte_at 无检查访问字节；越界时确定性 trap（panic）。
     fn byte_at(self: &Self, i: usize) -> u8 {
         if i >= self.len() {
             panic("str index out of bounds")
