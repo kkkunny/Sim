@@ -1,0 +1,10 @@
+// 测试内容：边界：数组 Copy 条件取决于元素类型，[0]str 也不可 Copy
+// 期望：编译错误 not-copy，位置覆盖 Copy impl 的目标类型
+//@ error not-copy
+type Bad struct {
+    arr: [0]str,
+}
+
+impl Copy for ⟦Bad⟧ {}
+
+fn main() {}

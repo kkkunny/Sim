@@ -1,0 +1,68 @@
+// 测试内容：Copy 结构检查与声明顺序无关，并接受空结构、全单元 enum、空数组与嵌套新类型
+// 期望：编译并运行成功
+//@ run
+type Outer struct {
+    inner: Inner,
+    empty: Empty,
+    unit: UnitEnum,
+    arr: [0]i32,
+    tup: (i32, bool),
+    opt: Option<i32>,
+}
+
+type Inner struct {
+    x: i32,
+}
+
+type Empty struct {}
+
+type UnitEnum enum {
+    Only,
+}
+
+type Base i32
+
+type Wrap Base
+
+impl Copy for Outer {}
+
+impl Copy for Wrap {}
+
+impl Copy for Inner {}
+
+impl Copy for Empty {}
+
+impl Copy for UnitEnum {}
+
+impl Copy for Base {}
+
+fn main() {
+    let outer = Outer {
+        inner: Inner { x: 3 },
+        empty: Empty {},
+        unit: UnitEnum::Only,
+        arr: [],
+        tup: (4, true),
+        opt: Option::Some(5),
+    }
+    let outer2 = outer
+    let raw: i32 = 7
+    let base: Base = raw as Base
+    let wrap: Wrap = base as Wrap
+    let base2 = base
+    let wrap2 = wrap
+    let base_from_wrap: Base = wrap2 as Base
+    let opt: i32 = match outer2.opt {
+        Option::None => 0,
+        Option::Some(v) => v,
+    }
+    let ok: bool = outer.inner.x == 3 && outer2.inner.x == 3 && outer2.tup[0] == 4 &&
+        (base2 as i32) == 7 && (base_from_wrap as i32) == 7 && opt == 5
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

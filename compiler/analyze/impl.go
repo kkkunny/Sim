@@ -586,7 +586,7 @@ func sameTrait(a, b *hir.Trait) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.PackagePath == b.PackagePath && a.Name == b.Name
+	return a.PackagePath == b.PackagePath && a.Name == b.Name && a.Builtin == b.Builtin
 }
 
 func (a *Analyzer) checkImplSupertraits() {

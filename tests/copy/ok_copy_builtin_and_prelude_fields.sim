@@ -1,0 +1,74 @@
+// 测试内容：内建标量、tuple、数组及预导入聚合类型可作为显式 Copy struct 的字段/负载
+// 期望：编译并运行成功
+//@ run
+type Builtins struct {
+    flag: bool,
+    small: i8,
+    big: u64,
+    single: f32,
+    double: f64,
+    empty: (),
+    pair: (i32, bool),
+    arr: [2]i32,
+    zero: [0]i32,
+    opt: Option<i32>,
+    res: Result<i32, bool>,
+    ord: Ordering,
+}
+
+impl Copy for Builtins {}
+
+type Maybe enum {
+    Empty,
+    Some: i32,
+}
+
+impl Copy for Maybe {}
+
+fn main() {
+    let b = Builtins {
+        flag: true,
+        small: 1,
+        big: 2,
+        single: 1.5,
+        double: 2.5,
+        empty: (),
+        pair: (3, false),
+        arr: [4, 5],
+        zero: [],
+        opt: Option::Some(6),
+        res: Result::Ok(7),
+        ord: Ordering::Equal,
+    }
+    let b2 = b
+    let zero2 = b2.zero
+    let _ = zero2
+    let opt: i32 = match b2.opt {
+        Option::None => 0,
+        Option::Some(v) => v,
+    }
+    let res: i32 = match b2.res {
+        Result::Ok(v) => v,
+        Result::Err(e) => if e { 1 } else { 2 },
+    }
+    let ord: i32 = match b2.ord {
+        Ordering::Less => 0,
+        Ordering::Equal => 1,
+        Ordering::Greater => 2,
+    }
+    let m = Maybe::Some(8)
+    let m2 = m
+    let mv: i32 = match m2 {
+        Maybe::Empty => 0,
+        Maybe::Some(v) => v,
+    }
+    let ok: bool = b.flag && b.pair[0] == 3 && b.arr[0] == 4 &&
+        opt == 6 && res == 7 && ord == 1 && mv == 8
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

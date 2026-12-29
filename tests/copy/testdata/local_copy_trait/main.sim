@@ -1,0 +1,7 @@
+type Outer struct {
+    bad: lib::Bad,
+}
+
+impl Copy for ⟦Outer⟧ {}
+
+fn main() {}

@@ -1,0 +1,7 @@
+pub trait Copy {}
+
+pub type Bad struct {
+    pub text: str,
+}
+
+impl Copy for Bad {}

@@ -343,7 +343,7 @@ func (a *Analyzer) builtinTrait(name string) *hir.Trait {
 	if trait := a.builtinTraits[name]; trait != nil {
 		return trait
 	}
-	trait := &hir.Trait{Name: name, PackagePath: "std"}
+	trait := &hir.Trait{Name: name, PackagePath: "std", Builtin: true}
 	switch name {
 	case "Drop":
 		fn := &hir.Function{
@@ -429,9 +429,9 @@ func builtinBinaryFn(name string, operand types.Type) *hir.Function {
 }
 
 func isCopyTrait(trait *hir.Trait) bool {
-	return trait != nil && trait.Name == "Copy"
+	return trait != nil && trait.Builtin && trait.Name == "Copy"
 }
 
 func isDropTrait(trait *hir.Trait) bool {
-	return trait != nil && trait.Name == "Drop"
+	return trait != nil && trait.Builtin && trait.Name == "Drop"
 }

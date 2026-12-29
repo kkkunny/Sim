@@ -1,0 +1,9 @@
+pub type Inner struct {
+    pub x: i32,
+}
+
+impl Copy for Inner {}
+
+pub fn make_inner(x: i32) -> Inner {
+    return Inner { x: x }
+}

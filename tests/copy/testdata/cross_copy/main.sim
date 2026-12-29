@@ -1,0 +1,18 @@
+type Outer struct {
+    inner: lib::Inner,
+}
+
+impl Copy for Outer {}
+
+fn main() {
+    let outer = Outer { inner: lib::make_inner(11) }
+    let outer2 = outer
+    let ok: bool = outer.inner.x == 11 && outer2.inner.x == 11
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

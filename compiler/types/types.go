@@ -47,6 +47,9 @@ type Nominal struct {
 	GenericKey string
 	TypeArgs   []Type
 	MustUse    bool
+	// Copy 表示该名义类型通过语义分析的结构条件检查并显式实现了 Copy。
+	// 用户声明的名义类型即使底层/字段全是 Copy，也必须显式 impl Copy。
+	Copy bool
 }
 
 func (*Nominal) typeNode()        {}

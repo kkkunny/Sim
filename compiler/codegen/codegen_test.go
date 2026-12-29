@@ -231,3 +231,31 @@ func TestGenerateModule(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateCopyStructUsesValueSemanticsWithoutRuntimeTraitCode(t *testing.T) {
+	program := frontendProgram(t, `type Pair struct { x: i32, y: i32 }
+impl Copy for Pair {}
+fn main() {
+    let a = Pair { x: 1, y: 2 }
+    let mut b = a
+    b.x = 9
+    a; b;
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "copy")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	if got := strings.Count(text, "define "); got != 2 {
+		t.Fatalf("module has %d function definitions, want main wrapper and sim main only:\n%s", got, text)
+	}
+	if strings.Count(text, "alloca { i32, i32 }") != 2 || !strings.Contains(text, "insertvalue { i32, i32 }") {
+		t.Fatalf("copy struct assignment was not lowered by value:\n%s", text)
+	}
+}

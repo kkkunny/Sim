@@ -1,0 +1,17 @@
+// 测试内容：嵌套 Copy 检查不被非法内层 impl 误判为合法，外层与内层 impl 均报错
+// 期望：两处 not-copy，位置分别覆盖 Outer 与 Inner 的 Copy impl 目标类型
+//@ error not-copy
+//@ error not-copy
+type Outer struct {
+    inner: Inner,
+}
+
+type Inner struct {
+    text: str,
+}
+
+impl Copy for ⟦Outer⟧ {}
+
+impl Copy for ⟦Inner⟧ {}
+
+fn main() {}

@@ -1,0 +1,11 @@
+// 测试内容：带非 Copy 负载的 enum 不能实现 Copy
+// 期望：编译错误 not-copy，位置覆盖 Copy impl 的目标类型
+//@ error not-copy
+type Bad enum {
+    Empty,
+    Text: str,
+}
+
+impl Copy for ⟦Bad⟧ {}
+
+fn main() {}

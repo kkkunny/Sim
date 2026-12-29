@@ -1,0 +1,12 @@
+// 测试内容：边界：Copy marker trait 不能包含方法，impl Copy 中出现项报错
+// 期望：编译错误 unknown-trait-item，位置覆盖多余项名
+//@ error unknown-trait-item
+type Point struct {
+    x: i32,
+}
+
+impl Copy for Point {
+    fn ⟦copy⟧(self: &Self) {}
+}
+
+fn main() {}

@@ -38,6 +38,9 @@ type Trait struct {
 	Pos         reader.Position
 	Pub         bool
 	PackagePath string
+	// Builtin 标记由编译器内建声明的标准库 trait（Copy/Drop/运算符等），
+	// 用于区分用户在同一包中声明的同名 trait。
+	Builtin     bool
 	Supertraits []*Trait
 	Methods     []*TraitMethod
 	AssocTypes  []*TraitAssocType

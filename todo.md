@@ -474,7 +474,7 @@
 ## 10. 所有权、借用、Drop、闭包捕获与 Arena **[高级]**
 
 ### 10.1 Copy 与 Move
-- [ ] 113. `Copy` trait 与复制语义
+- [x] 113. `Copy` trait 与复制语义
   - `Copy` marker trait 声明与 `impl Copy for T {}` 语法
   - `Copy` 结构条件检查：字段/负载/元素全为 `Copy`；与 `Drop` 互斥在 `Drop` 特性中一并验收
   - 内建 `Copy` 类型清单与聚合类型显式 `impl Copy`（整数/浮点/bool/元组/数组/`()` 等；元素全 Copy 时元组/数组可 Copy）

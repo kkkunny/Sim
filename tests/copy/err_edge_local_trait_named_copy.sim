@@ -1,0 +1,4 @@
+// 测试内容：边界：用户自定义的同名 trait 不获得编译器内建 Copy 语义
+// 期望：编译错误 not-copy，位置覆盖主包 Copy impl 的目标类型
+//@ project testdata/local_copy_trait
+//@ error not-copy

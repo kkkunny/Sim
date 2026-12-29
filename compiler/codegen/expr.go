@@ -35,6 +35,8 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if err != nil {
 			return value{}, false, err
 		}
+		// Copy 类型读取栈槽得到独立的 LLVM 值（聚合类型按位 load），源槽保持可用；
+		// 非 Copy 类型的移动语义将在后续特性中接入。
 		loaded := g.builder.Load[llvm.DynT](slot, t.DynType(), e.Local.Name)
 		return loaded.Value, true, nil
 	case *hir.FunctionValueExpr:

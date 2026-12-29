@@ -1,0 +1,84 @@
+// 测试内容：Copy 类型在赋值、传参、返回与聚合构造时按位复制且源值保持可用
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    x: i32,
+    y: i32,
+}
+
+impl Copy for Pair {}
+
+type Wrapped enum {
+    Empty,
+    Num: i32,
+    Both: (i32, bool),
+}
+
+impl Copy for Wrapped {}
+
+type Id i32
+
+impl Copy for Id {}
+
+type Holder struct {
+    pair: Pair,
+    arr: [2]i32,
+    tup: (i32, bool),
+}
+
+impl Copy for Holder {}
+
+fn bump(mut p: Pair) -> Pair {
+    p.x = p.x + 10
+    return p
+}
+
+fn wrapped_score(w: Wrapped) -> i32 {
+    return match w {
+        Wrapped::Empty => 0,
+        Wrapped::Num(n) => n,
+        Wrapped::Both((n, flag)) => if flag { n } else { n + 100 },
+    }
+}
+
+fn main() {
+    let a: i32 = 7
+    let mut b: i32 = a
+    b = 9
+    let t: (i32, bool) = (1, true)
+    let mut t2 = t
+    t2 = (2, false)
+    let arr: [2]i32 = [3, 4]
+    let mut arr2 = arr
+    arr2 = [5, 6]
+    let p = Pair { x: 1, y: 2 }
+    let mut q = p
+    q.x = 30
+    q.y = 40
+    let h = Holder { pair: p, arr: [p.x, p.y], tup: (p.x, true) }
+    let mut h2 = h
+    h2.pair.x = 90
+    h2.arr = [91, 92]
+    h2.tup = (93, false)
+    let r = bump(p)
+    let wrapped = Wrapped::Both((7, true))
+    let wrapped2 = wrapped
+    let raw: i32 = 5
+    let id: Id = raw as Id
+    let id2 = id
+    let ok: bool = a == 7 && b == 9 && t[0] == 1 && t2[0] == 2 &&
+        arr[0] == 3 && arr2[0] == 5 && p.x == 1 && q.x == 30 &&
+        h.pair.x == 1 && h.arr[0] == 1 && h.tup[0] == 1 &&
+        h2.pair.x == 90 && h2.arr[0] == 91 && h2.tup[0] == 93 &&
+        r.x == 11 && p.x == 1 &&
+        wrapped_score(wrapped) == 7 && wrapped_score(wrapped2) == 7 &&
+        wrapped_score(Wrapped::Both((2, false))) == 102 &&
+        (id as i32) == 5 && (id2 as i32) == 5
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}
