@@ -1,12 +1,10 @@
-// 测试内容：for 支持条件与无限两种形式，且无 loop 关键字、in 仍可为普通标识符
+// 测试内容：for 支持条件与无限两种形式，且无 loop 关键字
 // 期望：编译并运行成功
 //@ run
 fn loop() {
 }
 
 fn main() {
-    let in: i32 = 1
-    in;
     loop()
     let mut i: i32 = 0
     for i < 2 {

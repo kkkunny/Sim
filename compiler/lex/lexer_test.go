@@ -48,12 +48,12 @@ func equalKinds(got, want []token.Kind) bool {
 }
 
 func TestKeywordBoundaries(t *testing.T) {
-	tokens, diags := scan("fn let mut return if else true false struct match loop")
+	tokens, diags := scan("fn let mut return if else true false struct match loop in _in")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
 	want := []token.Kind{
-		token.Fn, token.Let, token.Mut, token.Return, token.If, token.Else, token.True, token.False, token.Struct, token.Match, token.Ident,
+		token.Fn, token.Let, token.Mut, token.Return, token.If, token.Else, token.True, token.False, token.Struct, token.Match, token.Ident, token.In, token.Ident,
 	}
 	if got := kinds(tokens); !equalKinds(got, want) {
 		t.Fatalf("kinds = %v, want %v", got, want)

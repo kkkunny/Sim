@@ -366,6 +366,9 @@ func walkExpr(expr Expr, visitor Visitor) {
 		if e.Cond != nil {
 			walkExpr(e.Cond, visitor)
 		}
+		if e.Iter != nil {
+			walkExpr(e.Iter, visitor)
+		}
 		walkBlock(e.Body, visitor)
 	case *MatchExpr:
 		if e == nil {

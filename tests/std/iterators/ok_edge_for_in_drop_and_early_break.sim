@@ -1,0 +1,39 @@
+// 测试内容：边界：for-in 按值移动数组元素，提前 break 时迭代器剩余值与当前值各 Drop 一次
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Guard struct {
+    id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+fn main() {
+    let arr: [3]Guard = [Guard { id: 0 }, Guard { id: 1 }, Guard { id: 2 }]
+    for g in arr {
+        let seen: i32 = g.id
+        let _ = seen
+        break
+    }
+    let ok1: bool = DROPS == 3
+
+    let arr2: [3]Guard = [Guard { id: 0 }, Guard { id: 1 }, Guard { id: 2 }]
+    let mut sum: i32 = 0
+    for g in arr2 {
+        sum = sum + g.id
+    }
+    let ok2: bool = DROPS == 6 && sum == 3
+
+    if ok1 && ok2 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

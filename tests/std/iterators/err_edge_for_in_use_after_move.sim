@@ -1,0 +1,14 @@
+// 测试内容：边界：for-in 按值消费数组，原数组在迭代后不可再次使用
+// 期望：编译错误 use-after-move，位置覆盖再次读取的数组
+//@ error use-after-move
+fn main() {
+    let arr: [2]str = ["a", "b"]
+    for item in arr {
+        let ok: bool = match item {
+            _ => true,
+        }
+        let _ = ok
+    }
+    let x: str = ⟦arr[0]⟧
+    let _ = x
+}

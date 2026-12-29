@@ -6,6 +6,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -87,6 +88,12 @@ func (a *Analyzer) tryAnalyzeStdIntrinsicCall(expr *ast.CallExpr, path []token.T
 	name := path[0].Text
 	if name == "__sim_array_clone" {
 		return a.analyzeArrayCloneIntrinsic(expr, expected)
+	}
+	if name == "__sim_option_take" {
+		return a.analyzeOptionTakeIntrinsic(expr)
+	}
+	if name == "__sim_array_wrap_options" {
+		return a.analyzeArrayWrapOptionsIntrinsic(expr)
 	}
 	params, result, ok := a.stdIntrinsicSignature(name)
 	if !ok {
@@ -228,4 +235,78 @@ func (a *Analyzer) analyzeArrayCloneIntrinsic(expr *ast.CallExpr, expected types
 
 func paramTypeForElem(a *Analyzer, elem types.Type) *types.Ref {
 	return a.typeCtx.Ref(elem, false)
+}
+
+func (a *Analyzer) analyzeOptionTakeIntrinsic(expr *ast.CallExpr) (hir.Expr, types.Type, bool) {
+	if len(expr.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"option take intrinsic expects 1 argument, found %d", len(expr.Args),
+		))
+		return nil, nil, true
+	}
+	arg, argType := a.analyzeExpr(expr.Args[0], nil)
+	if arg == nil || argType == nil {
+		return nil, nil, true
+	}
+	ref, ok := argType.(*types.Ref)
+	if !ok || !ref.Mutable {
+		a.reporter.Report(report.NewError(
+			expr.Args[0].Position(), report.TypeMismatch,
+			"option take requires a mutable reference, found `%s`", argType,
+		))
+		return nil, nil, true
+	}
+	if _, _, ok := prelude.GenericInstance(ref.Elem, "Option"); !ok {
+		a.reporter.Report(report.NewError(
+			expr.Args[0].Position(), report.TypeMismatch,
+			"option take requires `&mut Option<T>`, found `%s`", argType,
+		))
+		return nil, nil, true
+	}
+	fn := a.intrinsicFunction("__sim_option_take", []types.Type{argType}, ref.Elem)
+	call := &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
+		Args:       []hir.Expr{arg},
+		Type:       ref.Elem,
+	}
+	return call, ref.Elem, true
+}
+
+func (a *Analyzer) analyzeArrayWrapOptionsIntrinsic(expr *ast.CallExpr) (hir.Expr, types.Type, bool) {
+	if len(expr.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"array wrap intrinsic expects 1 argument, found %d", len(expr.Args),
+		))
+		return nil, nil, true
+	}
+	arg, argType := a.analyzeExpr(expr.Args[0], nil)
+	if arg == nil || argType == nil {
+		return nil, nil, true
+	}
+	arr, ok := argType.(*types.Array)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			expr.Args[0].Position(), report.TypeMismatch,
+			"array wrap intrinsic requires an array, found `%s`", argType,
+		))
+		return nil, nil, true
+	}
+	optionType, ok := prelude.Instantiate(a.typeCtx, "Option", []types.Type{arr.Elem})
+	if !ok {
+		return nil, nil, true
+	}
+	resultType := a.typeCtx.Array(arr.Length, optionType)
+	fn := a.intrinsicFunction("__sim_array_wrap_options", []types.Type{argType}, resultType)
+	call := &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
+		Args:       []hir.Expr{arg},
+		Type:       resultType,
+	}
+	return call, resultType, true
 }

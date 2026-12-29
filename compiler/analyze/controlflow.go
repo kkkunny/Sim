@@ -47,6 +47,9 @@ func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 }
 
 func (a *Analyzer) analyzeFor(expr *ast.ForExpr, expected types.Type) (hir.Expr, types.Type) {
+	if expr.Iter != nil {
+		return a.analyzeForIn(expr)
+	}
 	infinite := expr.Cond == nil
 	var cond hir.Expr
 	loop := &loopInfo{infinite: infinite}

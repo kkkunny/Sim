@@ -685,7 +685,7 @@
   - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `PartialEq`/`Eq`/`PartialOrd`/`Ord`
   - 整数/浮点实现算术与位运算 trait；`bool` 等实现对应逻辑/一元 trait
   - 行为与类型规范一致，含 HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 141. `Iterator`/`IntoIterator` 与 `for-in`
+- [x] 141. `Iterator`/`IntoIterator` 与 `for-in`
   - `Iterator` trait 声明（`type Item; fn next(self: &mut Self) -> Option::<Self::Item>`）
   - `IntoIterator` trait 声明（`type Iter: Iterator; fn into_iter(self: Self) -> Self::Iter`）
   - 引入 `in` 关键字：`for x in iter` / `for mut x in iter`，迭代变量默认不可变

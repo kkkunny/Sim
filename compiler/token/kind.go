@@ -31,6 +31,7 @@ const (
 	Pub
 	Use
 	As
+	In
 	Where
 	Break
 	Continue
@@ -138,6 +139,8 @@ func (k Kind) String() string {
 		return "'use'"
 	case As:
 		return "'as'"
+	case In:
+		return "'in'"
 	case Where:
 		return "'where'"
 	case Break:

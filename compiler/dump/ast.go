@@ -311,7 +311,15 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 		}
 	case *ast.ForExpr:
 		b.WriteString("for ")
-		if e.Cond != nil {
+		if e.Iter != nil {
+			if e.Mut {
+				b.WriteString("mut ")
+			}
+			b.WriteString(e.Var.Text)
+			b.WriteString(" in ")
+			printASTExpr(b, e.Iter)
+			b.WriteByte(' ')
+		} else if e.Cond != nil {
 			printASTExpr(b, e.Cond)
 			b.WriteByte(' ')
 		}

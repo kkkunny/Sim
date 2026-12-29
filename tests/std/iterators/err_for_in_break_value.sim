@@ -1,0 +1,10 @@
+// 测试内容：for-in 表达式结果为 unit，不允许带值 break
+// 期望：编译错误 invalid-break-value，位置覆盖 break 关键字
+//@ error invalid-break-value
+fn main() {
+    for x in [1, 2] {
+        let _ = x
+        ⟦break⟧ 1
+    }
+    {}
+}

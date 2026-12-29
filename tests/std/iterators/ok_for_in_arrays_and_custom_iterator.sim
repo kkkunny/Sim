@@ -1,0 +1,75 @@
+// 测试内容：for-in 通过 IntoIterator/Iterator 协议遍历数组与自定义迭代器，支持 mut 变量/break/continue
+// 期望：编译并运行成功
+//@ run
+type Counter struct {
+    start: i32,
+}
+
+type Step3 struct {
+    mut i: i32,
+}
+
+impl Iterator for Step3 {
+    type Item = i32;
+
+    fn next(self: &mut Self) -> Option::<Self::Item> {
+        if self.i >= 3 {
+            return Option::None
+        }
+        let v: i32 = self.i
+        self.i = v + 1
+        return Option::Some(v)
+    }
+}
+
+impl IntoIterator for Counter {
+    type Iter = Step3;
+
+    fn into_iter(self: Self) -> Self::Iter {
+        return Step3 { i: self.start }
+    }
+}
+
+fn main() {
+    let mut sum: i32 = 0
+    for x in (Counter { start: 1 }) {
+        sum = sum + x
+    }
+    let ok1: bool = sum == 3
+
+    let arr: [3]i32 = [10, 20, 30]
+    let mut it = arr.into_iter()
+    let first: Option::<i32> = it.next()
+    let ok2: bool = match first {
+        Option::Some(v) => v == 10,
+        Option::None => false,
+    }
+
+    let mut sum2: i64 = 0
+    for mut x in [1, 2, 3, 4] {
+        if x == 2 {
+            continue
+        }
+        if x == 4 {
+            break
+        }
+        x = x + 10
+        sum2 = sum2 + x
+    }
+    let ok3: bool = sum2 == 24
+
+    let mut bytes: usize = 0
+    let words: [2]str = ["ab", "c"]
+    for w in words {
+        bytes = bytes + w.len()
+    }
+    let ok4: bool = bytes == 3
+
+    if ok1 && ok2 && ok3 && ok4 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

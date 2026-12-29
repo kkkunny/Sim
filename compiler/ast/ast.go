@@ -801,6 +801,11 @@ func (e *IfExpr) Position() reader.Position {
 type ForExpr struct {
 	For  token.Token
 	Cond Expr
+	// 范围循环形态：for [mut] Var in Iter { ... }
+	Mut  bool
+	Var  token.Token
+	In   token.Token
+	Iter Expr
 	Body *Block
 }
 
@@ -808,7 +813,7 @@ func (*ForExpr) exprNode() {}
 
 func (e *ForExpr) Position() reader.Position {
 	end := e.Body.Position()
-	if e.Cond != nil {
+	if e.Cond != nil || e.Iter != nil {
 		end = e.Body.Position()
 	}
 	return reader.Mix(e.For.Pos, end)

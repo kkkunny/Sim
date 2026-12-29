@@ -1,0 +1,8 @@
+// 测试内容：边界：for-in 要求被迭代值实现 IntoIterator
+// 期望：编译错误 missing-trait-impl，位置覆盖被迭代表达式
+//@ error missing-trait-impl
+fn main() {
+    for item in ⟦42⟧ {
+    }
+    {}
+}

@@ -2463,3 +2463,39 @@ impl Ord for Ordering {
         }
     }
 }
+
+pub trait Iterator {
+    type Item;
+    fn next(self: &mut Self) -> Option::<Self::Item>;
+}
+
+pub trait IntoIterator {
+    type Iter: Iterator;
+    fn into_iter(self: Self) -> Self::Iter;
+}
+
+pub type ArrayIter<T, const N: usize> struct {
+    mut data: [N]Option::<T>,
+    mut index: usize,
+}
+
+impl<T, const N: usize> Iterator for ArrayIter::<T, N> {
+    type Item = T;
+
+    fn next(self: &mut Self) -> Option::<Self::Item> {
+        if self.index >= N {
+            return Option::None
+        }
+        let i: usize = self.index
+        self.index = i + 1
+        return __sim_option_take(&mut self.data[i])
+    }
+}
+
+impl<T, const N: usize> IntoIterator for [N]T {
+    type Iter = ArrayIter::<T, N>;
+
+    fn into_iter(self: Self) -> Self::Iter {
+        return ArrayIter { data: __sim_array_wrap_options(self), index: 0 }
+    }
+}
