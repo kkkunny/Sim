@@ -30,6 +30,7 @@ const (
 	abiValueFunctionPtr
 	abiValueStructReg
 	abiValueStructMem
+	abiValueStr
 	abiValueVoid
 )
 
@@ -245,6 +246,9 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, params []types.
 		} else if _, ok := param.(*types.Function); ok {
 			pp.kind = abiValueFunctionPtr
 			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+		} else if _, ok := param.(types.Str); ok {
+			pp.kind = abiValueStr
+			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}
 		} else {
 			pp.kind = abiValueScalar
 			lt, err := abiLLVMTypeOf(ctx, layout, param)
@@ -417,6 +421,10 @@ func (g *functionGenerator) prepareABICall(plan *abiCallPlan, argVals []value, r
 			} else {
 				return nil, fmt.Errorf("ABI function pointer argument %d has no raw function pointer", i)
 			}
+		case abiValueStr:
+			ptrPart := g.builder.ExtractValue[llvm.DynT](argVals[i], []uint32{0}, "str.view.ptr")
+			lenPart := g.builder.ExtractValue[llvm.DynT](argVals[i], []uint32{1}, "str.view.len")
+			prep.args = append(prep.args, ptrPart, lenPart)
 		default:
 			prep.args = append(prep.args, argVals[i])
 		}
@@ -502,6 +510,17 @@ func (g *functionGenerator) loadABIParameter(plan abiParamPlan) (value, error) {
 			return value{}, fmt.Errorf("ABI function pointer parameter has type %s", plan.typ)
 		}
 		return g.abiRawFunctionPointerToValue(raw, ft)
+	case abiValueStr:
+		ptrPart := g.fn.Param(uint(plan.start)).Dyn()
+		lenPart := g.fn.Param(uint(plan.start + 1)).Dyn()
+		strType, err := llvmTypeOf(g.ctx, g.layout, types.StrType)
+		if err != nil {
+			return value{}, err
+		}
+		agg := g.ctx.ConstZero(strType.DynType()).Dyn()
+		agg = g.builder.InsertValue[llvm.DynT](agg, ptrPart, []uint32{0}, "str.view.ptr")
+		agg = g.builder.InsertValue[llvm.DynT](agg, lenPart, []uint32{1}, "str.view.len")
+		return agg, nil
 	default:
 		return g.fn.Param(uint(plan.start)).Dyn(), nil
 	}

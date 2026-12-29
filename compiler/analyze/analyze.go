@@ -317,9 +317,6 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				).WithHelp("remove `unit` from this parameter; parameters must have a value type"))
 				continue
 			}
-			if (fn.External || fn.ExportSymbol != "") && typeContainsAnyRef(paramType) {
-				a.reportReferenceEscape(param.Type.Position(), "reference type cannot cross the FFI boundary")
-			}
 			if prev, exists := seenParams[param.Name.Text]; exists {
 				diag := report.NewError(
 					param.Name.Pos, report.DuplicateParameter,

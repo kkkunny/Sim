@@ -38,8 +38,9 @@ type Opaque               // 不透明 C 类型（语言内不可解引用）
 - `@import(c_symbol) fn name(params) -> Ret`：声明外部 C 函数；**必须无函数体**；签名受
   下一节约束；`c_symbol` 是 C 符号的标识符名。`@import` 与 `@export` 互斥。
 - `@import(c_symbol) let NAME: T`：声明外部 C 全局变量的**只读**绑定；仅允许不可变顶层
-  `let`，必须无初始化器且显式写类型；类型必须是 ABI 兼容的 `Copy` 标量类型。每次读取都
-  从外部符号加载当前值，LLVM 侧不得标记为常量；写入外部变量通过 C 函数完成。
+  `let`，必须无初始化器且显式写类型；类型必须是 ABI 兼容的 `Copy` 类型（标量、
+  `@repr(c)` struct、`@opaque` 句柄）。每次读取都从外部符号加载当前值，LLVM 侧不得标记
+  为常量；写入外部变量通过 C 函数完成。
 - `@export(c_symbol) fn name(params) -> Ret { ... }`：以指定 C 符号导出带函数体的顶层
   函数；签名受下一节约束。`@export` 与 `@import` 不能同时用于同一函数；与 `pub` 正交
   （`pub` 控制 Sim 包间可见性，`@export` 控制 C 符号可见性）。
@@ -74,8 +75,9 @@ type Opaque               // 不透明 C 类型（语言内不可解引用）
 **禁止**出现在 ABI 边界：
 
 - 返回引用类型或任何含引用的类型（同时受 E2 约束）；
-- 返回或按值传 `str`（拥有权归属于语言，C 侧无法表达；需要输出字符串时由 C 填充缓冲区
-  或返回 `@opaque` 类型句柄）；
+- 返回或按值传 `str`（拥有权归属于语言，C 侧无法表达；`str` 仅允许作为上述只读视图参数，
+  C 侧按 `const char*` 与 `usize` 两个参数接收、非 NUL 结尾且仅调用期间有效；需要输出
+  字符串时由 C 填充缓冲区或返回 `@opaque` 类型句柄）；
 - 普通 `type Name struct` / `type Name enum` / 元组 / 数组按值跨越 ABI（要跨 ABI 必须用
   `@repr(c) type Name struct`；enum 需显式转换为整数/判别值后传递）；
 - 闭包值跨越 ABI（含捕获环境的函数值）。

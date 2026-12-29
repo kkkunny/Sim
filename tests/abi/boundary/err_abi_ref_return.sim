@@ -1,0 +1,9 @@
+// 测试内容：ABI 函数禁止返回引用类型
+// 期望：编译错误 reference-escape，位置覆盖返回类型
+//@ error reference-escape
+@export(c_bad)
+fn bad(x: &i32) -> ⟦&i32⟧ {
+    return x
+}
+
+fn main() {}

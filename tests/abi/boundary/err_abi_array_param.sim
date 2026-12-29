@@ -1,0 +1,7 @@
+// 测试内容：数组不能按值跨越 ABI 作为参数
+// 期望：编译错误 invalid-abi-type，位置覆盖参数类型
+//@ error invalid-abi-type
+@import(c_bad)
+fn bad(x: ⟦[2]i32⟧)
+
+fn main() {}

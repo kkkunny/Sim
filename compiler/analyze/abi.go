@@ -39,12 +39,27 @@ func isABIFieldType(t types.Type) bool {
 	return isABIValueType(t)
 }
 
+func isABIRefParamType(t types.Type) bool {
+	_, ok := t.(*types.Ref)
+	return ok
+}
+
+func isABIFunctionPointerParamType(t types.Type) bool {
+	if isABIValueType(t) {
+		return true
+	}
+	if _, ok := t.(types.Str); ok {
+		return true
+	}
+	return isABIRefParamType(t)
+}
+
 func isABIFunctionPointerType(ft *types.Function) bool {
 	if ft == nil {
 		return false
 	}
 	for _, param := range ft.Params {
-		if !isABIValueType(param) {
+		if !isABIFunctionPointerParamType(param) {
 			return false
 		}
 	}
@@ -56,7 +71,9 @@ func isABIParamType(t types.Type) bool {
 		return true
 	}
 	if _, ok := t.(types.Str); ok {
-		// str 参数的读取视图 ABI 映射在 ABI 边界特性中实现；这里先允许声明。
+		return true
+	}
+	if isABIRefParamType(t) {
 		return true
 	}
 	if ft, ok := t.(*types.Function); ok {
@@ -98,7 +115,7 @@ func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
 		if param == nil || param.Local == nil || param.Local.Type == nil {
 			continue
 		}
-		if isABIParamType(param.Local.Type) || typeContainsAnyRef(param.Local.Type) {
+		if isABIParamType(param.Local.Type) {
 			continue
 		}
 		pos := param.Pos

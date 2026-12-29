@@ -1,9 +1,0 @@
-// 测试内容：E7 引用类型不能跨越 FFI 边界导出函数参数
-// 期望：编译错误 reference-escape，位置覆盖导出参数中的引用类型
-//@ error reference-escape
-@export(c_bad)
-fn bad(x: ⟦&mut i32⟧) {
-    *x = 1
-}
-
-fn main() {}

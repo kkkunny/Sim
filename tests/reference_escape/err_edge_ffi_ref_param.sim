@@ -1,7 +1,0 @@
-// 测试内容：E7 引用类型不能跨越 FFI 边界作为外部函数参数
-// 期望：编译错误 reference-escape，位置覆盖 FFI 参数中的引用类型
-//@ error reference-escape
-@import(c_puts)
-fn c_puts_binding(s: ⟦&i32⟧)
-
-fn main() {}

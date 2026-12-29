@@ -1,0 +1,29 @@
+// 测试内容：ABI 函数支持 unit 返回与 &mut/str 参数映射
+// 期望：编译并运行成功
+//@ run
+@export(c_take_view)
+fn take_view(x: &mut i32, s: str) -> unit {
+    *x = *x + 1
+    let _ = s
+    return;
+}
+
+@export(c_do_nothing)
+fn do_nothing() -> unit {
+    return;
+}
+
+fn main() {
+    let mut x: i32 = 1
+    take_view(&mut x, "hello")
+    do_nothing()
+    let ok: bool = x == 2
+    if ok {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    ok; x;
+    {}
+}

@@ -1,0 +1,9 @@
+// 测试内容：引用不得出现在 ABI 存储位置（@repr(c) struct 字段）
+// 期望：编译错误 reference-escape，位置覆盖字段引用类型
+//@ error reference-escape
+@repr(c)
+type Holder struct {
+    r: ⟦&i32⟧,
+}
+
+fn main() {}
