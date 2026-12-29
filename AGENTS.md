@@ -83,8 +83,17 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
   `AnalyzePackages` builds per-package exports and returns a `hir.Program`.
   Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
   `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`).
-- `compiler/consteval` evaluates compile-time constant expressions from HIR
-  (checked arithmetic, comparisons, logical short-circuit, bitwise ops).
+- `compiler/consteval` is an independent compile-time evaluator over HIR
+  expressions: explicit `Evaluator` with step/depth limits, structured
+  position-carrying `Error`, local scopes/block/if/cast support, checked
+  arithmetic, comparisons, short-circuit logic and bitwise ops. Analyzer-facing
+  constant-expression restrictions remain in the analyzer; branch/check errors
+  are deterministic and do not depend on analyzer state.
+- `compiler/dataflow` is the shared generic dataflow layer: lattice interface
+  (`Clone`/`Equal`/`Join`/`Alive`), structured loop fixpoint solver and a
+  deterministic worklist CFG solver. Move and borrow checking share its loop
+  convergence and branch joins; future `?`/arena passes can reuse the CFG
+  solver directly.
 - `compiler/hir` is the checked language IR: `Program` (packages + `Main` +
   `TypeContext` + `SymbolTable`) and `Package` (path + declarations). It keeps
   language constructs, resolved stable symbol keys (`compiler/symbol`) and

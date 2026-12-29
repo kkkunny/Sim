@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sort"
 
+	"github.com/kkkunny/Sim/compiler/dataflow"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
@@ -133,6 +134,13 @@ func borrowStatesEqual(a, b *borrowState) bool {
 		reflect.DeepEqual(a.holders, b.holders) &&
 		reflect.DeepEqual(a.tempScope, b.tempScope) &&
 		reflect.DeepEqual(a.tempScopes, b.tempScopes)
+}
+
+var borrowLattice = dataflow.Lattice[*borrowState]{
+	Clone: func(s *borrowState) *borrowState { return s.clone() },
+	Equal: borrowStatesEqual,
+	Join:  joinBorrowStates,
+	Alive: func(s *borrowState) bool { return s != nil && s.reachable },
 }
 
 type borrowLoop struct {
@@ -1116,7 +1124,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 		_ = c.evalExpr(e.Left, s)
 		base := s.clone()
 		_ = c.evalExpr(e.Right, base)
-		*s = *joinBorrowStates([]*borrowState{s, base})
+		*s = *borrowLattice.Join([]*borrowState{s, base})
 	case *hir.UnaryExpr:
 		_ = c.evalExpr(e.Operand, s)
 	case *hir.CastExpr:
@@ -1149,7 +1157,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 		if e.Else != nil {
 			elseVal = c.evalExpr(e.Else, elseState)
 		}
-		*s = *joinBorrowStates([]*borrowState{thenState, elseState})
+		*s = *borrowLattice.Join([]*borrowState{thenState, elseState})
 		if c.exprIsRef(e) {
 			result = thenVal
 			result.merge(elseVal)
@@ -1171,7 +1179,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 		if len(armStates) == 0 {
 			s.reachable = false
 		} else {
-			*s = *joinBorrowStates(armStates)
+			*s = *borrowLattice.Join(armStates)
 		}
 	case *hir.ForExpr:
 		c.evalFor(e, s)
@@ -1585,10 +1593,7 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 	if expr == nil || s == nil || !s.reachable {
 		return
 	}
-	entry := s.clone()
-	header := entry.clone()
-	var finalExits []*borrowState
-	for iter := 0; iter < 64; iter++ {
+	exits := dataflow.SolveLoop(borrowLattice, s, expr.Infinite, 64, func(header *borrowState) ([]*borrowState, []*borrowState) {
 		var exits []*borrowState
 		var backs []*borrowState
 		condState := header.clone()
@@ -1613,31 +1618,7 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 			backs = append(backs, loop.continueStates...)
 			exits = append(exits, loop.breakStates...)
 		}
-		if !expr.Infinite {
-			nextInputs := []*borrowState{entry.clone()}
-			nextInputs = append(nextInputs, backs...)
-			nextHeader := joinBorrowStates(nextInputs)
-			finalExits = exits
-			if borrowStatesEqual(nextHeader, header) {
-				header = nextHeader
-				break
-			}
-			header = nextHeader
-			if !header.reachable {
-				break
-			}
-			continue
-		}
-		nextHeader := joinBorrowStates(backs)
-		finalExits = exits
-		if borrowStatesEqual(nextHeader, header) {
-			header = nextHeader
-			break
-		}
-		header = nextHeader
-		if !header.reachable {
-			break
-		}
-	}
-	*s = *joinBorrowStates(finalExits)
+		return exits, backs
+	})
+	*s = *exits
 }

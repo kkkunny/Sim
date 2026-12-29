@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/consteval"
+	"github.com/kkkunny/Sim/compiler/dataflow"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
@@ -151,6 +152,13 @@ func joinMoveStates(states []*moveState) *moveState {
 		}
 	}
 	return result
+}
+
+var moveLattice = dataflow.Lattice[*moveState]{
+	Clone: func(s *moveState) *moveState { return s.clone() },
+	Equal: func(a, b *moveState) bool { return a.equal(b) },
+	Join:  joinMoveStates,
+	Alive: func(s *moveState) bool { return s != nil && s.reachable },
 }
 
 func moveStepsKey(steps []moveStep) string {
@@ -416,7 +424,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 		leftState := state.clone()
 		rightState := state.clone()
 		c.evalExpr(e.Right, rightState, useValue)
-		*state = *joinMoveStates([]*moveState{leftState, rightState})
+		*state = *moveLattice.Join([]*moveState{leftState, rightState})
 	case *hir.UnaryExpr:
 		c.evalExpr(e.Operand, state, useValue)
 	case *hir.CastExpr:
@@ -458,7 +466,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 		if e.Else != nil {
 			c.evalExpr(e.Else, elseState, useValue)
 		}
-		*state = *joinMoveStates([]*moveState{thenState, elseState})
+		*state = *moveLattice.Join([]*moveState{thenState, elseState})
 	case *hir.MatchExpr:
 		c.evalMatch(e, state)
 	case *hir.ForExpr:
@@ -1074,7 +1082,7 @@ func (c *moveChecker) evalMatch(expr *hir.MatchExpr, state *moveState) {
 		state.reachable = false
 		return
 	}
-	*state = *joinMoveStates(armStates)
+	*state = *moveLattice.Join(armStates)
 }
 
 func (c *moveChecker) applyPattern(pattern hir.Pattern, typ types.Type, source *movePlace, state *moveState) bool {
@@ -1141,11 +1149,7 @@ func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
 	if !state.reachable {
 		return
 	}
-	entry := state.clone()
-	header := entry.clone()
-	var finalExits []*moveState
-	const maxIterations = 64
-	for iter := 0; iter < maxIterations; iter++ {
+	exits := dataflow.SolveLoop(moveLattice, state, expr.Infinite, 64, func(header *moveState) ([]*moveState, []*moveState) {
 		var exits []*moveState
 		var backs []*moveState
 
@@ -1172,36 +1176,9 @@ func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
 			backs = append(backs, loop.continueStates...)
 			exits = append(exits, loop.breakStates...)
 		}
-		if !expr.Infinite {
-			// 下一轮循环头部可能来自初始入口，也可能来自上一轮 body/continue。
-			nextInputs := []*moveState{entry}
-			nextInputs = append(nextInputs, backs...)
-			nextHeader := joinMoveStates(nextInputs)
-			if nextHeader.equal(header) {
-				finalExits = exits
-				header = nextHeader
-				break
-			}
-			header = nextHeader
-			finalExits = exits
-			if !header.reachable {
-				break
-			}
-			continue
-		}
-		nextHeader := joinMoveStates(backs)
-		if nextHeader.equal(header) {
-			finalExits = exits
-			header = nextHeader
-			break
-		}
-		header = nextHeader
-		finalExits = exits
-		if !header.reachable {
-			break
-		}
-	}
-	*state = *joinMoveStates(finalExits)
+		return exits, backs
+	})
+	*state = *exits
 }
 
 func (a *Analyzer) checkMoves(pkg *hir.Package) {
