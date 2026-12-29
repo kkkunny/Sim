@@ -1,0 +1,35 @@
+// 测试内容：str 的长度、空值、字节访问、前缀/后缀/子串、拼接与索引通过标准库方法/trait 提供
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let s: str = "hello"
+    let empty: str = ""
+    let he: str = "he"
+    let lo: str = "lo"
+    let ell: str = "ell"
+    let nope: str = "xyz"
+    let space_world: str = " world"
+    let bang: str = "!"
+    let ok_len: bool = s.len() == 5
+    let ok_empty: bool = !s.is_empty() && empty.is_empty()
+    let b: u8 = s[0]
+    let ok_byte: bool = b == 104 && s.byte_at(1) == 101
+    let ok_prefix: bool = s.starts_with(&he) && !s.starts_with(&lo)
+    let ok_suffix: bool = s.ends_with(&lo) && !s.ends_with(&he)
+    let ok_contains: bool = s.contains(&ell) && s.contains(&empty) && !s.contains(&nope)
+    let joined: str = s.concat(&space_world)
+    let plus: str = joined + bang
+    let ok_join: bool = match plus {
+        "hello world!" => true,
+        _ => false,
+    }
+    let empty_len: usize = empty.len()
+    let ok_zero: bool = empty_len == 0
+    if !ok_len || !ok_empty || !ok_byte || !ok_prefix || !ok_suffix ||
+        !ok_contains || !ok_join || !ok_zero {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

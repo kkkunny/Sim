@@ -1,0 +1,9 @@
+// 测试内容：str 下标必须使用 usize，其他整数类型报错
+// 期望：编译错误 index-type-mismatch，位置覆盖下标表达式
+//@ error index-type-mismatch
+fn main() {
+    let s: str = "hi"
+    let i: i32 = 1
+    let b: u8 = s[⟦i⟧]
+    let _ = b
+}

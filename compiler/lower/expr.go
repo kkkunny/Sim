@@ -112,10 +112,19 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		}
 		return f.materialize(&lir.EnumConstruct{Pos: pos, Type: e.Type, VariantIndex: e.VariantIndex, Payload: payload}, e.Type, pos, "enum"), true
 	case *hir.BorrowExpr:
-		place, _, ok := f.lowerPlace(e.Value)
-		if !ok {
-			f.fail("borrow operand is not a place")
+		if place, _, ok := f.lowerPlace(e.Value); ok {
+			return f.materialize(&lir.Borrow{Pos: pos, Place: place, Type: e.Type}, e.Type, pos, "borrow"), true
 		}
+		op, has := f.lowerExpr(e.Value)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.fail("borrow operand has no value")
+		}
+		local := f.newTemp(op.Type, "borrow.temp")
+		place := lir.LocalPlace(local)
+		f.assign(place, &lir.Use{Pos: pos, Value: op}, pos)
 		return f.materialize(&lir.Borrow{Pos: pos, Place: place, Type: e.Type}, e.Type, pos, "borrow"), true
 	case *hir.CastExpr:
 		op, has := f.lowerExpr(e.Value)

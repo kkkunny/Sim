@@ -656,11 +656,8 @@ func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir
 			return recv, true
 		}
 		if !isPlaceExpr(recvAST) {
-			a.reporter.Report(report.NewError(
-				pos, report.InvalidReceiver,
-				"shared method receiver requires a place to borrow",
-			).WithHelp("store the receiver in a local variable first"))
-			return nil, false
+			// 临时值可由 lowering 物化到临时槽后借用，借用仅持续本次方法调用。
+			return &hir.BorrowExpr{Pos: pos, Value: recv, Type: paramType}, true
 		}
 		if a.rejectGlobalBorrow(pos, recv) {
 			return nil, false

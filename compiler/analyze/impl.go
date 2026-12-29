@@ -76,7 +76,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		).WithHelp("implement the trait for a value type"))
 		return
 	}
-	if trait.PackagePath != a.packagePath && !a.isLocalNominal(target) {
+	if trait.PackagePath != a.packagePath && !a.isLocalNominal(target) && !a.stdAllowsImpl(trait.PackagePath) {
 		a.reporter.Report(report.NewError(
 			decl.Target.Position(), report.OrphanImpl,
 			"cannot implement foreign trait `%s` for foreign type `%s`", trait.Name, target,
@@ -602,7 +602,7 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		).WithHelp("implement inherent items on a value type"))
 		return
 	}
-	if !a.isLocalNominal(target) {
+	if !a.isLocalNominal(target) && !(a.isStdPrelude() && isStdBuiltinInherentTarget(target)) {
 		a.reporter.Report(report.NewError(
 			decl.Target.Position(), report.InherentImplForeign,
 			"inherent impl is only allowed for types defined in the current package",

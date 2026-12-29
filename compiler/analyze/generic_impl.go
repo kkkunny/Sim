@@ -735,8 +735,14 @@ func (a *Analyzer) genericImplOrphanOK(gi *genericImpl) bool {
 	traitLocal := false
 	if gi.traitTmpl != nil {
 		traitLocal = gi.traitTmpl.packagePath == a.packagePath
+		if a.stdAllowsImpl(gi.traitTmpl.packagePath) {
+			return true
+		}
 	} else if gi.trait != nil {
 		traitLocal = gi.trait.PackagePath == a.packagePath
+		if a.stdAllowsImpl(gi.trait.PackagePath) {
+			return true
+		}
 	}
 	if traitLocal {
 		return true

@@ -752,3 +752,96 @@ impl<A: Debug, B: Debug, C: Debug, D: Debug, E: Debug, F: Debug> Debug for (A, B
         return end
     }
 }
+
+impl str {
+    fn len(self: &Self) -> usize {
+        return __sim_str_len(self)
+    }
+
+    fn is_empty(self: &Self) -> bool {
+        return self.len() == 0
+    }
+
+    fn byte_at(self: &Self, i: usize) -> u8 {
+        if i >= self.len() {
+            panic("str index out of bounds")
+        }
+        return __sim_str_byte(self, i)
+    }
+
+    fn starts_with(self: &Self, prefix: &str) -> bool {
+        let n: usize = prefix.len()
+        if n > self.len() {
+            return false
+        }
+        let mut i: usize = 0
+        for i < n {
+            if self.byte_at(i) != prefix.byte_at(i) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    fn ends_with(self: &Self, suffix: &str) -> bool {
+        let n: usize = suffix.len()
+        let total: usize = self.len()
+        if n > total {
+            return false
+        }
+        let mut i: usize = 0
+        for i < n {
+            if self.byte_at(total - n + i) != suffix.byte_at(i) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+
+    fn contains(self: &Self, needle: &str) -> bool {
+        let n: usize = needle.len()
+        let total: usize = self.len()
+        if n == 0 {
+            return true
+        }
+        if n > total {
+            return false
+        }
+        let mut i: usize = 0
+        for i + n <= total {
+            let mut j: usize = 0
+            let mut same: bool = true
+            for j < n {
+                if self.byte_at(i + j) != needle.byte_at(j) {
+                    same = false
+                }
+                j = j + 1
+            }
+            if same {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn concat(self: &Self, other: &str) -> str {
+        return __sim_str_concat(self, other)
+    }
+}
+
+impl Index for str {
+    type Output = u8
+
+    fn index(self: &Self, i: usize) -> u8 {
+        return self.byte_at(i)
+    }
+}
+
+impl Add for str {
+    fn add(self: Self, rhs: Self) -> Self {
+        return __sim_str_concat(&self, &rhs)
+    }
+}

@@ -678,7 +678,7 @@
   - `Debug` trait 声明（`fn debug(self: &Self) -> str`）
   - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `Show`/`Debug`
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 139. `str` 标准库操作
+- [x] 139. `str` 标准库操作
   - `str` 基本操作通过标准库 trait/方法提供（无内建 `str` 索引或拼接语法）
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
 - [ ] 140. 基础类型比较与运算符 trait 实现

@@ -6,6 +6,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 func stdPreludePath() string { return "std/prelude" }
@@ -16,6 +17,24 @@ func (a *Analyzer) isStdPackage() bool {
 
 func (a *Analyzer) isStdPrelude() bool {
 	return a.packagePath == stdPreludePath()
+}
+
+func isStdPath(path string) bool {
+	return path == "std" || strings.HasPrefix(path, "std/")
+}
+
+// stdAllowsImpl 报告标准库包是否拥有给定 trait 的实现权限（内建类型与内建 trait 归 std 所有）。
+func (a *Analyzer) stdAllowsImpl(traitPkg string) bool {
+	return a.isStdPackage() && isStdPath(traitPkg)
+}
+
+func isStdBuiltinInherentTarget(t types.Type) bool {
+	switch t.(type) {
+	case types.Bool, types.Int, types.Float, types.Str:
+		return true
+	default:
+		return false
+	}
 }
 
 func topLevelDeclName(decl ast.Decl) (token.Token, bool) {

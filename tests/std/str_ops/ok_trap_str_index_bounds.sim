@@ -1,0 +1,8 @@
+// 测试内容：边界：str 字节/下标访问越界时确定性终止
+// 期望：编译成功并因越界 trap
+//@ trap
+fn main() {
+    let s: str = "hi"
+    let b: u8 = s[9]
+    let _ = b
+}
