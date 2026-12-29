@@ -181,6 +181,20 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (
 	if ref, ok := recvType.(*types.Ref); ok {
 		base = ref.Elem
 	}
+	if _, st, ok := types.AsStruct(base); ok && st.FieldIndex(field.Field.Text) >= 0 {
+		fld, fldType := a.resolveField(recv, recvType, field.Field, field.Position())
+		if fld == nil || fldType == nil {
+			return nil, nil
+		}
+		if ft, ok := fldType.(*types.Function); ok {
+			return a.analyzeCallValue(expr, fld, ft)
+		}
+		a.reporter.Report(report.NewError(
+			field.Field.Pos, report.NotCallable,
+			"field `%s` has type `%s`, which is not callable", field.Field.Text, fldType,
+		).WithHelp("only function values and methods can be called"))
+		return nil, nil
+	}
 	var inherent *hir.Method
 	for _, m := range a.globalMethods {
 		if m.Inherent && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {

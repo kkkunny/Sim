@@ -48,7 +48,7 @@ func equalKinds(got, want []token.Kind) bool {
 }
 
 func TestKeywordBoundaries(t *testing.T) {
-	tokens, diags := scan("fn let mut return if else true false struct match impl")
+	tokens, diags := scan("fn let mut return if else true false struct match loop")
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
@@ -58,7 +58,7 @@ func TestKeywordBoundaries(t *testing.T) {
 	if got := kinds(tokens); !equalKinds(got, want) {
 		t.Fatalf("kinds = %v, want %v", got, want)
 	}
-	if tokens[10].Text != "impl" {
+	if tokens[10].Text != "loop" {
 		t.Fatalf("unimplemented keywords must remain identifiers: %+v", tokens)
 	}
 }
