@@ -1,12 +1,18 @@
 package main
 
-import "testing"
+import (
+	"testing"
 
-func TestParseArgsErrorFormat(t *testing.T) {
+	"github.com/kkkunny/Sim/compiler/config"
+)
+
+func TestParseArgsOptions(t *testing.T) {
 	tests := []struct {
 		raw    []string
 		stage  string
 		format errorFormat
+		output string
+		target config.Target
 		args   []string
 	}{
 		{
@@ -28,6 +34,25 @@ func TestParseArgsErrorFormat(t *testing.T) {
 			args:   []string{"main.sim"},
 		},
 		{
+			raw:    []string{"-o", "out/app", "--opt=0", "compile", "main.sim"},
+			stage:  "compile",
+			format: formatText,
+			output: "out/app",
+			target: config.Target{OptLevel: config.OptNone},
+			args:   []string{"main.sim"},
+		},
+		{
+			raw:    []string{"compile", "--output=bin/a", "--opt", "3", "--target=x86_64-unknown-linux-gnu", "--cpu=native", "--features=+sse2", "main.sim"},
+			stage:  "compile",
+			format: formatText,
+			output: "bin/a",
+			target: config.Target{
+				Triple: "x86_64-unknown-linux-gnu", CPU: "native", Features: "+sse2",
+				OptLevel: config.OptAggressive,
+			},
+			args: []string{"main.sim"},
+		},
+		{
 			raw:    []string{"debug", "--error-format=text"},
 			stage:  "debug",
 			format: formatText,
@@ -35,9 +60,13 @@ func TestParseArgsErrorFormat(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		stage, format, args := parseArgs(tt.raw)
-		if stage != tt.stage || format != tt.format {
-			t.Errorf("parseArgs(%v) = (%q, %q), want (%q, %q)", tt.raw, stage, format, tt.stage, tt.format)
+		stage, opts, args := parseArgs(tt.raw)
+		if stage != tt.stage || opts.format != tt.format || opts.output != tt.output || opts.target != tt.target {
+			t.Errorf("parseArgs(%v) = (%q, %+v), want (%q, %+v)", tt.raw, stage, opts, tt.stage, struct {
+				format errorFormat
+				output string
+				target config.Target
+			}{tt.format, tt.output, tt.target})
 		}
 		if len(args) != len(tt.args) {
 			t.Errorf("parseArgs(%v) args = %v, want %v", tt.raw, args, tt.args)

@@ -98,7 +98,7 @@ func (g *functionGenerator) emitInst(inst lir.Inst) error {
 		if err != nil {
 			return err
 		}
-		g.builder.Call[llvm.VoidT](g.shared.freeFunction(), []llvm.AnyValue{ptr.Dyn()}, "")
+		g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{ptr.Dyn()}, "")
 		return nil
 	default:
 		return fmt.Errorf("unsupported LIR instruction %T", inst)
@@ -189,13 +189,12 @@ func (g *functionGenerator) emitTerm(term lir.Terminator) error {
 }
 
 func (g *functionGenerator) emitCall(call *lir.Call) error {
-	target, ok := g.shared.lirFunctions[call.Callee]
-	if !ok || target == nil {
-		return fmt.Errorf("function %s has no LIR declaration", call.Callee)
+	targetLLVM, target, err := g.shared.functionLLVM(call.Callee)
+	if err != nil {
+		return err
 	}
-	targetLLVM, ok := g.shared.functions[call.Callee]
-	if !ok {
-		return fmt.Errorf("function %s has no LLVM declaration", call.Callee)
+	if target == nil {
+		return fmt.Errorf("function %s has no LIR declaration", call.Callee)
 	}
 	if isABIFunction(target) {
 		plan, err := g.shared.planABIForFunction(target)

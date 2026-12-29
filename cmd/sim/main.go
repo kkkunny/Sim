@@ -21,17 +21,22 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
-const usageText = `usage: sim [--error-format=text|json] <stage> <file.sim>
+const usageText = `usage: sim [options] <stage> <file.sim>
 
 options:
   --error-format=text|json  format diagnostics (default: text)
+  -o, --output <path>       compile output path (default: ./main.out)
+  --opt=<0|1|2|3>           optimization level (default: 2)
+  --target=<triple>         target triple (default: host)
+  --cpu=<name>              target CPU (default: host CPU for native target)
+  --features=<list>         target CPU features (default: host for native target)
 
 stages:
   lex      print tokens
   parse    print AST
   analyze  print HIR
   codegen  print LLVM IR
-  compile  compile to main.out in the current directory
+  compile  compile to main.out (or --output) in the current directory
   debug    compile and run examples/main.sim (or the given file) from a temporary directory
 `
 
@@ -42,40 +47,69 @@ const (
 	formatJSON errorFormat = "json"
 )
 
+type cliOptions struct {
+	format errorFormat
+	output string
+	target config.Target
+}
+
 func main() {
-	stage, format, args := parseArgs(os.Args[1:])
+	stage, opts, args := parseArgs(os.Args[1:])
 	switch stage {
 	case "lex":
-		lexSource(sourcePath(args), format)
+		lexSource(sourcePath(args), opts.format)
 	case "parse":
-		parseSource(sourcePath(args), format)
+		parseSource(sourcePath(args), opts.format)
 	case "analyze":
-		analyzeSource(sourcePath(args), format)
+		analyzeSource(sourcePath(args), opts)
 	case "codegen":
-		codegenSource(sourcePath(args), format)
+		codegenSource(sourcePath(args), opts)
 	case "compile":
-		compileSource(sourcePath(args), format)
+		compileSource(sourcePath(args), opts)
 	case "debug":
-		debugSource(args, format)
+		debugSource(args, opts)
 	default:
 		fmt.Fprintf(os.Stderr, "error: unknown stage %q\n", stage)
 		usage()
 	}
 }
 
-func parseArgs(raw []string) (stage string, format errorFormat, args []string) {
-	format = formatText
+func parseArgs(raw []string) (stage string, opts cliOptions, args []string) {
+	opts.format = formatText
+	nextValue := func(i *int, name string) string {
+		if *i+1 >= len(raw) {
+			fatalf("%s requires a value", name)
+		}
+		*i++
+		return raw[*i]
+	}
 	for i := 0; i < len(raw); i++ {
 		arg := raw[i]
 		switch {
 		case arg == "--error-format":
-			if i+1 >= len(raw) {
-				fatalf("--error-format requires a value (text or json)")
-			}
-			i++
-			format = parseErrorFormat(raw[i])
+			opts.format = parseErrorFormat(nextValue(&i, arg))
 		case strings.HasPrefix(arg, "--error-format="):
-			format = parseErrorFormat(strings.TrimPrefix(arg, "--error-format="))
+			opts.format = parseErrorFormat(strings.TrimPrefix(arg, "--error-format="))
+		case arg == "-o" || arg == "--output":
+			opts.output = nextValue(&i, arg)
+		case strings.HasPrefix(arg, "--output="):
+			opts.output = strings.TrimPrefix(arg, "--output=")
+		case arg == "--opt":
+			opts.target.OptLevel = parseOptLevel(nextValue(&i, arg))
+		case strings.HasPrefix(arg, "--opt="):
+			opts.target.OptLevel = parseOptLevel(strings.TrimPrefix(arg, "--opt="))
+		case arg == "--target":
+			opts.target.Triple = nextValue(&i, arg)
+		case strings.HasPrefix(arg, "--target="):
+			opts.target.Triple = strings.TrimPrefix(arg, "--target=")
+		case arg == "--cpu":
+			opts.target.CPU = nextValue(&i, arg)
+		case strings.HasPrefix(arg, "--cpu="):
+			opts.target.CPU = strings.TrimPrefix(arg, "--cpu=")
+		case arg == "--features":
+			opts.target.Features = nextValue(&i, arg)
+		case strings.HasPrefix(arg, "--features="):
+			opts.target.Features = strings.TrimPrefix(arg, "--features=")
 		case strings.HasPrefix(arg, "-") && arg != "-":
 			fatalf("unknown option %q", arg)
 		default:
@@ -85,7 +119,7 @@ func parseArgs(raw []string) (stage string, format errorFormat, args []string) {
 	if len(args) == 0 {
 		usage()
 	}
-	return args[0], format, args[1:]
+	return args[0], opts, args[1:]
 }
 
 func parseErrorFormat(value string) errorFormat {
@@ -96,6 +130,14 @@ func parseErrorFormat(value string) errorFormat {
 		fatalf("unknown error format %q (expected text or json)", value)
 		return formatText
 	}
+}
+
+func parseOptLevel(value string) config.OptLevel {
+	level, err := config.ParseOptLevel(value)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	return level
 }
 
 func usage() {
@@ -141,12 +183,12 @@ func printDiagnosticsOrExit(reporter *report.Reporter, format errorFormat) {
 	}
 }
 
-func newSession(path string) *driver.Session {
+func newSession(path string, opts cliOptions) *driver.Session {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		fatalf("resolve source path %s: %v", path, err)
 	}
-	return driver.New(config.Options{ProjectRoot: filepath.Dir(abs)})
+	return driver.New(config.Options{ProjectRoot: filepath.Dir(abs), Target: opts.target})
 }
 
 func lexSource(path string, format errorFormat) {
@@ -174,19 +216,19 @@ func parseSource(path string, format errorFormat) {
 	dump.AST(os.Stdout, file)
 }
 
-func analyzeSource(path string, format errorFormat) {
-	session := newSession(path)
+func analyzeSource(path string, opts cliOptions) {
+	session := newSession(path, opts)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter(), format)
+	printDiagnosticsOrExit(session.Reporter(), opts.format)
 	dump.HIR(os.Stdout, program)
 }
 
-func codegenSource(path string, format errorFormat) {
-	session := newSession(path)
+func codegenSource(path string, opts cliOptions) {
+	session := newSession(path, opts)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter(), format)
+	printDiagnosticsOrExit(session.Reporter(), opts.format)
 
-	backend, err := compiler.NewBackend()
+	backend, err := compiler.NewBackend(session.Options())
 	if err != nil {
 		fatalf("initialize LLVM backend: %v", err)
 	}
@@ -198,30 +240,42 @@ func codegenSource(path string, format errorFormat) {
 	}
 	ctx := llvm.NewContext()
 	defer ctx.Close()
-	module, err := backend.Generate(ctx, lirProgram)
+	modules, err := backend.GenerateModules(ctx, lirProgram)
 	if err != nil {
 		fatalf("LLVM code generation failed: %v", err)
 	}
-	defer module.Close()
-	fmt.Print(module.String())
+	defer func() {
+		for _, module := range modules {
+			module.Close()
+		}
+	}()
+	for i, module := range modules {
+		if i > 0 {
+			fmt.Println()
+		}
+		fmt.Print(module.String())
+	}
 }
 
-func compileSource(path string, format errorFormat) {
-	session := newSession(path)
+func compileSource(path string, opts cliOptions) {
+	session := newSession(path, opts)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter(), format)
+	printDiagnosticsOrExit(session.Reporter(), opts.format)
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		fatalf("get working directory: %v", err)
+	output := opts.output
+	if output == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			fatalf("get working directory: %v", err)
+		}
+		output = filepath.Join(cwd, "main.out")
 	}
-	output := filepath.Join(cwd, "main.out")
 	if err := session.Compile(program, output); err != nil {
 		fatalf("compile failed: %v", err)
 	}
 }
 
-func debugSource(args []string, format errorFormat) {
+func debugSource(args []string, opts cliOptions) {
 	if len(args) > 1 {
 		usage()
 	}
@@ -229,9 +283,9 @@ func debugSource(args []string, format errorFormat) {
 	if len(args) == 1 {
 		path = args[0]
 	}
-	session := newSession(path)
+	session := newSession(path, opts)
 	program := session.LoadProgram()
-	printDiagnosticsOrExit(session.Reporter(), format)
+	printDiagnosticsOrExit(session.Reporter(), opts.format)
 
 	dir, err := os.MkdirTemp("", "sim-debug-*")
 	if err != nil {

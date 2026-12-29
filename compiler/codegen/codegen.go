@@ -5,6 +5,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/mangle"
+	"github.com/kkkunny/Sim/compiler/runtime"
 	"github.com/kkkunny/Sim/compiler/symbol"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
@@ -13,27 +14,68 @@ import (
 
 type value = llvm.Value[llvm.DynT]
 
-// Generate 将 LIR 降低到 module 中，并验证生成的 LLVM 模块。
+// Generate 将全部 LIR 包合并到一个 module 中生成并验证。
 // 调用方拥有 ctx 和 module，并负责在生成前把目标布局应用到 module。
 func Generate(ctx *llvm.Context, module *ir.Module, program *lir.Program) error {
+	return GenerateWithOptions(ctx, module, program, DefaultOptions())
+}
+
+func GenerateWithOptions(ctx *llvm.Context, module *ir.Module, program *lir.Program, opts Options) error {
 	if program == nil {
 		return fmt.Errorf("missing LIR program")
 	}
+	return generate(ctx, module, program, program.Functions(), allGlobals(program), true, false, opts)
+}
+
+// GeneratePackageWithOptions 只把指定 LIR 包生成到一个 module 中；
+// 跨包函数/全局通过外部声明引用，便于按包输出目标文件并链接。
+func GeneratePackageWithOptions(ctx *llvm.Context, module *ir.Module, program *lir.Program, pkg *lir.Package, opts Options) error {
+	if program == nil {
+		return fmt.Errorf("missing LIR program")
+	}
+	if pkg == nil {
+		return fmt.Errorf("missing LIR package")
+	}
+	return generate(ctx, module, program, pkg.Functions, pkg.Globals, pkg.Path == "", true, opts)
+}
+
+func allGlobals(program *lir.Program) []*lir.Global {
+	var result []*lir.Global
+	for _, pkg := range program.Packages {
+		result = append(result, pkg.Globals...)
+	}
+	return result
+}
+
+func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localFns []*lir.Function, localGlobals []*lir.Global, includeMain bool, externalSimSymbols bool, opts Options) error {
 	if program.Types == nil {
 		return fmt.Errorf("LIR program has no type context")
 	}
 	if program.Main == nil {
 		return fmt.Errorf("LIR program has no main function")
 	}
+	opts, err := opts.normalized()
+	if err != nil {
+		return err
+	}
 	layout := module.DataLayout()
 	defer layout.Close()
-	functionsLIR := program.Functions()
-	seenSymbols := make(map[symbol.Key]bool, len(functionsLIR))
-	for _, fn := range functionsLIR {
+
+	allFunctions := program.Functions()
+	seenSymbols := make(map[symbol.Key]bool, len(allFunctions))
+	lirFunctions := make(map[symbol.Key]*lir.Function, len(allFunctions))
+	for _, fn := range allFunctions {
 		if seenSymbols[fn.Symbol] {
 			return fmt.Errorf("duplicate LIR function %s", fn.Symbol)
 		}
 		seenSymbols[fn.Symbol] = true
+		lirFunctions[fn.Symbol] = fn
+	}
+	lirGlobals := make(map[symbol.Key]*lir.Global)
+	for _, pkg := range program.Packages {
+		for _, g := range pkg.Globals {
+			lirGlobals[g.Symbol] = g
+		}
 	}
 	trapIntrinsic, ok := ir.FindIntrinsic("llvm.trap")
 	if !ok {
@@ -52,73 +94,44 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *lir.Program) error 
 		}
 	}()
 	shared := &sharedCodegen{
-		ctx:           ctx,
-		module:        module,
-		builder:       builder,
-		layout:        layout,
-		tctx:          program.Types,
-		trapIntrinsic: trapIntrinsic,
-		trapFn:        trapFn,
-		functions:     make(map[symbol.Key]ir.Function, len(functionsLIR)),
-		lirFunctions:  make(map[symbol.Key]*lir.Function, len(functionsLIR)),
-		lirGlobals:    make(map[symbol.Key]*lir.Global),
-		globals:       make(map[symbol.Key]llvm.Value[llvm.PtrT]),
-		adapters:      make(map[symbol.Key]ir.Function),
-		abiPlans:      make(map[symbol.Key]*abiCallPlan),
-		abiThunks:     make(map[symbol.Key]ir.Function),
-		abiWrappers:   make(map[string]ir.Function),
+		ctx:                ctx,
+		module:             module,
+		builder:            builder,
+		layout:             layout,
+		tctx:               program.Types,
+		trapIntrinsic:      trapIntrinsic,
+		trapFn:             trapFn,
+		opts:               opts,
+		externalSimSymbols: externalSimSymbols,
+		runtime:            runtime.NewCache(opts.Runtime, ctx, module),
+		functions:          make(map[symbol.Key]ir.Function, len(localFns)),
+		lirFunctions:       lirFunctions,
+		lirGlobals:         lirGlobals,
+		globals:            make(map[symbol.Key]llvm.Value[llvm.PtrT], len(localGlobals)),
+		adapters:           make(map[symbol.Key]ir.Function),
+		abiPlans:           make(map[symbol.Key]*abiCallPlan),
+		abiThunks:          make(map[symbol.Key]ir.Function),
+		abiWrappers:        make(map[string]ir.Function),
 	}
 
-	for _, pkg := range program.Packages {
-		for _, g := range pkg.Globals {
-			shared.lirGlobals[g.Symbol] = g
-		}
-	}
-	if err := declareGlobals(ctx, module, layout, program.Types, program, shared.globals); err != nil {
+	if err := declareGlobals(ctx, module, layout, program.Types, localGlobals, shared); err != nil {
 		return err
 	}
-
-	for _, fn := range functionsLIR {
-		shared.lirFunctions[fn.Symbol] = fn
-		abiFn := isABIFunction(fn)
-		var paramTypes []llvm.AnyType
-		var retType llvm.AnyType
-		var plan *abiCallPlan
-		if abiFn {
-			var err error
-			plan, err = shared.planABIForFunction(fn)
-			if err != nil {
-				return fmt.Errorf("function %s ABI signature: %w", fn.Symbol, err)
-			}
-			paramTypes = plan.paramTypes
-			retType = plan.result.llvmType
-		} else {
-			for i, paramID := range fn.Params {
-				paramType := fn.LocalType(paramID)
-				t, err := llvmTypeOf(ctx, layout, program.Types, paramType)
-				if err != nil {
-					return fmt.Errorf("function %s parameter %d: %w", fn.Symbol, i, err)
-				}
-				paramTypes = append(paramTypes, t)
-			}
-			var err error
-			retType, err = llvmTypeOf(ctx, layout, program.Types, functionResult(fn))
-			if err != nil {
-				return fmt.Errorf("function %s return type: %w", fn.Symbol, err)
-			}
+	seenLocalNames := make(map[string]bool, len(localFns))
+	for _, fn := range localFns {
+		name := functionSymbol(fn)
+		if seenLocalNames[name] {
+			return fmt.Errorf("duplicate function symbol %q reached codegen", name)
 		}
-		fnType := ctx.Fn(retType, paramTypes, false)
-		llvmFn := module.NewFunction(functionSymbol(fn), fnType)
-		if abiFn {
-			llvmFn.SetLinkage(llvm.LinkageExternal)
-			applyABIFunctionAttrs(ctx, llvmFn, plan)
-		} else {
-			llvmFn.SetLinkage(llvm.LinkageInternal)
+		seenLocalNames[name] = true
+		llvmFn, err := shared.declareFunction(fn)
+		if err != nil {
+			return err
 		}
 		shared.functions[fn.Symbol] = llvmFn
 	}
 
-	for _, fn := range functionsLIR {
+	for _, fn := range localFns {
 		if fn.External {
 			continue
 		}
@@ -174,17 +187,19 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *lir.Program) error 
 		builder.RetVoid()
 	}
 
-	mainFn, ok := shared.functions[program.Main.Symbol]
-	if !ok {
-		return fmt.Errorf("main function has no declaration")
+	if includeMain {
+		mainFn, _, err := shared.functionLLVM(program.Main.Symbol)
+		if err != nil {
+			return fmt.Errorf("main function: %w", err)
+		}
+		i32 := ctx.Int(32)
+		ptr := ctx.Ptr(0)
+		entryType := ctx.Fn(i32, []llvm.AnyType{i32, ptr, ptr}, false)
+		entry := module.NewFunction("main", entryType)
+		builder.MoveToEnd(entry.NewBlock("entry"))
+		builder.Call[llvm.VoidT](mainFn, nil, "")
+		builder.Ret(ctx.ConstInt(i32, 0))
 	}
-	i32 := ctx.Int(32)
-	ptr := ctx.Ptr(0)
-	entryType := ctx.Fn(i32, []llvm.AnyType{i32, ptr, ptr}, false)
-	entry := module.NewFunction("main", entryType)
-	builder.MoveToEnd(entry.NewBlock("entry"))
-	builder.Call[llvm.VoidT](mainFn, nil, "")
-	builder.Ret(ctx.ConstInt(i32, 0))
 
 	if err := builder.Close(); err != nil {
 		return err
@@ -194,20 +209,23 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *lir.Program) error 
 }
 
 type sharedCodegen struct {
-	ctx             *llvm.Context
-	module          *ir.Module
-	builder         *ir.Builder
-	layout          *llvm.DataLayout
-	tctx            *types.Context
-	trapIntrinsic   ir.Intrinsic
-	trapFn          ir.Function
-	functions       map[symbol.Key]ir.Function
-	lirFunctions    map[symbol.Key]*lir.Function
-	lirGlobals      map[symbol.Key]*lir.Global
-	globals         map[symbol.Key]llvm.Value[llvm.PtrT]
-	adapters        map[symbol.Key]ir.Function
-	pendingAdapters []adapterJob
-	adapterCounter  int
+	ctx                *llvm.Context
+	module             *ir.Module
+	builder            *ir.Builder
+	layout             *llvm.DataLayout
+	tctx               *types.Context
+	opts               Options
+	externalSimSymbols bool
+	trapIntrinsic      ir.Intrinsic
+	trapFn             ir.Function
+	runtime            *runtime.Cache
+	functions          map[symbol.Key]ir.Function
+	lirFunctions       map[symbol.Key]*lir.Function
+	lirGlobals         map[symbol.Key]*lir.Global
+	globals            map[symbol.Key]llvm.Value[llvm.PtrT]
+	adapters           map[symbol.Key]ir.Function
+	pendingAdapters    []adapterJob
+	adapterCounter     int
 
 	abiPlans           map[symbol.Key]*abiCallPlan
 	abiThunks          map[symbol.Key]ir.Function
@@ -220,33 +238,112 @@ type sharedCodegen struct {
 	hasABINoopDrop     bool
 	pendingABINoopDrop bool
 
-	mallocFn      ir.Function
-	hasMalloc     bool
-	freeFn        ir.Function
-	hasFree       bool
 	stringCounter int
 }
 
-func (s *sharedCodegen) mallocFunction() ir.Function {
-	if !s.hasMalloc {
-		fnType := s.ctx.Fn(s.ctx.Ptr(0), []llvm.AnyType{s.ctx.Int(64)}, false)
-		fn := s.module.NewFunction("malloc", fnType)
-		fn.SetLinkage(llvm.LinkageExternal)
-		s.mallocFn = fn
-		s.hasMalloc = true
+func (s *sharedCodegen) functionSignature(fn *lir.Function) ([]llvm.AnyType, llvm.AnyType, *abiCallPlan, error) {
+	if isABIFunction(fn) {
+		plan, err := s.planABIForFunction(fn)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("function %s ABI signature: %w", fn.Symbol, err)
+		}
+		return plan.paramTypes, plan.result.llvmType, plan, nil
 	}
-	return s.mallocFn
+	paramTypes := make([]llvm.AnyType, 0, len(fn.Params))
+	for i, paramID := range fn.Params {
+		t, err := llvmTypeOf(s.ctx, s.layout, s.tctx, fn.LocalType(paramID))
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("function %s parameter %d: %w", fn.Symbol, i, err)
+		}
+		paramTypes = append(paramTypes, t)
+	}
+	retType, err := llvmTypeOf(s.ctx, s.layout, s.tctx, functionResult(fn))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("function %s return type: %w", fn.Symbol, err)
+	}
+	return paramTypes, retType, nil, nil
 }
 
-func (s *sharedCodegen) freeFunction() ir.Function {
-	if !s.hasFree {
-		fnType := s.ctx.Fn(s.ctx.Void(), []llvm.AnyType{s.ctx.Ptr(0)}, false)
-		fn := s.module.NewFunction("free", fnType)
-		fn.SetLinkage(llvm.LinkageExternal)
-		s.freeFn = fn
-		s.hasFree = true
+func (s *sharedCodegen) declareFunction(fn *lir.Function) (ir.Function, error) {
+	paramTypes, retType, plan, err := s.functionSignature(fn)
+	if err != nil {
+		return ir.Function{}, err
 	}
-	return s.freeFn
+	fnType := s.ctx.Fn(retType, paramTypes, false)
+	name := functionSymbol(fn)
+	var llvmFn ir.Function
+	if existing, ok := s.module.GetFunction(name); ok {
+		if !existing.Signature().Equal(fnType) {
+			return ir.Function{}, fmt.Errorf("function %s conflicts with existing declaration %s", fn.Symbol, name)
+		}
+		llvmFn = existing
+	} else {
+		llvmFn = s.module.NewFunction(name, fnType)
+		if isABIFunction(fn) {
+			llvmFn.SetLinkage(llvm.LinkageExternal)
+			applyABIFunctionAttrs(s.ctx, llvmFn, plan)
+		} else if s.externalSimSymbols {
+			llvmFn.SetLinkage(llvm.LinkageExternal)
+		} else {
+			llvmFn.SetLinkage(llvm.LinkageInternal)
+		}
+	}
+	if plan != nil {
+		s.abiPlans[fn.Symbol] = plan
+	}
+	return llvmFn, nil
+}
+
+// functionLLVM 返回当前 module 中符号对应的 LLVM 函数；跨包引用按需声明外部函数。
+func (s *sharedCodegen) functionLLVM(key symbol.Key) (ir.Function, *lir.Function, error) {
+	if fn, ok := s.functions[key]; ok {
+		return fn, s.lirFunctions[key], nil
+	}
+	lirFn, ok := s.lirFunctions[key]
+	if !ok || lirFn == nil {
+		return ir.Function{}, nil, fmt.Errorf("function %s has no LIR declaration", key)
+	}
+	llvmFn, err := s.declareFunction(lirFn)
+	if err != nil {
+		return ir.Function{}, nil, err
+	}
+	if !isABIFunction(lirFn) {
+		llvmFn.SetLinkage(llvm.LinkageExternal)
+	}
+	s.functions[key] = llvmFn
+	return llvmFn, lirFn, nil
+}
+
+// globalPtr 返回当前 module 中全局变量的地址；跨包引用按需声明外部全局。
+func (s *sharedCodegen) globalPtr(key symbol.Key) (llvm.Value[llvm.PtrT], *lir.Global, error) {
+	if ptr, ok := s.globals[key]; ok {
+		return ptr, s.lirGlobals[key], nil
+	}
+	g, ok := s.lirGlobals[key]
+	if !ok || g == nil {
+		return llvm.Value[llvm.PtrT]{}, nil, fmt.Errorf("global %s has no LIR declaration", key)
+	}
+	globalType, err := llvmTypeOf(s.ctx, s.layout, s.tctx, g.Type)
+	if err != nil {
+		return llvm.Value[llvm.PtrT]{}, nil, fmt.Errorf("global %s type: %w", key, err)
+	}
+	name := mangle.GlobalSymbolKey(key)
+	if g.External && g.ImportSymbol != "" {
+		name = g.ImportSymbol
+	}
+	var gv ir.Global
+	if existing, ok := s.module.GetGlobal(name); ok {
+		if !existing.ValueType().Equal(globalType) {
+			return llvm.Value[llvm.PtrT]{}, nil, fmt.Errorf("global %s conflicts with existing declaration %s", key, name)
+		}
+		gv = existing
+	} else {
+		gv = s.module.NewGlobal(name, globalType)
+		gv.SetLinkage(llvm.LinkageExternal)
+		gv.SetConstant(!g.Mutable && !g.External)
+	}
+	s.globals[key] = gv.Value
+	return gv.Value, g, nil
 }
 
 type adapterJob struct {
@@ -263,9 +360,9 @@ func (s *sharedCodegen) ensureAdapter(target *lir.Function) (ir.Function, error)
 	if fn, ok := s.adapters[target.Symbol]; ok {
 		return fn, nil
 	}
-	targetLLVM, ok := s.functions[target.Symbol]
-	if !ok {
-		return ir.Function{}, fmt.Errorf("function %s has no declaration", target.Symbol)
+	targetLLVM, _, err := s.functionLLVM(target.Symbol)
+	if err != nil {
+		return ir.Function{}, err
 	}
 	paramTypes := make([]llvm.AnyType, 0, len(target.Params)+1)
 	paramTypes = append(paramTypes, s.ctx.Ptr(0))
@@ -297,11 +394,6 @@ func (s *sharedCodegen) emitAdapter(job adapterJob) error {
 		plan, err := s.planABIForFunction(job.target)
 		if err != nil {
 			return err
-		}
-		for _, param := range plan.params {
-			if param.kind == abiValueFunctionPtr {
-				return fmt.Errorf("cannot take address of ABI function %s with function pointer parameter as Sim function value", job.target.Symbol)
-			}
 		}
 		gen := &functionGenerator{
 			ctx:     s.ctx,
@@ -357,28 +449,38 @@ func functionSymbol(fn *lir.Function) string {
 	return mangle.FunctionSymbolKey(fn.Symbol)
 }
 
-func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayout, typeCtx *types.Context, program *lir.Program, out map[symbol.Key]llvm.Value[llvm.PtrT]) error {
-	for _, pkg := range program.Packages {
-		for _, global := range pkg.Globals {
-			globalType, err := llvmTypeOf(ctx, layout, typeCtx, global.Type)
-			if err != nil {
-				return fmt.Errorf("global %s type: %w", global.Name, err)
-			}
-			var gv ir.Global
-			if global.External {
-				if existing, ok := module.GetGlobal(global.ImportSymbol); ok {
-					if !existing.ValueType().Equal(globalType) {
-						return fmt.Errorf("external global %s is imported with conflicting types", global.ImportSymbol)
-					}
-					gv = existing
-				} else {
-					gv = module.NewGlobal(global.ImportSymbol, globalType)
+func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayout, typeCtx *types.Context, globals []*lir.Global, shared *sharedCodegen) error {
+	for _, global := range globals {
+		globalType, err := llvmTypeOf(ctx, layout, typeCtx, global.Type)
+		if err != nil {
+			return fmt.Errorf("global %s type: %w", global.Name, err)
+		}
+		var gv ir.Global
+		if global.External {
+			if existing, ok := module.GetGlobal(global.ImportSymbol); ok {
+				if !existing.ValueType().Equal(globalType) {
+					return fmt.Errorf("external global %s is imported with conflicting types", global.ImportSymbol)
 				}
+				gv = existing
+			} else {
+				gv = module.NewGlobal(global.ImportSymbol, globalType)
 				gv.SetLinkage(llvm.LinkageExternal)
 				gv.SetConstant(false)
+			}
+		} else {
+			name := mangle.GlobalSymbolKey(global.Symbol)
+			if existing, ok := module.GetGlobal(name); ok {
+				if !existing.ValueType().Equal(globalType) {
+					return fmt.Errorf("global %s conflicts with existing declaration", global.Symbol)
+				}
+				gv = existing
 			} else {
-				gv = module.NewGlobal(mangle.GlobalSymbolKey(global.Symbol), globalType)
-				gv.SetLinkage(llvm.LinkageInternal)
+				gv = module.NewGlobal(name, globalType)
+				if shared.externalSimSymbols {
+					gv.SetLinkage(llvm.LinkageExternal)
+				} else {
+					gv.SetLinkage(llvm.LinkageInternal)
+				}
 				if global.HasInit {
 					init, err := globalInitializer(ctx, global.Type, global.Init)
 					if err != nil {
@@ -390,8 +492,8 @@ func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayou
 				}
 				gv.SetConstant(!global.Mutable)
 			}
-			out[global.Symbol] = gv.Value
 		}
+		shared.globals[global.Symbol] = gv.Value
 	}
 	return nil
 }

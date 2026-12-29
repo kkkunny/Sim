@@ -1,4 +1,4 @@
-// Package compile 把 HIR 程序经 LLVM 后端生成为原生可执行文件
+// Package compile 把 HIR 程序经 lowering 与 LLVM 后端生成为原生可执行文件
 package compile
 
 import (
@@ -8,13 +8,14 @@ import (
 
 	"github.com/kkkunny/go-llvm"
 
+	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lower"
 )
 
-// Compile 将程序编译为原生可执行文件 output
-func Compile(program *hir.Program, output string) error {
-	backend, err := NewBackend()
+// Compile 将程序按包生成目标文件并链接为原生可执行文件 output
+func Compile(program *hir.Program, output string, opts config.Options) error {
+	backend, err := NewBackend(opts)
 	if err != nil {
 		return err
 	}
@@ -27,11 +28,15 @@ func Compile(program *hir.Program, output string) error {
 	if err != nil {
 		return err
 	}
-	module, err := backend.Generate(ctx, lirProgram)
+	modules, err := backend.GenerateModules(ctx, lirProgram)
 	if err != nil {
 		return err
 	}
-	defer module.Close()
+	defer func() {
+		for _, module := range modules {
+			module.Close()
+		}
+	}()
 
 	workDir, err := os.MkdirTemp("", "sim-compile-*")
 	if err != nil {
@@ -39,11 +44,15 @@ func Compile(program *hir.Program, output string) error {
 	}
 	defer os.RemoveAll(workDir)
 
-	objPath := filepath.Join(workDir, "module.o")
-	if err := backend.EmitObject(ctx, module, objPath); err != nil {
-		return fmt.Errorf("emit native object: %w", err)
+	objects := make([]string, 0, len(modules))
+	for i, module := range modules {
+		objPath := filepath.Join(workDir, fmt.Sprintf("module_%d.o", i))
+		if err := backend.EmitObject(ctx, module, objPath); err != nil {
+			return fmt.Errorf("emit native object: %w", err)
+		}
+		objects = append(objects, objPath)
 	}
-	if err := link(objPath, output); err != nil {
+	if err := link(objects, output); err != nil {
 		return err
 	}
 	return nil

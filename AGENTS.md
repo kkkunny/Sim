@@ -59,8 +59,9 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
   operation added diagnostics. Diagnostics are deduplicated and sorted by
   source position; `Print` renders text with Unicode/tab-aware snippets, and
   `PrintJSON` emits one JSON object per diagnostic (`--error-format=json`).
-- `compiler/config` holds compiler constants and `Options` (currently the
-  project root passed to a `driver.Session`).
+- `compiler/config` holds compiler constants and `Options`: project root plus
+  target/optimization configuration (`Target{Triple, CPU, Features, OptLevel}`)
+  passed from the CLI through `driver.Session` to compilation.
 - `compiler/lex` recognizes implemented keywords (`fn`, `let`, `mut`) and
   reserves `true`/`false`; unimplemented keywords remain identifiers. It emits
   newline/integer tokens, skips nested block comments, and decodes literal
@@ -121,13 +122,18 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
   Checked integer arithmetic branches to an `llvm.trap` block on overflow or
   invalid division/remainder; unary `-` on the signed minimum or a nonzero
   unsigned also traps.
-- `compiler/compile` owns backend setup and linking. `Backend` owns the target
-  machine, creates a layout-applied module via `codegen.Generate`, and emits
-  an object file after a bitcode round-trip canonicalizes the builder-produced
-  module. `link.go` locates the system linker driver and atomically replaces
-  the output executable. `TargetMachine.ApplyTo` must run before IR generation,
-  and final linking invokes only the system linker driver on the emitted
-  object.
+- `compiler/abi` selects and validates the target ABI policy (currently only
+  x86-64 System V); unsupported targets fail before backend generation.
+- `compiler/runtime` centralizes external runtime support declarations
+  (currently allocation/free symbols; lazily declared per module).
+- `compiler/compile` owns backend setup and linking. `Backend` resolves the
+  configured target machine, emits one LLVM module per non-empty LIR package
+  (cross-package references become external declarations), and emits an object
+  file per module after a bitcode round-trip canonicalizes each builder module.
+  `link.go` links all package objects with the system linker driver and
+  atomically replaces the output executable. `TargetMachine.ApplyTo` must run
+  before IR generation for every module, and final linking invokes only the
+  system linker driver on the emitted objects.
 - `examples/main.sim` — minimal smoke-test program (`fn main() {}`).
 
 ## Testing

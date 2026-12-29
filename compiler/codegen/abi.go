@@ -763,8 +763,11 @@ func (g *functionGenerator) abiFunctionPointerArgument(expr lir.Operand) (llvm.A
 	if expr.Kind != lir.OperandFunction || expr.Function.IsZero() {
 		return nil, fmt.Errorf("ABI function pointer argument is not a named function")
 	}
-	target, ok := g.shared.lirFunctions[expr.Function]
-	if !ok || target == nil {
+	targetLLVM, target, err := g.shared.functionLLVM(expr.Function)
+	if err != nil {
+		return nil, err
+	}
+	if target == nil {
 		return nil, fmt.Errorf("function %s has no declaration", expr.Function)
 	}
 	if !isABIFunction(target) {
@@ -777,10 +780,6 @@ func (g *functionGenerator) abiFunctionPointerArgument(expr lir.Operand) (llvm.A
 			return nil, err
 		}
 		return ptr.Dyn(), nil
-	}
-	targetLLVM, ok := g.shared.functions[expr.Function]
-	if !ok {
-		return nil, fmt.Errorf("function %s has no declaration", expr.Function)
 	}
 	ptr, err := functionPointer(targetLLVM)
 	if err != nil {

@@ -26,8 +26,9 @@ type dropMethod struct {
 }
 
 type dropGlueEntry struct {
-	typ types.Type
-	sym symbol.Key
+	pkgPath string
+	typ     types.Type
+	sym     symbol.Key
 }
 
 type closureLayout struct {
@@ -261,18 +262,18 @@ func (l *lowerer) needsDropVisiting(t types.Type, visiting map[types.Type]bool) 
 	}
 }
 
-func (l *lowerer) ensureDropGlue(t types.Type) (symbol.Key, bool) {
+func (l *lowerer) ensureDropGlue(pkgPath string, t types.Type) (symbol.Key, bool) {
 	if !l.needsDrop(t) {
 		return symbol.Key{}, false
 	}
 	for _, entry := range l.glueEntries {
-		if types.Equal(entry.typ, t) {
+		if entry.pkgPath == pkgPath && types.Equal(entry.typ, t) {
 			return entry.sym, true
 		}
 	}
 	l.genCounter++
-	sym := symbol.Key{Name: fmt.Sprintf("$lir$drop$%d", l.genCounter)}
-	entry := dropGlueEntry{typ: t, sym: sym}
+	sym := symbol.Key{PackagePath: pkgPath, Name: fmt.Sprintf("$lir$drop$%d", l.genCounter)}
+	entry := dropGlueEntry{pkgPath: pkgPath, typ: t, sym: sym}
 	l.glueEntries = append(l.glueEntries, entry)
 	return sym, true
 }

@@ -27,6 +27,9 @@ func New(opts config.Options) *Session {
 // Reporter 返回本次会话的诊断收集器
 func (s *Session) Reporter() *report.Reporter { return s.reporter }
 
+// Options 返回本次编译会话的配置
+func (s *Session) Options() config.Options { return s.opts }
+
 // ParseSource 解析内存中的单个源文件，诊断写入会话 reporter
 func (s *Session) ParseSource(path string, data []byte) *ast.File {
 	src := reader.New(path, data)
@@ -63,7 +66,7 @@ func (s *Session) LoadProgram() *hir.Program {
 	return program
 }
 
-// Compile 将程序编译为原生可执行文件 output
+// Compile 将程序按会话配置编译为原生可执行文件 output
 func (s *Session) Compile(program *hir.Program, output string) error {
-	return compiler.Compile(program, output)
+	return compiler.Compile(program, output, s.opts)
 }

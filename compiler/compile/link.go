@@ -17,7 +17,7 @@ func LookupLinker() (string, error) {
 	return "", fmt.Errorf("no linker driver found (tried clang, cc, gcc)")
 }
 
-func link(objPath, output string) error {
+func link(objPaths []string, output string) error {
 	linker, err := LookupLinker()
 	if err != nil {
 		return err
@@ -32,7 +32,8 @@ func link(objPath, output string) error {
 	defer os.RemoveAll(linkDir)
 
 	tmpOutput := filepath.Join(linkDir, filepath.Base(output))
-	cmd := exec.Command(linker, objPath, "-o", tmpOutput)
+	args := append(append([]string(nil), objPaths...), "-o", tmpOutput)
+	cmd := exec.Command(linker, args...)
 	stderr, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := string(stderr)

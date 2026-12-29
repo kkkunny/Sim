@@ -296,7 +296,7 @@ func (b *builder) dropGlueCall(l *lowerer, typ types.Type, place lir.Place, pos 
 	if typ == nil || !l.needsDrop(typ) || b.terminated {
 		return
 	}
-	sym, ok := l.ensureDropGlue(typ)
+	sym, ok := l.ensureDropGlue(b.fn.Symbol.PackagePath, typ)
 	if !ok {
 		return
 	}
@@ -322,7 +322,7 @@ func (b *builder) dropMethodCallGenerated(l *lowerer, method symbol.Key, place l
 }
 
 func (l *lowerer) emitDropGlue(typ types.Type, sym symbol.Key) {
-	pkg := l.packageFor("")
+	pkg := l.packageFor(sym.PackagePath)
 	lf := &lir.Function{
 		Symbol: sym,
 		Name:   sym.Name,

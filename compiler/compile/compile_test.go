@@ -38,7 +38,7 @@ func TestCompileExecutable(t *testing.T) {
     x; y; flag;
 
 {}}`)
-	if err := compile.Compile(program, output); err != nil {
+	if err := compile.Compile(program, output, config.Options{}); err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 

@@ -121,9 +121,9 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		}
 		return ptr.Dyn(), nil
 	case *lir.FnAddr:
-		target, ok := g.shared.functions[r.Target]
-		if !ok {
-			return value{}, fmt.Errorf("function %s has no declaration", r.Target)
+		target, _, err := g.shared.functionLLVM(r.Target)
+		if err != nil {
+			return value{}, err
 		}
 		ptr, err := functionPointer(target)
 		if err != nil {
@@ -131,9 +131,9 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		}
 		return ptr.Dyn(), nil
 	case *lir.ClosureValue:
-		target, ok := g.shared.functions[r.Target]
-		if !ok {
-			return value{}, fmt.Errorf("closure %s has no declaration", r.Target)
+		target, _, err := g.shared.functionLLVM(r.Target)
+		if err != nil {
+			return value{}, err
 		}
 		codePtr, err := functionPointer(target)
 		if err != nil {
@@ -162,7 +162,7 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		}
 		size := g.layout.StoreSizeOfType(elemType)
 		sizeValue := g.ctx.ConstInt(g.ctx.Int(64), size)
-		alloc := g.builder.Call[llvm.PtrT](g.shared.mallocFunction(), []llvm.AnyValue{sizeValue.Dyn()}, "heap.alloc")
+		alloc := g.builder.Call[llvm.PtrT](g.shared.runtime.Alloc(), []llvm.AnyValue{sizeValue.Dyn()}, "heap.alloc")
 		g.builder.Store(v, alloc.Value)
 		return alloc.Value.Dyn(), nil
 	case *lir.StringEqual:
@@ -238,13 +238,12 @@ func (g *functionGenerator) functionOperandValue(op lir.Operand) (value, error) 
 	if !ok {
 		return value{}, fmt.Errorf("function operand has non-function type %s", op.Type)
 	}
-	target, ok := g.shared.lirFunctions[op.Function]
-	if !ok || target == nil {
-		return value{}, fmt.Errorf("function %s has no LIR declaration", op.Function)
+	targetLLVM, target, err := g.shared.functionLLVM(op.Function)
+	if err != nil {
+		return value{}, err
 	}
-	targetLLVM, ok := g.shared.functions[op.Function]
-	if !ok {
-		return value{}, fmt.Errorf("function %s has no LLVM declaration", op.Function)
+	if target == nil {
+		return value{}, fmt.Errorf("function %s has no LIR declaration", op.Function)
 	}
 	if !target.HasEnv {
 		adapter, err := g.shared.ensureAdapter(target)
@@ -272,13 +271,9 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 	var curPtr llvm.Value[llvm.PtrT]
 	var curType types.Type
 	if place.IsGlobal {
-		ptr, ok := g.shared.globals[place.Global]
-		if !ok {
-			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("global %s has no declaration", place.Global)
-		}
-		gobj, ok := g.shared.lirGlobals[place.Global]
-		if !ok {
-			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("global %s has no LIR declaration", place.Global)
+		ptr, gobj, err := g.shared.globalPtr(place.Global)
+		if err != nil {
+			return llvm.Value[llvm.PtrT]{}, err
 		}
 		curPtr = ptr
 		curType = gobj.Type

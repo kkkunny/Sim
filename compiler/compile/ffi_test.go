@@ -9,6 +9,7 @@ import (
 	"github.com/kkkunny/go-llvm"
 
 	"github.com/kkkunny/Sim/compiler/compile"
+	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/lower"
 )
 
@@ -66,7 +67,7 @@ fn main() {
     a; b; c; d; e; f;
     {}
 }`)
-	backend, err := compile.NewBackend()
+	backend, err := compile.NewBackend(config.Options{})
 	if err != nil {
 		t.Fatalf("NewBackend: %v", err)
 	}
