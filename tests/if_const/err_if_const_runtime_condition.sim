@@ -1,0 +1,8 @@
+// 测试内容：if const 条件依赖运行期值时求值报错
+// 期望：编译错误 const-eval-error，位置覆盖运行期变量引用
+//@ error const-eval-error
+fn main() {
+    let x: bool = true
+    if const ⟦x⟧ { {} }
+    {}
+}

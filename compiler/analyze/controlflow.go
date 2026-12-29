@@ -168,7 +168,22 @@ func unifyIfTypes(thenType, elseType types.Type) types.Type {
 	return nil
 }
 
+func extractIfConstCond(expr ast.Expr) (*ast.ConstExpr, bool) {
+	for {
+		group, ok := expr.(*ast.GroupExpr)
+		if !ok {
+			break
+		}
+		expr = group.Value
+	}
+	cond, ok := expr.(*ast.ConstExpr)
+	return cond, ok
+}
+
 func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, types.Type) {
+	if condExpr, ok := extractIfConstCond(expr.Cond); ok {
+		return a.analyzeIfConst(expr, condExpr, expected)
+	}
 	cond, condType := a.analyzeExpr(expr.Cond, nil)
 	if cond == nil || condType == nil {
 		return nil, nil
@@ -227,4 +242,76 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 		Else: elseExpr,
 		Type: resultType,
 	}, resultType
+}
+
+func (a *Analyzer) evalIfConstCondition(cond *ast.ConstExpr) (bool, bool) {
+	prevMode := a.constMode
+	a.constMode = true
+	value, typ := a.analyzeExprWith(cond.Value, expectation{})
+	a.constMode = prevMode
+	if value == nil || typ == nil {
+		return false, false
+	}
+	if !types.Equal(typ, types.BoolType) {
+		diag := report.NewError(
+			cond.Position(), report.ConditionTypeMismatch,
+			"`if const` condition must have type `bool`, found `%s`", typ,
+		)
+		if help := typeMismatchHelp(types.BoolType, typ); help != "" {
+			diag.WithHelp("%s", help)
+		}
+		a.reporter.Report(diag)
+		return false, false
+	}
+	valueConst, err := a.evalConst(value)
+	if err != nil {
+		a.reportConstEvalError(cond.Position(), "cannot evaluate `if const` condition", err)
+		return false, false
+	}
+	if valueConst.Kind != hir.ConstBool {
+		a.reporter.Report(report.NewError(
+			cond.Position(), report.ConditionTypeMismatch,
+			"`if const` condition must evaluate to `bool`",
+		))
+		return false, false
+	}
+	return valueConst.Bool, true
+}
+
+func (a *Analyzer) analyzeIfConst(expr *ast.IfExpr, cond *ast.ConstExpr, expected types.Type) (hir.Expr, types.Type) {
+	taken, ok := a.evalIfConstCondition(cond)
+	if !ok {
+		return nil, nil
+	}
+	if taken {
+		thenExpected := expected
+		tailUsed := false
+		if expr.Else != nil {
+			tailUsed = true
+		} else {
+			thenExpected = nil
+		}
+		thenBlock := a.analyzeBlock(expr.Then, newLocalScope(a.scope), expectation{typ: thenExpected}, tailUsed)
+		if thenBlock == nil || thenBlock.Type == nil {
+			return nil, nil
+		}
+		resultType := thenBlock.Type
+		if expr.Else == nil && !types.IsNever(resultType) {
+			resultType = types.UnitType
+			thenBlock.Type = types.UnitType
+		}
+		return &hir.BlockExpr{Pos: expr.Position(), Block: thenBlock, Type: resultType}, resultType
+	}
+	if expr.Else == nil {
+		return &hir.ConstRef{
+			Pos:   expr.Position(),
+			Type:  types.UnitType,
+			Value: hir.ConstValue{Kind: hir.ConstUnit},
+		}, types.UnitType
+	}
+	elseExpr, elseType := a.analyzeExpr(expr.Else, expected)
+	if elseExpr == nil || elseType == nil {
+		return nil, nil
+	}
+	return elseExpr, elseType
 }

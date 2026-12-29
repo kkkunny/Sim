@@ -1,0 +1,7 @@
+// 测试内容：if const 条件必须求值为 bool
+// 期望：编译错误 condition-type-mismatch，位置覆盖 const 条件
+//@ error condition-type-mismatch
+fn main() {
+    if ⟦const 1⟧ { {} }
+    {}
+}

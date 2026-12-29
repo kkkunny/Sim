@@ -1,0 +1,42 @@
+// 测试内容：if const 编译期删除未选分支且分支无需类型一致，并支持 const 泛型条件
+// 期望：编译并运行成功
+//@ run
+const ENABLED: bool = true
+const RESULT: i32 = if const ENABLED { 11 } else { "unselected value" }
+
+fn choose<const COND: bool>() -> i32 {
+    if const COND {
+        return 7
+    } else {
+        return "not an i32"
+    }
+}
+
+fn combined<const A: bool, const B: bool>() -> i32 {
+    if const (A && B) {
+        return 1
+    } else {
+        return 2
+    }
+}
+
+fn main() {
+    let a: i32 = choose::<true>()
+    let b: i32 = combined::<true, true>()
+    let c: i32 = RESULT
+    let d: i32 = if const true { 9 } else { "different type" }
+    let e: i32 = if const false { missing_name } else { 4 }
+    if const false {
+        let bad: i32 = "wrong"
+        bad;
+    }
+    if const ENABLED {
+        let good: i32 = 5
+        good;
+    }
+    if a != 7 || b != 1 || c != 11 || d != 9 || e != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -1,0 +1,10 @@
+// 测试内容：普通 if 条件为 const 绑定变量时仍按运行期分支检查两分支类型
+// 期望：编译错误 type-mismatch，位置覆盖 else 分支表达式
+//@ error type-mismatch
+const FLAG: bool = true
+
+fn main() {
+    let x = if FLAG { 1 } else ⟦{ "x" }⟧
+    x;
+    {}
+}

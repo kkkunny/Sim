@@ -424,7 +424,7 @@
   - const 泛型实参推导与显式 turbofish 传参
   - 用于数组长度等编译期整数表达式（如 `Buffer<const N: usize> { data: [N]u8 }`）
   - 单态化、LLVM codegen 与正向/负向/边界测试
-- [ ] 106. `if const` 编译期分支
+- [x] 106. `if const` 编译期分支
   - 引入 `if const cond { A } else { B }` 语法
   - 未选分支编译期删除且不参与类型检查、分支无需类型一致
   - 组合编译期条件必须括号 `if const (A && B)`

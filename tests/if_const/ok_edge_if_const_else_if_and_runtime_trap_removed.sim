@@ -1,0 +1,36 @@
+// 测试内容：if const 支持 else if const、无 else 分支与删除运行期 trap 代码
+// 期望：编译并运行成功
+//@ run
+fn pick<const MODE: i32>() -> i32 {
+    if const MODE == 1 {
+        return 10
+    } else if const MODE == 2 {
+        return 20
+    } else {
+        return 30
+    }
+}
+
+fn guarded<const ENABLED: bool>() -> i32 {
+    if const ENABLED {
+        return 42
+    } else {
+        return 1 / 0
+    }
+}
+
+fn main() {
+    let a: i32 = pick::<1>()
+    let b: i32 = pick::<2>()
+    let c: i32 = pick::<3>()
+    let g: i32 = guarded::<true>()
+    if const false {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    if a != 10 || b != 20 || c != 30 || g != 42 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

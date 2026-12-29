@@ -1,0 +1,7 @@
+// 测试内容：普通 if 即使条件是常量也必须检查两分支类型一致
+// 期望：编译错误 type-mismatch，位置覆盖 else 分支表达式
+//@ error type-mismatch
+fn main() {
+    if true { 1 } else ⟦{ "x" }⟧
+    {}
+}
