@@ -1,0 +1,6 @@
+// 测试内容：std::io::println 只接受 str 参数
+// 期望：编译错误 argument-type-mismatch，位置覆盖实参
+//@ error argument-type-mismatch
+fn main() {
+    std::io::println(⟦true⟧)
+}

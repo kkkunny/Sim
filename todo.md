@@ -661,10 +661,10 @@
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
 
 ### 13.2 最小输出
-- [ ] 135. `std::io::print`
+- [x] 135. `std::io::print`
   - `std::io::print(s: str)` 通过 `@import` 绑定外部输出能力
   - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
-- [ ] 136. `std::io::println`
+- [x] 136. `std::io::println`
   - `std::io::println(s: str)`
   - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
 

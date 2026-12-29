@@ -1,0 +1,7 @@
+// 测试内容：边界：直接包路径调用 print 且空字符串不输出内容
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    std::io::print("")
+    std::io::print("direct")
+}

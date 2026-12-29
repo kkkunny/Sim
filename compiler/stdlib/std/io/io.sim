@@ -1,1 +1,22 @@
-// 标准库最小输出模块。
+// 标准库最小输出模块：通过 C 标准库复用输出能力。
+
+@opaque
+type File
+
+@import(stdout)
+let STDOUT: File
+
+@import(fwrite)
+fn __fwrite(s: str, nmemb: usize, stream: File) -> usize
+
+@import(fputc)
+fn __fputc(c: i32, stream: File) -> i32
+
+pub fn print(s: str) {
+    let _ = __fwrite(s, 1, STDOUT)
+}
+
+pub fn println(s: str) {
+    print(s)
+    let _ = __fputc(10, STDOUT)
+}
