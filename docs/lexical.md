@@ -49,8 +49,9 @@ use       where
 true  false
 ```
 
-`self` 与 `Self` 是关键字：`Self` 是 impl/trait 上下文中的实现类型；`self` 是方法接收者
-的参数名（显式书写 `self: &Self` / `self: &mut Self` / `self: Self`）。
+`self` 与 `Self` 是关键字：`Self` 是 impl/trait（含固有 impl）上下文中的实现类型；`self`
+是方法（含固有方法）接收者的参数名（显式书写 `self: &Self` / `self: &mut Self` /
+`self: Self`）。
 
 ## 5. 字面量
 

@@ -28,16 +28,17 @@ go run ./cmd/sim <stage> <file.sim>
 
 After `compile`, run the result with `./main.out`.
 
-The implemented language subset is tracked by the checked items in `todo.md`
-(currently items 1–72); a feature is only checked after its acceptance tests
-pass.
+The implemented language subset is tracked by the checked feature items in
+`todo.md`; each feature lists its positive and negative rules as indented
+sub-bullets, and a feature is only checked after its acceptance tests pass.
 
 ## Specs & TODO
 
 - `docs/` — the final Sim language specification (start at `docs/README.md`).
   Treat these docs as the source of truth for language design.
 - `todo.md` — feature TODO ordered by dependency; each `- [ ]` is an
-  independently verifiable feature.
+  independently verifiable feature, and its rules are indented sub-bullets
+  rather than separate todos.
 
 ## Architecture
 

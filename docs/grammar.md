@@ -36,11 +36,13 @@ TraitItem   = FnSig [ Block ]
             | "type" Ident [ ":" Bounds ]
             | "const" Ident ":" Type [ "=" Expr ] ;
 
-ImplDecl    = "impl" [ TypeParams ] TraitRef "for" Type [ WhereClause ] "{" [ ImplBody ] "}" ;
+ImplDecl    = "impl" [ TypeParams ] TraitRef "for" Type [ WhereClause ] "{" [ ImplBody ] "}"
+            | "impl" [ TypeParams ] Type [ WhereClause ] "{" [ InherentBody ] "}" ;
 ImplBody    = ImplItem { Sep ImplItem } [ Sep ] ;
 ImplItem    = ImplFn
             | "type" Ident "=" Type
             | "const" Ident ":" Type "=" Expr ;
+InherentBody = ImplFn { Sep ImplFn } [ Sep ] ;
 ImplFn      = "fn" Ident [ TypeParams ] "(" [ Params ] ")" [ "->" Type ] [ WhereClause ] Block ;
 
 FnSig       = "fn" Ident [ TypeParams ] "(" [ Params ] ")" [ "->" Type ] [ WhereClause ] ;
@@ -81,7 +83,12 @@ Param       = [ "mut" ] ( Ident | "self" ) ":" Type ;
   `Name: ()` 不允许（无负载直接写单元变体 `Name`）。
 - `enum` 变体的 `= Integer` 仅允许单元变体（无负载），用于显式指定判别值（C ABI）；语义见
   [types.md](./types.md)。
-- trait/impl 的方法体可为空（默认方法在 trait 中提供，impl 中必须提供实现块）。
+- trait 的方法签名可带默认实现块；`impl Trait for Type` 与 `impl Type` 中的函数必须
+  提供实现块。
+- `impl Type { ... }` 是固有实现，只能包含方法与关联函数（`fn`）；`impl Trait for Type
+  { ... }` 是 trait 实现，可包含方法、关联类型与关联常量。trait 中的函数项可以没有
+  `self` 接收者而成为关联函数；调用时固有关联函数用 `Type::func(...)`，trait 关联函数用
+  `Trait::func(...)`，固有方法用 `x.method(...)` 且优先于同名 trait 方法。
 - `const` 声明只出现在顶层、trait/impl 项中；块内 `const` 只作为表达式前缀，不存在局部
   `const` 声明。顶层 `const` 必须有初始化器，唯一例外是 `@import(symbol)` 的外部变量声明。
 - **属性**：写在顶层 `pub` 之前，只允许出现在顶层 `fn` / `const` / `type` 声明上；
@@ -96,8 +103,8 @@ Param       = [ "mut" ] ( Ident | "self" ) ":" Type ;
   未知属性名、属性参数或目标不匹配都是编译错误。普通顶层 `fn` 必须有函数体，`@import`
   函数必须没有；顶层普通 `const` 必须有初始化器，`@import` 常量必须没有。
 - 外部声明与 ABI 规则见 [abi-backend.md](./abi-backend.md)。
-- `self` 只能用于 impl/trait 方法体内（作为接收者表达式）；`Self` 只能用于 trait/impl
-  上下文与 trait 约束，出现在其他地方是编译错误。
+- `self` 只能用于 trait/impl（含固有 impl）方法体内（作为接收者表达式）；`Self` 只能用于
+  trait/impl 上下文与 trait 约束，出现在其他地方是编译错误。
 
 ## 2. 类型
 

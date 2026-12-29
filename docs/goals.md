@@ -16,8 +16,8 @@ Zig 式显式分配与编译期求值，TS 式类型级计算——但没有任�
 
 ## 2. 核心原则
 
-- **单一机制**：所有抽象与扩展都通过 trait 表达（运算符、迭代、析构、转换、标记），
-  不设固有方法、继承、宏、`dyn` 或第二套元语言。
+- **单一抽象机制**：抽象与扩展主要通过 trait 表达（运算符、迭代、析构、转换、标记）；
+  允许固有方法与关联函数，但不设继承、宏、`dyn` 或第二套元语言。
 - **一个形式一个含义**：每段语法只有一个解析方式和一种语义；不靠上下文消歧
   （例如模式中的变体必须写全路径，类型集合 `|` 只用于编译期）。
 - **编译期可判定**：所有权、借用、逃逸、穷尽性、零值可用性、trait 实现唯一性、编译期
@@ -34,13 +34,13 @@ Zig 式显式分配与编译期求值，TS 式类型级计算——但没有任�
 | --- | --- | --- |
 | D1 | 规范优先；只定义语言层，后端与实现另排 | 本目录 |
 | D2 | 所有权 + 编译期插入释放，无运行时 GC；allocator/arena 是显式值 | [ownership.md](./ownership.md) |
-| D3 | trait 是唯一抽象机制，仅静态分发（单态化），无 `dyn`/虚表/继承/宏 | [traits.md](./traits.md) |
+| D3 | trait 是主要抽象机制，支持固有方法与关联函数；仅静态分发（单态化），无 `dyn`/虚表/继承/宏 | [traits.md](./traits.md) |
 | D4 | 词法作用域所有权；明确 move/copy；引用不得逃逸；无 lifetime 语法 | [ownership.md](./ownership.md) |
 | D5 | 纯编译期（`const`）求值子集；类型是编译期一等值；约束是编译期谓词；无宏/IO/源码生成 | [compile-time.md](./compile-time.md) |
 | D6 | 错误载体来自库（`Result<T,E>` 是 enum，传播由 trait 支撑），强制性来自编译器（`@must_use` 属性）；无异常/unwind/RTTI；`panic` 可编译期禁用 | [errors.md](./errors.md) |
 | D7 | 显式关键字换确定性文法 | [lexical.md](./lexical.md) / [grammar.md](./grammar.md) |
 | D8 | `enum` 是唯一运行时和类型：单元变体=枚举，带负载变体=联合/ADT；`match` 表达式且强制穷尽 | [types.md](./types.md) |
-| D9 | `trait` + `impl Trait for Type`；所有方法必属某 trait，无固有方法；孤儿规则 + 全局唯一性检查 | [traits.md](./traits.md) |
+| D9 | `trait` + `impl Trait for Type` 与 `impl Type` 固有实现；允许固有方法和关联函数；孤儿规则 + 全局唯一性检查 | [traits.md](./traits.md) |
 | D10 | 泛型用独立语法 `<T: Trait>`，编译期值参数用 `<const N: T>`；仅语法层分开，求值器统一 | [compile-time.md](./compile-time.md) |
 | D11 | `?` 后缀传播；删除三元 `?:`；`panic` 库函数且可用 `--no-panic` 禁用 | [errors.md](./errors.md) |
 | D12 | 编译期保证集（见 guarantees.md）；**允许**变量遮蔽与隐式零值；无全局可变状态 | [guarantees.md](./guarantees.md) |

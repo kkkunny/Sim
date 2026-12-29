@@ -5,10 +5,9 @@ lowers Sim through `reader → lex → parse → analyze → codegen` to LLVM IR
 [`github.com/kkkunny/go-llvm`](https://github.com/kkkunny/go-llvm), then emits a
 native object and links an executable.
 
-The current implementation covers every item checked off in `todo.md` (through
-item 72: scalars and composite types, compile-time constants, control flow,
-packages, imports, and visibility). Language design lives in `docs/`; the
-incremental implementation plan is `todo.md`.
+The current implementation covers every feature checked off in `todo.md`.
+Language design lives in `docs/`; the incremental implementation plan is
+`todo.md`.
 
 ## Requirements
 

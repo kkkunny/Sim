@@ -44,8 +44,8 @@ type Arena<T> struct { ... }      // 拥有存储；零值 = 空 arena
 type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 ```
 
-- `Arena<T>` 的配套操作必须通过标准库 trait 声明（方法不能是固有方法；trait 名称与具体
-  拆分由标准库定），最小契约：
+- `Arena<T>` 的配套操作由标准库以固有实现（如 `impl<T> Arena<T> { ... }`）提供（允许
+  固有方法与关联函数），最小契约：
   - `new(cap: usize) -> Arena<T>`（显式容量）
   - `alloc(self: &mut Self, value: T) -> Handle<T>`
   - `try_alloc(self: &mut Self, value: T) -> Option<Handle<T>>`
