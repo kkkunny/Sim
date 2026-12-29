@@ -1,0 +1,8 @@
+// 测试内容：方法接收者类型只能是 Self、&Self 或 &mut Self
+// 期望：编译错误 invalid-self-receiver，位置覆盖非法接收者类型
+//@ error invalid-self-receiver
+trait Bad {
+    fn read(self: ⟦i32⟧)
+}
+
+fn main() {}

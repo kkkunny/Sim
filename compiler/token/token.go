@@ -47,6 +47,8 @@ func LookupIdent(s string) Kind {
 		return Match
 	case "type":
 		return Type
+	case "trait":
+		return Trait
 	case "struct":
 		return Struct
 	case "enum":
@@ -63,6 +65,10 @@ func LookupIdent(s string) Kind {
 		return Continue
 	case "return":
 		return Return
+	case "self":
+		return Self
+	case "Self":
+		return SelfType
 	case "true":
 		return True
 	case "false":

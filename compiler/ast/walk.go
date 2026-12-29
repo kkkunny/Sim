@@ -50,6 +50,27 @@ func walkDecl(decl Decl, visitor Visitor) {
 			walkExpr(d.Value, visitor)
 		}
 	case *UseDecl:
+	case *TraitDecl:
+		if d == nil {
+			return
+		}
+		for _, item := range d.Items {
+			switch it := item.(type) {
+			case *TraitMethod:
+				if it == nil || it.Decl == nil {
+					continue
+				}
+				for _, param := range it.Decl.Params {
+					if param != nil {
+						walkType(param.Type, visitor)
+					}
+				}
+				walkType(it.Decl.Result, visitor)
+				walkBlock(it.Decl.Body, visitor)
+			default:
+				panic(fmt.Sprintf("ast.Walk: unsupported trait item %T", item))
+			}
+		}
 	case *TypeDecl:
 		if d == nil {
 			return

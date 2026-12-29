@@ -1,0 +1,9 @@
+// 测试内容：同一 trait 内不能重复声明同名方法
+// 期望：编译错误 duplicate-declaration，位置覆盖重复的方法名
+//@ error duplicate-declaration
+trait Show {
+    fn show(x: i32) -> i32
+    fn ⟦show⟧(x: i64) -> i64
+}
+
+fn main() {}

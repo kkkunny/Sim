@@ -17,6 +17,7 @@ type Package struct {
 	HiddenFunctions []*Function
 	Consts          []*Const
 	Types           []*TypeDecl
+	Traits          []*Trait
 }
 
 type TypeDecl struct {
@@ -27,6 +28,30 @@ type TypeDecl struct {
 	Aliased    bool
 	Type       types.Type
 	Underlying types.Type
+}
+
+type Trait struct {
+	Name        string
+	NamePos     reader.Position
+	Pos         reader.Position
+	Pub         bool
+	PackagePath string
+	Methods     []*TraitMethod
+}
+
+type ReceiverKind uint8
+
+const (
+	ReceiverNone ReceiverKind = iota
+	ReceiverValue
+	ReceiverShared
+	ReceiverMutable
+)
+
+type TraitMethod struct {
+	Fn       *Function
+	Receiver ReceiverKind
+	HasBody  bool
 }
 
 type ConstKind uint8

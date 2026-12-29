@@ -395,9 +395,12 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return nil
 	}
 	switch p.current.Kind {
-	case token.Ident:
+	case token.Ident, token.Self:
 		tok := p.current
 		p.advance()
+		if tok.Kind == token.Self {
+			return &ast.IdentExpr{Name: tok}
+		}
 		segments := p.parsePathTail(tok)
 		if p.failed {
 			return nil

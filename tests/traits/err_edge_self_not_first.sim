@@ -1,0 +1,8 @@
+// 测试内容：self 接收者必须是方法的第一个参数
+// 期望：编译错误 invalid-self-receiver，位置覆盖后置的 self
+//@ error invalid-self-receiver
+trait Bad {
+    fn read(x: i32, ⟦self⟧: &Self)
+}
+
+fn main() {}

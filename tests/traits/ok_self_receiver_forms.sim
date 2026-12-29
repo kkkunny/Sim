@@ -1,0 +1,10 @@
+// 测试内容：trait 方法接收者支持 self: Self、self: &Self 与 self: &mut Self
+// 期望：编译并运行成功
+//@ run
+trait Counter {
+    fn into_value(self: Self) -> i32
+    fn read(self: &Self) -> i32
+    fn write(self: &mut Self)
+}
+
+fn main() {}

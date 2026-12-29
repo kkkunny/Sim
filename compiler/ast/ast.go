@@ -164,6 +164,42 @@ func (b *EnumBody) Position() reader.Position {
 	return reader.Mix(b.Enum.Pos, b.RBrace.Pos)
 }
 
+type TraitItem interface {
+	traitItemNode()
+	Position() reader.Position
+}
+
+// TraitMethod 是 trait 中的方法签名，可带默认实现体。
+type TraitMethod struct {
+	Decl *FnDecl
+}
+
+func (*TraitMethod) traitItemNode() {}
+
+func (m *TraitMethod) Position() reader.Position {
+	return m.Decl.Position()
+}
+
+type TraitDecl struct {
+	Pub    bool
+	Attrs  []*Attr
+	Trait  token.Token
+	Name   token.Token
+	LBrace token.Token
+	Items  []TraitItem
+	RBrace token.Token
+}
+
+func (*TraitDecl) declNode() {}
+
+func (d *TraitDecl) DeclName() token.Token {
+	return d.Name
+}
+
+func (d *TraitDecl) Position() reader.Position {
+	return reader.Mix(d.Trait.Pos, d.RBrace.Pos)
+}
+
 type TypeDecl struct {
 	Pub        bool
 	Attrs      []*Attr

@@ -29,7 +29,13 @@ func (p *Parser) parseFnParams() (token.Token, []*ast.Param, token.Token, bool) 
 				mut = true
 				p.advance()
 			}
-			paramName := p.expect(token.Ident, "parameter name")
+			var paramName token.Token
+			if p.current.Kind == token.Ident || p.current.Kind == token.Self {
+				paramName = p.current
+				p.advance()
+			} else {
+				paramName = p.expect(token.Ident, "parameter name")
+			}
 			p.expect(token.Colon, "`:`")
 			paramType := p.parseType()
 			if p.failed {
@@ -180,6 +186,78 @@ func (p *Parser) parseUse() *ast.UseDecl {
 		Alias: aliasTok,
 		Glob:  glob,
 	}
+}
+
+func (p *Parser) parseTrait() *ast.TraitDecl {
+	traitTok := p.expect(token.Trait, "`trait`")
+	name := p.expect(token.Ident, "trait name")
+	if p.failed {
+		return nil
+	}
+	lbrace := p.expect(token.LBrace, "`{`")
+	if p.failed {
+		return nil
+	}
+	trait := &ast.TraitDecl{Trait: traitTok, Name: name, LBrace: lbrace}
+	p.skipSeparators()
+	for p.current.Kind != token.RBrace {
+		if p.current.Kind == token.Eof {
+			p.unclosedBlock(lbrace)
+			return trait
+		}
+		if p.current.Kind == token.Illegal {
+			p.failed = true
+			return trait
+		}
+		switch p.current.Kind {
+		case token.Fn:
+			method := p.parseTraitMethodSig()
+			if p.failed {
+				return trait
+			}
+			trait.Items = append(trait.Items, &ast.TraitMethod{Decl: method})
+		default:
+			p.unexpected("a trait item (`fn`, `type`, or `const`)")
+			return trait
+		}
+		if p.current.Kind == token.RBrace {
+			break
+		}
+		if !isSeparator(p.current.Kind) {
+			p.reporter.Error(p.current.Pos, report.ExpectedSeparator,
+				"expected a trait item separator, found %s", describeToken(p.current))
+			p.failed = true
+			return trait
+		}
+		p.skipSeparators()
+	}
+	trait.RBrace = p.current
+	p.advance()
+	return trait
+}
+
+func (p *Parser) parseTraitMethodSig() *ast.FnDecl {
+	fn := p.expect(token.Fn, "`fn`")
+	name := p.expect(token.Ident, "method name")
+	lparen, params, rparen, ok := p.parseFnParams()
+	if !ok {
+		return nil
+	}
+	var arrow token.Token
+	var result ast.TypeExpr
+	if p.current.Kind == token.Arrow {
+		arrow = p.current
+		p.advance()
+		result = p.parseType()
+		if p.failed {
+			return nil
+		}
+	}
+	if p.current.Kind == token.LBrace {
+		p.unexpected("a trait method signature without a body")
+		return nil
+	}
+	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result}
 }
 
 func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
@@ -475,7 +553,7 @@ func (p *Parser) parseType() ast.TypeExpr {
 		}
 		return &ast.ArrayType{LBracket: lbracket, Length: length, RBracket: rbracket, Elem: elem}
 	}
-	if p.current.Kind == token.Ident {
+	if p.current.Kind == token.Ident || p.current.Kind == token.SelfType {
 		tok := p.current
 		p.advance()
 		segments := p.parsePathTail(tok)

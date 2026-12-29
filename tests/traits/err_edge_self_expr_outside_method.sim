@@ -1,0 +1,6 @@
+// 测试内容：self 表达式不能出现在 trait/impl 方法体之外
+// 期望：编译错误 invalid-self-context，位置覆盖 self
+//@ error invalid-self-context
+fn main() {
+    ⟦self⟧;
+}

@@ -1,0 +1,6 @@
+// 测试内容：顶层函数不能把参数命名为 self 接收者
+// 期望：编译错误 invalid-self-context，位置覆盖 self
+//@ error invalid-self-context
+fn take(⟦self⟧: i32) {}
+
+fn main() {}

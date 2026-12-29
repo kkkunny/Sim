@@ -1,0 +1,6 @@
+// 测试内容：Self 只能出现在 trait/impl 声明上下文中
+// 期望：编译错误 invalid-self-context，位置覆盖 Self
+//@ error invalid-self-context
+fn take(x: ⟦Self⟧) {}
+
+fn main() {}

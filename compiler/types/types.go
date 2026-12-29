@@ -285,6 +285,12 @@ type Unit struct{}
 func (Unit) typeNode()      {}
 func (Unit) String() string { return "unit" }
 
+// Self 是 trait/impl 上下文中的实现类型占位符；只能在方法签名与默认方法体中解析。
+type Self struct{}
+
+func (Self) typeNode()      {}
+func (Self) String() string { return "Self" }
+
 // Ref 表示单层借用类型 &T / &mut T。Elem 不能是另一个 Ref。
 type Ref struct {
 	Elem    Type
@@ -381,6 +387,8 @@ func formatType(t Type, visiting map[Type]bool) string {
 			}
 		}
 		return result + " }"
+	case Self:
+		return "Self"
 	case *Ref:
 		if t.Mutable {
 			return "&mut " + formatType(t.Elem, visiting)
@@ -411,6 +419,7 @@ func (Never) typeNode()      {}
 func (Never) String() string { return "never" }
 
 var (
+	SelfType  = Self{}
 	BoolType  = Bool{}
 	UnitType  = Unit{}
 	NeverType = Never{}

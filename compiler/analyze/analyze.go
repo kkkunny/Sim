@@ -25,6 +25,8 @@ type Analyzer struct {
 	constsOrder     []*constSymbol
 	typeSymbols     map[string]*typeSymbol
 	typeOrder       []*typeSymbol
+	traitSymbols    map[string]*traitSymbol
+	traitOrder      []*traitSymbol
 	packagePath     string
 	projectPackages map[string]*packageExports
 	imports         map[string]*packageExports
@@ -33,6 +35,7 @@ type Analyzer struct {
 	globFunctions   map[string]*hir.Function
 	constMode       bool
 	currentFunction *hir.Function
+	currentTrait    *hir.Trait
 	loops           []*loopInfo
 	hiddenFunctions []*hir.Function
 	zeroFunctions   map[types.Type]*hir.Function
@@ -48,6 +51,7 @@ func New(reporter *report.Reporter) *Analyzer {
 		functions:     make(map[string]*hir.Function),
 		consts:        make(map[string]*constSymbol),
 		typeSymbols:   make(map[string]*typeSymbol),
+		traitSymbols:  make(map[string]*traitSymbol),
 		imports:       make(map[string]*packageExports),
 		globConsts:    make(map[string]*hir.Const),
 		globTypes:     make(map[string]types.Type),
@@ -68,6 +72,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	pendingFns := make([]pendingFn, 0, len(file.Decls))
 	a.typeSymbols = make(map[string]*typeSymbol)
 	a.typeOrder = nil
+	a.traitSymbols = make(map[string]*traitSymbol)
+	a.traitOrder = nil
 	a.constsOrder = nil
 	a.hiddenFunctions = nil
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
@@ -171,6 +177,32 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.typeSymbols[name] = sym
 			a.typeOrder = append(a.typeOrder, sym)
 			pkg.Types = append(pkg.Types, hirDecl)
+		case *ast.TraitDecl:
+			a.validateAttrs(decl.Attrs, decl)
+			name := decl.Name.Text
+			if defined[name] {
+				diag := report.NewError(
+					decl.Name.Pos, report.DuplicateDeclaration,
+					"top-level declaration `%s` is already defined", name,
+				)
+				if prev, ok := declPositions[name]; ok && prev.Source != nil {
+					diag.WithLabel(prev, "previous definition is here")
+				}
+				a.reporter.Report(diag)
+				continue
+			}
+			defined[name] = true
+			declPositions[name] = decl.Name.Pos
+			hirTrait := &hir.Trait{
+				Name:        name,
+				NamePos:     decl.Name.Pos,
+				Pos:         decl.Position(),
+				Pub:         decl.Pub,
+				PackagePath: a.packagePath,
+			}
+			a.traitSymbols[name] = &traitSymbol{decl: decl, hir: hirTrait}
+			a.traitOrder = append(a.traitOrder, a.traitSymbols[name])
+			pkg.Traits = append(pkg.Traits, hirTrait)
 		case *ast.UseDecl:
 			a.validateAttrs(decl.Attrs, decl)
 		}
@@ -188,6 +220,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		a.resolveTypeSymbol(sym, sym.decl.Name.Pos)
 	}
 
+	for _, sym := range a.traitOrder {
+		a.resolveTrait(sym)
+	}
+
 	// 阶段三：解析函数签名与常量类型标注。
 	for _, item := range pendingFns {
 		decl := item.decl
@@ -201,6 +237,13 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 		seenParams := make(map[string]reader.Position, len(decl.Params))
 		for _, param := range decl.Params {
+			if param.Name.Kind == token.Self {
+				a.reporter.Report(report.NewError(
+					param.Name.Pos, report.InvalidSelfContext,
+					"`self` is only allowed as a receiver in trait or impl methods",
+				).WithHelp("rename this parameter or move the function into a trait implementation"))
+				continue
+			}
 			paramType := a.resolveTypeExpr(param.Type)
 			if paramType == nil {
 				continue

@@ -171,9 +171,9 @@
 
 ### 7.1 引用类型语法前置与 trait 声明
 - [x] 124. 引用类型语法 `&T` / `&mut T`（单层借用视图：禁止 `&&T`、`& &T`、`&mut &T` 等嵌套引用类型；借用检查在所有权章节完成）
-- [ ] 125. `trait` 声明（引入 `trait` 关键字与 trait 体）
-- [ ] 126. 方法接收者 `self: Self` / `self: &Self` / `self: &mut Self`（引入 `self`/`Self` 关键字）
-- [ ] 127. `self`/`Self` 上下文合法性检查：只在 trait/impl 方法/约束合法，其他位置报错
+- [x] 125. `trait` 声明（引入 `trait` 关键字与 trait 体）
+- [x] 126. 方法接收者 `self: Self` / `self: &Self` / `self: &mut Self`（引入 `self`/`Self` 关键字）
+- [x] 127. `self`/`Self` 上下文合法性检查：只在 trait/impl 方法/约束合法，其他位置报错
 - [ ] 128. trait 默认方法实现块
 - [ ] 129. 关联类型 `type Item [: Bounds]`（引入 trait 内 `type` 项与 bounds）
 - [ ] 130. 关联常量 `const NAME: Type [= Expr]`（引入 trait/impl 内 `const` 项）

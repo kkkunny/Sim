@@ -64,6 +64,37 @@ func AST(w io.Writer, file *ast.File) {
 					b.WriteString(d.Alias.Text)
 				}
 			}
+		case *ast.TraitDecl:
+			fmt.Fprintf(&b, "trait %s {", d.Name.Text)
+			for i, item := range d.Items {
+				if i > 0 {
+					b.WriteString("; ")
+				} else {
+					b.WriteByte(' ')
+				}
+				if m, ok := item.(*ast.TraitMethod); ok {
+					b.WriteString("fn ")
+					b.WriteString(m.Decl.Name.Text)
+					b.WriteByte('(')
+					for j, param := range m.Decl.Params {
+						if j > 0 {
+							b.WriteString(", ")
+						}
+						b.WriteString(param.Name.Text)
+						b.WriteString(": ")
+						b.WriteString(astTypeString(param.Type))
+					}
+					b.WriteByte(')')
+					if m.Decl.Result != nil {
+						b.WriteString(" -> ")
+						b.WriteString(astTypeString(m.Decl.Result))
+					}
+				}
+			}
+			if len(d.Items) > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteByte('}')
 		case *ast.TypeDecl:
 			if d.Struct != nil {
 				fmt.Fprintf(&b, "type %s struct {", d.Name.Text)
@@ -407,6 +438,8 @@ func declAttrList(decl ast.Decl) []*ast.Attr {
 	case *ast.ConstDecl:
 		return d.Attrs
 	case *ast.TypeDecl:
+		return d.Attrs
+	case *ast.TraitDecl:
 		return d.Attrs
 	case *ast.UseDecl:
 		return d.Attrs

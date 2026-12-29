@@ -1,0 +1,8 @@
+// 测试内容：trait 声明可包含方法签名并位于顶层
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(x: i32) -> i32
+}
+
+fn main() {}

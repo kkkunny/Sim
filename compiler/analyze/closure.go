@@ -6,6 +6,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
@@ -67,6 +68,13 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 
 	seen := make(map[string]bool, len(expr.Params))
 	for _, param := range expr.Params {
+		if param.Name.Kind == token.Self {
+			a.reporter.Report(report.NewError(
+				param.Name.Pos, report.InvalidSelfContext,
+				"`self` is only allowed as a receiver in trait or impl methods",
+			).WithHelp("rename this parameter"))
+			return nil, nil
+		}
 		paramType := a.resolveTypeExpr(param.Type)
 		if paramType == nil {
 			return nil, nil

@@ -24,6 +24,7 @@ const (
 	For
 	Match
 	Type
+	Trait
 	Struct
 	Enum
 	Pub
@@ -32,6 +33,8 @@ const (
 	Break
 	Continue
 	Return
+	Self
+	SelfType
 	Semicolon
 	Colon
 	ColonColon
@@ -108,6 +111,8 @@ func (k Kind) String() string {
 		return "'match'"
 	case Type:
 		return "'type'"
+	case Trait:
+		return "'trait'"
 	case Struct:
 		return "'struct'"
 	case Enum:
@@ -124,6 +129,10 @@ func (k Kind) String() string {
 		return "'continue'"
 	case Return:
 		return "'return'"
+	case Self:
+		return "'self'"
+	case SelfType:
+		return "'Self'"
 	case Semicolon:
 		return "';'"
 	case Colon:

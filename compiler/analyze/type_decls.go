@@ -163,6 +163,23 @@ func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
 }
 
 func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) types.Type {
+	if name.Kind == token.SelfType {
+		if a.currentTrait == nil {
+			a.reporter.Report(report.NewError(
+				name.Pos, report.InvalidSelfContext,
+				"`Self` is only allowed inside trait or impl declarations",
+			).WithHelp("use a concrete type name here"))
+			return nil
+		}
+		if len(argExprs) != 0 {
+			a.reporter.Report(report.NewError(
+				name.Pos, report.InvalidTypeArguments,
+				"type `Self` does not take type arguments",
+			).WithHelp("remove the `<...>` type arguments"))
+			return nil
+		}
+		return types.SelfType
+	}
 	if len(argExprs) == 0 {
 		if types.IsPreludeGenericName(name.Text) && !a.hasNamedType(name.Text) {
 			arity, _ := types.PreludeGenericArity(name.Text)

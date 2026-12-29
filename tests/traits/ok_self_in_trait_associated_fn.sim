@@ -1,0 +1,8 @@
+// 测试内容：trait 的无接收者方法签名中可以使用 Self 作为返回类型
+// 期望：编译并运行成功
+//@ run
+trait Factory {
+    fn create() -> Self
+}
+
+fn main() {}

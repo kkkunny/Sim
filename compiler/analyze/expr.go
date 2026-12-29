@@ -107,6 +107,13 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			result, actual = a.analyzeExternalValue(e.Path, e.Position())
 		}
 	case *ast.IdentExpr:
+		if e.Name.Kind == token.Self && a.currentTrait == nil {
+			a.reporter.Report(report.NewError(
+				e.Name.Pos, report.InvalidSelfContext,
+				"`self` is only allowed inside a trait or impl method body",
+			).WithHelp("use a method receiver to access the current value"))
+			return nil, nil
+		}
 		if !a.constMode {
 			if b, ok := a.scope.lookup(e.Name.Text); ok {
 				b.local.Used = true

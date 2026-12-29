@@ -1,0 +1,6 @@
+// 测试内容：trait 体可以为空
+// 期望：编译并运行成功
+//@ run
+trait Marker {}
+
+fn main() {}

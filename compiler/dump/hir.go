@@ -37,6 +37,23 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 			fmt.Fprintf(b, "type %s %s\n", td.Name, td.Type)
 		}
 	}
+	for _, tr := range pkg.Traits {
+		fmt.Fprintf(b, "trait %s {", tr.Name)
+		for i, method := range tr.Methods {
+			if i > 0 {
+				b.WriteByte(';')
+			}
+			fmt.Fprintf(b, " fn %s(", method.Fn.Name)
+			for j, param := range method.Fn.Params {
+				if j > 0 {
+					b.WriteString(", ")
+				}
+				fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
+			}
+			fmt.Fprintf(b, ") -> %s", method.Fn.Result)
+		}
+		b.WriteString(" }\n")
+	}
 	for _, c := range pkg.Consts {
 		fmt.Fprintf(b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
 	}
