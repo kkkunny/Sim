@@ -1,0 +1,12 @@
+// 测试内容：可为类型实现预置 Drop trait 的 drop(self: &mut Self) 方法
+// 期望：编译并运行成功
+//@ run
+type Resource struct {
+    id: i32,
+}
+
+impl Drop for Resource {
+    fn drop(self: &mut Self) {}
+}
+
+fn main() {}

@@ -325,6 +325,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 	a.checkImplSupertraits()
 	a.checkCopyImpls()
+	a.checkCopyDropConflicts()
 
 	for _, sym := range a.constsOrder {
 		if sym.state == constUnvisited {

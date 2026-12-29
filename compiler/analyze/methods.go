@@ -271,6 +271,9 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 	if trait.PackagePath == a.packagePath {
 		return true
 	}
+	if trait.PackagePath == "std" && (trait.Name == "Copy" || trait.Name == "Drop") {
+		return true
+	}
 	if tr, ok := a.globTraits[trait.Name]; ok && tr == trait {
 		return true
 	}

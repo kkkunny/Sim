@@ -1,0 +1,12 @@
+// 测试内容：Copy 与 Drop 互斥，先 Copy 后 Drop 时第二份 impl 报错
+// 期望：编译错误 copy-drop-conflict，位置覆盖 Drop impl 的目标类型
+//@ error copy-drop-conflict
+type Resource struct {}
+
+impl Copy for Resource {}
+
+impl Drop for ⟦Resource⟧ {
+    fn drop(self: &mut Self) {}
+}
+
+fn main() {}

@@ -348,7 +348,7 @@
   - `Copy` 结构条件检查：不实现 `Drop`、字段/负载/元素全为 `Copy`
   - 内建 `Copy` 类型清单与聚合类型显式 `impl Copy`
   - 编译器只特殊识别 `Copy`/`Drop`/`Try` 的语义，其他 trait 不赋予特殊语义
-- [ ] 93. `Drop` trait 声明与 Drop/Copy 互斥
+- [x] 93. `Drop` trait 声明与 Drop/Copy 互斥
   - `Drop` trait 声明 `trait Drop { fn drop(self: &mut Self) }`
   - Drop 与 Copy 互斥
 

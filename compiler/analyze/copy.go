@@ -95,3 +95,29 @@ func (a *Analyzer) hasCopyImpl(t types.Type) bool {
 func (a *Analyzer) typeIsCopy(t types.Type) bool {
 	return a.isCopyType(t, nil, make(map[types.Type]bool))
 }
+
+func (a *Analyzer) checkCopyDropConflicts() {
+	for i, impl := range a.globalImpls {
+		if impl == nil {
+			continue
+		}
+		isCopy := isCopyTrait(impl.Trait)
+		isDrop := isDropTrait(impl.Trait)
+		if !isCopy && !isDrop {
+			continue
+		}
+		for j := 0; j < i; j++ {
+			prev := a.globalImpls[j]
+			if prev == nil || !types.Equal(prev.SelfType, impl.SelfType) {
+				continue
+			}
+			if (isCopy && isDropTrait(prev.Trait)) || (isDrop && isCopyTrait(prev.Trait)) {
+				a.reporter.Report(report.NewError(
+					impl.TargetPos, report.CopyDropConflict,
+					"type `%s` cannot implement both Copy and Drop", impl.SelfType,
+				).WithHelp("remove either the Copy impl or the Drop impl"))
+				break
+			}
+		}
+	}
+}

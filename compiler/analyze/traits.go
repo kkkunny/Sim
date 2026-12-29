@@ -335,17 +335,32 @@ func (a *Analyzer) checkTraitCycles() {
 }
 
 func (a *Analyzer) builtinTrait(name string) *hir.Trait {
-	if name != "Copy" {
+	if name != "Copy" && name != "Drop" {
 		return nil
 	}
 	if trait := a.builtinTraits[name]; trait != nil {
 		return trait
 	}
 	trait := &hir.Trait{Name: name, PackagePath: "std"}
+	if name == "Drop" {
+		fn := &hir.Function{
+			Name:        "drop",
+			Result:      types.UnitType,
+			DisplayName: "Drop::drop",
+			Params: []*hir.Param{{
+				Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType, Mutable: true}},
+			}},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverMutable}}
+	}
 	a.builtinTraits[name] = trait
 	return trait
 }
 
 func isCopyTrait(trait *hir.Trait) bool {
 	return trait != nil && trait.Name == "Copy"
+}
+
+func isDropTrait(trait *hir.Trait) bool {
+	return trait != nil && trait.Name == "Drop"
 }
