@@ -22,11 +22,14 @@ func (a *Analyzer) adaptParam(pos ast.Expr, value hir.Expr, valueType types.Type
 			return a.adaptCallRefArg(pos.Position(), value, valueType, paramType)
 		}
 		if !isPlaceExpr(pos) {
-			a.reporter.Report(report.NewError(
-				pos.Position(), report.InvalidReceiver,
-				"borrowing argument requires a place expression",
-			))
-			return nil, false
+			if ref.Mutable {
+				a.reporter.Report(report.NewError(
+					pos.Position(), report.InvalidReceiver,
+					"borrowing argument requires a place expression",
+				))
+				return nil, false
+			}
+			return &hir.BorrowExpr{Pos: pos.Position(), Value: value, Type: paramType}, true
 		}
 		if a.rejectGlobalBorrow(pos.Position(), value) {
 			return nil, false

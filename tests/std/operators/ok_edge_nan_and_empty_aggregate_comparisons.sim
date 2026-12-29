@@ -1,0 +1,35 @@
+// 测试内容：边界：NaN 的 partial_cmp 返回 None，空数组与空元组可比较，整数极值比较正确
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let zero: f64 = 0.0
+    let nan: f64 = zero / zero
+    let cmp_nan: Option::<Ordering> = nan.partial_cmp(&nan)
+    let ok_nan: bool = match cmp_nan {
+        Option::None => true,
+        _ => false,
+    }
+    let empty1: [0]i32 = []
+    let empty2: [0]i32 = []
+    let empty_cmp: Option::<Ordering> = empty1.partial_cmp(&empty2)
+    let ok_empty_cmp: bool = match empty_cmp {
+        Option::Some(Ordering::Equal) => true,
+        _ => false,
+    }
+    let ok_empty: bool = empty1 == empty2 && ok_empty_cmp
+    let u1: () = ()
+    let ok_unit: bool = u1 <= u1 && u1 >= u1
+    let min_i64: i64 = -9223372036854775808
+    let max_i64: i64 = 9223372036854775807
+    let ok_int: bool = min_i64 < max_i64 && min_i64.cmp(&max_i64) == Ordering::Less
+    let s_empty: str = ""
+    let s_a: str = "a"
+    let ok_str: bool = !(s_empty < s_a) == false && (s_empty < s_a) && s_empty != s_a
+    if ok_nan && ok_empty && ok_unit && ok_int && ok_str {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

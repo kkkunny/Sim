@@ -1,0 +1,16 @@
+// 测试内容：边界：未实现 Add 的用户类型不满足算术运算符 trait 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖泛型调用
+//@ error missing-trait-impl
+type Plain struct {
+    value: i32,
+}
+
+fn add_generic<T: Add>(a: T, b: T) -> T {
+    return a + b
+}
+
+fn main() {
+    let a = Plain { value: 1 }
+    let b = Plain { value: 2 }
+    let _ = ⟦add_generic(a, b)⟧
+}
