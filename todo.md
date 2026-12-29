@@ -620,7 +620,7 @@
   - 按 C ABI 布局（声明顺序 + C 对齐）
   - `@repr(c)` struct 映射与跨 ABI 使用检查
   - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 130. `@opaque type Name` 不透明外部类型
+- [x] 130. `@opaque type Name` 不透明外部类型
   - `@opaque type Name` 无主体不透明外部类型
   - 不可构造/解引用/访问字段
   - 映射为指针宽度句柄

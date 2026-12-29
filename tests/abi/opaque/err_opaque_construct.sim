@@ -1,0 +1,10 @@
+// 测试内容：@opaque 类型不能用 struct 字面量构造
+// 期望：编译错误 not-struct，位置覆盖构造路径
+//@ error not-struct
+@opaque
+type Handle
+
+fn main() {
+    let h = ⟦Handle {}⟧
+    {}
+}

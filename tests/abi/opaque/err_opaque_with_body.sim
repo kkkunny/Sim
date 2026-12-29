@@ -1,0 +1,7 @@
+// 测试内容：@opaque 只能用于无主体 type 声明
+// 期望：编译错误 invalid-attribute-target，位置覆盖 opaque 属性名
+//@ error invalid-attribute-target
+@⟦opaque⟧
+type Handle struct { x: i32 }
+
+fn main() {}

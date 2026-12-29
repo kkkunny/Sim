@@ -52,6 +52,8 @@ type Nominal struct {
 	Copy bool
 	// ReprC 表示该 nominal 是 @repr(c) struct，采用 C ABI 字段布局并可用于 ABI 边界。
 	ReprC bool
+	// Opaque 表示该 nominal 是 @opaque 外部不透明句柄（指针宽度，Copy 且无零值）。
+	Opaque bool
 }
 
 func (*Nominal) typeNode()        {}

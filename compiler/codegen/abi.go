@@ -192,6 +192,12 @@ func classifyStruct(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type, ba
 			classifyFieldRange(fieldOff, fieldSize, states, true, ft.Bits == 64)
 		case types.Bool, types.Int:
 			classifyFieldRange(fieldOff, fieldSize, states, false, false)
+		case *types.Nominal:
+			if ft.Opaque {
+				classifyFieldRange(fieldOff, fieldSize, states, false, false)
+			} else {
+				return fmt.Errorf("@repr(c) field type %s has no x86-64 ABI classification", field.Type)
+			}
 		default:
 			return fmt.Errorf("@repr(c) field type %s has no x86-64 ABI classification", field.Type)
 		}

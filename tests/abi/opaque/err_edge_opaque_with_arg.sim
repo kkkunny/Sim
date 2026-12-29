@@ -1,0 +1,7 @@
+// 测试内容：@opaque 属性不接受参数
+// 期望：编译错误 invalid-attribute-argument，位置覆盖参数
+//@ error invalid-attribute-argument
+@opaque(⟦x⟧)
+type Handle
+
+fn main() {}

@@ -1,0 +1,11 @@
+// 测试内容：@opaque 类型不能解引用
+// 期望：编译错误 invalid-deref，位置覆盖解引用表达式
+//@ error invalid-deref
+@opaque
+type Handle
+
+fn read(h: Handle) -> i32 {
+    return ⟦*h⟧
+}
+
+fn main() {}

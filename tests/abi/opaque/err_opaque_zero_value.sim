@@ -1,0 +1,10 @@
+// 测试内容：@opaque 外部句柄没有零值，不能省略初始化器声明局部变量
+// 期望：编译错误 missing-zero-value，位置覆盖类型标注
+//@ error missing-zero-value
+@opaque
+type Handle
+
+fn main() {
+    let h: ⟦Handle⟧
+    {}
+}

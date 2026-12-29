@@ -1,0 +1,7 @@
+// 测试内容：@opaque 声明不能带底层类型
+// 期望：编译错误 invalid-attribute-target，位置覆盖 opaque 属性名
+//@ error invalid-attribute-target
+@⟦opaque⟧
+type Handle = i32
+
+fn main() {}

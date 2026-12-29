@@ -15,6 +15,7 @@
 | 函数 | `(T, ...) -> R` | 一等值；必须写 `-> R`；返回 unit 写 `-> unit` |
 | 引用 | `&T` / `&mut T` | 受限类别，见 [ownership.md](./ownership.md) |
 | 名义类型 | `type Name T` | 新类型，与底层不隐式转换 |
+| 不透明外部类型 | `@opaque type Name` | 指针宽度句柄；内建 `Copy`、无零值；不可构造、解引用或访问字段 |
 | 类型别名 | `type Name = T` | 透明等价 |
 | 结构体 | `type Name struct { ... }` | 具名字段 |
 | 枚举/和类型 | `type Name enum { ... }` | 唯一运行时和类型（D8） |
@@ -207,6 +208,7 @@ type Option<T> enum {
 | 函数类型 `(T, ...) -> R` | 返回 `R` 零值的占位函数（`R` 无零值则函数类型无零值） |
 | `&T` / `&mut T` | **无零值**（使用即编译错误） |
 | `Handle<T>` | **无零值**（使用即编译错误） |
+| `@opaque type Name` | **无零值**（使用即编译错误） |
 | 标准库容器（`Arena<T>` 等） | 空容器（见 [stdlib.md](./stdlib.md)） |
 
 - 若 `T` 无零值，`let x: T` 是编译错误；必须提供初值。

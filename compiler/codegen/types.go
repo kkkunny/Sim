@@ -157,6 +157,9 @@ func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, t types.Type) (llvm.
 	case *types.Function:
 		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Ptr(0)}, false), nil
 	case *types.Nominal:
+		if t.Opaque {
+			return ctx.Ptr(0), nil
+		}
 		return llvmTypeOf(ctx, layout, t.Underlying)
 	case types.Unit:
 		return ctx.Void(), nil

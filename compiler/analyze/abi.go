@@ -26,8 +26,13 @@ func isABIReprCStruct(t types.Type) bool {
 	return ok && n != nil && n.ReprC
 }
 
+func isABIOpaqueType(t types.Type) bool {
+	n, ok := t.(*types.Nominal)
+	return ok && n != nil && n.Opaque
+}
+
 func isABIValueType(t types.Type) bool {
-	return isABIScalarType(t) || isABIReprCStruct(t)
+	return isABIScalarType(t) || isABIReprCStruct(t) || isABIOpaqueType(t)
 }
 
 func isABIFieldType(t types.Type) bool {
@@ -125,7 +130,7 @@ func abiTypeHelp(t types.Type) string {
 		_ = ft
 		return "function pointer types at the ABI boundary must have ABI-compatible value parameters and a value or unit return type"
 	}
-	return "C ABI functions support scalar values, unit returns, @repr(c) structs, and ABI-compatible function pointer parameters"
+	return "C ABI functions support scalar values, unit returns, @repr(c) structs, @opaque handles, and ABI-compatible function pointer parameters"
 }
 
 func (a *Analyzer) validateABIFunctionPointerArg(fn *hir.Function, paramType types.Type, value hir.Expr, valueType types.Type, pos reader.Position) {

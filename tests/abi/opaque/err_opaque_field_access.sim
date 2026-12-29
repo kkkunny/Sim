@@ -1,0 +1,11 @@
+// 测试内容：@opaque 类型不能访问字段
+// 期望：编译错误 invalid-field-access，位置覆盖字段访问表达式
+//@ error invalid-field-access
+@opaque
+type Handle
+
+fn read(h: Handle) -> i32 {
+    return ⟦h.value⟧
+}
+
+fn main() {}

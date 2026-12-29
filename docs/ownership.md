@@ -14,8 +14,8 @@
   - 不实现 `Drop`；
   - 所有字段/负载/元素类型都是 `Copy`；
   - 引用类型中只有 `&T` 是内建 `Copy`；`&mut T` 不是。
-- 内建 `Copy` 类型：整数、浮点、`bool`、`()`、`&T`、`Handle<T>`、以及元素全为 `Copy` 的
-  元组/数组/`enum`/`struct`（需显式 `impl Copy`）。
+- 内建 `Copy` 类型：整数、浮点、`bool`、`()`、`&T`、`Handle<T>`、`@opaque` 外部句柄、
+  以及元素全为 `Copy` 的元组/数组/`enum`/`struct`（需显式 `impl Copy`）。
 - `str` 是 Move 类型（拥有 UTF-8 存储），通过 `Clone` trait 显式复制。
 - `Copy` 类型赋值/传参按位复制；非 `Copy` 类型赋值/传参/返回/放入聚合值时**移动**
   （ownership transfer）。

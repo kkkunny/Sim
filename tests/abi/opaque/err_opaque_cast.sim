@@ -1,0 +1,11 @@
+// 测试内容：@opaque 句柄不能显式转换为整数
+// 期望：编译错误 invalid-cast，位置覆盖转换表达式
+//@ error invalid-cast
+@opaque
+type Handle
+
+fn to_int(h: Handle) -> i64 {
+    return ⟦h as i64⟧
+}
+
+fn main() {}

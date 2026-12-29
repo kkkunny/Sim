@@ -595,6 +595,10 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 			sym.nominal = &types.Nominal{Name: sym.hir.Name}
 		}
 		sym.nominal.MustUse = sym.attrs.mustUse
+		if sym.attrs.opaqueValid {
+			sym.nominal.Opaque = true
+			sym.hir.Opaque = true
+		}
 		sym.resolved = sym.nominal
 		sym.hir.Type = sym.nominal
 		sym.hir.Aliased = false

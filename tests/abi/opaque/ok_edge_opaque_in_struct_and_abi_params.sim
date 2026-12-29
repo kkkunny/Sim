@@ -1,0 +1,30 @@
+// 测试内容：@opaque 句柄可存入 struct 字段并作为 ABI 函数参数/返回值传递
+// 期望：编译并运行成功
+//@ run
+@opaque
+type Handle
+
+@import(malloc)
+fn c_malloc(size: usize) -> Handle
+
+@import(free)
+fn c_free(h: Handle) -> unit
+
+type Holder struct {
+    handle: Handle,
+}
+
+fn release(holder: Holder) {
+    c_free(holder.handle)
+}
+
+fn identity(h: Handle) -> Handle {
+    return h
+}
+
+fn main() {
+    let h: Handle = c_malloc(4)
+    let holder = Holder { handle: identity(h) }
+    release(holder)
+    {}
+}

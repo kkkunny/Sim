@@ -33,6 +33,10 @@ func IsCopy(t Type) bool {
 		if t == nil {
 			return false
 		}
+		// @opaque 外部句柄按指针宽度值传递，内建 Copy 语义。
+		if t.Opaque {
+			return true
+		}
 		if t.Copy {
 			return true
 		}

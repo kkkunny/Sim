@@ -180,10 +180,5 @@ func (a *Analyzer) checkGlobalType(global *hir.Global, typ types.Type, pos reade
 }
 
 func isABICompatibleGlobalType(t types.Type) bool {
-	switch t.(type) {
-	case types.Bool, types.Int, types.Float:
-		return true
-	default:
-		return false
-	}
+	return isABIValueType(t)
 }

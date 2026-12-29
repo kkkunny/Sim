@@ -30,6 +30,7 @@ type TypeDecl struct {
 	Pub        bool
 	Aliased    bool
 	ReprC      bool
+	Opaque     bool
 	Type       types.Type
 	Underlying types.Type
 }
