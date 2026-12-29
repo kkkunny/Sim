@@ -188,6 +188,14 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 			}, payloadType)
 			return nil, nil
 		}
+		if typeContainsForbiddenRef(payloadType) {
+			a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
+			return nil, nil
+		}
+		if a.isRestrictedExpr(payload) {
+			a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
+			return nil, nil
+		}
 		return &hir.EnumLit{
 			Pos:          expr.Position(),
 			Type:         n,
@@ -222,6 +230,14 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 		}
 		payload, payloadType := a.analyzeExpr(expr.Args[0], nil)
 		if payload == nil || payloadType == nil {
+			return nil, nil
+		}
+		if typeContainsForbiddenRef(payloadType) {
+			a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
+			return nil, nil
+		}
+		if a.isRestrictedExpr(payload) {
+			a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
 			return nil, nil
 		}
 		instance, _ := types.InstantiatePreludeGeneric("Option", []types.Type{payloadType})
@@ -386,6 +402,10 @@ func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Toke
 			reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, ref.variant.Type),
 			code:   report.ArgumentTypeMismatch,
 		}, payloadType)
+		return nil, nil
+	}
+	if a.isRestrictedExpr(payload) {
+		a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
 		return nil, nil
 	}
 	return &hir.EnumLit{

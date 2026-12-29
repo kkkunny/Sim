@@ -1,0 +1,29 @@
+// 测试内容：E4 只捕获所有权值的闭包可作为返回值、存入字段/容器并作为实参传递
+// 期望：编译并运行成功
+//@ run
+fn make(k: i32) -> (i32) -> i32 {
+    return fn(x: i32) -> i32 { return x + k }
+}
+
+fn apply(f: (i32) -> i32, x: i32) -> i32 {
+    return f(x)
+}
+
+type Holder struct {
+    f: (i32) -> i32,
+}
+
+fn main() {
+    let h = Holder { f: make(3) }
+    let f = make(4)
+    let arr: [1](i32) -> i32 = [f]
+    let a: i32 = apply(h.f, 1)
+    let b: i32 = apply(arr[0], 2)
+    let ok: bool = a == 4 && b == 6
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

@@ -1,0 +1,10 @@
+// 测试内容：边界：表达式推断出的元组元素类型含引用同样报错
+// 期望：编译错误 reference-escape，位置覆盖含引用的元素表达式
+//@ error reference-escape
+fn main() {
+    let x: i32 = 1
+    let r: &i32 = &x
+    let t = (⟦r⟧, 2)
+    let _ = t
+    {}
+}

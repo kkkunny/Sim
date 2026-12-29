@@ -1,0 +1,14 @@
+// 测试内容：E3 捕获引用的闭包不能存入 struct 字段
+// 期望：编译错误 reference-escape，位置覆盖存入字段的闭包表达式
+//@ error reference-escape
+type Holder struct {
+    f: () -> i32,
+}
+
+fn main() {
+    let x: i32 = 1
+    let r: &i32 = &x
+    let h = Holder { f: ⟦fn() -> i32 { return *r }⟧ }
+    let _ = h
+    {}
+}

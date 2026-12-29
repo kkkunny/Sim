@@ -114,6 +114,7 @@ const (
 	UseAfterMove               Code = "use-after-move"
 	InvalidMove                Code = "invalid-move"
 	BorrowConflict             Code = "borrow-conflict"
+	ReferenceEscape            Code = "reference-escape"
 	UnusedMustUse              Code = "unused-must-use"
 )
 
@@ -175,6 +176,8 @@ func CategoryFor(code Code) Category {
 		return CategoryG10
 	case MissingZeroValue:
 		return CategoryG9
+	case ReferenceEscape:
+		return CategoryG5
 	case RecursiveType:
 		return CategoryG11
 	case ConstEvalError, MissingConstInitializer:

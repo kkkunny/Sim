@@ -1,0 +1,9 @@
+// 测试内容：E2 引用类型不得出现在 enum 变体负载类型中
+// 期望：编译错误 reference-escape，位置覆盖负载引用类型
+//@ error reference-escape
+type Msg enum {
+    Empty,
+    Ref: ⟦&mut i32⟧,
+}
+
+fn main() {}

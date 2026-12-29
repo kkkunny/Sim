@@ -150,6 +150,7 @@ type borrowChecker struct {
 	loops         []*borrowLoop
 	captureLoan   map[*hir.Capture]int
 	captureLocal  map[*hir.Capture]*hir.Local
+	scopes        *lexicalScopes
 }
 
 type borrowRefValue struct {
@@ -208,6 +209,7 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 }
 
 func (c *borrowChecker) checkFunction(fn *hir.Function) {
+	c.scopes = collectLexicalScopes(fn)
 	state := newBorrowState()
 	// 为引用参数建立合成 loan，表示函数调用期间指向外部 place 的借用。
 	for _, param := range fn.Params {
@@ -306,7 +308,7 @@ func (c *borrowChecker) releaseDeadRefs(s *borrowState, live liveSet) {
 	}
 }
 
-func (c *borrowChecker) transferToLocal(s *borrowState, local *hir.Local, loans map[int]bool) {
+func (c *borrowChecker) transferToLocal(s *borrowState, local *hir.Local, loans map[int]bool, liveAfter liveSet) {
 	if s == nil || local == nil {
 		return
 	}
@@ -329,8 +331,48 @@ func (c *borrowChecker) transferToLocal(s *borrowState, local *hir.Local, loans 
 		}
 		s.holders[id][local] = true
 		delete(s.tempScope, id)
+		c.checkLoanOutlivesTarget(local, id, liveAfter)
 	}
 	s.refs[local] = set
+}
+
+func (c *borrowChecker) checkLoanOutlivesTarget(target *hir.Local, loanID int, liveAfter liveSet) {
+	if c.scopes == nil || target == nil {
+		return
+	}
+	targetScope, ok := c.scopes.locals[target]
+	if !ok {
+		return
+	}
+	if liveAfter != nil && !liveAfter[target] {
+		// NLL：目标引用在赋值后不再使用，借用区域在赋值处结束。
+		return
+	}
+	info := c.infos[loanID]
+	if info == nil {
+		return
+	}
+	for _, place := range info.places {
+		if place.local == nil || place.local == target {
+			continue
+		}
+		ownerScope, ok := c.scopes.locals[place.local]
+		if !ok {
+			continue
+		}
+		if c.scopes.contains(ownerScope, targetScope) {
+			continue
+		}
+		diag := report.NewError(
+			info.pos, report.ReferenceEscape,
+			"borrow of `%s` does not live long enough for reference `%s`", place.local.Name, target.Name,
+		)
+		diag.WithLabel(place.local.Pos, "borrowed value `%s` is declared in an inner scope here", place.local.Name)
+		diag.WithLabel(target.Pos, "reference `%s` is declared in an outer scope here", target.Name)
+		diag.WithHelp("keep the borrow within the borrowed value's lexical scope, or move the owned value instead")
+		c.reporter.Report(diag)
+		return
+	}
 }
 
 func (c *borrowChecker) moveOutRefLocal(s *borrowState, local *hir.Local, loans map[int]bool) {
@@ -1139,7 +1181,11 @@ func (c *borrowChecker) captureLoanFor(capture *hir.Capture, ref *types.Ref) int
 		local = &hir.Local{Name: capture.Name, Type: capture.Type}
 		c.captureLocal[capture] = local
 	}
-	id := c.newLoanInfo(borrowPlace{local: local}, ref.Mutable, nil, capture.SourceLocal.Pos)
+	var pos reader.Position
+	if capture.SourceLocal != nil {
+		pos = capture.SourceLocal.Pos
+	}
+	id := c.newLoanInfo(borrowPlace{local: local}, ref.Mutable, nil, pos)
 	c.captureLoan[capture] = id
 	return id
 }
@@ -1150,7 +1196,7 @@ func (c *borrowChecker) checkAssignTarget(e *hir.AssignExpr, s *borrowState, rhs
 	}
 	if lr, ok := e.Target.(*hir.LocalRef); ok && lr.Local != nil {
 		if _, isRef := lr.Local.Type.(*types.Ref); isRef {
-			c.transferToLocal(s, lr.Local, rhs.loans)
+			c.transferToLocal(s, lr.Local, rhs.loans, c.live.exprLiveOut[e])
 			return
 		}
 		c.checkPlaceAccess(e.Target, s, accessWrite)
@@ -1213,7 +1259,7 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 		}
 		if s.reachable && st.Local != nil {
 			if _, isRef := st.Local.Type.(*types.Ref); isRef {
-				c.transferToLocal(s, st.Local, val.loans)
+				c.transferToLocal(s, st.Local, val.loans, c.live.stmtLiveOut[stmt])
 			}
 		}
 		if live, ok := c.live.stmtLiveOut[stmt]; ok {

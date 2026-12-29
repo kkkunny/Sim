@@ -54,6 +54,7 @@ type Analyzer struct {
 	hiddenCounter           int
 	closureParents          map[*hir.Function]*hir.Function
 	captures                map[*hir.Function]map[*hir.Local]*hir.Capture
+	restrictedLocals        map[*hir.Local]bool
 	indirectDepth           int
 }
 
@@ -98,6 +99,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.hiddenCounter = 0
 	a.closureParents = make(map[*hir.Function]*hir.Function)
 	a.captures = make(map[*hir.Function]map[*hir.Local]*hir.Capture)
+	a.restrictedLocals = make(map[*hir.Local]bool)
 	a.indirectDepth = 0
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
@@ -251,7 +253,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		decl := item.decl
 		fn := item.fn
 		if decl.Result != nil {
-			if resultType := a.resolveTypeExpr(decl.Result); resultType != nil {
+			if resultType := a.resolveTypeExprAt(decl.Result, typePosForbidden); resultType != nil {
 				fn.Result = resultType
 			} else {
 				fn.Result = nil
@@ -266,7 +268,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				).WithHelp("rename this parameter or move the function into a trait implementation"))
 				continue
 			}
-			paramType := a.resolveTypeExpr(param.Type)
+			paramType := a.resolveTypeExprAt(param.Type, typePosParam)
 			if paramType == nil {
 				continue
 			}
@@ -276,6 +278,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 					"unit is only allowed as a function return type",
 				).WithHelp("remove `unit` from this parameter; parameters must have a value type"))
 				continue
+			}
+			if (fn.External || fn.ExportSymbol != "") && typeContainsAnyRef(paramType) {
+				a.reportReferenceEscape(param.Type.Position(), "reference type cannot cross the FFI boundary")
 			}
 			if prev, exists := seenParams[param.Name.Text]; exists {
 				diag := report.NewError(

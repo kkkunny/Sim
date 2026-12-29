@@ -12,8 +12,16 @@ import (
 
 func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 	fn := a.currentFunction
-	if fn == nil || fn.Result == nil {
+	if fn == nil {
 		return nil
+	}
+	if fn.Result == nil {
+		// 返回类型解析失败时仍分析返回表达式，避免产生级联的未使用局部变量错误。
+		var value hir.Expr
+		if stmt.Value != nil {
+			value, _ = a.analyzeExpr(stmt.Value, nil)
+		}
+		return &hir.ReturnStmt{Value: value, Pos: stmt.Position()}
 	}
 	var value hir.Expr
 	if stmt.Value == nil {
@@ -34,6 +42,9 @@ func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 			reason: fmt.Sprintf("function `%s` is declared to return `%s` here", functionDisplayName(fn), fn.Result),
 			code:   report.ReturnTypeMismatch,
 		})
+		if a.isRestrictedExpr(value) {
+			a.reportRestrictedEscape(value.Position(), "be returned from the current function")
+		}
 	}
 	return &hir.ReturnStmt{Value: value, Pos: stmt.Position()}
 }

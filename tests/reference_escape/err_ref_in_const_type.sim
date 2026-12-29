@@ -1,0 +1,6 @@
+// 测试内容：E2 引用类型不得出现在 const 类型中
+// 期望：编译错误 reference-escape，位置覆盖 const 引用类型
+//@ error reference-escape
+const C: ⟦&i32⟧ = 0
+
+fn main() {}

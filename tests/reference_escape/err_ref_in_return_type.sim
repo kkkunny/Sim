@@ -1,0 +1,9 @@
+// 测试内容：E2 引用类型不得出现在函数返回类型中
+// 期望：编译错误 reference-escape，位置覆盖返回类型中的引用类型
+//@ error reference-escape
+fn bad() -> ⟦&i32⟧ {
+    let x: i32 = 1
+    return &x
+}
+
+fn main() {}

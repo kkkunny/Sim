@@ -225,7 +225,7 @@ func (a *Analyzer) analyzeTraitMethodSignature(trait *hir.Trait, decl *ast.FnDec
 		DisplayName:    trait.Name + "::" + decl.Name.Text,
 	}
 	if decl.Result != nil {
-		result := a.resolveTypeExpr(decl.Result)
+		result := a.resolveTypeExprAt(decl.Result, typePosForbidden)
 		if result == nil {
 			return nil, hir.ReceiverNone
 		}
@@ -242,7 +242,7 @@ func (a *Analyzer) analyzeTraitMethodSignature(trait *hir.Trait, decl *ast.FnDec
 			continue
 		}
 		seen[param.Name.Text] = true
-		paramType := a.resolveTypeExpr(param.Type)
+		paramType := a.resolveTypeExprAt(param.Type, typePosParam)
 		if paramType == nil {
 			continue
 		}

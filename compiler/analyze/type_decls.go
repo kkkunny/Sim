@@ -30,7 +30,19 @@ type typeSymbol struct {
 	nominal  *types.Nominal
 }
 
+type typePosition uint8
+
+const (
+	typePosForbidden typePosition = iota
+	typePosParam
+	typePosLocal
+)
+
 func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
+	return a.resolveTypeExprAt(expr, typePosForbidden)
+}
+
+func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.Type {
 	switch t := expr.(type) {
 	case *ast.TypeName:
 		return a.resolveTypeRef(t.Name, t.Args)
@@ -81,7 +93,7 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 		if !ok {
 			return nil
 		}
-		elem := a.resolveTypeExpr(t.Elem)
+		elem := a.resolveTypeExprAt(t.Elem, typePosForbidden)
 		if elem == nil {
 			return nil
 		}
@@ -96,7 +108,7 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	case *ast.TupleType:
 		elems := make([]types.Type, len(t.Elems))
 		for i, elemExpr := range t.Elems {
-			elemType := a.resolveTypeExpr(elemExpr)
+			elemType := a.resolveTypeExprAt(elemExpr, typePosForbidden)
 			if elemType == nil {
 				return nil
 			}
@@ -113,7 +125,11 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 	case *ast.FunctionType:
 		return a.resolveFunctionType(t)
 	case *ast.RefType:
-		elem := a.resolveTypeExpr(t.Elem)
+		if pos != typePosParam && pos != typePosLocal {
+			a.reportReferenceEscape(t.Position(), "reference type is not allowed in this position")
+			return nil
+		}
+		elem := a.resolveTypeExprAt(t.Elem, typePosParam)
 		if elem == nil {
 			return nil
 		}
@@ -180,7 +196,7 @@ func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
 	defer func() { a.indirectDepth-- }()
 	params := make([]types.Type, len(t.Params))
 	for i, paramExpr := range t.Params {
-		paramType := a.resolveTypeExpr(paramExpr)
+		paramType := a.resolveTypeExprAt(paramExpr, typePosParam)
 		if paramType == nil {
 			return nil
 		}
@@ -196,7 +212,7 @@ func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
 	if t.Result == nil {
 		return nil
 	}
-	result := a.resolveTypeExpr(t.Result)
+	result := a.resolveTypeExprAt(t.Result, typePosForbidden)
 	if result == nil {
 		return nil
 	}
@@ -237,7 +253,7 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 	}
 	args := make([]types.Type, len(argExprs))
 	for i, argExpr := range argExprs {
-		argType := a.resolveTypeExpr(argExpr)
+		argType := a.resolveTypeExprAt(argExpr, typePosForbidden)
 		if argType == nil {
 			return nil
 		}
@@ -349,7 +365,7 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 			continue
 		}
 		seen[name] = field.Name.Pos
-		fieldType := a.resolveTypeExpr(field.Type)
+		fieldType := a.resolveTypeExprAt(field.Type, typePosForbidden)
 		if fieldType == nil {
 			ok = false
 			continue
@@ -413,7 +429,7 @@ func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
 		seenNames[name] = variant.Name.Pos
 		var payload types.Type
 		if variant.Type != nil {
-			payload = a.resolveTypeExpr(variant.Type)
+			payload = a.resolveTypeExprAt(variant.Type, typePosForbidden)
 			if payload == nil {
 				ok = false
 				continue
@@ -585,7 +601,7 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		sym.state = typeDone
 		return sym.nominal
 	} else {
-		underlying = a.resolveTypeExpr(sym.decl.Underlying)
+		underlying = a.resolveTypeExprAt(sym.decl.Underlying, typePosForbidden)
 		if underlying == nil {
 			sym.state = typeFailed
 			return nil
@@ -609,4 +625,77 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 	sym.hir.Aliased = false
 	sym.state = typeDone
 	return sym.nominal
+}
+
+func (a *Analyzer) reportReferenceEscape(pos reader.Position, format string, args ...any) {
+	a.reporter.Report(report.NewError(pos, report.ReferenceEscape, format, args...).
+		WithHelp("references are only valid in local bindings, parameters, function type parameters, temporaries, and call arguments; use an owned value or arena handle instead"))
+}
+
+// typeContainsForbiddenRef 报告类型中是否包含不允许存入聚合/跨边界的引用类型。
+// 函数类型的参数位置允许引用（E1），因此不把函数类型参数中的引用视为禁止项。
+func typeContainsForbiddenRef(t types.Type) bool {
+	return typeContainsRefImpl(t, false, make(map[types.Type]bool))
+}
+
+// typeContainsAnyRef 递归检查任意位置的引用类型（用于 FFI 等受限边界）。
+func typeContainsAnyRef(t types.Type) bool {
+	return typeContainsRefImpl(t, true, make(map[types.Type]bool))
+}
+
+func typeContainsRefImpl(t types.Type, includeFunctionParams bool, visiting map[types.Type]bool) bool {
+	if t == nil || visiting[t] {
+		return false
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	switch t := t.(type) {
+	case *types.Ref:
+		return true
+	case *types.Nominal:
+		for _, arg := range t.TypeArgs {
+			if typeContainsRefImpl(arg, includeFunctionParams, visiting) {
+				return true
+			}
+		}
+		if t.Underlying != nil && typeContainsRefImpl(t.Underlying, includeFunctionParams, visiting) {
+			return true
+		}
+		return false
+	case *types.Struct:
+		for _, field := range t.Fields {
+			if typeContainsRefImpl(field.Type, includeFunctionParams, visiting) {
+				return true
+			}
+		}
+		return false
+	case *types.Enum:
+		for _, variant := range t.Variants {
+			if variant.Type != nil && typeContainsRefImpl(variant.Type, includeFunctionParams, visiting) {
+				return true
+			}
+		}
+		return false
+	case *types.Tuple:
+		for _, elem := range t.Elems {
+			if typeContainsRefImpl(elem, includeFunctionParams, visiting) {
+				return true
+			}
+		}
+		return false
+	case *types.Array:
+		return typeContainsRefImpl(t.Elem, includeFunctionParams, visiting)
+	case *types.Function:
+		if includeFunctionParams {
+			for _, param := range t.Params {
+				if typeContainsRefImpl(param, includeFunctionParams, visiting) {
+					return true
+				}
+			}
+			return typeContainsRefImpl(t.Result, includeFunctionParams, visiting)
+		}
+		return false
+	default:
+		return false
+	}
 }

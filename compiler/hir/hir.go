@@ -143,6 +143,7 @@ type Function struct {
 	Body           *Block
 	DisplayName    string
 	HiddenEnv      bool
+	Restricted     bool // 捕获受限值时该闭包为受限值（E3）
 	Captures       []*Capture
 }
 
@@ -152,6 +153,7 @@ type Capture struct {
 	Index         int
 	SourceLocal   *Local
 	SourceCapture *Capture
+	Restricted    bool // 捕获了引用或受限闭包时为受限值
 }
 
 type CaptureRef struct {

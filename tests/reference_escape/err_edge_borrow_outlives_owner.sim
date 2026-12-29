@@ -1,0 +1,14 @@
+// 测试内容：E6 借用区域不能超出被引用值的词法作用域
+// 期望：编译错误 reference-escape，位置覆盖越界借用表达式
+//@ error reference-escape
+fn main() {
+    let base: i32 = 1
+    let mut r: &i32 = &base
+    {
+        let x: i32 = 2
+        r = ⟦&x⟧
+    }
+    let v: i32 = *r
+    let _ = v
+    {}
+}

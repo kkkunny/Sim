@@ -185,6 +185,13 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 				value = a.buildCompoundAssignValue(e, target, targetType, value, rhsType)
 			}
 		}
+		if a.isRestrictedExpr(value) {
+			if lr, ok := target.(*hir.LocalRef); ok && lr.Local != nil {
+				a.restrictedLocals[lr.Local] = true
+			} else {
+				a.reportRestrictedEscape(e.Value.Position(), "be stored in a field or container")
+			}
+		}
 		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value, TargetType: targetType}
 		actual = types.UnitType
 	case *ast.BinaryExpr:
@@ -385,7 +392,13 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 			return nil, nil
 		}
 		if ft, ok := b.local.Type.(*types.Function); ok {
-			callee := &hir.LocalRef{Pos: expr.Callee.Position(), Local: b.local}
+			var callee hir.Expr
+			if a.currentFunction != nil && a.currentFunction.HiddenEnv && b.owner != a.currentFunction {
+				capture := a.ensureCapture(a.currentFunction, b)
+				callee = &hir.CaptureRef{Pos: expr.Callee.Position(), Capture: capture, Type: b.local.Type}
+			} else {
+				callee = &hir.LocalRef{Pos: expr.Callee.Position(), Local: b.local}
+			}
 			return a.analyzeCallValue(expr, callee, ft)
 		}
 		a.reporter.Report(report.NewError(
@@ -459,6 +472,9 @@ func (a *Analyzer) analyzeCallValue(expr *ast.CallExpr, callee hir.Expr, ft *typ
 		if i < len(ft.Params) {
 			value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, ft.Params[i])
 		}
+		if a.isRestrictedExpr(value) {
+			a.reportRestrictedEscape(argExpr.Position(), "be passed to another function")
+		}
 		args[i] = value
 	}
 	if len(expr.Args) != len(ft.Params) {
@@ -496,6 +512,9 @@ func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displ
 		value, valueType := a.analyzeExprWith(argExpr, arg)
 		if i < len(fn.Params) {
 			value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, fn.Params[i].Local.Type)
+		}
+		if a.isRestrictedExpr(value) {
+			a.reportRestrictedEscape(argExpr.Position(), "be passed to another function")
 		}
 		args[i] = value
 	}

@@ -1,0 +1,8 @@
+// 测试内容：E2 引用类型不得出现在 struct 字段类型中
+// 期望：编译错误 reference-escape，位置覆盖字段引用类型
+//@ error reference-escape
+type Holder struct {
+    r: ⟦&i32⟧,
+}
+
+fn main() {}

@@ -130,6 +130,23 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 		}
 		values[i] = value
 	}
+	if okFields {
+		for i, field := range st.Fields {
+			value := values[i]
+			if value == nil {
+				continue
+			}
+			if typeContainsForbiddenRef(field.Type) {
+				a.reportReferenceEscape(provided[i].Value.Position(), "reference type is not allowed in a struct field")
+				okFields = false
+				continue
+			}
+			if a.isRestrictedExpr(value) {
+				a.reportRestrictedEscape(provided[i].Value.Position(), "be stored in a struct field")
+				okFields = false
+			}
+		}
+	}
 	if !okFields {
 		return nil, nil
 	}

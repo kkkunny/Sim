@@ -303,7 +303,7 @@ func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDe
 	}
 	a.hiddenCounter++
 	if decl.Result != nil {
-		result := a.resolveTypeExpr(decl.Result)
+		result := a.resolveTypeExprAt(decl.Result, typePosForbidden)
 		if result == nil {
 			return nil, hir.ReceiverNone
 		}
@@ -320,7 +320,7 @@ func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDe
 			continue
 		}
 		seen[param.Name.Text] = true
-		paramType := a.resolveTypeExpr(param.Type)
+		paramType := a.resolveTypeExprAt(param.Type, typePosParam)
 		if paramType == nil {
 			continue
 		}

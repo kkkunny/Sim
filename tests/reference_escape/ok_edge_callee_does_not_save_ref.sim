@@ -1,0 +1,20 @@
+// 测试内容：E5 传给函数的引用仅调用期间有效，被调函数可正常使用但不得保存
+// 期望：编译并运行成功
+//@ run
+fn helper(r: &i32) -> i32 {
+    let s: &i32 = r
+    return *s + 1
+}
+
+fn main() {
+    let mut x: i32 = 4
+    let v: i32 = helper(&x)
+    x = 5
+    let ok: bool = v == 5 && x == 5
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

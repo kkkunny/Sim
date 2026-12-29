@@ -1,0 +1,8 @@
+// 测试内容：E3 捕获引用的闭包不能作为函数返回值逃逸
+// 期望：编译错误 reference-escape，位置覆盖返回的闭包表达式
+//@ error reference-escape
+fn make(r: &i32) -> () -> i32 {
+    return ⟦fn() -> i32 { return *r }⟧
+}
+
+fn main() {}

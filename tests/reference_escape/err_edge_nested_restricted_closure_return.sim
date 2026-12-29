@@ -1,0 +1,9 @@
+// 测试内容：边界：嵌套闭包传递捕获引用后仍为受限闭包，不能返回
+// 期望：编译错误 reference-escape，位置覆盖外层返回的闭包表达式
+//@ error reference-escape
+fn make(r: &i32) -> () -> i32 {
+    let inner = fn() -> i32 { return *r }
+    return ⟦fn() -> i32 { return inner() }⟧
+}
+
+fn main() {}

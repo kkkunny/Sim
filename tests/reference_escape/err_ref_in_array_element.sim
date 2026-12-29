@@ -1,0 +1,6 @@
+// 测试内容：E2 引用类型不得出现在数组元素类型中
+// 期望：编译错误 reference-escape，位置覆盖数组元素引用类型
+//@ error reference-escape
+fn bad(x: [2]⟦&i32⟧) {}
+
+fn main() {}

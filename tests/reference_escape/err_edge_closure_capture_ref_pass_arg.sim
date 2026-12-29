@@ -1,0 +1,15 @@
+// 测试内容：边界：捕获引用的闭包不能作为实参传给其他函数
+// 期望：编译错误 reference-escape，位置覆盖传递的闭包实参
+//@ error reference-escape
+fn run(f: () -> i32) -> i32 {
+    return f()
+}
+
+fn main() {
+    let x: i32 = 1
+    let r: &i32 = &x
+    let f = fn() -> i32 { return *r }
+    let n: i32 = run(⟦f⟧)
+    let _ = n
+    {}
+}

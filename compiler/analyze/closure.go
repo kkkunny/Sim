@@ -30,12 +30,23 @@ func (a *Analyzer) ensureCapture(closure *hir.Function, b *binding) *hir.Capture
 	default:
 		sourceLocal = b.local
 	}
+	restricted := false
+	if _, ok := b.local.Type.(*types.Ref); ok {
+		restricted = true
+	}
+	if a.restrictedLocals[b.local] {
+		restricted = true
+	}
+	if sourceCapture != nil && sourceCapture.Restricted {
+		restricted = true
+	}
 	capture := &hir.Capture{
 		Name:          b.local.Name,
 		Type:          b.local.Type,
 		Index:         len(closure.Captures),
 		SourceLocal:   sourceLocal,
 		SourceCapture: sourceCapture,
+		Restricted:    restricted,
 	}
 	closure.Captures = append(closure.Captures, capture)
 	cache[b.local] = capture
@@ -45,7 +56,7 @@ func (a *Analyzer) ensureCapture(closure *hir.Function, b *binding) *hir.Capture
 func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 	var resultType types.Type = types.UnitType
 	if expr.Result != nil {
-		resultType = a.resolveTypeExpr(expr.Result)
+		resultType = a.resolveTypeExprAt(expr.Result, typePosForbidden)
 		if resultType == nil {
 			return nil, nil
 		}
@@ -75,7 +86,7 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 			).WithHelp("rename this parameter"))
 			return nil, nil
 		}
-		paramType := a.resolveTypeExpr(param.Type)
+		paramType := a.resolveTypeExprAt(param.Type, typePosParam)
 		if paramType == nil {
 			return nil, nil
 		}
@@ -119,6 +130,12 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 	mark := a.reporter.Mark()
 	body := a.analyzeBlock(expr.Body, scope, expectation{}, false)
 	closure.Body = body
+	for _, capture := range closure.Captures {
+		if capture.Restricted {
+			closure.Restricted = true
+			break
+		}
+	}
 	if expr.Result != nil && !mark.Changed() && blockFlow(body).canFallthrough {
 		diag := report.NewError(
 			tailPosition(expr.Body), report.MissingReturn,

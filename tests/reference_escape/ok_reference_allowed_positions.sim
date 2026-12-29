@@ -1,0 +1,29 @@
+// 测试内容：E1 允许引用出现在局部绑定、参数、函数类型参数、临时表达式与调用实参
+// 期望：编译并运行成功
+//@ run
+fn read(r: &i32) -> i32 {
+    return *r
+}
+
+fn apply(f: (&i32) -> i32, r: &i32) -> i32 {
+    return f(r)
+}
+
+fn bump(x: &i32) -> i32 {
+    return *x + 1
+}
+
+fn main() {
+    let x: i32 = 1
+    let r: &i32 = &x
+    let v: i32 = read(r) + apply(bump, r) + *&x
+    let f = fn(y: i32) -> i32 { return y + *r }
+    let w: i32 = f(2)
+    let ok: bool = v == 4 && w == 3
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

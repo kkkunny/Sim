@@ -28,7 +28,7 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 	var declared types.Type
 	hasAnnotation := stmt.Type != nil
 	if hasAnnotation {
-		declared = a.resolveTypeExpr(stmt.Type)
+		declared = a.resolveTypeExprAt(stmt.Type, typePosLocal)
 		if declared != nil && types.Equal(declared, types.UnitType) {
 			a.reporter.Report(report.NewError(
 				stmt.Type.Position(), report.UnitNotReturnType,
@@ -130,6 +130,9 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 		return nil
 	}
 
+	if a.isRestrictedExpr(init) {
+		a.restrictedLocals[local] = true
+	}
 	b := &binding{local: local, owner: a.currentFunction, exempt: mark.Changed()}
 	scope.bindings[local.Name] = b
 	scope.order = append(scope.order, b)
