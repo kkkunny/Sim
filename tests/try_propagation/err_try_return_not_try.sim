@@ -1,0 +1,13 @@
+// 测试内容：所在函数返回类型不实现 Try 时 ? 报错
+// 期望：编译错误 try-mismatch，位置覆盖 ? 表达式
+//@ error try-mismatch
+fn step() -> Result::<i32, i32> {
+    return Result::Ok(1)
+}
+
+fn bad() -> i32 {
+    let value: i32 = ⟦step()?⟧
+    return value
+}
+
+fn main() {}

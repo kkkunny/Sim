@@ -186,7 +186,7 @@ func builtinTypeArgsKey(args []types.Type) string {
 // BuiltinTrait 返回编译器内建声明的标准库 trait（Copy/Drop/运算符等）。
 func BuiltinTrait(ctx *types.Context, name string) *hir.Trait {
 	switch name {
-	case "Copy", "Drop", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "Not", "PartialEq", "Eq", "PartialOrd", "Ord", "Index":
+	case "Copy", "Drop", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "Not", "PartialEq", "Eq", "PartialOrd", "Ord", "Index", "Try":
 	default:
 		return nil
 	}
@@ -233,6 +233,27 @@ func BuiltinTrait(ctx *types.Context, name string) *hir.Trait {
 			},
 		}
 		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Try":
+		trait.AssocTypes = []*hir.TraitAssocType{{Name: "Output"}, {Name: "Residual"}}
+		output := ctx.Projection(PackagePath+"::Try", "Output")
+		residual := ctx.Projection(PackagePath+"::Try", "Residual")
+		branchResult, _ := Instantiate(ctx, "Result", []types.Type{output, residual})
+		branch := &hir.Function{
+			Name: "branch", Result: branchResult, DisplayName: "Try::branch",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: types.SelfType}},
+			},
+		}
+		fromResidual := &hir.Function{
+			Name: "from_residual", Result: types.SelfType, DisplayName: "Try::from_residual",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "residual", Type: residual}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{
+			{Fn: branch, Receiver: hir.ReceiverValue},
+			{Fn: fromResidual, Receiver: hir.ReceiverNone},
+		}
 	case "Ord":
 		trait.Supertraits = []hir.TraitKey{BuiltinTrait(ctx, "PartialOrd").Key(), BuiltinTrait(ctx, "Eq").Key()}
 		fn := &hir.Function{

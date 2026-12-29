@@ -1004,6 +1004,18 @@ type GroupExpr struct {
 	RParen token.Token
 }
 
+// TryExpr 是后缀错误传播表达式 Expr?。
+type TryExpr struct {
+	Value    Expr
+	Question token.Token
+}
+
+func (*TryExpr) exprNode() {}
+
+func (e *TryExpr) Position() reader.Position {
+	return reader.Mix(e.Value.Position(), e.Question.Pos)
+}
+
 func (*GroupExpr) exprNode() {}
 
 func (e *GroupExpr) Position() reader.Position {

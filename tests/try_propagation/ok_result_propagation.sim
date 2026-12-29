@@ -1,0 +1,70 @@
+// 测试内容：Result 上 ? 的成功值、错误经 From 转换与相同错误类型传播
+// 期望：编译并运行成功
+//@ run
+type Err1 enum {
+    Bad,
+    Missing,
+}
+
+type Err2 enum {
+    Other,
+    Bad,
+    Missing,
+}
+
+impl From::<Err1> for Err2 {
+    fn from(err: Err1) -> Self {
+        return match err {
+            Err1::Bad => Err2::Bad,
+            Err1::Missing => Err2::Missing,
+        }
+    }
+}
+
+fn step(flag: bool) -> Result::<i32, Err1> {
+    if flag {
+        return Result::Ok(7)
+    }
+    return Result::Err(Err1::Bad)
+}
+
+fn run_convert(flag: bool) -> Result::<i32, Err2> {
+    let value: i32 = step(flag)?
+    return Result::Ok(value + 1)
+}
+
+fn run_same(flag: bool) -> Result::<i32, Err1> {
+    let value: i32 = step(flag)?
+    return Result::Ok(value + 2)
+}
+
+fn main() {
+    let a: i32 = match run_convert(true) {
+        Result::Ok(v) => v,
+        Result::Err(_) => 0,
+    }
+    let b: i32 = match run_convert(false) {
+        Result::Ok(_) => 0,
+        Result::Err(err) => match err {
+            Err2::Other => 1,
+            Err2::Bad => 2,
+            Err2::Missing => 3,
+        },
+    }
+    let c: i32 = match run_same(true) {
+        Result::Ok(v) => v,
+        Result::Err(_) => 0,
+    }
+    let d: i32 = match run_same(false) {
+        Result::Ok(_) => 0,
+        Result::Err(err) => match err {
+            Err1::Bad => 4,
+            Err1::Missing => 5,
+        },
+    }
+    if a != 8 || b != 2 || c != 9 || d != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

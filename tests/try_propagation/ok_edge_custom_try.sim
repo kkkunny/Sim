@@ -1,0 +1,92 @@
+// 测试内容：用户自定义 Try 类型可在自身、Result 与 Option 之间求值并传播
+// 期望：编译并运行成功
+//@ run
+type Err1 enum { Bad, Missing }
+type Err2 enum { Other, Bad, Missing }
+
+impl From::<Err1> for Err2 {
+    fn from(err: Err1) -> Self {
+        return match err {
+            Err1::Bad => Err2::Bad,
+            Err1::Missing => Err2::Missing,
+        }
+    }
+}
+
+type MyResult<T, E> enum {
+    Ok: T,
+    Err: E,
+}
+
+impl<T, E> Try for MyResult::<T, E> {
+    type Output = T
+    type Residual = E
+
+    fn branch(self: Self) -> Result::<T, E> {
+        return match self {
+            MyResult::Ok(value) => Result::Ok(value),
+            MyResult::Err(err) => Result::Err(err),
+        }
+    }
+
+    fn from_residual(err: E) -> Self {
+        return MyResult::Err(err)
+    }
+}
+
+fn get_my(flag: bool) -> MyResult::<i32, Err1> {
+    if flag {
+        return MyResult::Ok(11)
+    }
+    return MyResult::Err(Err1::Missing)
+}
+
+fn get_res(flag: bool) -> Result::<i32, Err1> {
+    if flag {
+        return Result::Ok(13)
+    }
+    return Result::Err(Err1::Bad)
+}
+
+fn run_my(flag: bool) -> MyResult::<i32, Err2> {
+    let value: i32 = get_my(flag)?
+    return MyResult::Ok(value + 1)
+}
+
+fn my_to_result(flag: bool) -> Result::<i32, Err2> {
+    let value: i32 = get_my(flag)?
+    return Result::Ok(value + 2)
+}
+
+fn result_to_my(flag: bool) -> MyResult::<i32, Err2> {
+    let value: i32 = get_res(flag)?
+    return MyResult::Ok(value + 3)
+}
+
+fn main() {
+    let a: i32 = match run_my(true) {
+        MyResult::Ok(v) => v,
+        MyResult::Err(_) => 0,
+    }
+    let b: i32 = match run_my(false) {
+        MyResult::Ok(_) => 0,
+        MyResult::Err(err) => match err {
+            Err2::Other => 1,
+            Err2::Bad => 2,
+            Err2::Missing => 3,
+        },
+    }
+    let c: i32 = match my_to_result(true) {
+        Result::Ok(v) => v,
+        Result::Err(_) => 0,
+    }
+    let d: i32 = match result_to_my(true) {
+        MyResult::Ok(v) => v,
+        MyResult::Err(_) => 0,
+    }
+    if a != 12 || b != 3 || c != 13 || d != 16 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

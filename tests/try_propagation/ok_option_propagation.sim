@@ -1,0 +1,40 @@
+// 测试内容：Option 上 ? 的 Some 成功值与 None 提前返回
+// 期望：编译并运行成功
+//@ run
+fn find(flag: bool) -> Option::<i32> {
+    if flag {
+        return Option::Some(4)
+    }
+    return Option::None
+}
+
+fn bump(flag: bool) -> Option::<i32> {
+    let value: i32 = find(flag)?
+    return Option::Some(value + 1)
+}
+
+fn chain(flag: bool) -> Option::<i32> {
+    let a: i32 = bump(flag)?
+    let b: i32 = bump(false)?
+    return Option::Some(a + b)
+}
+
+fn main() {
+    let a: i32 = match bump(true) {
+        Option::Some(v) => v,
+        Option::None => 0,
+    }
+    let b: bool = match bump(false) {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+    let c: bool = match chain(true) {
+        Option::Some(_) => true,
+        Option::None => false,
+    }
+    if a != 5 || b || c {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

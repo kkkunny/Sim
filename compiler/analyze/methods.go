@@ -18,7 +18,10 @@ func (a *Analyzer) lookupTraitByName(name string) *hir.Trait {
 	if tr, ok := a.globTraits[name]; ok {
 		return tr
 	}
-	return nil
+	if _, ok := a.globGenericTraits[name]; ok {
+		return nil
+	}
+	return a.builtinTrait(name)
 }
 
 func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {

@@ -16,6 +16,7 @@ type Lexer struct {
 	invalidAt       int
 	invalidReturned bool
 	lastKind        token.Kind
+	buffered        []token.Token
 }
 
 func New(src *reader.Source, reporter *report.Reporter) *Lexer {
@@ -30,9 +31,34 @@ func New(src *reader.Source, reporter *report.Reporter) *Lexer {
 	return l
 }
 
+func (l *Lexer) nextRawToken() token.Token {
+	if len(l.buffered) > 0 {
+		tok := l.buffered[0]
+		l.buffered = l.buffered[1:]
+		return tok
+	}
+	return l.scanToken()
+}
+
 func (l *Lexer) Scan() token.Token {
 	for {
-		tok := l.scanToken()
+		tok := l.nextRawToken()
+		if tok.Kind == token.Newline && l.lastKind == token.Question {
+			var skipped []token.Token
+			next := l.nextRawToken()
+			for next.Kind == token.Newline {
+				skipped = append(skipped, next)
+				next = l.nextRawToken()
+			}
+			if isQuestionContinuation(next.Kind) {
+				l.buffered = append([]token.Token{next}, l.buffered...)
+				continue
+			}
+			rest := append(skipped, next)
+			l.buffered = append(rest, l.buffered...)
+			l.lastKind = 0
+			return tok
+		}
 		if tok.Kind == token.Newline && isLineContinuation(l.lastKind) {
 			l.lastKind = 0
 			continue
@@ -44,12 +70,25 @@ func (l *Lexer) Scan() token.Token {
 	}
 }
 
+func isQuestionContinuation(kind token.Kind) bool {
+	if isLineContinuation(kind) {
+		return true
+	}
+	switch kind {
+	case token.Dot, token.ColonColon, token.As, token.Question,
+		token.LParen, token.LBracket:
+		return true
+	default:
+		return false
+	}
+}
+
 func isLineContinuation(kind token.Kind) bool {
 	switch kind {
 	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
 		token.BitAnd, token.BitOr, token.BitXor, token.Shl, token.Shr,
 		token.Eq, token.Ne, token.Lt, token.Le, token.Gt, token.Ge,
-		token.AndAnd, token.OrOr, token.Bang, token.Assign, token.FatArrow, token.Comma, token.Arrow:
+		token.AndAnd, token.OrOr, token.Bang, token.Assign, token.FatArrow, token.Comma, token.Arrow, token.Question:
 		return true
 	default:
 		return false
@@ -263,6 +302,8 @@ func (l *Lexer) scanToken() token.Token {
 			return l.single(token.RBrace)
 		case '@':
 			return l.single(token.At)
+		case '?':
+			return l.single(token.Question)
 		}
 		return l.illegalCharacter()
 	}

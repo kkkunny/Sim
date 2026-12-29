@@ -1,0 +1,16 @@
+// 测试内容：Result 错误类型之间缺少 From 实现时 ? 报错
+// 期望：编译错误 missing-trait-impl，位置覆盖 ? 表达式
+//@ error missing-trait-impl
+type Err1 enum { Bad }
+type Err2 enum { Other }
+
+fn step() -> Result::<i32, Err1> {
+    return Result::Err(Err1::Bad)
+}
+
+fn bad() -> Result::<i32, Err2> {
+    let value: i32 = ⟦step()?⟧
+    return Result::Ok(value)
+}
+
+fn main() {}

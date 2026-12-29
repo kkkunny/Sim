@@ -156,8 +156,22 @@ func (a *Analyzer) checkBuiltinGenericImplConflict(gi *genericImpl) bool {
 }
 
 func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
-	if trait == nil || !trait.Builtin || trait.PackagePath != prelude.PackagePath ||
-		len(trait.GenericArgs) != 1 || selfType == nil {
+	if trait == nil || !trait.Builtin || trait.PackagePath != prelude.PackagePath || selfType == nil {
+		return nil
+	}
+	if trait.Name == "Try" && len(trait.GenericArgs) == 0 {
+		if a.genericImplSolving == nil {
+			a.genericImplSolving = make(map[string]bool)
+		}
+		key := "builtin:" + trait.Key().String() + "|" + types.Key(selfType)
+		if a.genericImplSolving[key] {
+			return nil
+		}
+		a.genericImplSolving[key] = true
+		defer delete(a.genericImplSolving, key)
+		return a.findBuiltinTryImpl(trait, selfType)
+	}
+	if len(trait.GenericArgs) != 1 {
 		return nil
 	}
 	switch trait.Name {
@@ -200,7 +214,7 @@ func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *
 	return nil
 }
 
-func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Type, name string, receiver hir.ReceiverKind, result types.Type, params []*hir.Param, body *hir.Block) *hir.TraitImpl {
+func (a *Analyzer) newBuiltinImplFn(displayName string, result types.Type, params []*hir.Param, body *hir.Block) *hir.Function {
 	for _, param := range params {
 		if param != nil && param.Local != nil {
 			param.Local.Used = true
@@ -213,7 +227,7 @@ func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Ty
 		Result:         result,
 		Params:         params,
 		Body:           body,
-		DisplayName:    trait.Name + "::" + name + " for " + selfType.String(),
+		DisplayName:    displayName,
 	}
 	a.hiddenCounter++
 	a.markCompileTimeFunction(fn)
@@ -222,6 +236,27 @@ func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Ty
 	if a.pkg != nil {
 		a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, fn)
 	}
+	return fn
+}
+
+func (a *Analyzer) registerBuiltinTraitImpl(trait *hir.Trait, selfType types.Type, methods map[string]*hir.Method, assocTypes map[string]types.Type) *hir.TraitImpl {
+	impl := &hir.TraitImpl{
+		PackagePath: prelude.PackagePath,
+		Trait:       trait.Key(),
+		SelfType:    selfType,
+		Methods:     methods,
+		AssocTypes:  assocTypes,
+		AssocConsts: make(map[string]*hir.Const),
+	}
+	a.globalImpls = append(a.globalImpls, impl)
+	if a.pkg != nil {
+		a.pkg.Impls = append(a.pkg.Impls, impl)
+	}
+	return impl
+}
+
+func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Type, name string, receiver hir.ReceiverKind, result types.Type, params []*hir.Param, body *hir.Block) *hir.TraitImpl {
+	fn := a.newBuiltinImplFn(trait.Name+"::"+name+" for "+selfType.String(), result, params, body)
 	method := &hir.Method{
 		Fn:          fn,
 		Name:        name,
@@ -230,19 +265,7 @@ func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Ty
 		Receiver:    receiver,
 		PackagePath: a.packagePath,
 	}
-	impl := &hir.TraitImpl{
-		PackagePath: prelude.PackagePath,
-		Trait:       trait.Key(),
-		SelfType:    selfType,
-		Methods:     map[string]*hir.Method{name: method},
-		AssocTypes:  make(map[string]types.Type),
-		AssocConsts: make(map[string]*hir.Const),
-	}
-	a.globalImpls = append(a.globalImpls, impl)
-	if a.pkg != nil {
-		a.pkg.Impls = append(a.pkg.Impls, impl)
-	}
-	return impl
+	return a.registerBuiltinTraitImpl(trait, selfType, map[string]*hir.Method{name: method}, map[string]types.Type{})
 }
 
 func (a *Analyzer) instantiateBuiltinFromIdentity(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {

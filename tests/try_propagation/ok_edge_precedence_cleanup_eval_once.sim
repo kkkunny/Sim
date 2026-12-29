@@ -1,0 +1,51 @@
+// 测试内容：边界：? 最高优先级、操作数只求值一次、提前返回路径正常 Drop
+// 期望：编译并运行成功
+//@ run
+let mut calls: i32 = 0
+let mut dropped: bool = false
+
+type Guard struct {
+    pub value: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        dropped = true
+    }
+}
+
+fn next(flag: bool) -> Result::<i32, i32> {
+    calls = calls + 1
+    if flag {
+        return Result::Ok(6)
+    }
+    return Result::Err(2)
+}
+
+fn add_one(x: i32) -> i32 {
+    return x + 1
+}
+
+fn run(flag: bool) -> Result::<i32, i32> {
+    let guard: Guard = Guard { value: 1 }
+    let seen: i32 = guard.value
+    let _ = seen
+    let value: i32 = next(flag)? + 1
+    return Result::Ok(add_one(value))
+}
+
+fn main() {
+    let ok: i32 = match run(true) {
+        Result::Ok(v) => v,
+        Result::Err(_) => 0,
+    }
+    let fail: i32 = match run(false) {
+        Result::Ok(_) => 0,
+        Result::Err(e) => e,
+    }
+    if ok != 8 || fail != 2 || calls != 2 || !dropped {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

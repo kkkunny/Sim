@@ -584,13 +584,13 @@
   - `From<T>` trait 声明（`fn from(x: T) -> Self`，关联函数）与恒等/显式转换要求
   - `Into<T>` trait 声明（`fn into(self: Self) -> T`）及 `From` 的 blanket impl
   - HIR、LLVM codegen、正向/负向/边界测试
-- [ ] 125. `?` 传播与 Try 协议
+- [x] 125. `?` 传播与 Try 协议
   - 引入 `?` token 后缀语法 `Expr?` 与最高优先级；不是三元运算符
   - `Result::<T, E1>`：`Ok(v)` 求值为 `v`，`Err(err)` 提前返回 `Err(From::from(err))`
   - `?` 要求当前函数返回 `Result::<_, E2>` 且 `E2: From::<E1>`（或 `E1 == E2`）
   - `Option::<T>`：`Some(v)` 求值为 `v`，`None` 提前返回 `None`，要求当前函数返回 `Option::<_>`
   - 禁止跨 `Result`/`Option` 传播（各自只在对应返回类型函数中）
-  - `Try` trait 声明并由编译器识别 `?` 协议（本版只保证 `Result`/`Option` 支持）；用户自定义 `Try` 扩展 `?` 不属于本版要求
+  - `Try` trait 声明并由编译器识别 `?` 协议：关联类型 `Output`/`Residual`、方法 `branch(self: Self) -> Result::<Self::Output, Self::Residual>` 与 `from_residual(residual: Self::Residual) -> Self`；`Result`/`Option` 提供内建实现，用户类型也可实现 `Try` 扩展 `?`（失败残差经 `From` 转换为当前函数返回类型的 `Residual` 后调用 `from_residual`）
   - `?` 提前返回是正常返回路径、局部值正常 Drop
   - HIR、LLVM codegen、正向/负向/边界测试
 

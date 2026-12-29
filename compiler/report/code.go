@@ -48,6 +48,7 @@ const (
 	NotCallable                Code = "not-callable"
 	ArgumentCount              Code = "argument-count"
 	ReturnTypeMismatch         Code = "return-type-mismatch"
+	TryMismatch                Code = "try-mismatch"
 	MissingReturn              Code = "missing-return"
 	UnitNotReturnType          Code = "unit-not-return-type"
 	ChainedComparison          Code = "chained-comparison"
@@ -169,7 +170,7 @@ func CategoryFor(code Code) Category {
 	case ImmutableAssignment, ImmutableFieldAssignment, InvalidAssignmentTarget,
 		InvalidBorrowPlace, ImmutableBorrow, UseAfterMove, InvalidMove, BorrowConflict:
 		return CategoryG4
-	case ReturnTypeMismatch, MissingReturn, MissingMain,
+	case ReturnTypeMismatch, TryMismatch, MissingReturn, MissingMain,
 		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:
 		return CategoryG7
 	case PrivateItem, PrivateField, MissingField, UnknownField,

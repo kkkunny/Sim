@@ -42,15 +42,28 @@ match r { Result::Ok(v) => use_value(v), Result::Err(e) => handle(e) }
 
 规则：
 
-- `e?` 的 `e` 类型必须是下列之一：
-  - `Result::<T, E1>`：若 `e` 是 `Result::Ok(v)`，整个表达式求值为 `v`；若为
-    `Result::Err(err)`，则**提前返回** `Result::Err(From::from(err))`。
-    要求当前函数的返回类型是 `Result::<_, E2>` 且 `E2: From::<E1>`（或 `E1 == E2`）；
-    否则编译错误。
-  - `Option::<T>`：若 `e` 是 `Option::Some(v)`，表达式求值为 `v`；若为 `Option::None`，
-    提前返回 `Option::None`。要求当前函数返回 `Option::<_>`。
-- 不允许跨类型传播（`Result?` 在返回 `Option` 的函数中、`Option?` 在返回 `Result` 的
-  函数中）——必须显式 `match`。
+- `e?` 要求 `e` 的类型 `S` 实现 `Try`，且当前函数返回类型 `R` 也实现 `Try`：
+  - `Try` 声明为
+    ```sim
+    trait Try {
+        type Output
+        type Residual
+        fn branch(self: Self) -> Result::<Self::Output, Self::Residual>
+        fn from_residual(residual: Self::Residual) -> Self
+    }
+    ```
+  - 若 `Try::branch(e)` 为 `Result::Ok(v)`，整个表达式求值为 `v`，类型为 `S::Output`。
+  - 若为 `Result::Err(residual)`，设源残差 `RS = S::Residual`、返回类型残差 `RR = R::Residual`；
+    当 `RS == RR` 时直接调用 `R::from_residual(residual)`，否则要求 `RR: From<RS>`，调用
+    `R::from_residual(From::from(residual))`，然后**提前返回**；不满足时编译错误。
+  - `Result::<T, E1>`：`Output = T`、`Residual = E1`，因此返回 `Result::<_, E2>` 要求
+    `E2: From<E1>`（或 `E1 == E2`）；成功 `Ok(v)` 求值为 `v`，失败提前返回
+    `Result::Err(From::from(err))`。
+  - `Option::<T>`：`Output = T`、`Residual = ()`，`Some(v)` 求值为 `v`，`None` 提前返回
+    `Option::None`；要求当前函数返回 `Option::<_>`。
+  - 用户类型可以实现 `Try` 来扩展 `?`；其残差通过 `From` 与返回类型的残差互操作。
+- 不允许内置 `Result` 与 `Option` 跨类型传播（`Result?` 在返回 `Option` 的函数中、
+  `Option?` 在返回 `Result` 的函数中）——必须显式 `match`。
 - 提前返回是正常返回路径：局部值按 [ownership.md](./ownership.md) 规则正常 `Drop`。
 - `?` 只用于表达式；`match` 仍是显式穷尽处理的主要方式，`?` 是错误传播的简写。
 
@@ -91,9 +104,10 @@ fn parse_all(s: str) -> Result::<i32, MyErr> {
 
 ## 5. Try trait 的定位
 
-- 标准库声明 `Try` trait 供编译器识别 `?` 协议；规范**保证** `Result::<T,E>` 与 `Option::<T>`
-  支持 `?`。
-- 用户自定义类型通过实现 `Try` 扩展 `?` 的能力属于后续版本议题；本版规范只要求上述两种
-  标准库类型的语义与编译检查（见第 3 节）。
+- 标准库声明 `Try` trait 供编译器识别 `?` 协议；`Result::<T,E>` 与 `Option::<T>` 提供内建
+  实现。
+- `Try` 是普通 trait，用户类型也可以实现它来扩展 `?`；`branch` 返回的 `Result::Err` 携带
+  残差，当前函数返回类型必须也实现 `Try`，残差不同时通过 `From<源残差>` 转换到返回类型的
+  `Residual` 后调用其 `from_residual`。
 - `From<T>` 是普通 trait：`trait From<T> { fn from(x: T) -> Self }`；`?` 的错误转换
   必须存在对应的 `From` 实现（显式或恒等），不存在即编译错误。

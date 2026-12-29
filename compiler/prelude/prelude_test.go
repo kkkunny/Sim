@@ -3,6 +3,7 @@ package prelude_test
 import (
 	"testing"
 
+	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/types"
 )
@@ -54,6 +55,25 @@ func TestBuiltinGenericTraits(t *testing.T) {
 	}
 	if prelude.BuiltinGenericTrait("From", nil) != nil {
 		t.Fatal("wrong arity must be rejected")
+	}
+}
+
+func TestBuiltinTryTrait(t *testing.T) {
+	ctx := types.NewContext()
+	try := prelude.BuiltinTrait(ctx, "Try")
+	if try == nil || try.Name != "Try" || len(try.AssocTypes) != 2 || len(try.Methods) != 2 {
+		t.Fatalf("Try trait = %+v", try)
+	}
+	if try.AssocTypes[0].Name != "Output" || try.AssocTypes[1].Name != "Residual" {
+		t.Fatalf("Try associated types = %+v", try.AssocTypes)
+	}
+	branch := try.Methods[0]
+	if branch.Fn == nil || branch.Fn.Name != "branch" || branch.Receiver != hir.ReceiverValue {
+		t.Fatalf("Try::branch = %+v", branch)
+	}
+	fromResidual := try.Methods[1]
+	if fromResidual.Fn == nil || fromResidual.Fn.Name != "from_residual" || fromResidual.Receiver != hir.ReceiverNone {
+		t.Fatalf("Try::from_residual = %+v", fromResidual)
 	}
 }
 

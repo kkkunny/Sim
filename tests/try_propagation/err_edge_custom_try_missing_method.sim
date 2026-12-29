@@ -1,0 +1,21 @@
+// 测试内容：自定义 Try 实现缺少必需方法时报错
+// 期望：编译错误 missing-trait-item，位置覆盖 impl 目标类型
+//@ error missing-trait-item
+type MyResult enum {
+    Ok: i32,
+    Err: i32,
+}
+
+impl Try for ⟦MyResult⟧ {
+    type Output = i32
+    type Residual = i32
+
+    fn branch(self: Self) -> Result::<i32, i32> {
+        return match self {
+            MyResult::Ok(value) => Result::Ok(value),
+            MyResult::Err(err) => Result::Err(err),
+        }
+    }
+}
+
+fn main() {}

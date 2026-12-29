@@ -262,6 +262,8 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result, actual = a.analyzeConstExpr(e, expected)
 	case *ast.GroupExpr:
 		return a.analyzeExprWith(e.Value, expected)
+	case *ast.TryExpr:
+		result, actual = a.analyzeTryExpr(e, expectedType)
 	case *ast.FnExpr:
 		result, actual = a.analyzeFnExpr(e)
 	}

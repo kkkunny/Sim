@@ -81,6 +81,7 @@ const (
 	LBrace
 	RBrace
 	At
+	Question
 )
 
 func (k Kind) String() string {
@@ -237,6 +238,8 @@ func (k Kind) String() string {
 		return "'}'"
 	case At:
 		return "'@'"
+	case Question:
+		return "'?'"
 	default:
 		return fmt.Sprintf("token(%d)", k)
 	}

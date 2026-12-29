@@ -450,6 +450,10 @@ func walkExpr(expr Expr, visitor Visitor) {
 		if e != nil && e.Value != nil {
 			walkExpr(e.Value, visitor)
 		}
+	case *TryExpr:
+		if e != nil && e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported expression %T", expr))
 	}

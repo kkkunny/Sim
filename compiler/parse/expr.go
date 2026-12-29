@@ -348,6 +348,10 @@ func (p *Parser) parsePostfix() ast.Expr {
 			if p.failed {
 				return nil
 			}
+		case token.Question:
+			question := p.current
+			p.advance()
+			expr = &ast.TryExpr{Value: expr, Question: question}
 		case token.ColonColon:
 			if p.peekToken(1).Kind != token.Lt {
 				return expr

@@ -405,6 +405,9 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 		b.WriteByte('(')
 		printASTExpr(b, e.Value)
 		b.WriteByte(')')
+	case *ast.TryExpr:
+		printASTExpr(b, e.Value)
+		b.WriteByte('?')
 	}
 }
 

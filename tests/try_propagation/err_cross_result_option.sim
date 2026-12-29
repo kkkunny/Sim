@@ -1,0 +1,13 @@
+// 测试内容：禁止 Option 的值在返回 Result 的函数中传播
+// 期望：编译错误 try-mismatch，位置覆盖 ? 表达式
+//@ error try-mismatch
+fn get() -> Option::<i32> {
+    return Option::Some(1)
+}
+
+fn bad() -> Result::<i32, i32> {
+    let value: i32 = ⟦get()?⟧
+    return Result::Ok(value)
+}
+
+fn main() {}

@@ -1,0 +1,7 @@
+// 测试内容：对未实现 Try 的类型使用 ? 报缺失 trait 实现
+// 期望：编译错误 missing-trait-impl，位置覆盖 ? 表达式
+//@ error missing-trait-impl
+fn main() {
+    let value: i32 = ⟦1?⟧
+    let _ = value
+}

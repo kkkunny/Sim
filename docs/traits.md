@@ -131,7 +131,7 @@ marker trait 没有方法，只表示编译期性质：
 | `a < b` 等 | `PartialOrd`（`Ord` 为全序） | `fn partial_cmp(self: &Self, rhs: &Self) -> Option::<Ordering>` |
 | `a[i]`（用户类型） | `Index` | `type Output; fn index(self: &Self, i: usize) -> Self::Output` |
 | `for x in e` | `IntoIterator` | 见标准库 |
-| `e?` | `Try` | 见 [errors.md](./errors.md) |
+| `e?` | `Try` | `type Output; type Residual; fn branch(self: Self) -> Result::<Self::Output, Self::Residual>; fn from_residual(residual: Self::Residual) -> Self`（见 [errors.md](./errors.md)） |
 | `a += b` 等复合赋值 | 对应二元 trait | 要求 `a` 为可变 place，等价于单次求值 `a = a op b` |
 
 说明：

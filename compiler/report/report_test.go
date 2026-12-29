@@ -163,7 +163,7 @@ func TestCategoryForAllCodes(t *testing.T) {
 		IntegerLiteralOutOfRange, InvalidIntegerLiteral, InvalidFloatLiteral,
 		FloatLiteralOutOfRange, InvalidCharLiteral, UnterminatedChar,
 		UnterminatedString, InvalidEscape, UnknownIdentifier, NotCallable,
-		ArgumentCount, ReturnTypeMismatch, MissingReturn, UnitNotReturnType,
+		ArgumentCount, ReturnTypeMismatch, TryMismatch, MissingReturn, UnitNotReturnType,
 		ChainedComparison, BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop,
 		UnsupportedForIn, DuplicateLocal, UnusedLocal, InvalidAssignmentTarget,
 		ImmutableAssignment, UnitNotStorable, MissingLetTypeOrValue, MissingZeroValue,

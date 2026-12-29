@@ -482,6 +482,22 @@ func (a *Analyzer) substituteTraitType(t types.Type, selfType types.Type, impl *
 			}
 		}
 		return t
+	case *types.Nominal:
+		if len(t.TypeArgs) == 0 {
+			return t
+		}
+		args := make([]types.Type, len(t.TypeArgs))
+		changed := false
+		for i, arg := range t.TypeArgs {
+			args[i] = a.substituteTraitType(arg, selfType, impl)
+			if !types.Equal(args[i], arg) {
+				changed = true
+			}
+		}
+		if !changed {
+			return t
+		}
+		return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
 	case *types.Ref:
 		return a.typeCtx.Ref(a.substituteTraitType(t.Elem, selfType, impl), t.Mutable)
 	case *types.Tuple:

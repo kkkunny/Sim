@@ -80,7 +80,7 @@ type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 | `Debug` | `fn debug(self: &Self) -> str` | 调试表示 |
 | `From<T>` | `fn from(x: T) -> Self` | 转换；`?` 的错误转换依赖它 |
 | `Into<T>` | `fn into(self: Self) -> T` | 由 `From` 的 blanket impl 提供 |
-| `Try` | 编译器识别 | `?` 协议；规范保证 `Result`/`Option` 实现 |
+| `Try` | `type Output; type Residual; fn branch(self: Self) -> Result::<Self::Output, Self::Residual>; fn from_residual(residual: Self::Residual) -> Self` | `?` 协议；`Result`/`Option` 内建实现，用户类型可自定义实现 |
 | `Add` `Sub` `Mul` `Div` `Rem` | 二元算术（见 traits.md 第 6 节） | 内建数值类型实现 |
 | `Neg` `Not` | 一元算术/逻辑 | 内建数值/`bool` 实现 |
 | `BitAnd` `BitOr` `BitXor` `Shl` `Shr` | 位运算 | 内建整数实现 |
