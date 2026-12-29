@@ -1,1 +1,19 @@
 // 标准库 prelude 包：由编译器自动导入每个包。
+
+@opaque
+type File
+
+@import(stderr)
+let STDERR: File
+
+@import(fwrite)
+fn __panic_write(s: str, nmemb: usize, stream: File) -> usize
+
+@import(abort)
+fn __panic_abort() -> unit
+
+pub fn panic(msg: str) {
+    let _ = __panic_write(msg, 1, STDERR)
+    let _ = __panic_write("\n", 1, STDERR)
+    __panic_abort()
+}

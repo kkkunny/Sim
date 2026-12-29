@@ -203,6 +203,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
+		if a.rejectReservedStdNames(fileDecl) {
+			continue
+		}
 		switch decl := fileDecl.(type) {
 		case *ast.FnDecl:
 			attrs := a.validateAttrs(decl.Attrs, decl)

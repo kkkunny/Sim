@@ -654,7 +654,7 @@
   - 标准库受全部语言保证约束
   - 库函数/标准库可恢复失败返回 `Result`/`Option`；无检查 API 显式命名并说明 trap 条件/文档化
   - 分析与正向/负向/边界测试
-- [ ] 134. `panic(msg: str)` 标准库函数
+- [x] 134. `panic(msg: str)` 标准库函数
   - `panic(msg: str)` 标准库函数声明（`std::prelude` 可见、唯一 panic 入口，唯一声明在 `std`）
   - 立即终止、不展开栈、不执行任何 `Drop`、不可捕获/恢复
   - 无 `throw`/`catch`/`try` 块、无 unwind/析构展开

@@ -1,0 +1,22 @@
+// 测试内容：panic 立即终止且不展开栈、不执行任何 Drop
+// 期望：编译成功并因 panic 终止（trap 信号）
+//@ trap
+@import(_exit)
+fn c_exit(code: i32) -> unit
+
+type Guard struct {
+    flag: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        c_exit(7)
+    }
+}
+
+fn main() {
+    let guard = Guard { flag: true }
+    let seen: bool = guard.flag
+    let _ = seen
+    panic("boom")
+}

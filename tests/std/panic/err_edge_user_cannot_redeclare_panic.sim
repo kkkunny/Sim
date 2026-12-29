@@ -1,0 +1,7 @@
+// 测试内容：边界：panic 只在标准库中声明，用户包不能重定义
+// 期望：编译错误 duplicate-declaration，位置覆盖用户声明名
+//@ error duplicate-declaration
+fn ⟦panic⟧(msg: str) {
+}
+
+fn main() {}
