@@ -1,0 +1,19 @@
+// 测试内容：边界：标准库模块不通过隐式全局可变状态工作，用户代码可独立验证纯函数行为
+// 期望：编译并运行成功
+//@ run
+use std::prelude as p
+use std::meta
+use std::io
+
+fn twice(x: i32) -> i32 {
+    return x + x
+}
+
+fn main() {
+    let v: i32 = twice(4)
+    if v != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

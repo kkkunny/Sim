@@ -1,0 +1,7 @@
+// 测试内容：边界：std::meta 类型内省只能在编译期使用，运行期调用报错
+// 期望：编译错误 const-eval-error
+//@ error const-eval-error
+fn main() {
+    let bad: bool = ⟦std::meta::has_trait(i32, Copy)⟧
+    let _ = bad
+}
