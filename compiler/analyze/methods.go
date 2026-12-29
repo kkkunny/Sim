@@ -38,7 +38,7 @@ func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
 
 func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
 	for _, impl := range a.globalImpls {
-		if impl.Trait == trait && types.Equal(impl.SelfType, selfType) {
+		if sameTrait(impl.Trait, trait) && types.Equal(impl.SelfType, selfType) {
 			return impl
 		}
 	}

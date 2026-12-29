@@ -1,0 +1,15 @@
+// 测试内容：Copy 结构条件检查不依赖 impl 书写顺序，嵌套类型稍后实现 Copy 也可通过
+// 期望：编译并运行成功
+//@ run
+type Outer struct {
+    inner: Inner,
+}
+
+type Inner struct {
+    x: i32,
+}
+
+impl Copy for Outer {}
+impl Copy for Inner {}
+
+fn main() {}

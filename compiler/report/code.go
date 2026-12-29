@@ -105,6 +105,7 @@ const (
 	OrphanImpl                 Code = "orphan-impl"
 	TraitImplConflict          Code = "trait-impl-conflict"
 	MissingSupertraitImpl      Code = "missing-supertrait-impl"
+	NotCopy                    Code = "not-copy"
 	UnusedMustUse              Code = "unused-must-use"
 )
 
@@ -160,7 +161,7 @@ func CategoryFor(code Code) Category {
 	case PrivateItem, PrivateField, MissingField, UnknownField,
 		InvalidFieldAccess, NotStruct:
 		return CategoryG8
-	case MissingTraitItem, UnknownTraitItem, TraitSignatureMismatch, InherentImplForeign, InvalidInherentItem, DuplicateInherentItem, UnknownAssociatedFunction, MissingTraitImpl, AssociatedFunctionAsMethod, InvalidReceiver, MethodNotFound, AmbiguousMethod, UnknownAssociatedItem, OrphanImpl, TraitImplConflict, MissingSupertraitImpl:
+	case MissingTraitItem, UnknownTraitItem, TraitSignatureMismatch, InherentImplForeign, InvalidInherentItem, DuplicateInherentItem, UnknownAssociatedFunction, MissingTraitImpl, AssociatedFunctionAsMethod, InvalidReceiver, MethodNotFound, AmbiguousMethod, UnknownAssociatedItem, OrphanImpl, TraitImplConflict, MissingSupertraitImpl, NotCopy:
 		return CategoryG10
 	case MissingZeroValue:
 		return CategoryG9

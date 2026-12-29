@@ -1,0 +1,10 @@
+// 测试内容：&mut T 不是 Copy，含该字段的 struct 不能实现 Copy
+// 期望：编译错误 not-copy，位置覆盖 Copy impl 的目标类型
+//@ error not-copy
+type Bad struct {
+    r: &mut i32,
+}
+
+impl Copy for ⟦Bad⟧ {}
+
+fn main() {}

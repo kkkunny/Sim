@@ -172,6 +172,9 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 		if trait, ok := a.globTraits[name.Text]; ok {
 			return trait
 		}
+		if trait := a.builtinTrait(name.Text); trait != nil {
+			return trait
+		}
 	}
 	if len(ref.Segments) > 1 {
 		exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
@@ -329,4 +332,20 @@ func (a *Analyzer) checkTraitCycles() {
 	for _, sym := range a.traitOrder {
 		visit(sym.hir)
 	}
+}
+
+func (a *Analyzer) builtinTrait(name string) *hir.Trait {
+	if name != "Copy" {
+		return nil
+	}
+	if trait := a.builtinTraits[name]; trait != nil {
+		return trait
+	}
+	trait := &hir.Trait{Name: name, PackagePath: "std"}
+	a.builtinTraits[name] = trait
+	return trait
+}
+
+func isCopyTrait(trait *hir.Trait) bool {
+	return trait != nil && trait.Name == "Copy"
 }

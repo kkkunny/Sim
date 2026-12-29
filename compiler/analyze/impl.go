@@ -77,6 +77,9 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	pkg.Impls = append(pkg.Impls, impl)
 	a.globalImpls = append(a.globalImpls, impl)
 	a.pendingSupertraitChecks = append(a.pendingSupertraitChecks, impl)
+	if isCopyTrait(trait) {
+		a.pendingCopyChecks = append(a.pendingCopyChecks, impl)
+	}
 	a.currentImpl = impl
 	a.implSelf = target
 	a.currentTrait = trait

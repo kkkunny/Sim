@@ -34,6 +34,7 @@ type Analyzer struct {
 	globConsts              map[string]*hir.Const
 	globTypes               map[string]types.Type
 	globTraits              map[string]*hir.Trait
+	builtinTraits           map[string]*hir.Trait
 	globFunctions           map[string]*hir.Function
 	constMode               bool
 	currentFunction         *hir.Function
@@ -46,6 +47,7 @@ type Analyzer struct {
 	globalImpls             []*hir.TraitImpl
 	globalMethods           []*hir.Method
 	pendingSupertraitChecks []*hir.TraitImpl
+	pendingCopyChecks       []*hir.TraitImpl
 	loops                   []*loopInfo
 	hiddenFunctions         []*hir.Function
 	zeroFunctions           map[types.Type]*hir.Function
@@ -67,6 +69,7 @@ func New(reporter *report.Reporter) *Analyzer {
 		globConsts:       make(map[string]*hir.Const),
 		globTypes:        make(map[string]types.Type),
 		globTraits:       make(map[string]*hir.Trait),
+		builtinTraits:    make(map[string]*hir.Trait),
 		globFunctions:    make(map[string]*hir.Function),
 	}
 }
@@ -321,6 +324,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		a.processImpl(decl, pkg)
 	}
 	a.checkImplSupertraits()
+	a.checkCopyImpls()
 
 	for _, sym := range a.constsOrder {
 		if sym.state == constUnvisited {

@@ -343,7 +343,7 @@
   - 标准库实现遵守孤儿规则
 
 ### 7.3 marker trait 与内建语义
-- [ ] 92. `Copy` marker trait 与 `impl Copy for T {}`
+- [x] 92. `Copy` marker trait 与 `impl Copy for T {}`
   - `Copy` marker trait 声明与 `impl Copy for T {}` 语法
   - `Copy` 结构条件检查：不实现 `Drop`、字段/负载/元素全为 `Copy`
   - 内建 `Copy` 类型清单与聚合类型显式 `impl Copy`

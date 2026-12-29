@@ -1,0 +1,19 @@
+// 测试内容：字段/元素全为内建 Copy 类型的 struct 可显式 impl Copy
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    a: i32,
+    b: bool,
+}
+
+impl Copy for Pair {}
+
+type Holder struct {
+    pair: Pair,
+    arr: [2]i32,
+    tup: (i32, i32),
+}
+
+impl Copy for Holder {}
+
+fn main() {}
