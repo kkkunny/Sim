@@ -144,22 +144,55 @@ type Function struct {
 	DisplayName    string
 	HiddenEnv      bool
 	Restricted     bool // 捕获受限值时该闭包为受限值（E3）
+	Escapes        bool // 闭包值逃逸出当前函数（返回/存入聚合/作为实参）
+	Once           bool // 闭包体会移出 Move 捕获，只能成功调用一次
 	Captures       []*Capture
 }
 
+type CaptureMode uint8
+
+const (
+	CaptureNone CaptureMode = iota
+	CaptureCopy
+	CaptureShared
+	CaptureMut
+	CaptureMove
+)
+
+func (m CaptureMode) String() string {
+	switch m {
+	case CaptureCopy:
+		return "copy"
+	case CaptureShared:
+		return "shared"
+	case CaptureMut:
+		return "mut"
+	case CaptureMove:
+		return "move"
+	default:
+		return "none"
+	}
+}
+
 type Capture struct {
-	Name          string
-	Type          types.Type
-	Index         int
-	SourceLocal   *Local
-	SourceCapture *Capture
-	Restricted    bool // 捕获了引用或受限闭包时为受限值
+	Name            string
+	Type            types.Type
+	Index           int
+	SourceLocal     *Local
+	SourceCapture   *Capture
+	Restricted      bool // 该捕获使闭包成为受限闭包（E3）
+	ValueRestricted bool // 被捕获的变量值本身是引用/受限闭包
+	Mode            CaptureMode
+	OriginLocal     *Local // 最初被捕获的外层局部（用于可变性与生命周期检查）
+	PlaceLocal      *Local // 闭包体内表示该捕获的合成局部
 }
 
 type CaptureRef struct {
 	Pos     reader.Position
 	Capture *Capture
 	Type    types.Type
+	// Move 标记该捕获字段的读取执行所有权移动（语义分析设置）。
+	Move bool
 }
 
 func (*CaptureRef) exprNode()                   {}

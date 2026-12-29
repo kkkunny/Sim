@@ -17,6 +17,15 @@ type placeMutResult struct {
 // 根绑定不可变、字段未声明 mut、或经由共享引用访问。
 func (a *Analyzer) placeMutability(expr hir.Expr) placeMutResult {
 	switch e := expr.(type) {
+	case *hir.CaptureRef:
+		if e.Capture == nil || e.Capture.OriginLocal == nil {
+			return placeMutResult{}
+		}
+		origin := e.Capture.OriginLocal
+		if origin.Mutable {
+			return placeMutResult{mutable: true, root: origin}
+		}
+		return placeMutResult{mutable: false, root: origin, rootImmutable: true}
 	case *hir.LocalRef:
 		if e.Local == nil {
 			return placeMutResult{}

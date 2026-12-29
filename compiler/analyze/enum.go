@@ -192,10 +192,6 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 			a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
 			return nil, nil
 		}
-		if a.isRestrictedExpr(payload) {
-			a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
-			return nil, nil
-		}
 		return &hir.EnumLit{
 			Pos:          expr.Position(),
 			Type:         n,
@@ -234,10 +230,6 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 		}
 		if typeContainsForbiddenRef(payloadType) {
 			a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
-			return nil, nil
-		}
-		if a.isRestrictedExpr(payload) {
-			a.reportRestrictedEscape(expr.Args[0].Position(), "be stored in an enum payload")
 			return nil, nil
 		}
 		instance, _ := types.InstantiatePreludeGeneric("Option", []types.Type{payloadType})

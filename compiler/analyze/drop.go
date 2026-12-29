@@ -63,6 +63,8 @@ func (a *Analyzer) needsDropTypeVisiting(t types.Type, visiting map[types.Type]b
 		return false
 	case *types.Array:
 		return t.Length > 0 && a.needsDropTypeVisiting(t.Elem, visiting)
+	case *types.Function:
+		return true
 	default:
 		return false
 	}

@@ -1,0 +1,22 @@
+// 测试内容：闭包体内消费外层非 Copy 变量时采用移动捕获，闭包返回捕获值一次
+// 期望：编译并运行成功
+//@ run
+fn make() -> () -> str {
+    let s: str = "hello"
+    return fn() -> str { return s }
+}
+
+fn main() {
+    let f = make()
+    let v: str = f()
+    let ok: bool = match v {
+        "hello" => true,
+        _ => false,
+    }
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

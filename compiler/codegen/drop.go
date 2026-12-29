@@ -88,6 +88,8 @@ func (s *sharedCodegen) needsDropVisiting(t types.Type, visiting map[types.Type]
 		return false
 	case *types.Array:
 		return t.Length > 0 && s.needsDropVisiting(t.Elem, visiting)
+	case *types.Function:
+		return true
 	default:
 		return false
 	}
@@ -117,6 +119,7 @@ type dropNode struct {
 	method      *hir.Method
 	enumPayload bool
 	wholeArray  bool
+	funcValue   bool
 	flag        ir.Alloca
 	hasFlag     bool
 	children    []dropChild
@@ -224,6 +227,10 @@ func (g *functionGenerator) buildDropNode(t types.Type, name string) (*dropNode,
 			}
 			node.enumPayload = true
 		}
+	case *types.Function:
+		node.flag = g.newDropFlag(name + ".drop")
+		node.hasFlag = true
+		node.funcValue = true
 	}
 	if !node.hasFlag && len(node.children) == 0 && node.method == nil {
 		return nil, nil
@@ -337,6 +344,11 @@ func (g *functionGenerator) dropNodeAt(ptr llvm.Value[llvm.PtrT], node *dropNode
 				return err
 			}
 		}
+		if node.funcValue {
+			if err := g.dropFunctionValue(ptr); err != nil {
+				return err
+			}
+		}
 		if !g.term {
 			g.builder.Br(mergeBlock)
 		}
@@ -425,9 +437,44 @@ func (g *functionGenerator) dropValueAt(ptr llvm.Value[llvm.PtrT], typ types.Typ
 		return g.dropArray(ptr, t)
 	case *types.Enum:
 		return g.dropEnumPayload(ptr, t)
+	case *types.Function:
+		return g.dropFunctionValue(ptr)
 	default:
 		return nil
 	}
+}
+
+func (g *functionGenerator) dropFunctionValue(ptr llvm.Value[llvm.PtrT]) error {
+	pairType := g.ctx.Struct([]llvm.AnyType{g.ctx.Ptr(0), g.ctx.Ptr(0)}, false)
+	zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+	one := g.ctx.ConstInt(g.ctx.Int(32), 1).Value
+	envPtrField := g.builder.GEP(pairType, ptr, []llvm.ValueRef[llvm.IntT]{zero, one}, "")
+	loadedEnv := g.builder.Load[llvm.DynT](envPtrField, g.ctx.Ptr(0).DynType(), "closure.env")
+	env, err := loadedEnv.Value.As[llvm.PtrT]()
+	if err != nil {
+		return err
+	}
+	nonNull := g.builder.IsNotNull(env.Dyn(), "")
+	thenBlock := g.fn.NewBlock("drop.closure.then")
+	mergeBlock := g.fn.NewBlock("drop.closure.merge")
+	g.builder.CondBr(nonNull, thenBlock, mergeBlock)
+	g.builder.MoveToEnd(thenBlock)
+	g.term = false
+	headerType := g.ctx.Struct([]llvm.AnyType{g.ctx.Ptr(0), g.ctx.Int(1)}, false)
+	dropFnField := g.builder.GEP(headerType, env, []llvm.ValueRef[llvm.IntT]{zero, zero}, "")
+	loadedDrop := g.builder.Load[llvm.DynT](dropFnField, g.ctx.Ptr(0).DynType(), "closure.dropfn")
+	dropFn, err := loadedDrop.Value.As[llvm.PtrT]()
+	if err != nil {
+		return err
+	}
+	sig := g.ctx.Fn(g.ctx.Void(), []llvm.AnyType{g.ctx.Ptr(0)}, false)
+	g.builder.CallIndirect[llvm.VoidT](dropFn, sig, []llvm.AnyValue{env.Dyn()}, "")
+	if !g.term {
+		g.builder.Br(mergeBlock)
+	}
+	g.builder.MoveToEnd(mergeBlock)
+	g.term = false
+	return nil
 }
 
 func (g *functionGenerator) dropStructFields(ptr llvm.Value[llvm.PtrT], parent types.Type, st *types.Struct) error {

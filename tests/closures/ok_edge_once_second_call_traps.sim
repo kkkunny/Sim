@@ -1,0 +1,12 @@
+// 测试内容：边界：消费捕获值的闭包第二次调用确定性 trap
+// 期望：编译成功并因第二次调用 trap
+//@ trap
+fn main() {
+    let s: str = "hello"
+    let f = fn() -> str { return s }
+    let a: str = f()
+    let b: str = f()
+    let _ = a
+    let _ = b
+    {}
+}

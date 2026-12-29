@@ -42,9 +42,6 @@ func (a *Analyzer) analyzeReturn(stmt *ast.ReturnStmt) *hir.ReturnStmt {
 			reason: fmt.Sprintf("function `%s` is declared to return `%s` here", functionDisplayName(fn), fn.Result),
 			code:   report.ReturnTypeMismatch,
 		})
-		if a.isRestrictedExpr(value) {
-			a.reportRestrictedEscape(value.Position(), "be returned from the current function")
-		}
 	}
 	return &hir.ReturnStmt{Value: value, Pos: stmt.Position()}
 }

@@ -141,10 +141,6 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 				okFields = false
 				continue
 			}
-			if a.isRestrictedExpr(value) {
-				a.reportRestrictedEscape(provided[i].Value.Position(), "be stored in a struct field")
-				okFields = false
-			}
 		}
 	}
 	if !okFields {
@@ -241,7 +237,12 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 			return nil, nil, nil, false
 		}
 		if a.currentFunction != nil && a.currentFunction.HiddenEnv && b.owner != a.currentFunction {
-			return nil, nil, nil, false
+			b.local.Used = true
+			if b.local.Type == nil {
+				return &hir.LocalRef{Pos: e.Position(), Local: b.local}, nil, nil, true
+			}
+			capture := a.ensureCapture(a.currentFunction, b)
+			return &hir.CaptureRef{Pos: e.Position(), Capture: capture, Type: b.local.Type}, b.local.Type, b.local, true
 		}
 		b.local.Used = true
 		if b.local.Type == nil {

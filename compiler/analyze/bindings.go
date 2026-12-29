@@ -130,9 +130,6 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 		return nil
 	}
 
-	if a.isRestrictedExpr(init) {
-		a.restrictedLocals[local] = true
-	}
 	b := &binding{local: local, owner: a.currentFunction, exempt: mark.Changed()}
 	scope.bindings[local.Name] = b
 	scope.order = append(scope.order, b)

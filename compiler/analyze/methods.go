@@ -366,9 +366,6 @@ func (a *Analyzer) finishMethodCall(expr *ast.CallExpr, method *hir.Method, recv
 			code:   report.ArgumentTypeMismatch,
 		})
 		value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, param.Local.Type)
-		if a.isRestrictedExpr(value) {
-			a.reportRestrictedEscape(argExpr.Position(), "be passed to another function")
-		}
 		args = append(args, value)
 	}
 	return &hir.CallExpr{

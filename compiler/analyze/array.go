@@ -200,12 +200,6 @@ func (a *Analyzer) analyzeArrayLit(expr *ast.ArrayLit, expected expectation) (hi
 		a.reportReferenceEscape(expr.Elems[0].Position(), "reference type is not allowed in array elements")
 		return nil, nil
 	}
-	for i, value := range values {
-		if a.isRestrictedExpr(value) {
-			a.reportRestrictedEscape(expr.Elems[i].Position(), "be stored in an array")
-			return nil, nil
-		}
-	}
 	if expectedArray != nil {
 		return &hir.ArrayLit{Pos: expr.Position(), Elems: values, Type: expectedArray}, expectedArray
 	}
@@ -340,10 +334,6 @@ func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected expectation) (hir.E
 	for i, elemType := range elemTypes {
 		if typeContainsForbiddenRef(elemType) {
 			a.reportReferenceEscape(expr.Elems[i].Position(), "reference type is not allowed in tuple elements")
-			return nil, nil
-		}
-		if a.isRestrictedExpr(elems[i]) {
-			a.reportRestrictedEscape(expr.Elems[i].Position(), "be stored in a tuple")
 			return nil, nil
 		}
 	}

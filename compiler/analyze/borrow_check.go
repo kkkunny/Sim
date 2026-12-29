@@ -141,16 +141,18 @@ type borrowLoop struct {
 }
 
 type borrowChecker struct {
-	reporter      *report.Reporter
-	live          *liveChecker
-	siteLoan      map[*hir.BorrowExpr]int
-	infos         map[int]*loanInfo
-	nextLoanID    int
-	nextTempScope int
-	loops         []*borrowLoop
-	captureLoan   map[*hir.Capture]int
-	captureLocal  map[*hir.Capture]*hir.Local
-	scopes        *lexicalScopes
+	reporter        *report.Reporter
+	live            *liveChecker
+	siteLoan        map[*hir.BorrowExpr]int
+	infos           map[int]*loanInfo
+	nextLoanID      int
+	nextTempScope   int
+	loops           []*borrowLoop
+	captureLoan     map[*hir.Capture]int
+	captureLocal    map[*hir.Capture]*hir.Local
+	modeCaptureLoan map[*hir.Capture]int
+	captureSiteLoan map[*hir.Capture]int
+	scopes          *lexicalScopes
 }
 
 type borrowRefValue struct {
@@ -191,12 +193,14 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 		lc := newLiveChecker()
 		lc.computeFunction(fn)
 		bc := &borrowChecker{
-			reporter:     a.reporter,
-			live:         lc,
-			siteLoan:     make(map[*hir.BorrowExpr]int),
-			infos:        make(map[int]*loanInfo),
-			captureLoan:  make(map[*hir.Capture]int),
-			captureLocal: make(map[*hir.Capture]*hir.Local),
+			reporter:        a.reporter,
+			live:            lc,
+			siteLoan:        make(map[*hir.BorrowExpr]int),
+			infos:           make(map[int]*loanInfo),
+			captureLoan:     make(map[*hir.Capture]int),
+			captureLocal:    make(map[*hir.Capture]*hir.Local),
+			modeCaptureLoan: make(map[*hir.Capture]int),
+			captureSiteLoan: make(map[*hir.Capture]int),
 		}
 		bc.checkFunction(fn)
 	}
@@ -211,6 +215,23 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 func (c *borrowChecker) checkFunction(fn *hir.Function) {
 	c.scopes = collectLexicalScopes(fn)
 	state := newBorrowState()
+	// 为闭包的共享/可变借用捕获建立闭包调用期间的合成 loan。
+	for _, cap := range fn.Captures {
+		if cap == nil || (cap.Mode != hir.CaptureShared && cap.Mode != hir.CaptureMut) {
+			continue
+		}
+		owner := cap.OriginLocal
+		if owner == nil {
+			owner = cap.PlaceLocal
+		}
+		if owner == nil {
+			continue
+		}
+		pos := owner.Pos
+		id := c.newLoanInfo(borrowPlace{local: owner}, cap.Mode == hir.CaptureMut, nil, pos)
+		state.active[id] = true
+		c.modeCaptureLoan[cap] = id
+	}
 	// 为引用参数建立合成 loan，表示函数调用期间指向外部 place 的借用。
 	for _, param := range fn.Params {
 		if param == nil || param.Local == nil {
@@ -835,6 +856,32 @@ func (c *borrowChecker) resolvePlace(expr hir.Expr, s *borrowState) borrowPlaceR
 			throughRef: base.throughRef,
 			known:      true,
 		}
+	case *hir.CaptureRef:
+		if e.Capture == nil {
+			return borrowPlaceResult{}
+		}
+		switch e.Capture.Mode {
+		case hir.CaptureShared, hir.CaptureMut:
+			id := c.modeCaptureLoan[e.Capture]
+			info := c.infos[id]
+			if info == nil || len(info.places) == 0 {
+				return borrowPlaceResult{}
+			}
+			return borrowPlaceResult{
+				places:     append([]borrowPlace(nil), info.places...),
+				parents:    map[int]bool{id: true},
+				throughRef: true,
+				known:      true,
+			}
+		default:
+			if e.Capture.PlaceLocal == nil {
+				return borrowPlaceResult{}
+			}
+			return borrowPlaceResult{
+				places: []borrowPlace{{local: e.Capture.PlaceLocal}},
+				known:  true,
+			}
+		}
 	case *hir.DerefExpr:
 		refVal := c.evalExpr(e.Value, s)
 		if len(refVal.loans) == 0 {
@@ -935,11 +982,9 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 	switch e := expr.(type) {
 	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.FunctionValueExpr:
 	case *hir.FnExpr:
+		result = c.evalClosureCaptureLoans(e, s)
 	case *hir.CaptureRef:
-		if ref, ok := e.Type.(*types.Ref); ok && e.Capture != nil {
-			id := c.captureLoanFor(e.Capture, ref)
-			result.add(id)
-		}
+		result = c.evalCaptureRef(e, s)
 	case *hir.LocalRef:
 		if e.Local == nil {
 			break
@@ -952,6 +997,21 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 				}
 			}
 			if e.Move {
+				c.moveOutRefLocal(s, e.Local, result.loans)
+			}
+			break
+		}
+		if _, ok := e.Local.Type.(*types.Function); ok {
+			if loans := s.refs[e.Local]; len(loans) > 0 {
+				result = borrowRefValue{loans: make(map[int]bool, len(loans))}
+				for id := range loans {
+					result.loans[id] = true
+				}
+			}
+			if e.Move {
+				for id := range result.loans {
+					c.markTemp(s, id)
+				}
 				c.moveOutRefLocal(s, e.Local, result.loans)
 			}
 			break
@@ -1172,6 +1232,216 @@ func (c *borrowChecker) loanForSite(expr *hir.BorrowExpr, places []borrowPlace, 
 	return id
 }
 
+func (c *borrowChecker) evalCaptureRef(e *hir.CaptureRef, s *borrowState) borrowRefValue {
+	result := borrowRefValue{}
+	if e == nil || e.Capture == nil || s == nil {
+		return result
+	}
+	cap := e.Capture
+	if ref, ok := e.Type.(*types.Ref); ok {
+		id := c.captureLoanFor(cap, ref)
+		if id > 0 && !s.active[id] {
+			s.active[id] = true
+		}
+		result.add(id)
+		return result
+	}
+	switch cap.Mode {
+	case hir.CaptureShared, hir.CaptureMut:
+		id := c.modeCaptureLoan[cap]
+		if id > 0 && s.active[id] {
+			_ = c.checkRefAccess(s, map[int]bool{id: true}, accessRead, e.Position())
+		}
+	}
+	return result
+}
+
+func (c *borrowChecker) copyLoans(loans map[int]bool) map[int]bool {
+	out := make(map[int]bool, len(loans))
+	for id := range loans {
+		out[id] = true
+	}
+	return out
+}
+
+func (c *borrowChecker) evalClosureCaptureLoans(e *hir.FnExpr, s *borrowState) borrowRefValue {
+	result := borrowRefValue{}
+	if e == nil || e.Function == nil || s == nil || !s.reachable {
+		return result
+	}
+	for _, cap := range e.Function.Captures {
+		if cap == nil {
+			continue
+		}
+		switch cap.Mode {
+		case hir.CaptureCopy:
+			if cap.SourceLocal != nil {
+				for id := range s.refs[cap.SourceLocal] {
+					c.markTemp(s, id)
+					result.add(id)
+				}
+			} else if cap.SourceCapture != nil {
+				if loans := c.captureSourceLoans(cap.SourceCapture); len(loans) > 0 {
+					for id := range loans {
+						c.markTemp(s, id)
+						result.add(id)
+					}
+				}
+			}
+		case hir.CaptureMove:
+			if cap.SourceLocal != nil {
+				if loans := s.refs[cap.SourceLocal]; len(loans) > 0 {
+					copied := c.copyLoans(loans)
+					for id := range copied {
+						c.markTemp(s, id)
+						c.removeHolder(s, cap.SourceLocal, id)
+						result.add(id)
+					}
+					delete(s.refs, cap.SourceLocal)
+				}
+			} else if cap.SourceCapture != nil {
+				if loans := c.captureSourceLoans(cap.SourceCapture); len(loans) > 0 {
+					for id := range loans {
+						c.markTemp(s, id)
+						result.add(id)
+					}
+				}
+			}
+		case hir.CaptureShared, hir.CaptureMut:
+			mutable := cap.Mode == hir.CaptureMut
+			if cap.SourceLocal != nil {
+				places := []borrowPlace{{local: cap.SourceLocal}}
+				parents := map[int]bool(nil)
+				id, ok := c.siteLoanForCapture(s, cap, places, mutable, parents, e.Position())
+				if ok && id > 0 {
+					c.markTemp(s, id)
+					result.add(id)
+				}
+				// 若被捕获变量本身是受限值/引用，保持其背后的 loan 活跃。
+				for lid := range s.refs[cap.SourceLocal] {
+					c.markTemp(s, lid)
+					result.add(lid)
+				}
+			} else if cap.SourceCapture != nil {
+				src := cap.SourceCapture
+				if src.Mode == hir.CaptureShared || src.Mode == hir.CaptureMut {
+					if parentID := c.modeCaptureLoan[src]; parentID > 0 {
+						parent := c.infos[parentID]
+						if parent != nil {
+							parents := map[int]bool{parentID: true}
+							id, ok := c.siteLoanForCapture(s, cap, parent.places, mutable, parents, e.Position())
+							if ok && id > 0 {
+								c.markTemp(s, id)
+								result.add(id)
+							}
+						}
+					}
+				} else if src.PlaceLocal != nil {
+					places := []borrowPlace{{local: src.PlaceLocal}}
+					id, ok := c.siteLoanForCapture(s, cap, places, mutable, nil, e.Position())
+					if ok && id > 0 {
+						c.markTemp(s, id)
+						result.add(id)
+					}
+				}
+			}
+		}
+	}
+	for id := range result.loans {
+		c.markTemp(s, id)
+	}
+	return result
+}
+
+func (c *borrowChecker) captureSourceLoans(cap *hir.Capture) map[int]bool {
+	if cap == nil {
+		return nil
+	}
+	if id := c.modeCaptureLoan[cap]; id > 0 {
+		return map[int]bool{id: true}
+	}
+	if id := c.captureLoan[cap]; id > 0 {
+		return map[int]bool{id: true}
+	}
+	return nil
+}
+
+func (c *borrowChecker) siteLoanForCapture(s *borrowState, cap *hir.Capture, places []borrowPlace, mutable bool, parents map[int]bool, pos reader.Position) (int, bool) {
+	if cap == nil || len(places) == 0 {
+		return 0, false
+	}
+	id, exists := c.captureSiteLoan[cap]
+	if !exists {
+		id = c.newLoanInfo(places[0], mutable, nil, pos)
+		c.captureSiteLoan[cap] = id
+		if info := c.infos[id]; info != nil {
+			info.places = append([]borrowPlace(nil), places...)
+			for pid := range parents {
+				info.parents = append(info.parents, pid)
+			}
+			sort.Ints(info.parents)
+		}
+	} else if info := c.infos[id]; info != nil {
+		for _, p := range places {
+			dup := false
+			for _, existing := range info.places {
+				if existing.local == p.local && moveStepsEqual(existing.steps, p.steps) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				info.places = append(info.places, p)
+			}
+		}
+		for pid := range parents {
+			found := false
+			for _, existing := range info.parents {
+				if existing == pid {
+					found = true
+					break
+				}
+			}
+			if !found {
+				info.parents = append(info.parents, pid)
+			}
+		}
+	}
+	info := c.infos[id]
+	if info == nil {
+		return id, true
+	}
+	lineage := c.loanLineage(parents)
+	lineage[id] = true
+	for _, otherID := range c.sortedActive(s) {
+		if lineage[otherID] {
+			continue
+		}
+		other := c.infos[otherID]
+		if other == nil {
+			continue
+		}
+		for _, place := range places {
+			if !placeOverlapsAny(other.places, place) {
+				continue
+			}
+			if mutable || other.mutable {
+				mode := accessBorrowShared
+				if mutable {
+					mode = accessBorrowMut
+				}
+				c.reportOwnerConflict(pos, place, mode, other)
+				return 0, false
+			}
+		}
+	}
+	s.active[id] = true
+	if s.holders[id] == nil {
+		s.holders[id] = make(map[*hir.Local]bool)
+	}
+	return id, true
+}
+
 func (c *borrowChecker) captureLoanFor(capture *hir.Capture, ref *types.Ref) int {
 	if id, ok := c.captureLoan[capture]; ok {
 		return id
@@ -1195,7 +1465,9 @@ func (c *borrowChecker) checkAssignTarget(e *hir.AssignExpr, s *borrowState, rhs
 		return
 	}
 	if lr, ok := e.Target.(*hir.LocalRef); ok && lr.Local != nil {
-		if _, isRef := lr.Local.Type.(*types.Ref); isRef {
+		_, isRef := lr.Local.Type.(*types.Ref)
+		_, isFn := lr.Local.Type.(*types.Function)
+		if isRef || isFn {
 			c.transferToLocal(s, lr.Local, rhs.loans, c.live.exprLiveOut[e])
 			return
 		}
@@ -1258,7 +1530,9 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 			val = c.evalExpr(st.Init, s)
 		}
 		if s.reachable && st.Local != nil {
-			if _, isRef := st.Local.Type.(*types.Ref); isRef {
+			_, isRef := st.Local.Type.(*types.Ref)
+			_, isFn := st.Local.Type.(*types.Function)
+			if isRef || (isFn && len(val.loans) > 0) {
 				c.transferToLocal(s, st.Local, val.loans, c.live.stmtLiveOut[stmt])
 			}
 		}

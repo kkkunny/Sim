@@ -44,13 +44,14 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 	}()
 	functions := make(map[*hir.Function]ir.Function, len(functionsHir))
 	shared := &sharedCodegen{
-		ctx:       ctx,
-		module:    module,
-		builder:   builder,
-		layout:    layout,
-		functions: functions,
-		adapters:  make(map[*hir.Function]ir.Function),
-		dropImpls: collectDropImpls(program),
+		ctx:          ctx,
+		module:       module,
+		builder:      builder,
+		layout:       layout,
+		functions:    functions,
+		adapters:     make(map[*hir.Function]ir.Function),
+		dropImpls:    collectDropImpls(program),
+		closureDrops: make(map[*hir.Function]ir.Function),
 	}
 
 	// 先声明全部函数，支持任意顺序的前向调用。
@@ -133,6 +134,13 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			return fmt.Errorf("function adapter %s: %w", job.hir.Name, err)
 		}
 	}
+	for len(shared.pendingClosureDrops) > 0 {
+		hirFn := shared.pendingClosureDrops[0]
+		shared.pendingClosureDrops = shared.pendingClosureDrops[1:]
+		if err := shared.emitClosureDrop(hirFn); err != nil {
+			return fmt.Errorf("closure drop %s: %w", hirFn.Name, err)
+		}
+	}
 
 	mainFn, ok := functions[mainHir]
 	if !ok {
@@ -163,17 +171,22 @@ type adapterJob struct {
 }
 
 type sharedCodegen struct {
-	ctx             *llvm.Context
-	module          *ir.Module
-	builder         *ir.Builder
-	layout          *llvm.DataLayout
-	functions       map[*hir.Function]ir.Function
-	adapters        map[*hir.Function]ir.Function
-	pendingAdapters []adapterJob
-	adapterCounter  int
-	mallocFn        ir.Function
-	hasMalloc       bool
-	dropImpls       []dropImpl
+	ctx                 *llvm.Context
+	module              *ir.Module
+	builder             *ir.Builder
+	layout              *llvm.DataLayout
+	functions           map[*hir.Function]ir.Function
+	adapters            map[*hir.Function]ir.Function
+	pendingAdapters     []adapterJob
+	adapterCounter      int
+	mallocFn            ir.Function
+	hasMalloc           bool
+	dropImpls           []dropImpl
+	closureDrops        map[*hir.Function]ir.Function
+	pendingClosureDrops []*hir.Function
+	dropCounter         int
+	freeFn              ir.Function
+	hasFree             bool
 }
 
 func (s *sharedCodegen) mallocFunction() ir.Function {

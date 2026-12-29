@@ -63,6 +63,9 @@ func (g *functionGenerator) asFloat(v value) (llvm.Value[llvm.FloatT], error) {
 }
 
 func (g *functionGenerator) functionBody(block *hir.Block) error {
+	if err := g.checkOnceEntry(); err != nil {
+		return err
+	}
 	if err := g.block(block); err != nil {
 		return err
 	}

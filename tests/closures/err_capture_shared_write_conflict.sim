@@ -1,0 +1,15 @@
+// 测试内容：共享借用捕获闭包活跃期间不能写入外层所有者
+// 期望：编译错误 borrow-conflict，位置覆盖冲突写入目标
+//@ error borrow-conflict
+type Pair struct {
+    mut n: i32,
+}
+
+fn main() {
+    let mut p = Pair { n: 1 }
+    let f = fn() -> i32 { return p.n }
+    ⟦p.n⟧ = 2
+    let v: i32 = f() + p.n
+    let _ = v
+    {}
+}

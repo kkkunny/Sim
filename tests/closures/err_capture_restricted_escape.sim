@@ -1,0 +1,9 @@
+// 测试内容：可变借用捕获闭包作为受限值不能作为函数返回值逃逸
+// 期望：编译错误 reference-escape，位置覆盖返回的闭包表达式
+//@ error reference-escape
+fn make() -> () -> i32 {
+    let mut x: i32 = 1
+    return ⟦fn() -> i32 { x = x + 1; return x }⟧
+}
+
+fn main() {}

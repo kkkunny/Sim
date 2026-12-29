@@ -1,0 +1,14 @@
+// 测试内容：闭包体内不能两次移出同一个移动捕获字段
+// 期望：编译错误 use-after-move，位置覆盖第二次捕获读取
+//@ error use-after-move
+fn main() {
+    let s: str = "hello"
+    let f = fn() {
+        let a: str = s
+        let b: str = ⟦s⟧
+        let _ = a
+        let _ = b
+    }
+    f()
+    {}
+}

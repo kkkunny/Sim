@@ -17,7 +17,7 @@ func (a *Analyzer) isRestrictedExpr(expr hir.Expr) bool {
 	case *hir.LocalRef:
 		return e.Local != nil && a.restrictedLocals[e.Local]
 	case *hir.CaptureRef:
-		return e.Capture != nil && e.Capture.Restricted
+		return e.Capture != nil && e.Capture.ValueRestricted
 	case *hir.CastExpr:
 		return a.isRestrictedExpr(e.Value)
 	case *hir.BlockExpr:

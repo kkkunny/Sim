@@ -30,23 +30,30 @@ func (a *Analyzer) ensureCapture(closure *hir.Function, b *binding) *hir.Capture
 	default:
 		sourceLocal = b.local
 	}
-	restricted := false
+	valueRestricted := false
 	if _, ok := b.local.Type.(*types.Ref); ok {
-		restricted = true
+		valueRestricted = true
 	}
 	if a.restrictedLocals[b.local] {
-		restricted = true
+		valueRestricted = true
 	}
-	if sourceCapture != nil && sourceCapture.Restricted {
-		restricted = true
+	if sourceCapture != nil && sourceCapture.ValueRestricted {
+		valueRestricted = true
+	}
+	restricted := valueRestricted
+	origin := b.local
+	if sourceCapture != nil && sourceCapture.OriginLocal != nil {
+		origin = sourceCapture.OriginLocal
 	}
 	capture := &hir.Capture{
-		Name:          b.local.Name,
-		Type:          b.local.Type,
-		Index:         len(closure.Captures),
-		SourceLocal:   sourceLocal,
-		SourceCapture: sourceCapture,
-		Restricted:    restricted,
+		Name:            b.local.Name,
+		Type:            b.local.Type,
+		Index:           len(closure.Captures),
+		SourceLocal:     sourceLocal,
+		SourceCapture:   sourceCapture,
+		Restricted:      restricted,
+		ValueRestricted: valueRestricted,
+		OriginLocal:     origin,
 	}
 	closure.Captures = append(closure.Captures, capture)
 	cache[b.local] = capture

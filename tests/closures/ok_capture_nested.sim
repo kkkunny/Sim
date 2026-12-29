@@ -1,0 +1,30 @@
+// 测试内容：嵌套闭包逐层传播共享/可变/移动捕获需求
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut x: i32 = 1
+    let outer = fn() {
+        let inner = fn() { x = x + 1 }
+        inner()
+        inner()
+    }
+    outer()
+    let pair = (x, 3)
+    let y: i32 = pair[0]
+    let s: str = "hi"
+    let make_text = fn() -> str {
+        let inner = fn() -> str { return s }
+        return inner()
+    }
+    let text: str = make_text()
+    let ok: bool = y == 3 && match text {
+        "hi" => true,
+        _ => false,
+    }
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

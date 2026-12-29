@@ -1,0 +1,11 @@
+// 测试内容：移动捕获后外层源变量不能继续使用
+// 期望：编译错误 use-after-move，位置覆盖移动后使用
+//@ error use-after-move
+fn main() {
+    let s: str = "hello"
+    let f = fn() -> str { return s }
+    let t: str = ⟦s⟧
+    let _ = f
+    let _ = t
+    {}
+}

@@ -71,8 +71,12 @@ func isRefLocal(local *hir.Local) bool {
 	if local == nil || local.Type == nil {
 		return false
 	}
-	_, ok := local.Type.(*types.Ref)
-	return ok
+	switch local.Type.(type) {
+	case *types.Ref, *types.Function:
+		return true
+	default:
+		return false
+	}
 }
 
 func (lc *liveChecker) computeFunction(fn *hir.Function) {
@@ -185,8 +189,18 @@ func (lc *liveChecker) expr(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet
 	lc.recordExpr(expr, liveOut)
 	switch e := expr.(type) {
 	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
-		*hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef:
+		*hir.FunctionValueExpr, *hir.CaptureRef:
 		return cloneLive(liveOut)
+	case *hir.FnExpr:
+		out := cloneLive(liveOut)
+		if e.Function != nil {
+			for _, cap := range e.Function.Captures {
+				if cap != nil && cap.SourceLocal != nil && cap.SourceLocal.Type != nil {
+					liveAdd(out, cap.SourceLocal)
+				}
+			}
+		}
+		return out
 	case *hir.LocalRef:
 		out := cloneLive(liveOut)
 		if isRefLocal(e.Local) {

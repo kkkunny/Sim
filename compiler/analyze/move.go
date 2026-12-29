@@ -351,7 +351,13 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 	}
 	switch e := expr.(type) {
 	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
-		*hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef:
+		*hir.FunctionValueExpr:
+		return
+	case *hir.FnExpr:
+		c.evalClosureCreation(e, state)
+		return
+	case *hir.CaptureRef:
+		c.evalCaptureRef(e, state, mode)
 		return
 	case *hir.LocalRef, *hir.FieldExpr, *hir.IndexExpr, *hir.DerefExpr:
 		access := c.accessExpr(expr, state)
@@ -461,6 +467,69 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 	}
 }
 
+func (c *moveChecker) captureSourcePlace(cap *hir.Capture) *movePlace {
+	if cap == nil {
+		return nil
+	}
+	if cap.SourceLocal != nil {
+		return &movePlace{local: cap.SourceLocal}
+	}
+	if cap.SourceCapture != nil && cap.SourceCapture.PlaceLocal != nil {
+		return &movePlace{local: cap.SourceCapture.PlaceLocal}
+	}
+	return nil
+}
+
+func (c *moveChecker) evalClosureCreation(e *hir.FnExpr, state *moveState) {
+	if e == nil || e.Function == nil || state == nil || !state.reachable {
+		return
+	}
+	for _, cap := range e.Function.Captures {
+		place := c.captureSourcePlace(cap)
+		if place == nil || place.local == nil {
+			continue
+		}
+		if cap.Mode == hir.CaptureMove {
+			c.movePlace(*place, e.Position(), state)
+		} else {
+			c.requirePlaceInitialized(*place, e.Position(), state)
+		}
+	}
+}
+
+func (c *moveChecker) evalCaptureRef(e *hir.CaptureRef, state *moveState, mode useMode) {
+	if e == nil || e.Capture == nil || state == nil || !state.reachable {
+		return
+	}
+	switch e.Capture.Mode {
+	case hir.CaptureCopy:
+		if mode == useValue && e.Type != nil && !types.IsCopy(e.Type) {
+			c.reporter.Report(report.NewError(
+				e.Position(), report.InvalidMove,
+				"cannot move out of copied capture of type `%s`", e.Type,
+			))
+		}
+	case hir.CaptureMove:
+		if e.Capture.PlaceLocal == nil {
+			return
+		}
+		access := exprAccess{
+			kind:  accessPlace,
+			place: movePlace{local: e.Capture.PlaceLocal},
+			typ:   e.Type,
+		}
+		c.applyAccess(access, e.Position(), state, mode)
+		if mode == useValue && e.Type != nil && !types.IsCopy(e.Type) {
+			e.Move = true
+		}
+	case hir.CaptureShared, hir.CaptureMut:
+		access := exprAccess{kind: accessBorrowed, typ: e.Type}
+		c.applyAccess(access, e.Position(), state, mode)
+	default:
+		// 尚未分析模式时按只读处理。
+	}
+}
+
 func (c *moveChecker) assignTarget(target hir.Expr, state *moveState) *hir.Local {
 	if target == nil || !state.reachable {
 		return nil
@@ -498,6 +567,25 @@ func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
 			kind:  accessPlace,
 			place: movePlace{local: e.Local},
 			typ:   e.Local.Type,
+		}
+	case *hir.CaptureRef:
+		if e.Capture == nil {
+			return exprAccess{kind: accessRvalue}
+		}
+		switch e.Capture.Mode {
+		case hir.CaptureCopy, hir.CaptureMove:
+			if e.Capture.PlaceLocal == nil {
+				return exprAccess{kind: accessRvalue, typ: e.Type}
+			}
+			return exprAccess{
+				kind:  accessPlace,
+				place: movePlace{local: e.Capture.PlaceLocal},
+				typ:   e.Type,
+			}
+		case hir.CaptureShared, hir.CaptureMut:
+			return exprAccess{kind: accessBorrowed, typ: e.Type}
+		default:
+			return exprAccess{kind: accessRvalue, typ: e.Type}
 		}
 	case *hir.DerefExpr:
 		c.evalExpr(e.Value, state, useBorrow)
@@ -598,6 +686,8 @@ func markHIRMove(expr hir.Expr) {
 	case *hir.FieldExpr:
 		e.Move = true
 	case *hir.IndexExpr:
+		e.Move = true
+	case *hir.CaptureRef:
 		e.Move = true
 	}
 }

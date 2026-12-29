@@ -1,0 +1,17 @@
+// 测试内容：边界：借用捕获闭包活跃期间不能移动外层非 Copy 所有者
+// 期望：编译错误 borrow-conflict，位置覆盖所有者移动读取
+//@ error borrow-conflict
+type Pair struct {
+    text: str,
+    n: i32,
+}
+
+fn main() {
+    let p = Pair { text: "x", n: 1 }
+    let f = fn() -> i32 { return p.n }
+    let moved = ⟦p⟧
+    let v: i32 = f()
+    let _ = v
+    let _ = moved
+    {}
+}

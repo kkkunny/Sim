@@ -307,6 +307,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.FieldIndex)}, "")
 		if e.Move {
 			g.clearPlaceDrop(e)
+			g.clearCaptureMoveIfRoot(e)
 		}
 		return result, true, nil
 	case *hir.BorrowExpr:
@@ -409,6 +410,8 @@ func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 			return value{}, fmt.Errorf("local %s has no stack slot", p.Local.Name)
 		}
 		return slot.Dyn(), nil
+	case *hir.CaptureRef:
+		return g.captureAddress(p)
 	case *hir.FieldExpr:
 		var basePtr value
 		if p.AutoDeref {
