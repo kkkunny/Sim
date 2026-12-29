@@ -37,7 +37,13 @@ type Analyzer struct {
 	constMode           bool
 	currentFunction     *hir.Function
 	currentTrait        *hir.Trait
+	currentImpl         *hir.TraitImpl
+	implSelf            types.Type
 	pendingTraitMethods []pendingTraitMethod
+	pendingImpls        []*ast.ImplDecl
+	pendingImplMethods  []pendingImplMethod
+	globalImpls         []*hir.TraitImpl
+	globalMethods       []*hir.Method
 	loops               []*loopInfo
 	hiddenFunctions     []*hir.Function
 	zeroFunctions       map[types.Type]*hir.Function
@@ -78,6 +84,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.traitSymbols = make(map[string]*traitSymbol)
 	a.traitOrder = nil
 	a.pendingTraitMethods = nil
+	a.pendingImpls = nil
+	a.pendingImplMethods = nil
 	a.constsOrder = nil
 	a.hiddenFunctions = nil
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
@@ -207,6 +215,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.traitSymbols[name] = &traitSymbol{decl: decl, hir: hirTrait}
 			a.traitOrder = append(a.traitOrder, a.traitSymbols[name])
 			pkg.Traits = append(pkg.Traits, hirTrait)
+		case *ast.ImplDecl:
+			a.validateAttrs(decl.Attrs, decl)
+			a.pendingImpls = append(a.pendingImpls, decl)
 		case *ast.UseDecl:
 			a.validateAttrs(decl.Attrs, decl)
 		}
@@ -303,6 +314,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		).WithHelp("define a top-level `fn main() {}` entry point"))
 	}
 
+	for _, decl := range a.pendingImpls {
+		a.processImpl(decl, pkg)
+	}
+
 	for _, sym := range a.constsOrder {
 		if sym.state == constUnvisited {
 			a.resolveConst(sym)
@@ -313,6 +328,19 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		prevTrait := a.currentTrait
 		a.currentTrait = item.trait
 		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
+		a.currentTrait = prevTrait
+	}
+
+	for _, item := range a.pendingImplMethods {
+		prevImpl := a.currentImpl
+		prevSelf := a.implSelf
+		prevTrait := a.currentTrait
+		a.currentImpl = item.impl
+		a.implSelf = item.impl.SelfType
+		a.currentTrait = item.impl.Trait
+		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
+		a.currentImpl = prevImpl
+		a.implSelf = prevSelf
 		a.currentTrait = prevTrait
 	}
 

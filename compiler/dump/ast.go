@@ -64,6 +64,19 @@ func AST(w io.Writer, file *ast.File) {
 					b.WriteString(d.Alias.Text)
 				}
 			}
+		case *ast.ImplDecl:
+			b.WriteString("impl ")
+			if d.Trait != nil {
+				for i, seg := range d.Trait.Segments {
+					if i > 0 {
+						b.WriteString("::")
+					}
+					b.WriteString(seg.Text)
+				}
+				b.WriteString(" for ")
+			}
+			b.WriteString(astTypeString(d.Target))
+			b.WriteString(" { ... }")
 		case *ast.TraitDecl:
 			fmt.Fprintf(&b, "trait %s", d.Name.Text)
 			if len(d.Supertraits) > 0 {
@@ -464,6 +477,8 @@ func declAttrList(decl ast.Decl) []*ast.Attr {
 	case *ast.TypeDecl:
 		return d.Attrs
 	case *ast.TraitDecl:
+		return d.Attrs
+	case *ast.ImplDecl:
 		return d.Attrs
 	case *ast.UseDecl:
 		return d.Attrs

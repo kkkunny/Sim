@@ -1,0 +1,389 @@
+package analyze
+
+import (
+	"fmt"
+
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/consteval"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+type pendingImplMethod struct {
+	decl   *ast.FnDecl
+	impl   *hir.TraitImpl
+	method *hir.Method
+}
+
+func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
+	if decl.Trait == nil {
+		a.processInherentImpl(decl, pkg)
+		return
+	}
+	trait := a.resolveTraitRef(decl.Trait)
+	if trait == nil {
+		return
+	}
+	prevImpl := a.currentImpl
+	prevSelf := a.implSelf
+	prevTrait := a.currentTrait
+	a.currentImpl = nil
+	a.implSelf = nil
+	a.currentTrait = nil
+	target := a.resolveTypeExpr(decl.Target)
+	a.currentImpl = prevImpl
+	a.implSelf = prevSelf
+	a.currentTrait = prevTrait
+	if target == nil {
+		return
+	}
+	if types.Equal(target, types.UnitType) {
+		a.reporter.Report(report.NewError(
+			decl.Target.Position(), report.UnitNotReturnType,
+			"unit is only allowed as a function return type",
+		).WithHelp("implement the trait for a value type"))
+		return
+	}
+	impl := &hir.TraitImpl{
+		Pos:         decl.Position(),
+		PackagePath: a.packagePath,
+		Trait:       trait,
+		SelfType:    target,
+		Methods:     make(map[string]*hir.Method),
+		AssocTypes:  make(map[string]types.Type),
+		AssocConsts: make(map[string]*hir.Const),
+	}
+	pkg.Impls = append(pkg.Impls, impl)
+	a.globalImpls = append(a.globalImpls, impl)
+	a.currentImpl = impl
+	a.implSelf = target
+	a.currentTrait = trait
+	defer func() {
+		a.currentImpl = prevImpl
+		a.implSelf = prevSelf
+		a.currentTrait = prevTrait
+	}()
+
+	traitMethods := make(map[string]*hir.TraitMethod)
+	for _, m := range trait.Methods {
+		traitMethods[m.Fn.Name] = m
+	}
+	traitTypes := make(map[string]*hir.TraitAssocType)
+	for _, t := range trait.AssocTypes {
+		traitTypes[t.Name] = t
+	}
+	traitConsts := make(map[string]*hir.TraitConst)
+	for _, c := range trait.AssocConsts {
+		traitConsts[c.Name] = c
+	}
+	seen := make(map[string]bool)
+	for _, item := range decl.Items {
+		var nameTok token.Token
+		switch it := item.(type) {
+		case *ast.ImplFn:
+			nameTok = it.Decl.Name
+		case *ast.ImplAssocType:
+			nameTok = it.Name
+		case *ast.ImplConst:
+			nameTok = it.Name
+		}
+		if seen[nameTok.Text] {
+			a.reporter.Report(report.NewError(
+				nameTok.Pos, report.DuplicateDeclaration,
+				"impl item `%s` is already defined", nameTok.Text,
+			).WithHelp("give each impl item a unique name"))
+			continue
+		}
+		seen[nameTok.Text] = true
+		switch it := item.(type) {
+		case *ast.ImplFn:
+			tm, ok := traitMethods[nameTok.Text]
+			if !ok {
+				a.reporter.Report(report.NewError(
+					nameTok.Pos, report.UnknownTraitItem,
+					"trait `%s` has no item `%s`", trait.Name, nameTok.Text,
+				).WithHelp("remove this item or declare it in the trait"))
+				continue
+			}
+			fn, receiver := a.analyzeImplFnSignature(trait, decl, it.Decl, target)
+			if fn == nil {
+				continue
+			}
+			if receiver != tm.Receiver {
+				a.reporter.Report(report.NewError(
+					it.Decl.Name.Pos, report.TraitSignatureMismatch,
+					"method `%s` has receiver kind `%s`, but trait `%s` requires `%s`",
+					nameTok.Text, receiverKindName(receiver), trait.Name, receiverKindName(tm.Receiver),
+				).WithHelp("match the receiver declared in the trait"))
+				continue
+			}
+			if !a.implSignatureMatches(trait, tm, fn, target, impl) {
+				a.reporter.Report(report.NewError(
+					it.Decl.Name.Pos, report.TraitSignatureMismatch,
+					"method `%s` signature does not match trait `%s`", nameTok.Text, trait.Name,
+				).WithHelp("match the parameter and return types declared in the trait"))
+				continue
+			}
+			method := &hir.Method{
+				Fn:          fn,
+				Name:        nameTok.Text,
+				NamePos:     nameTok.Pos,
+				SelfType:    target,
+				Trait:       trait,
+				Receiver:    receiver,
+				PackagePath: a.packagePath,
+			}
+			impl.Methods[nameTok.Text] = method
+			pkg.Methods = append(pkg.Methods, method)
+			a.globalMethods = append(a.globalMethods, method)
+			pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+			a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
+				decl: it.Decl, impl: impl, method: method,
+			})
+		case *ast.ImplAssocType:
+			ta, ok := traitTypes[nameTok.Text]
+			if !ok {
+				a.reporter.Report(report.NewError(
+					nameTok.Pos, report.UnknownTraitItem,
+					"trait `%s` has no associated type `%s`", trait.Name, nameTok.Text,
+				).WithHelp("remove this item or declare it in the trait"))
+				continue
+			}
+			value := a.resolveTypeExpr(it.Value)
+			if value == nil {
+				continue
+			}
+			if types.Equal(value, types.UnitType) {
+				a.reporter.Report(report.NewError(
+					it.Value.Position(), report.UnitNotReturnType,
+					"unit is only allowed as a function return type",
+				).WithHelp("use a value type for the associated type"))
+				continue
+			}
+			_ = ta
+			impl.AssocTypes[nameTok.Text] = value
+		case *ast.ImplConst:
+			tc, ok := traitConsts[nameTok.Text]
+			if !ok {
+				a.reporter.Report(report.NewError(
+					nameTok.Pos, report.UnknownTraitItem,
+					"trait `%s` has no associated constant `%s`", trait.Name, nameTok.Text,
+				).WithHelp("remove this item or declare it in the trait"))
+				continue
+			}
+			if c := a.analyzeImplConst(trait, tc, it, target); c != nil {
+				impl.AssocConsts[nameTok.Text] = c
+			}
+		}
+	}
+
+	for _, m := range trait.Methods {
+		if !m.HasBody && !seen[m.Fn.Name] {
+			a.reporter.Report(report.NewError(
+				decl.Target.Position(), report.MissingTraitItem,
+				"missing required method `%s` for trait `%s`", m.Fn.Name, trait.Name,
+			).WithHelp("implement `%s` in this impl block", m.Fn.Name))
+		}
+	}
+	for _, t := range trait.AssocTypes {
+		if !seen[t.Name] {
+			a.reporter.Report(report.NewError(
+				decl.Target.Position(), report.MissingTraitItem,
+				"missing required associated type `%s` for trait `%s`", t.Name, trait.Name,
+			).WithHelp("add `type %s = ...` to this impl block", t.Name))
+		}
+	}
+	for _, c := range trait.AssocConsts {
+		if !c.HasDefault && !seen[c.Name] {
+			a.reporter.Report(report.NewError(
+				decl.Target.Position(), report.MissingTraitItem,
+				"missing required associated constant `%s` for trait `%s`", c.Name, trait.Name,
+			).WithHelp("add `const %s: %s = ...` to this impl block", c.Name, c.Type))
+		}
+	}
+}
+
+func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDecl, decl *ast.FnDecl, selfType types.Type) (*hir.Function, hir.ReceiverKind) {
+	fn := &hir.Function{
+		Name:           fmt.Sprintf("$method$%d", a.hiddenCounter),
+		NamePos:        decl.Name.Pos,
+		PackagePath:    a.packagePath,
+		ExplicitResult: decl.Result != nil,
+		Result:         types.UnitType,
+		Pos:            decl.Position(),
+		DisplayName:    trait.Name + "::" + decl.Name.Text + " for " + selfType.String(),
+	}
+	a.hiddenCounter++
+	if decl.Result != nil {
+		result := a.resolveTypeExpr(decl.Result)
+		if result == nil {
+			return nil, hir.ReceiverNone
+		}
+		fn.Result = result
+	}
+	seen := make(map[string]bool, len(decl.Params))
+	receiver := hir.ReceiverNone
+	for i, param := range decl.Params {
+		if seen[param.Name.Text] {
+			a.reporter.Report(report.NewError(
+				param.Name.Pos, report.DuplicateParameter,
+				"parameter `%s` is already defined", param.Name.Text,
+			))
+			continue
+		}
+		seen[param.Name.Text] = true
+		paramType := a.resolveTypeExpr(param.Type)
+		if paramType == nil {
+			continue
+		}
+		if types.Equal(paramType, types.UnitType) {
+			a.reporter.Report(report.NewError(
+				param.Type.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("remove `unit` from this parameter; parameters must have a value type"))
+			continue
+		}
+		if param.Name.Kind == token.Self {
+			if i != 0 {
+				a.reporter.Report(report.NewError(
+					param.Name.Pos, report.InvalidSelfReceiver,
+					"`self` must be the first parameter of a method",
+				).WithHelp("move the receiver to the first parameter position"))
+				continue
+			}
+			kind, ok := receiverKindFor(paramType, selfType)
+			if !ok {
+				a.reporter.Report(report.NewError(
+					param.Type.Position(), report.InvalidSelfReceiver,
+					"method receiver must have type `Self`, `&Self`, or `&mut Self`",
+				).WithHelp("write `self: Self`, `self: &Self`, or `self: &mut Self`"))
+				continue
+			}
+			receiver = kind
+		}
+		fn.Params = append(fn.Params, &hir.Param{
+			Local: &hir.Local{
+				Name:    param.Name.Text,
+				Pos:     param.Name.Pos,
+				Type:    paramType,
+				Mutable: param.Mut,
+			},
+			Pos: param.Position(),
+		})
+	}
+	return fn, receiver
+}
+
+func (a *Analyzer) implSignatureMatches(trait *hir.Trait, tm *hir.TraitMethod, fn *hir.Function, selfType types.Type, impl *hir.TraitImpl) bool {
+	expectedParams := len(tm.Fn.Params)
+	if len(fn.Params) != expectedParams || !types.Equal(fn.Result, substituteTraitType(tm.Fn.Result, selfType, impl)) {
+		return false
+	}
+	for i := 0; i < expectedParams; i++ {
+		want := substituteTraitType(tm.Fn.Params[i].Local.Type, selfType, impl)
+		if !types.Equal(fn.Params[i].Local.Type, want) {
+			return false
+		}
+	}
+	return true
+}
+
+func substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl) types.Type {
+	if types.Equal(t, types.SelfType) {
+		return selfType
+	}
+	switch t := t.(type) {
+	case *types.Ref:
+		return &types.Ref{Elem: substituteTraitType(t.Elem, selfType, impl), Mutable: t.Mutable}
+	case *types.Tuple:
+		elems := make([]types.Type, len(t.Elems))
+		for i, e := range t.Elems {
+			elems[i] = substituteTraitType(e, selfType, impl)
+		}
+		return types.NewTuple(elems)
+	case *types.Array:
+		return types.NewArray(t.Length, substituteTraitType(t.Elem, selfType, impl))
+	case *types.Function:
+		params := make([]types.Type, len(t.Params))
+		for i, p := range t.Params {
+			params[i] = substituteTraitType(p, selfType, impl)
+		}
+		return &types.Function{Params: params, Result: substituteTraitType(t.Result, selfType, impl)}
+	default:
+		return t
+	}
+}
+
+func (a *Analyzer) analyzeImplConst(trait *hir.Trait, tc *hir.TraitConst, decl *ast.ImplConst, selfType types.Type) *hir.Const {
+	declared := a.resolveTypeExpr(decl.Type)
+	if declared == nil {
+		return nil
+	}
+	want := substituteTraitType(tc.Type, selfType, a.currentImpl)
+	if !types.Equal(declared, want) {
+		a.reporter.Report(report.NewError(
+			decl.Type.Position(), report.TraitSignatureMismatch,
+			"associated constant `%s` has type `%s`, expected `%s`", decl.Name.Text, declared, want,
+		).WithHelp("match the type declared in the trait"))
+		return nil
+	}
+	mark := a.reporter.Mark()
+	prevMode := a.constMode
+	prevScope := a.scope
+	a.constMode = true
+	a.scope = nil
+	expr, actual := a.analyzeExprWith(decl.Value, expectation{
+		typ:    declared,
+		pos:    decl.Type.Position(),
+		reason: fmt.Sprintf("associated constant `%s` is declared with type `%s` here", decl.Name.Text, declared),
+	})
+	a.constMode = prevMode
+	a.scope = prevScope
+	if expr == nil || actual == nil {
+		return nil
+	}
+	if !types.Equal(actual, declared) && !mark.Changed() {
+		a.reporter.Report(report.NewError(
+			decl.Value.Position(), report.TypeMismatch,
+			"associated constant `%s` has type `%s`, expected `%s`", decl.Name.Text, actual, declared,
+		))
+		return nil
+	}
+	value, err := consteval.Eval(expr)
+	if err != nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ConstEvalError,
+			"cannot evaluate associated constant `%s`: %v", decl.Name.Text, err,
+		))
+		return nil
+	}
+	return &hir.Const{
+		Name:    trait.Name + "::" + decl.Name.Text,
+		NamePos: decl.Name.Pos,
+		Pos:     decl.Position(),
+		Type:    declared,
+		Value:   value,
+	}
+}
+
+func receiverKindName(kind hir.ReceiverKind) string {
+	switch kind {
+	case hir.ReceiverValue:
+		return "Self"
+	case hir.ReceiverShared:
+		return "&Self"
+	case hir.ReceiverMutable:
+		return "&mut Self"
+	default:
+		return "none"
+	}
+}
+
+func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
+	a.reporter.Report(report.NewError(
+		decl.Impl.Pos, report.UnexpectedToken,
+		"inherent impl is not supported yet",
+	))
+}

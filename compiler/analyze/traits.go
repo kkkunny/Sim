@@ -257,7 +257,7 @@ func (a *Analyzer) analyzeTraitMethodSignature(trait *hir.Trait, decl *ast.FnDec
 				).WithHelp("move the receiver to the first parameter position"))
 				continue
 			}
-			kind, ok := receiverKindOf(paramType)
+			kind, ok := receiverKindFor(paramType, types.SelfType)
 			if !ok {
 				a.reporter.Report(report.NewError(
 					param.Type.Position(), report.InvalidSelfReceiver,
@@ -280,12 +280,12 @@ func (a *Analyzer) analyzeTraitMethodSignature(trait *hir.Trait, decl *ast.FnDec
 	return fn, receiver
 }
 
-func receiverKindOf(t types.Type) (hir.ReceiverKind, bool) {
-	if types.Equal(t, types.SelfType) {
+func receiverKindFor(t types.Type, selfType types.Type) (hir.ReceiverKind, bool) {
+	if types.Equal(t, selfType) {
 		return hir.ReceiverValue, true
 	}
 	ref, ok := t.(*types.Ref)
-	if !ok || !types.Equal(ref.Elem, types.SelfType) {
+	if !ok || !types.Equal(ref.Elem, selfType) {
 		return hir.ReceiverNone, false
 	}
 	if ref.Mutable {

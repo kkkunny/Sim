@@ -228,6 +228,67 @@ func (m *TraitMethod) Position() reader.Position {
 	return m.Decl.Position()
 }
 
+type ImplItem interface {
+	implItemNode()
+	Position() reader.Position
+}
+
+type ImplFn struct {
+	Decl *FnDecl
+}
+
+func (*ImplFn) implItemNode() {}
+
+func (f *ImplFn) Position() reader.Position { return f.Decl.Position() }
+
+type ImplAssocType struct {
+	Type   token.Token
+	Name   token.Token
+	Assign token.Token
+	Value  TypeExpr
+}
+
+func (*ImplAssocType) implItemNode() {}
+
+func (t *ImplAssocType) Position() reader.Position {
+	return reader.Mix(t.Type.Pos, t.Value.Position())
+}
+
+type ImplConst struct {
+	Const  token.Token
+	Name   token.Token
+	Colon  token.Token
+	Type   TypeExpr
+	Assign token.Token
+	Value  Expr
+}
+
+func (*ImplConst) implItemNode() {}
+
+func (c *ImplConst) Position() reader.Position {
+	return reader.Mix(c.Const.Pos, c.Value.Position())
+}
+
+type ImplDecl struct {
+	Pub    bool
+	Attrs  []*Attr
+	Impl   token.Token
+	Trait  *TraitRef
+	For    token.Token
+	Target TypeExpr
+	LBrace token.Token
+	Items  []ImplItem
+	RBrace token.Token
+}
+
+func (*ImplDecl) declNode() {}
+
+func (d *ImplDecl) DeclName() token.Token { return d.Impl }
+
+func (d *ImplDecl) Position() reader.Position {
+	return reader.Mix(d.Impl.Pos, d.RBrace.Pos)
+}
+
 type TraitDecl struct {
 	Pub         bool
 	Attrs       []*Attr

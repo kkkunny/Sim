@@ -1,0 +1,12 @@
+// 测试内容：impl 必须实现 trait 的全部必需方法
+// 期望：编译错误 missing-trait-item，位置覆盖 impl 目标类型
+//@ error missing-trait-item
+trait Show {
+    fn show(self: &Self) -> str
+}
+
+type Point struct {}
+
+impl Show for ⟦Point⟧ {}
+
+fn main() {}

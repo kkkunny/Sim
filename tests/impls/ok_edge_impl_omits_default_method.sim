@@ -1,0 +1,14 @@
+// 测试内容：trait 默认方法可在 impl 中省略
+// 期望：编译并运行成功
+//@ run
+trait Answer {
+    fn answer(self: &Self) -> i32 {
+        return 42
+    }
+}
+
+type Point struct {}
+
+impl Answer for Point {}
+
+fn main() {}

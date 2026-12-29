@@ -1,0 +1,17 @@
+// 测试内容：impl 不能实现 trait 未声明的项
+// 期望：编译错误 unknown-trait-item，位置覆盖多余项名
+//@ error unknown-trait-item
+trait Show {
+    fn show(self: &Self) -> str
+}
+
+type Point struct {}
+
+impl Show for Point {
+    fn show(self: &Self) -> str {
+        return "point"
+    }
+    fn ⟦extra⟧(self: &Self) {}
+}
+
+fn main() {}

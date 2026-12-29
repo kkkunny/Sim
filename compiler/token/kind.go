@@ -21,6 +21,7 @@ const (
 	Const
 	If
 	Else
+	Impl
 	For
 	Match
 	Type
@@ -103,6 +104,8 @@ func (k Kind) String() string {
 		return "'const'"
 	case If:
 		return "'if'"
+	case Impl:
+		return "'impl'"
 	case Else:
 		return "'else'"
 	case For:

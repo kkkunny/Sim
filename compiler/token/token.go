@@ -39,6 +39,8 @@ func LookupIdent(s string) Kind {
 		return Const
 	case "if":
 		return If
+	case "impl":
+		return Impl
 	case "else":
 		return Else
 	case "for":

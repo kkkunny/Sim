@@ -311,7 +311,7 @@
   - 父 trait 声明 `trait Ord: PartialOrd & Eq`，复用 `&` 作为约束连接
 
 ### 7.2 impl、关联项与一致性
-- [ ] 86. `impl Trait for Type { ... }` 声明
+- [x] 86. `impl Trait for Type { ... }` 声明
   - 引入 `impl` 关键字与 `impl Trait for Type { ... }` 声明，复用 `for` 关键字语法位置
   - 必须实现全部必需项、可省略默认项
   - 实现未声明项报错、impl 中的方法与关联函数必须带实现体

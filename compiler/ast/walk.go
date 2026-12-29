@@ -50,6 +50,42 @@ func walkDecl(decl Decl, visitor Visitor) {
 			walkExpr(d.Value, visitor)
 		}
 	case *UseDecl:
+	case *ImplDecl:
+		if d == nil {
+			return
+		}
+		if d.Trait != nil {
+			for _, arg := range d.Trait.Args {
+				walkType(arg, visitor)
+			}
+		}
+		walkType(d.Target, visitor)
+		for _, item := range d.Items {
+			switch it := item.(type) {
+			case *ImplFn:
+				if it == nil || it.Decl == nil {
+					continue
+				}
+				for _, param := range it.Decl.Params {
+					if param != nil {
+						walkType(param.Type, visitor)
+					}
+				}
+				walkType(it.Decl.Result, visitor)
+				walkBlock(it.Decl.Body, visitor)
+			case *ImplAssocType:
+				if it != nil {
+					walkType(it.Value, visitor)
+				}
+			case *ImplConst:
+				if it != nil {
+					walkType(it.Type, visitor)
+					walkExpr(it.Value, visitor)
+				}
+			default:
+				panic(fmt.Sprintf("ast.Walk: unsupported impl item %T", item))
+			}
+		}
 	case *TraitDecl:
 		if d == nil {
 			return

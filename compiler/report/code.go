@@ -89,6 +89,9 @@ const (
 	InvalidSelfContext       Code = "invalid-self-context"
 	UnknownTrait             Code = "unknown-trait"
 	CyclicTrait              Code = "cyclic-trait"
+	MissingTraitItem         Code = "missing-trait-item"
+	UnknownTraitItem         Code = "unknown-trait-item"
+	TraitSignatureMismatch   Code = "trait-signature-mismatch"
 	UnusedMustUse            Code = "unused-must-use"
 )
 
@@ -144,6 +147,8 @@ func CategoryFor(code Code) Category {
 	case PrivateItem, PrivateField, MissingField, UnknownField,
 		InvalidFieldAccess, NotStruct:
 		return CategoryG8
+	case MissingTraitItem, UnknownTraitItem, TraitSignatureMismatch:
+		return CategoryG10
 	case MissingZeroValue:
 		return CategoryG9
 	case RecursiveType:

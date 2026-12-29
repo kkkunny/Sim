@@ -18,6 +18,8 @@ type Package struct {
 	Consts          []*Const
 	Types           []*TypeDecl
 	Traits          []*Trait
+	Impls           []*TraitImpl
+	Methods         []*Method
 }
 
 type TypeDecl struct {
@@ -40,6 +42,29 @@ type Trait struct {
 	Methods     []*TraitMethod
 	AssocTypes  []*TraitAssocType
 	AssocConsts []*TraitConst
+}
+
+// Method 是一个可被静态解析调用的方法或关联函数：既包括固有项，也包括 trait impl 的具体项。
+type Method struct {
+	Fn          *Function
+	Name        string
+	NamePos     reader.Position
+	SelfType    types.Type
+	Trait       *Trait // nil 表示固有方法/关联函数
+	Receiver    ReceiverKind
+	Inherent    bool
+	PackagePath string
+}
+
+// TraitImpl 是一份具体的 trait 实现见证，只包含具体类型（泛型 impl 由泛型章节扩展）。
+type TraitImpl struct {
+	Pos         reader.Position
+	PackagePath string
+	Trait       *Trait
+	SelfType    types.Type
+	Methods     map[string]*Method
+	AssocTypes  map[string]types.Type
+	AssocConsts map[string]*Const
 }
 
 type ReceiverKind uint8

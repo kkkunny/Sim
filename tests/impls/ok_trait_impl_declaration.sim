@@ -1,0 +1,18 @@
+// 测试内容：impl Trait for Type 可为具体类型实现 trait 方法
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> str
+}
+
+type Point struct {
+    x: i32,
+}
+
+impl Show for Point {
+    fn show(self: &Self) -> str {
+        return "point"
+    }
+}
+
+fn main() {}

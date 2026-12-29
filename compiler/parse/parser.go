@@ -106,6 +106,8 @@ func (p *Parser) Parse() *ast.File {
 			decl = p.parseTypeDecl(hasAttr(attrs, "opaque"))
 		case token.Trait:
 			decl = p.parseTrait()
+		case token.Impl:
+			decl = p.parseImpl()
 		case token.Use:
 			decl = p.parseUse()
 		default:
@@ -132,6 +134,9 @@ func (p *Parser) Parse() *ast.File {
 			d.Pub = pub
 			d.Attrs = attrs
 		case *ast.TraitDecl:
+			d.Pub = pub
+			d.Attrs = attrs
+		case *ast.ImplDecl:
 			d.Pub = pub
 			d.Attrs = attrs
 		case *ast.UseDecl:
@@ -263,7 +268,7 @@ func (p *Parser) recoverStatement() {
 
 func startsDeclaration(kind token.Kind) bool {
 	switch kind {
-	case token.Fn, token.Const, token.Type, token.Trait, token.Use, token.Pub, token.At:
+	case token.Fn, token.Const, token.Type, token.Trait, token.Impl, token.Use, token.Pub, token.At:
 		return true
 	default:
 		return false
