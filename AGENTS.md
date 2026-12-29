@@ -36,9 +36,15 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
 
 - `docs/` — the final Sim language specification (start at `docs/README.md`).
   Treat these docs as the source of truth for language design.
-- `todo.md` — feature TODO ordered by dependency; each `- [ ]` is an
-  independently verifiable feature, and its rules are indented sub-bullets
-  rather than separate todos.
+- `todo.md` — feature TODO ordered by dependency. Every new `- [ ]` item must
+  be an independently verifiable **complete vertical feature**, covering lexer/
+  parser, name/type/semantic analysis, HIR lowering, LLVM codegen, and
+  positive/negative/boundary tests. Its positive and negative rules are indented
+  sub-bullets, not separate todos. Do not add syntax-only, declaration-only, or
+  half-implemented feature items; keep all parts of a feature under that one
+  item and check it only after the whole pipeline and acceptance tests pass.
+  Cross-cutting guarantees belong in the header acceptance criteria or in each
+  owning feature's rules, never as standalone "later" todos.
 
 ## Architecture
 

@@ -3,13 +3,19 @@
 > 依据 `docs/` 下的最终语言规范整理；第 1–14 节只覆盖语言本身，第 15 节记录编译器实现侧的遗留事项。
 >
 > 组织方式：
-> - 每个 `- [ ]` 是一个可独立验收的语言特性/能力；特性行下方用无序列表列出其正向规则与负向规则（编译错误、禁止项、trap），规则不单列待办；
+> - 每个 `- [ ]` 是一个可独立验收的完整语言特性/能力，必须同时覆盖词法/语法解析、名称/类型/语义检查、HIR 降低、LLVM 代码生成以及正向/负向/边界测试；不允许只完成语法或声明层的“半成品”条目；
+> - 特性行下方用无序列表列出其正向规则与负向规则（编译错误、禁止项、trap），规则不单列待办；
 > - 负向约束与正向语义同属所属特性；跨章节重复的规则只在拥有它的特性中记录；
+> - 已勾选仅当完整链路和验收测试全部通过；
 > - **延迟引入语法**：关键字、运算符、标点、转义形式等只在实现第一个需要它的特性时才引入，
 >   不预先一次性定义全部词法/文法；
 > - 分类标题只用于分组，不是待办项；
 > - 按依赖关系、难易程度、复杂度由基础到进阶排序；
 > - 第 15 节工程任务使用独立编号，不参与语言特性验收。
+>
+> 横切验收要求（适用于所有特性，不单列待办）：
+> - 每个编译错误包含源码范围与错误类别原因；缺失 trait 实现、借用冲突、非穷尽 `match`、未知属性/名字/路径需指出具体缺失或冲突项；诊断结果不依赖未指定求值顺序；
+> - 求值顺序完全确定：二元运算左到右、`&&`/`||` 短路、实参从左到右；赋值先右值后 place、复合赋值单次求值、元组/数组/`if`/`match`/调用求值顺序；纯语言部分无未定义行为（有定义结果或确定性 trap）。
 
 ## 1. 最小可运行核心 **[基础]**
 
@@ -272,69 +278,61 @@
 - [x] 75. `let _ = expr` 显式丢弃绑定
   - 引入 `_` 丢弃绑定 `let _ = expr`；可放弃任意值
 
-## 6. 函数类型、函数值与闭包基础 **[基础→进阶]**
+## 6. 函数类型与函数值 **[基础→进阶]**
 
 - [x] 76. 函数类型 `(T, U) -> R`
   - 引入函数类型语法 `(T, U) -> R`；必须写返回类型；零参数 `() -> R`、返回 `unit` 写作 `-> unit`
   - 函数类型零值：返回 `R` 零值的占位函数（`R` 无零值则函数类型无零值）
 - [x] 77. 函数一等值
   - 函数一等值：存入变量、作为参数/返回值、放入元组/数组/struct 字段
-- [x] 78. 函数字面量 `FnExpr`
-  - 引入 `fn(...) [-> T] { ... }` 表达式形式
-  - 闭包类型即显式函数类型、调用语法统一；表示为函数指针 + 可选捕获环境
-  - 不引入 `Fn`/`FnMut`/`FnOnce` 特殊 trait
 
 ## 7. trait、impl、关联项与运算符 **[进阶]**
 
-### 7.1 引用类型语法前置与 trait 声明
-- [x] 79. 引用类型语法 `&T` / `&mut T`
-  - 引用类型语法 `&T` / `&mut T`，单层借用视图
-  - 禁止 `&&T`、`& &T`、`&mut &T` 等嵌套引用类型
-  - 借用检查在所有权章节完成
-- [x] 80. `trait` 声明
+### 7.1 trait 声明
+- [x] 78. `trait` 声明
   - 引入 `trait` 关键字与 trait 体
   - 允许无 `self` 接收者的关联函数声明（如 `fn from(x: T) -> Self`）
   - 禁止 trait 中的 `static` 关键字/字段式类成员
   - 无继承：trait 仅通过父 trait 声明组合
-- [x] 81. 方法接收者 `self: Self` / `self: &Self` / `self: &mut Self`
+- [x] 79. 方法接收者 `self: Self` / `self: &Self` / `self: &mut Self`
   - 引入 `self`/`Self` 关键字与接收者 `self: Self` / `self: &Self` / `self: &mut Self`
   - 带接收者的方法必须把 `self` 作为第一个参数，类型只能是 `Self`/`&Self`/`&mut Self`；无 `self` 的函数是关联函数
   - `self`/`Self` 只在 trait/impl 方法/约束合法，其他位置报错
-- [x] 82. trait 默认方法实现块
+- [x] 80. trait 默认方法实现块
   - trait 默认方法实现块
   - 默认方法内按名字调用当前 trait 方法
-- [x] 83. 关联类型 `type Item [: Bounds]`
+- [x] 81. 关联类型 `type Item [: Bounds]`
   - 引入 trait 内 `type` 项与 bounds：`type Item [: Bounds]`
-- [x] 84. 关联常量 `const NAME: Type [= Expr]`
+- [x] 82. 关联常量 `const NAME: Type [= Expr]`
   - 引入 trait/impl 内 `const` 项：`const NAME: Type [= Expr]`
-- [x] 85. 父 trait 声明 `trait Ord: PartialOrd & Eq`
+- [x] 83. 父 trait 声明 `trait Ord: PartialOrd & Eq`
   - 父 trait 声明 `trait Ord: PartialOrd & Eq`，复用 `&` 作为约束连接
 
 ### 7.2 impl、关联项与一致性
-- [x] 86. `impl Trait for Type { ... }` 声明
+- [x] 84. `impl Trait for Type { ... }` 声明
   - 引入 `impl` 关键字与 `impl Trait for Type { ... }` 声明，复用 `for` 关键字语法位置
   - 必须实现全部必需项、可省略默认项
   - 实现未声明项报错、impl 中的方法与关联函数必须带实现体
   - 支持泛型参数与 `where` 约束（见泛型章节）
-- [x] 87. `impl Type { ... }` 固有方法与关联函数
+- [x] 85. `impl Type { ... }` 固有方法与关联函数
   - 引入固有 impl 语法 `impl Type { ... }`，块内可定义带 `self` 接收者的固有方法和无 `self` 接收者的关联函数（如 `Type::new(...)`）
   - 固有 impl 只能为当前包定义的类型编写；同一类型同名固有方法/关联函数不得重复定义
   - 固有 impl 仅包含方法与关联函数（`fn`），不含关联类型与关联常量；所有项必须有实现体
   - `Self` 表示被实现的类型；支持泛型参数与 `where` 约束
-- [x] 88. 关联函数声明与调用
+- [x] 86. 关联函数声明与调用
   - trait 中的无 `self` 函数为关联函数（如 `fn from(x: T) -> Self`）
   - 关联函数调用：`Trait::func(args)` 调用 trait 关联函数，`Type::func(args)` 调用固有关联函数，`Self::func(args)` 在 impl/默认方法体内按当前类型解析
   - 关联函数不能通过 `x.func(args)` 方法语法调用（无接收者）
   - 关联函数缺失/歧义诊断指出候选 trait 与缺失约束
-- [x] 89. 关联项访问 `Self::associated` 与 `Self::Item`
+- [x] 87. 关联项访问 `Self::associated` 与 `Self::Item`
   - 关联项访问 `Self::associated` 与 `Self::Item`
-- [x] 90. 方法调用与完全限定调用
+- [x] 88. 方法调用与完全限定调用
   - 方法调用 `x.m(args)` 与接收者自动解引用
   - 同名方法解析优先固有方法，其次 trait 方法
   - 多候选同名方法必须完全限定调用 `Trait::method(receiver, args...)`
   - 调用其他 trait 方法需要作用域内约束已知或完全限定
   - 方法缺失/歧义诊断包含候选 trait 与缺失约束
-- [x] 91. trait 实现一致性：孤儿规则与重叠检查
+- [x] 89. trait 实现一致性：孤儿规则与重叠检查
   - 孤儿规则：trait 或 type 至少一个在当前包
   - 全局重叠/唯一性检查（基础版；泛型 impl 重叠在泛型章节扩展）
   - 禁止特化优先级
@@ -342,73 +340,67 @@
   - 用户不得为内建类型覆盖标准库 trait 实现（孤儿规则 + 标准库独占）
   - 标准库实现遵守孤儿规则
 
-### 7.3 marker trait 与内建语义
-- [x] 92. `Copy` marker trait 与 `impl Copy for T {}`
-  - `Copy` marker trait 声明与 `impl Copy for T {}` 语法
-  - `Copy` 结构条件检查：不实现 `Drop`、字段/负载/元素全为 `Copy`
-  - 内建 `Copy` 类型清单与聚合类型显式 `impl Copy`
-  - 编译器只特殊识别 `Copy`/`Drop`/`Try` 的语义，其他 trait 不赋予特殊语义
-- [x] 93. `Drop` trait 声明与 Drop/Copy 互斥
-  - `Drop` trait 声明 `trait Drop { fn drop(self: &mut Self) }`
-  - Drop 与 Copy 互斥
-
-### 7.4 运算符 trait 化
-- [x] 94. 算术运算符 trait 化
+### 7.3 运算符 trait 化
+- [x] 90. 算术运算符 trait 化
   - `Add`/`Sub`/`Mul`/`Div`/`Rem` 声明与调用绑定
   - 标量/基础类型运算符 trait 实现归属标准库（适用于所有运算符 trait）
-- [x] 95. 位运算符 trait 化
+- [x] 91. 位运算符 trait 化
   - `BitAnd`/`BitOr`/`BitXor`/`Shl`/`Shr` 声明与调用绑定
-- [x] 96. 一元运算符 trait 化
+- [x] 92. 一元运算符 trait 化
   - `Neg`/`Not` 声明与调用绑定
-- [x] 97. 相等比较 trait 化
+- [x] 93. 相等比较 trait 化
   - `PartialEq`/`Eq` 声明与 `!=` 作为否定
-- [x] 98. 顺序比较 trait 化
+- [x] 94. 顺序比较 trait 化
   - `PartialOrd`/`Ord` 声明与 `Ordering`、比较链非结合限制
-- [x] 99. 用户类型索引 trait `Index`
+- [x] 95. 用户类型索引 trait `Index`
   - 用户类型索引 trait `Index`：关联类型 `Output`、`index` 返回 `usize`、返回值为原则
   - 内建数组/元组/`str` 索引为语言内建表达式、不经过 `Index` trait
-- [x] 100. 复合赋值运算符
+- [x] 96. 复合赋值运算符
   - 引入 `+= -= *= /= %= &= |= ^= <<= >>=` token
   - 要求可变 place、对应二元 trait、单次求值
 
 ## 8. 泛型 **[进阶]**
 
-- [ ] 101. 泛型函数
+- [ ] 97. 泛型函数
   - 引入类型参数列表 `<T>` 语法与类型位置/表达式位置解析
-- [ ] 102. 泛型结构体
+  - 类型位置直接书写 `Vec<i32>` / `Buffer<8>`；表达式位置 turbofish 显式泛型实参 `f::<i32>(x)`（引入 `::<...>` 语法）
+  - 泛型参数推导：调用/构造时按实参类型与约束推导类型实参；泛型实参数目/种类不匹配检查；不引入 `infer` 语法
+  - 单态化：不同实参组合独立实例；无运行时类型信息、无 `dyn`/trait 对象/虚表/动态分发
+  - 引用可作泛型函数参数实参（如 `fn f<T: Show>(x: &T)`）；实例化后引用不得进入存储位置（`Option<&T>`/`Vec<&T>` 非法，与 E2 检查联动）
+  - 前置实现：跨包引用改为显式符号引用（包路径 + 名字），替代直接持有其他包的 `*hir.Function`/`*hir.Const` 等节点；codegen 经程序符号表解析，为 trait/impl 一致性、孤儿规则与泛型单态化做准备；引入类型上下文（`TypeContext` 驻留与规范化），统一泛型实参与 `std::meta::struct_of`/`enum_of` 的类型身份判定，替代 `*types.Nominal` 指针相等
+  - HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 98. 泛型结构体
   - 类型参数用于 struct 声明与字段类型
-- [ ] 103. 泛型枚举
+  - 实例化、单态化、布局与 LLVM codegen
+  - 正向/负向/边界测试
+- [ ] 99. 泛型枚举
   - 类型参数用于 enum 声明与变体负载
-- [ ] 104. 泛型方法
-  - trait/impl 方法（含固有方法与关联函数）支持类型参数
-- [ ] 105. 泛型 trait
+  - 实例化、单态化、判别值/负载布局与 LLVM codegen
+  - 正向/负向/边界测试
+- [ ] 100. 泛型方法
+  - trait/impl/固有方法与关联函数支持类型参数
+  - 单态化与 LLVM codegen
+  - 正向/负向/边界测试
+- [ ] 101. 泛型 trait
   - trait 声明支持类型参数
-- [ ] 106. 泛型实参语法与推导
-  - 类型位置直接书写 `Vec<i32>` / `Buffer<8>`
-  - 表达式位置 turbofish 显式泛型实参 `f::<i32>(x)`（引入 `::<...>` 语法）
-  - 泛型参数推导：调用/构造时按实参类型与约束推导类型实参
-  - 泛型实参数目/种类不匹配检查
-  - `infer` 能力由泛型实参推导承担（不引入 `infer` 语法）
-- [ ] 107. 泛型约束 `<T: Trait>`
+  - 实例化、单态化与 LLVM codegen
+  - 正向/负向/边界测试
+- [ ] 102. 泛型约束与 `where` 子句
   - 引入类型参数上的 bounds `<T: Trait>` 与 `&` 组合约束 `Trait1 & Trait2`
   - 父 trait 方法在子 trait 约束下可用
+  - 引入 `where` 关键字与 `where Type: Bounds` 子句
   - 约束在调用点/实例化点检查、不满足诊断指出缺失实现
   - 禁止关联类型等式约束（如 `Iterator<Item = T>`）与约束求解递归回溯
-- [ ] 108. `where Type: Bounds` 子句
-  - 引入 `where` 关键字与 `where Type: Bounds` 子句
-- [ ] 109. 泛型 impl 与一致性
+  - 单态化、LLVM codegen 与正向/负向/边界测试
+- [ ] 103. 泛型 impl 与一致性
   - 泛型 impl 与孤儿/重叠规则联动
   - 泛型固有 impl 同样受当前包类型约束与同名唯一性检查
-- [ ] 110. 泛型单态化
-  - 泛型单态化：不同实参组合独立实例
-  - 无运行时类型信息、无 `dyn`/trait 对象/虚表/动态分发
-  - 引用可作泛型函数参数实参（如 `fn f<T: Show>(x: &T)`）
-  - 实例化后引用不得进入存储位置（`Option<&T>`/`Vec<&T>` 非法，E2 检查接入）
+  - 单态化、LLVM codegen 与正向/负向/边界测试
 
 ## 9. 编译期求值、`const` 泛型与类型体操 **[进阶→高级]**
 
 ### 9.1 `const` 求值与编译期分支
-- [ ] 111. 编译期 `const` 求值
+- [ ] 104. 编译期 `const` 求值
   - 编译期已知值集合：字面量/`const` 值/类型参数/`const` 参数/纯运算/纯函数结果
   - `const` 初始化完整求值与运行期内联；表达式位置 `const Expr` 一元前缀，优先级同 `!`/`-`
   - 块内 `const` 只能作表达式前缀，不存在局部 `const` 声明
@@ -420,38 +412,45 @@
   - 禁止直接/间接编译期递归：编译期调用图必须无环或深度硬上限报错
   - 禁止源码生成/宏展开/第二套元语言
   - 求值失败提供源码位置与原因、结果完全确定（不依赖随机/地址/未指定顺序）
-- [ ] 112. `const` 泛型参数 `<const N: Type>`
+  - 类型检查、HIR 常量折叠、无运行期求值代码、正向/负向/边界测试
+- [ ] 105. `const` 泛型参数 `<const N: Type>`
   - 引入 `const` 泛型参数 `<const N: Type>` 语法
   - const 泛型实参推导与显式 turbofish 传参
   - 用于数组长度等编译期整数表达式（如 `Buffer<const N: usize> { data: [N]u8 }`）
-- [ ] 113. `if const` 编译期分支
+  - 单态化、LLVM codegen 与正向/负向/边界测试
+- [ ] 106. `if const` 编译期分支
   - 引入 `if const cond { A } else { B }` 语法
   - 未选分支编译期删除且不参与类型检查、分支无需类型一致
   - 组合编译期条件必须括号 `if const (A && B)`
   - 普通 `if`（包括条件为常量或 const 绑定变量）仍按运行期分支检查两分支类型
+  - 编译期删除、LLVM codegen 与正向/负向/边界测试
 
 ### 9.2 条件类型与类型值
-- [ ] 114. 条件类型
-  - `fn choose<const COND: bool>() -> type` 条件类型返回与 `type A = const choose::<true>()`
-  - 条件类型能力：`if const` + `has_trait`/内省谓词（未选分支不参与类型检查）
-- [ ] 115. 类型值
+- [ ] 107. 类型值
   - 类型名作为编译期值：`type` 编译期专用类型、`const T: type`、类型值存入常量
   - 类型别名右侧 `const` 表达式求值出类型值
   - 表达式位置引用类型值：简单类型名与 turbofish 泛型类型 `Result::<i32, str>`
   - 编译期值与类型值不得出现在运行期位置
+  - 类型检查、编译期求值与正向/负向/边界测试
+- [ ] 108. 条件类型
+  - `fn choose<const COND: bool>() -> type` 条件类型返回与 `type A = const choose::<true>()`
+  - 条件类型能力：`if const` + `has_trait`/内省谓词（未选分支不参与类型检查）
+  - 类型检查、编译期求值、无运行期代码与正向/负向/边界测试
 
 ### 9.3 类型体操与 `std::meta`
-- [ ] 116. `TypeSet` 编译期类型集合与运算
+- [ ] 109. `TypeSet` 编译期类型集合与运算
   - `TypeSet` 编译期类型集合与 `T1 | T2` / `T1 & T2` 运算（复用 `|`/`&`，仅限编译期）
   - 联合类型能力：`TypeSet` 的 `|`；交叉类型能力：`TypeSet` 的 `&` / `Bounds` 中的 `&`
   - 类型值/`TypeSet`/`Seq<T>` 仅限编译期上下文，用于运行期类型报错
   - 类型体操禁止编译期递归、拒绝无法有限步归约的计算（非图灵完备）
   - 不支持结构类型/模板字面量类型/声明合并/递归类型级程序
-- [ ] 117. `Seq<T>` 编译期序列类型
+  - 类型检查、编译期求值与正向/负向/边界测试
+- [ ] 110. `Seq<T>` 编译期序列类型
   - `Seq<T>` 编译期序列类型与内建索引 `s[i]`
   - 编译期 `for` 遍历
   - 索引访问类型能力：内省 + 编译期元组/数组索引
-- [ ] 118. `std::meta` 类型内省 API
+  - 类型检查、编译期求值与正向/负向/边界测试
+- [ ] 111. `std::meta` 类型内省 API
   - `std::meta::name_of(T: type) -> str`
   - `std::meta::size_of(T: type) -> usize`
   - `std::meta::align_of(T: type) -> usize`
@@ -463,33 +462,58 @@
   - `std::meta` 只读、不能修改已有类型或 trait 实现
   - 类型级计算不得影响运行期行为、不生成函数/代码
   - 标准库内建声明与编译期限定
-- [ ] 119. `std::meta` 类型构造 API
+  - 类型检查、编译期求值与正向/负向/边界测试
+- [ ] 112. `std::meta` 类型构造 API
   - `std::meta::struct_of<const N: usize>(fields: [N](str, type)) -> type`
   - `std::meta::enum_of<const N: usize>(variants: [N](str, type)) -> type`
   - 生成名义类型与调用点规范化规则（同实例同输入同类型）
   - 输入非法报错
   - 映射类型能力：编译期函数遍历 `fields_of` 并调用 `struct_of`/`enum_of`
+  - 类型检查、编译期求值与正向/负向/边界测试
 
 ## 10. 所有权、借用、Drop、闭包捕获与 Arena **[高级]**
 
 ### 10.1 Copy 与 Move
-- [ ] 120. 所有权 Move/Copy 语义
+- [ ] 113. `Copy` trait 与复制语义
+  - `Copy` marker trait 声明与 `impl Copy for T {}` 语法
+  - `Copy` 结构条件检查：字段/负载/元素全为 `Copy`；与 `Drop` 互斥在 `Drop` 特性中一并验收
+  - 内建 `Copy` 类型清单与聚合类型显式 `impl Copy`（整数/浮点/bool/元组/数组/`()` 等；元素全 Copy 时元组/数组可 Copy）
+  - Copy 类型赋值/传参/返回/聚合构造按位复制
+  - 编译器只特殊识别 `Copy`/`Drop`/`Try` 的语义，其他 trait 不赋予特殊语义
+  - HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 114. Move 与部分移动/重新初始化
   - 所有类型默认 Move 语义（含 `str` 作为首个拥有型 Move 类型、`Clone` 显式复制）
-  - Copy 类型赋值/传参按位复制；非 Copy 赋值/传参/返回/聚合构造移动
-  - 移动后源位置未初始化、再次读取/借用/移动报错
+  - 非 Copy 赋值/传参/返回/聚合构造移动
+  - 移动后源位置未初始化、再次读取/移动报错
   - 仅 `mut` 绑定可重新初始化恢复使用
-  - 移动不触发 `Drop`、重新初始化先 Drop 旧值
   - 部分移动：字段/元素移动后整体不可用、未移动字段仍可访问
   - 整体重新初始化恢复可用
   - 无用户自定义移动/复制构造；`Clone` 是显式方法不改变移动语义
   - 无运行时 GC，所有权静态管理
+  - HIR、LLVM codegen、正向/负向/边界测试
 
-### 10.2 借用与引用规则
-- [ ] 121. 借用表达式 `&place` / `&mut place`
+### 10.2 引用类型与借用表达式
+- [ ] 115. 引用类型与借用表达式
+  - 引用类型语法 `&T` / `&mut T`，单层借用视图
+  - 禁止 `&&T`、`& &T`、`&mut &T` 等嵌套引用类型
   - 引入借用表达式语法 `&place` / `&mut place`，复用 `&`/`mut`
   - 对引用再取引用是重借用，不形成嵌套引用类型
   - `place` 只能是变量/字段/数组元组元素/解引用结果；禁止对临时值取引用
-- [ ] 122. 借用检查规则
+  - HIR、LLVM codegen、正向/负向/边界测试
+
+### 10.3 Drop
+- [ ] 116. Drop trait 与 Drop 语义
+  - `Drop` trait 声明 `trait Drop { fn drop(self: &mut Self) }`
+  - Drop 与 Copy 互斥（含 Copy 结构条件拒绝 Drop 类型）
+  - 移动不触发 `Drop`、重新初始化先 Drop 旧值
+  - 作用域结束静态插入 `drop` 调用、每个已初始化值恰好 drop 一次
+  - 局部变量/参数按声明顺序逆序 Drop；struct 字段按声明顺序；元组按元素顺序、数组按索引递增；enum 只 Drop 活跃变体负载；同作用域先 Drop 当前块绑定，再 Drop 外层块捕获绑定
+  - `return` 提前返回按正常路径 Drop；`?` 引入的提前返回路径在 `?` 特性中一并验收
+  - trap/panic 不执行任何 `Drop`、无栈展开
+  - HIR、LLVM codegen、正向/负向/边界测试
+
+### 10.4 借用检查与引用不逃逸
+- [ ] 117. 借用检查规则
   - 多重 `&T` 共存、`&mut T` 独占（禁止其他借用/读写/移动）
   - NLL 式最后使用点借用区域
   - `&T` 为 `Copy` 且复制出的引用仍是共享借用别名、`&mut T` 非 `Copy`
@@ -498,9 +522,8 @@
   - 借用期间所有者不得被移动或 `Drop`
   - 借用的可变性规则与字段修改 place 规则联动
   - 借用冲突报错指出具体冲突项
-
-### 10.3 引用不逃逸 E1–E7
-- [ ] 123. 引用不逃逸规则 E1–E7
+  - 语义分析、HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 118. 引用不逃逸规则 E1–E7
   - E1 引用允许出现的位置（局部绑定、函数/方法/函数类型参数、临时表达式、调用实参）
   - E2 引用禁止位置（返回类型、struct 字段、enum 负载、元组/数组元素、类型别名、`const` 类型、模块级声明）
   - E2 扩展：`Option<&T>`、`[&T]`、引用字段、引用负载均报错
@@ -510,196 +533,174 @@
   - E6 借用区域必须完全落在被引用值存活词法作用域内
   - E7 受限值不能跨线程/跨 FFI 保存
   - 跨函数长期数据三路径：所有权值、arena 句柄、作用域回调
-  - 引用不得出现在 ABI 返回/存储位置（与 C 互操作联动）
   - 无生命周期语法
+  - 语义分析、诊断定位与正向/负向/边界测试
 
-### 10.4 闭包捕获
-- [ ] 124. 闭包捕获语义
+### 10.5 闭包捕获
+- [ ] 119. 闭包：函数字面量、捕获与代码生成
+  - 引入 `fn(...) [-> T] { ... }` 表达式形式
+  - 闭包类型即显式函数类型、调用语法统一；表示为函数指针 + 可选捕获环境
   - 只读且 `Copy` 的按值复制捕获
   - 只读且非 `Copy` 的共享借用捕获
   - 需要修改时的可变借用捕获
   - 被移动/消费/返回时的移动捕获
   - 捕获方式按最小权限静态决定；捕获引用闭包受 E3 限制，所有权闭包可逃逸
   - 回调通过函数类型参数传递、无 `Fn`/`FnMut`/`FnOnce` trait
-
-### 10.5 Drop 与释放顺序
-- [ ] 125. Drop 语义与释放顺序
-  - 作用域结束静态插入 `drop` 调用、每个已初始化值恰好 drop 一次
-  - 局部变量/参数按声明顺序逆序 Drop
-  - struct 字段按声明顺序 Drop
-  - 元组按元素顺序、数组按索引递增 Drop
-  - enum 只 Drop 活跃变体负载
-  - 同作用域先 Drop 当前块绑定，再 Drop 外层块捕获绑定
-  - `return`/`?` 提前返回按正常路径 Drop
-  - trap/panic 不执行任何 `Drop`、无栈展开
+  - HIR、LLVM codegen、正向/负向/边界测试
 
 ### 10.6 Arena 与 Handle
-- [ ] 126. `Arena<T>` 拥有型值类型
+- [ ] 120. `Arena<T>` 与 `Handle<T>` 类型与表示
   - `Arena<T>` 拥有型值类型、零值为空 arena
   - 显式容量创建无隐式分配；无隐式 arena 释放
   - 容器统一契约：显式分配来源、值/回调访问、引用不逃逸；迭代器只产出值/句柄/索引
   - 其他容器 `Vec<T>`/`Map<K,V>`（后续扩展）遵守同一契约
-- [ ] 127. `Handle<T>` 不透明 Copy 值类型
-  - `Handle<T>` 不透明 Copy 值类型
-  - 可存储/传参/返回/作字段
-  - 无零值（`let h: Handle<T>` 报错）
-  - 不能解引用、不包含内存能力
-  - 可跨函数/跨结构体传递且无需生命周期标注
-  - 不透明表示包含 arena 身份与槽位
-- [ ] 128. `Arena::new`
+  - `Handle<T>` 不透明 Copy 值类型；可存储/传参/返回/作字段；无零值（`let h: Handle<T>` 报错）；不能解引用、不包含内存能力；可跨函数/跨结构体传递且无需生命周期标注；不透明表示包含 arena 身份与槽位
+  - HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 121. `Arena::new` 与 `alloc`/`try_alloc`
   - 引入显式容量参数契约 `Arena::new(cap: usize) -> Arena<T>`（固有关联函数）
-- [ ] 129. `Arena::alloc` 与 `try_alloc`
   - `Arena::alloc(self: &mut Self, value: T) -> Handle<T>` 移动值入 arena
   - `alloc` 容量耗尽确定性 trap；`try_alloc -> Option<Handle<T>>` 不 trap
-- [ ] 130. `Arena::with` 与 `with_mut`
+  - HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 122. `Arena::with` 与 `with_mut`
   - `Arena::with<R>(&self, h: &Handle<T>, f: (&T) -> R) -> R`
   - `Arena::with_mut<R>(&mut self, h: &Handle<T>, f: (&mut T) -> R) -> R`
   - 回调引用受 E1–E7 限制、只能回调内使用、回调只能返回所有权值
   - 句柄携带 arena 身份与槽位、`with`/`with_mut` 校验归属与有效性 trap
-- [ ] 131. `Arena::clear` 与句柄失效
+  - HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 123. `Arena::clear` 与句柄失效
   - `Arena::clear` 按分配逆序 Drop 存活值并回收槽位
   - clear 后旧句柄失效再访问 trap；Arena 自身 Drop 等同 `clear`
+  - HIR、LLVM codegen、正向/负向/边界测试
 
-## 11. 错误传播、panic/trap 与编译开关 **[进阶]**
+## 11. 错误传播与转换 **[进阶]**
 
-### 11.1 `?` 传播
-- [ ] 132. `Expr?` 后缀语法与传播语义
+- [ ] 124. `From<T>`/`Into<T>` 转换 trait 与 blanket impl
+  - `From<T>` trait 声明（`fn from(x: T) -> Self`，关联函数）与恒等/显式转换要求
+  - `Into<T>` trait 声明（`fn into(self: Self) -> T`）及 `From` 的 blanket impl
+  - HIR、LLVM codegen、正向/负向/边界测试
+- [ ] 125. `?` 传播与 Try 协议
   - 引入 `?` token 后缀语法 `Expr?` 与最高优先级；不是三元运算符
   - `Result<T, E1>`：`Ok(v)` 求值为 `v`，`Err(err)` 提前返回 `Err(From::from(err))`
   - `?` 要求当前函数返回 `Result<_, E2>` 且 `E2: From<E1>`（或 `E1 == E2`）
   - `Option<T>`：`Some(v)` 求值为 `v`，`None` 提前返回 `None`，要求当前函数返回 `Option<_>`
   - 禁止跨 `Result`/`Option` 传播（各自只在对应返回类型函数中）
-- [ ] 133. `From<T>` trait 声明
-  - `From<T>` trait 声明（`fn from(x: T) -> Self`，关联函数）与恒等/显式转换要求
-- [ ] 134. `Try` trait 声明
-  - `Try` trait 声明并由编译器识别 `?` 协议（本版只保证 `Result`/`Option` 支持）
-  - 用户自定义 `Try` 扩展 `?` 不属于本版要求
+  - `Try` trait 声明并由编译器识别 `?` 协议（本版只保证 `Result`/`Option` 支持）；用户自定义 `Try` 扩展 `?` 不属于本版要求
+  - `?` 提前返回是正常返回路径、局部值正常 Drop
+  - HIR、LLVM codegen、正向/负向/边界测试
 
-### 11.2 panic、trap 与编译开关
-- [ ] 135. `panic(msg: str)` 标准库函数
-  - `panic(msg: str)` 标准库函数声明（`std::prelude` 可见、唯一 panic 入口，唯一声明在 `std`）
-  - 立即终止、不展开栈、不执行任何 Drop、不可捕获/恢复
-  - 无 `throw`/`catch`/`try` 块、无 unwind/析构展开
-- [ ] 136. `--no-panic` 编译开关
-  - `--no-panic` 开关：任何可达 `panic` 调用编译错误（含函数指针可达性分析）
-  - 不影响 trap、可与 `--unchecked` 组合且不改变静态检查
-- [ ] 137. 默认运行期检查与 trap
-  - 默认模式运行期检查以确定性 trap 实现（各运算/下标/arena 规则分别在其特性中生成）
-  - 默认 trap 清单闭包：整数溢出/移位越界/除零/取余零/最小负数除 `-1`/浮点转整数越界/数组元组越界/arena 失效或耗尽/`panic`
-  - 默认构建开启全部检查、无关闭静态检查的开关、无忽略未使用变量开关
-- [ ] 138. `--unchecked` 编译开关
-  - `--unchecked` 关闭运行期整数溢出与数组/元组边界检查
-  - 整数溢出改为二补码 wrapping（按模 `2^N`）
-  - 移位量按位宽取模
-  - 数组/元组越界仍确定性终止、不得产生隐蔽越界读写
-  - `--unchecked` 下除零/取余零/浮点转整数越界/arena 失效仍始终 trap
-  - 不关闭任何编译期保证、所有权、借用与类型检查
-- [ ] 139. 可恢复错误与无检查 API 约定
-  - 库函数/标准库可恢复失败返回 `Result`/`Option`
-  - 无检查 API 显式命名并说明 trap 条件/文档化
+## 12. 语言侧 C 互操作 **[高级]**
 
-## 12. 标准库 **[基础→进阶]**
-
-### 12.1 模块与 prelude
-- [ ] 140. `std::prelude` 自动导入
-  - `std::prelude` 自动导入每个包（`Option`/`Result`/常用 trait/`panic`/基础类型 trait 实现）
-  - `Option<T>`/`Result<T, E>`/`Ordering` 在 `std` 中声明并导出到 prelude
-- [ ] 141. 标准库模块划分与边界约束
-  - 最小模块划分：`std::prelude`、`std::meta`、`std::io`
-  - 标准库用本语言编写、仅少数内建由编译器声明在 `std`
-  - 不得提供隐式分配、不得提供全局可变状态
-  - 不得提供 RTTI/运行期反射（`std::meta` 仅编译期）
-  - 标准库受全部语言保证约束
-- [ ] 142. `std::io::print`
-  - `std::io::print(s: str)` 通过 `@import` 绑定外部输出能力
-- [ ] 143. `std::io::println`
-  - `std::io::println(s: str)`
-
-### 12.2 核心 trait 与迭代协议
-- [ ] 144. 核心标准库 trait 声明：`Clone`/`Show`/`Debug`
-  - `Clone` trait 声明（`fn clone(self: &Self) -> Self`）
-  - `Show` trait 声明（`fn show(self: &Self) -> str`）
-  - `Debug` trait 声明（`fn debug(self: &Self) -> str`）
-- [ ] 145. 转换 trait `Into<T>` 与 `From` blanket impl
-  - `Into<T>` trait 声明（`fn into(self: Self) -> T`）及 `From` 的 blanket impl
-  - `From<T>` 声明与恒等转换见 `?` 传播特性
-- [ ] 146. `Iterator` trait 声明
-  - `Iterator` trait 声明（`type Item; fn next(self: &mut Self) -> Option<Self::Item>`）
-- [ ] 147. `IntoIterator` trait 声明
-  - `IntoIterator` trait 声明（`type Iter: Iterator; fn into_iter(self: Self) -> Self::Iter`）
-- [ ] 148. `str` 标准库操作
-  - `str` 基本操作通过标准库 trait/方法提供（无内建 `str` 索引或拼接语法）
-
-### 12.3 基础类型实现与 `for-in`
-- [ ] 149. 标准库基础类型 trait 实现
-  - 整数类型实现 `Copy`/比较/算术/位运算/`Show`/`Debug` 等
-  - 浮点类型实现 `Copy`/比较/算术/`Show`/`Debug` 等
-  - `bool` 实现 `Copy`/比较/逻辑/`Show`/`Debug` 等
-  - `str` 实现 `Clone`/比较/`Show`/`Debug` 等
-  - 元组实现 `Copy`（元素全 Copy 时）/比较/`Show`/`Debug` 等
-  - 数组实现 `Copy`（元素全 Copy 时）/比较/`Show`/`Debug` 等
-  - `()` 实现 `Copy`/比较/`Show`/`Debug` 等
-- [ ] 150. `for-in` 迭代协议
-  - 引入 `in` 关键字：`for x in iter` / `for mut x in iter`，迭代变量默认不可变
-  - `for-in` 脱糖：`IntoIterator::into_iter` + 循环 `Iterator::next`
-  - `Some(x)` 执行循环体/`None` 结束；`for-in` 结果类型为 `unit`、只允许 `break;`
-  - 数组 `[N]T` 的 `IntoIterator` 按值产出元素（移动/复制），不借出引用元素
-
-## 13. 语言侧 C 互操作 **[高级]**
-
-### 13.1 C 互操作属性
-- [ ] 151. `@import(c_symbol) fn ...` 外部 C 函数声明
+- [ ] 126. `@import`/`@export` 外部函数与标量 ABI
   - `@import(c_symbol) fn ...` 外部 C 函数声明（必须无函数体）
-- [ ] 152. `@import(c_symbol) const NAME: T` 外部 C 只读全局绑定
-  - `@import(c_symbol) const NAME: T` 外部 C 只读全局绑定（必须无初始化器）
-- [ ] 153. `@export(c_symbol) fn ... { ... }` 指定 C 符号导出
   - `@export(c_symbol) fn ... { ... }` 指定 C 符号导出
   - `@export` 与 `@import` 互斥、`@export` 与 `pub` 正交
   - `@import`/`@export` 函数可取地址并作为函数指针参数传递
-- [ ] 154. `@repr(c) type Name struct { ... }` C ABI 布局声明
+  - C ABI 标量类型映射：定长整数、`usize`/`isize`、`f32`/`f64`、`bool`
+  - 函数指针跨 ABI 只能指向 ABI 兼容签名函数
+  - 属性解析、类型检查、HIR、LLVM codegen、链接与正向/负向/边界测试
+- [ ] 127. `@import(c_symbol) const NAME: T` 外部 C 只读全局绑定
+  - `@import(c_symbol) const NAME: T` 外部 C 只读全局绑定（必须无初始化器）
+  - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 128. `@repr(c) type Name struct { ... }` C ABI 布局声明
   - `@repr(c) type Name struct { ... }` C ABI 布局声明（只允许 struct、参数只支持 `c`）
   - 按 C ABI 布局（声明顺序 + C 对齐）
-- [ ] 155. `@opaque type Name` 不透明外部类型
+  - `@repr(c)` struct 映射与跨 ABI 使用检查
+  - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 129. `@opaque type Name` 不透明外部类型
   - `@opaque type Name` 无主体不透明外部类型
   - 不可构造/解引用/访问字段
-
-### 13.2 ABI 兼容类型与禁止项
-- [ ] 156. C ABI 标量类型映射
-  - 定长整数、`usize`/`isize`、`f32`/`f64`、`bool` 的 ABI 映射
-- [ ] 157. C ABI 类型映射与边界规则
+  - 映射为指针宽度句柄
+  - 属性解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 130. ABI 边界类型与禁止项
   - `unit` 仅可作返回类型并映射 C `void`
-  - `@repr(c)` struct 映射；`@opaque` 句柄映射（指针宽度）
   - `&T`/`&mut T` 参数映射为指向 `T` 的指针、仅调用期间有效
   - `str` 参数映射为只读 UTF-8 视图 `(const char*, usize)`、非 NUL 结尾、仅调用期间有效
-  - 函数指针跨 ABI 只能指向 ABI 兼容签名函数
   - FFI 信任边界契约：C 侧不得保存仅调用期间有效的指针
   - 禁止 ABI 返回引用或任何含引用类型
   - 禁止 ABI 返回或按值传递 `str`
   - 禁止普通 struct/enum/元组/数组按值跨越 ABI
   - 禁止闭包值跨越 ABI
+  - 引用不得出现在 ABI 返回/存储位置（与引用不逃逸联动）
   - 无裸指针语法、C 指针仅在 ABI 边界出现
+  - 类型检查、HIR、LLVM codegen 与正向/负向/边界测试
 
-## 14. 横切语言特性 **[横切]**
+## 13. 标准库 **[基础→进阶]**
 
-- [ ] 158. 编译诊断信息完整性
-  - 每个编译错误包含源码范围与错误类别原因
-  - 缺失 trait 实现指出具体缺失项
-  - 借用冲突指出具体冲突项
-  - 非穷尽 `match` 指出缺失项
-  - 诊断结果不依赖未指定求值顺序
-  - 未知属性/名字/路径错误定位到具体声明
-- [ ] 159. 求值顺序确定性
-  - 求值顺序完全确定：二元运算左到右、`&&`/`||` 短路、实参从左到右
-  - 赋值先右值后 place、复合赋值单次求值、元组/数组/`if`/`match`/调用求值顺序
-  - 纯语言部分无未定义行为（有定义结果或确定性 trap）
+### 13.1 模块与 prelude
+- [ ] 131. `std::prelude` 自动导入与标准库根目录
+  - `std::prelude` 自动导入每个包（`Option`/`Result`/常用 trait/`panic`/基础类型 trait 实现）
+  - `Option<T>`/`Result<T, E>`/`Ordering` 在 `std` 中声明并导出到 prelude
+  - 标准库根目录与项目根解耦：`Options` 区分项目根、std 根与预导入路径，支持标准库随编译器分发而非依赖项目目录下的 `std/`
+  - 包加载、分析、HIR、codegen 与正向/负向/边界测试
+- [ ] 132. 标准库模块划分与边界约束
+  - 最小模块划分：`std::prelude`、`std::meta`、`std::io`
+  - 标准库用本语言编写、仅少数内建由编译器声明在 `std`
+  - 不得提供隐式分配、不得提供全局可变状态
+  - 不得提供 RTTI/运行期反射（`std::meta` 仅编译期）
+  - 标准库受全部语言保证约束
+  - 库函数/标准库可恢复失败返回 `Result`/`Option`；无检查 API 显式命名并说明 trap 条件/文档化
+  - 分析与正向/负向/边界测试
+- [ ] 133. `panic(msg: str)` 标准库函数
+  - `panic(msg: str)` 标准库函数声明（`std::prelude` 可见、唯一 panic 入口，唯一声明在 `std`）
+  - 立即终止、不展开栈、不执行任何 `Drop`、不可捕获/恢复
+  - 无 `throw`/`catch`/`try` 块、无 unwind/析构展开
+  - 声明、HIR、LLVM codegen 与正向/负向/边界测试
+
+### 13.2 最小输出
+- [ ] 134. `std::io::print`
+  - `std::io::print(s: str)` 通过 `@import` 绑定外部输出能力
+  - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
+- [ ] 135. `std::io::println`
+  - `std::io::println(s: str)`
+  - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
+
+### 13.3 核心 trait、基础类型实现与迭代协议
+- [ ] 136. `Clone` trait 与基础类型实现
+  - `Clone` trait 声明（`fn clone(self: &Self) -> Self`）
+  - `str` 等 Move 类型与基础类型实现 `Clone`
+  - 声明、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 137. `Show`/`Debug` trait 与基础类型实现
+  - `Show` trait 声明（`fn show(self: &Self) -> str`）
+  - `Debug` trait 声明（`fn debug(self: &Self) -> str`）
+  - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `Show`/`Debug`
+  - 声明、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 138. `str` 标准库操作
+  - `str` 基本操作通过标准库 trait/方法提供（无内建 `str` 索引或拼接语法）
+  - 声明、HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 139. 基础类型比较与运算符 trait 实现
+  - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `PartialEq`/`Eq`/`PartialOrd`/`Ord`
+  - 整数/浮点实现算术与位运算 trait；`bool` 等实现对应逻辑/一元 trait
+  - 行为与类型规范一致，含 HIR、LLVM codegen 与正向/负向/边界测试
+- [ ] 140. `Iterator`/`IntoIterator` 与 `for-in`
+  - `Iterator` trait 声明（`type Item; fn next(self: &mut Self) -> Option<Self::Item>`）
+  - `IntoIterator` trait 声明（`type Iter: Iterator; fn into_iter(self: Self) -> Self::Iter`）
+  - 引入 `in` 关键字：`for x in iter` / `for mut x in iter`，迭代变量默认不可变
+  - `for-in` 脱糖：`IntoIterator::into_iter` + 循环 `Iterator::next`
+  - `Some(x)` 执行循环体/`None` 结束；`for-in` 结果类型为 `unit`、只允许 `break;`
+  - 数组 `[N]T` 的 `IntoIterator` 按值产出元素（移动/复制），不借出引用元素
+  - 声明、HIR、LLVM codegen 与正向/负向/边界测试
+
+## 14. 编译开关与运行期检查 **[进阶]**
+
+- [ ] 141. `--no-panic` 编译开关
+  - 编译开关经 `config.Options` → `driver.Session` → analyzer/codegen/`compile.Backend` 贯通，CLI 支持 `--no-panic` flag
+  - 任何可达 `panic` 调用编译错误（含函数指针可达性分析）
+  - 不影响 trap、可与 `--unchecked` 组合且不改变静态检查
+  - CLI、分析与正向/负向/边界测试
+- [ ] 142. `--unchecked` 编译开关
+  - 编译开关经 `config.Options` → `driver.Session` → analyzer/codegen/`compile.Backend` 贯通，CLI 支持 `--unchecked` flag
+  - 关闭运行期整数溢出与数组/元组边界检查
+  - 整数溢出改为二补码 wrapping（按模 `2^N`）
+  - 移位量按位宽取模
+  - 数组/元组越界仍确定性终止、不得产生隐蔽越界读写
+  - `--unchecked` 下除零/取余零/浮点转整数越界/arena 失效仍始终 trap
+  - 不关闭任何编译期保证、所有权、借用与类型检查
+  - 默认构建开启全部检查、无关闭静态检查的开关、无忽略未使用变量开关；默认模式运行期检查以确定性 trap 实现（各运算/下标/arena 规则分别在其特性中生成），默认 trap 清单（整数溢出/移位越界/除零/取余零/最小负数除 `-1`/浮点转整数越界/数组元组越界/arena 失效或耗尽/`panic`）保持确定性 trap
+  - CLI、codegen 与正向/负向/边界测试
 
 ## 15. 编译器实现遗留 **[工程任务，非语言特性验收]**
 
 > 以下事项不改变语言语义、不计入语言特性验收；在依赖它们的语言特性落地前一并完成。
 
-- [ ] 工程 1. 跨包引用改为显式符号引用（包路径 + 名字），替代直接持有其他包的 `*hir.Function`/`*hir.Const` 等节点；codegen 经程序符号表解析，为 trait/impl 一致性、孤儿规则与泛型单态化做准备
-- [ ] 工程 2. 引入类型上下文（`TypeContext` 驻留与规范化），统一泛型实参与 `std::meta::struct_of`/`enum_of` 的类型身份判定，替代 `*types.Nominal` 指针相等
-- [x] 工程 3. 诊断增加 severity（error/warning）、类别（G1–G15）与 notes/suggestions 输出，在出现 warning 类诊断前完成分类
-- [ ] 工程 4. 编译开关（`--unchecked`/`--no-panic`）经 `config.Options` → `driver.Session` → analyzer/codegen/`compile.Backend` 贯通，CLI 支持对应 flag
-- [ ] 工程 5. 标准库根目录与项目根解耦：`Options` 区分项目根、std 根与预导入路径，支持标准库随编译器分发而非依赖项目目录下的 `std/`
-- [ ] 工程 6. 按包保留独立分析与符号边界，支持分包目标文件与增量编译；当前 `hir.Program` 仍合并为单一 LLVM module
+- [x] 工程 1. 诊断增加 severity（error/warning）、类别（G1–G15）与 notes/suggestions 输出，在出现 warning 类诊断前完成分类
+- [ ] 工程 2. 按包保留独立分析与符号边界，支持分包目标文件与增量编译；当前 `hir.Program` 仍合并为单一 LLVM module
