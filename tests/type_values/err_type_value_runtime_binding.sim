@@ -1,0 +1,8 @@
+// 测试内容：运行期局部绑定不能使用编译期专用类型 type
+// 期望：编译错误 const-eval-error，位置覆盖类型标注
+//@ error const-eval-error
+fn main() {
+    let x: ⟦type⟧ = i32
+    x;
+    {}
+}

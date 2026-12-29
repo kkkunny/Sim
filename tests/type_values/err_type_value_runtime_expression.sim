@@ -1,0 +1,10 @@
+// 测试内容：类型值不能在运行期表达式位置使用
+// 期望：编译错误 const-eval-error，位置覆盖类型值常量引用
+//@ error const-eval-error
+const T: type = i32
+
+fn main() {
+    let x = ⟦T⟧
+    x;
+    {}
+}

@@ -1,0 +1,49 @@
+// 测试内容：未选条件分支不参与类型检查，且条件类型可用于泛型类型别名
+// 期望：编译并运行成功
+//@ run
+fn select<const COND: bool>() -> type {
+    if const COND {
+        return i32
+    } else {
+        return missing_type_name
+    }
+}
+
+fn select_false<const COND: bool>() -> type {
+    if const COND {
+        return missing_type_name
+    } else {
+        return i64
+    }
+}
+
+type Selected = const select::<true>()
+type SelectedFalse = const select_false::<false>()
+
+type Choice<const COND: bool> = const select::<COND>()
+
+fn combine<const A: bool, const B: bool>() -> type {
+    if const (A && B) {
+        return i32
+    } else {
+        return i64
+    }
+}
+
+type Combined = const combine::<true, true>()
+
+fn main() {
+    let a: Selected = 1
+    let a32: i32 = a
+    let b: SelectedFalse = 2
+    let b64: i64 = b
+    let c: Choice::<true> = 3
+    let c32: i32 = c
+    let d: Combined = 4
+    let d32: i32 = d
+    if a32 != 1 || b64 != 2 || c32 != 3 || d32 != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

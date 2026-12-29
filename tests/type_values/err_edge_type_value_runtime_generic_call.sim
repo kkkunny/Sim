@@ -1,0 +1,12 @@
+// 测试内容：返回类型值的编译期泛型函数不能用于运行期位置
+// 期望：编译错误 const-eval-error，位置覆盖泛型调用表达式
+//@ error const-eval-error
+fn choose<const C: bool>() -> type {
+    return if const C { i32 } else { i64 }
+}
+
+fn main() {
+    let x = ⟦choose::<true>()⟧
+    x;
+    {}
+}

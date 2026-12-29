@@ -1,0 +1,65 @@
+// 测试内容：条件类型函数通过 const 参数与 has_trait 选择不同具体类型
+// 期望：编译并运行成功
+//@ run
+fn choose<const COND: bool>() -> type {
+    return if const COND { i32 } else { i64 }
+}
+
+type I32Choice = const choose::<true>()
+type I64Choice = const choose::<false>()
+const CONST_CHOICE: type = choose::<true>()
+
+trait Special {}
+
+type X struct {
+    pub x: i32,
+}
+
+type Y struct {
+    pub y: i32,
+}
+
+impl Special for X {}
+
+fn choose_by_trait<T>() -> type {
+    if const has_trait(T, Special) {
+        return i32
+    } else {
+        return i64
+    }
+}
+
+fn choose_by_copy<T>() -> type {
+    if const std::meta::has_trait(T, Copy) {
+        return i32
+    } else {
+        return i64
+    }
+}
+
+type XChoice = const choose_by_trait::<X>()
+type YChoice = const choose_by_trait::<Y>()
+type CopyChoice = const choose_by_copy::<i32>()
+type NonCopyChoice = const choose_by_copy::<Y>()
+
+fn main() {
+    let a: I32Choice = 1
+    let a32: i32 = a
+    let b: I64Choice = 5000000000
+    let b64: i64 = b
+    let c: CONST_CHOICE = 2
+    let c32: i32 = c
+    let d: XChoice = 3
+    let d32: i32 = d
+    let e: YChoice = 6000000000
+    let e64: i64 = e
+    let f: CopyChoice = 4
+    let f32: i32 = f
+    let g: NonCopyChoice = 7000000000
+    let g64: i64 = g
+    if a32 != 1 || b64 != 5000000000 || c32 != 2 || d32 != 3 || e64 != 6000000000 || f32 != 4 || g64 != 7000000000 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

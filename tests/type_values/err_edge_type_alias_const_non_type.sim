@@ -1,0 +1,6 @@
+// 测试内容：类型别名右侧 const 表达式求值结果不是类型值时报错
+// 期望：编译错误 type-mismatch，位置覆盖 const 表达式
+//@ error type-mismatch
+type A = const ⟦1⟧
+
+fn main() {}

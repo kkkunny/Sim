@@ -93,6 +93,8 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			result, actual = a.analyzeSelfAssociatedValue(e.Path, e.Position())
 		} else if a.isEnumPath(e.Path) {
 			result, actual = a.analyzeEnumVariantValue(e, expectedType)
+		} else if value, typ, ok := a.tryTypeValuePath(e); ok {
+			result, actual = value, typ
 		} else {
 			result, actual = a.analyzeExternalValue(e.Path, e.Position())
 		}
@@ -128,6 +130,11 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 				actual = c.ValueType
 				break
 			}
+			if t, ok := a.typeSubst[e.Name.Text]; ok && t != nil {
+				result = typeValueExpr(e.Position(), t)
+				actual = types.MetaType{}
+				break
+			}
 		}
 		if sym, ok := a.consts[e.Name.Text]; ok {
 			if !a.resolveConst(sym) {
@@ -143,7 +150,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			break
 		}
 		if g, ok := a.globals[e.Name.Text]; ok {
-			if a.constMode {
+			if a.inCompileTimeContext() {
 				a.reporter.Report(report.NewError(
 					e.Position(), report.ConstEvalError,
 					"global variable `%s` is not a compile-time constant", e.Name.Text,
@@ -158,7 +165,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			break
 		}
 		if g, ok := a.globGlobals[e.Name.Text]; ok {
-			if a.constMode {
+			if a.inCompileTimeContext() {
 				a.reporter.Report(report.NewError(
 					e.Position(), report.ConstEvalError,
 					"global variable `%s` is not a compile-time constant", e.Name.Text,
@@ -185,6 +192,10 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			ft := a.functionTypeOf(fn)
 			result = &hir.FunctionValueExpr{Pos: e.Position(), Target: fn.Key(), Type: ft}
 			actual = ft
+			break
+		}
+		if value, typ, ok := a.tryTypeValueIdent(e.Name); ok {
+			result, actual = value, typ
 			break
 		}
 		diag := report.NewError(
@@ -255,6 +266,12 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result, actual = a.analyzeFnExpr(e)
 	}
 
+	if actual != nil && typeContainsCompileTimeOnly(actual) && !a.inCompileTimeContext() {
+		if !mark.Changed() {
+			a.reportRuntimeTypeValue(expr.Position(), actual)
+		}
+		return nil, nil
+	}
 	if expectedType != nil && actual != nil && !types.Equal(actual, expectedType) &&
 		!types.IsNever(actual) && !mark.Changed() {
 		if coerced, ok := a.coerceImplicitRef(expr.Position(), result, actual, expectedType); ok {
@@ -269,10 +286,11 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 
 func (a *Analyzer) analyzeConstExpr(expr *ast.ConstExpr, expected expectation) (hir.Expr, types.Type) {
 	prevMode := a.constMode
+	mark := a.reporter.Mark()
 	a.constMode = true
 	value, typ := a.analyzeExprWith(expr.Value, expected)
 	a.constMode = prevMode
-	if value == nil || typ == nil {
+	if value == nil || typ == nil || mark.Changed() {
 		return nil, nil
 	}
 	constValue, err := a.evalConst(value)
@@ -385,6 +403,9 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 	path, isPath := callPath(expr.Callee)
 	if !isPath {
 		return a.analyzeCallThroughExpr(expr)
+	}
+	if result, typ, handled := a.tryAnalyzeMetaBuiltinCall(expr, path); handled {
+		return result, typ
 	}
 	headTypeArgs := pathHeadTypeArgs(expr)
 	typeArgs := callTypeArgs(expr)

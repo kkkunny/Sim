@@ -1,0 +1,36 @@
+// 测试内容：类型名可作为编译期值存入 const，并用于类型位置与别名
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+const INT_TYPE: type = i32
+const POINT_TYPE: type = Point
+const OPTION_TYPE: type = Option::<i32>
+const ALIAS_TYPE: type = INT_TYPE
+const N: usize = 2
+
+type Vec2 = [N]INT_TYPE
+type DirectAlias = INT_TYPE
+type ConstAlias = const ALIAS_TYPE
+type PointAlias = const POINT_TYPE
+
+fn main() {
+    let x: INT_TYPE = 7
+    let y: DirectAlias = 8
+    let z: ConstAlias = 9
+    let v: Vec2 = [1, 2]
+    let p: PointAlias = Point { x: 3, y: 4 }
+    let o: OPTION_TYPE = Option::Some(5)
+    let ok: bool = match o {
+        Option::None => false,
+        Option::Some(v) => v == 5,
+    }
+    if x != 7 || y != 8 || z != 9 || v[1] != 2 || p.y != 4 || !ok {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

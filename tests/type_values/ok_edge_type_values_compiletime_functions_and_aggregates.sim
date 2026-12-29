@@ -1,0 +1,47 @@
+// 测试内容：类型值可作为编译期函数参数/返回值、泛型返回值以及编译期元组/数组元素
+// 期望：编译并运行成功
+//@ run
+fn keep_type(t: type) -> type {
+    let u: type = t
+    return u
+}
+
+fn id_type<T>() -> type {
+    return T
+}
+
+fn is_type_value(t: type) -> bool {
+    let _ = t
+    return true
+}
+
+const KEPT: type = keep_type(Option::<i32>)
+const GENERIC: type = id_type::<[3]i32>()
+const CHECK: bool = is_type_value(Point)
+const PAIR: (type, type) = (i32, i64)
+const SECOND: type = PAIR[1]
+const TYPES: [2]type = [i32, i64]
+const FIRST: type = TYPES[0]
+const EQUAL_TYPE: bool = i32 == i32
+const DIFFERENT_TYPE: bool = i32 != i64
+
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+fn main() {
+    let a: KEPT = Option::Some(3)
+    let b: GENERIC = [4, 5, 6]
+    let c: SECOND = 5000000000
+    let d: FIRST = 7
+    let ok: bool = match a {
+        Option::None => false,
+        Option::Some(v) => v == 3,
+    }
+    if !CHECK || !ok || !EQUAL_TYPE || !DIFFERENT_TYPE || b[2] != 6 || c != 5000000000 || d != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

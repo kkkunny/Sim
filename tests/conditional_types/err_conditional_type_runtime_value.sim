@@ -1,0 +1,12 @@
+// 测试内容：条件类型结果不能在运行期表达式中使用
+// 期望：编译错误 const-eval-error，位置覆盖条件类型调用表达式
+//@ error const-eval-error
+fn choose<const COND: bool>() -> type {
+    return if const COND { i32 } else { i64 }
+}
+
+fn main() {
+    let x = ⟦choose::<true>()⟧
+    x;
+    {}
+}

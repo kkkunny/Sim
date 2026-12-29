@@ -462,6 +462,10 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return nil
 	}
 	switch p.current.Kind {
+	case token.Type:
+		tok := p.current
+		p.advance()
+		return &ast.IdentExpr{Name: tok}
 	case token.Ident, token.Self, token.SelfType:
 		tok := p.current
 		p.advance()
@@ -505,10 +509,7 @@ func (p *Parser) parsePrimary() ast.Expr {
 			if p.current.Kind == token.LParen {
 				return p.parseCall(callee, typeArgs)
 			}
-			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected `(` after generic arguments, found %s", describeToken(p.current))
-			p.failed = true
-			return nil
+			return &ast.PathExpr{Path: segments, TypeArgs: typeArgs}
 		}
 		if !p.failed && !p.noStructLit && p.current.Kind == token.LBrace {
 			return p.parseStructLit(segments)

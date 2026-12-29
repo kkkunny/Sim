@@ -50,6 +50,10 @@ func (a *Analyzer) resolveGlobal(sym *globalSymbol) bool {
 			sym.failed = true
 			return false
 		}
+		if !a.checkRuntimeType(decl.Type.Position(), declared, "a global variable") {
+			sym.failed = true
+			return false
+		}
 	}
 
 	if sym.attrs.importPresent {
@@ -146,6 +150,10 @@ func (a *Analyzer) resolveGlobal(sym *globalSymbol) bool {
 	typePos := decl.Value.Position()
 	if hasDeclaredType {
 		typePos = decl.Type.Position()
+	}
+	if !a.checkRuntimeType(typePos, declared, "a global variable") {
+		sym.failed = true
+		return false
 	}
 	if !a.checkGlobalType(sym.hir, declared, typePos) {
 		sym.failed = true

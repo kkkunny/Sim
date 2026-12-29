@@ -143,9 +143,15 @@ func (l *lowerer) setup(program *hir.Program) {
 			}
 		}
 		for _, fn := range pkg.Functions {
+			if fn != nil && fn.CompileTimeOnly {
+				continue
+			}
 			l.registerHIRFunction(lp, fn)
 		}
 		for _, fn := range pkg.HiddenFunctions {
+			if fn != nil && fn.CompileTimeOnly {
+				continue
+			}
 			l.registerHIRFunction(lp, fn)
 		}
 	}

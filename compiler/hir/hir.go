@@ -133,6 +133,7 @@ const (
 	ConstArray
 	ConstStruct
 	ConstEnum
+	ConstType
 )
 
 type ConstValue struct {
@@ -143,6 +144,7 @@ type ConstValue struct {
 	Str          string
 	Elems        []ConstValue
 	VariantIndex int
+	Type         types.Type
 }
 
 type Const struct {
@@ -178,24 +180,25 @@ func (g *Global) Key() SymbolKey {
 }
 
 type Function struct {
-	Name           string
-	NamePos        reader.Position
-	PackagePath    string
-	Pub            bool
-	External       bool
-	ImportSymbol   string
-	ExportSymbol   string
-	ExplicitResult bool
-	Params         []*Param
-	Result         types.Type
-	Pos            reader.Position
-	Body           *Block
-	DisplayName    string
-	HiddenEnv      bool
-	Restricted     bool // 捕获受限值时该闭包为受限值（E3）
-	Escapes        bool // 闭包值逃逸出当前函数（返回/存入聚合/作为实参）
-	Once           bool // 闭包体会移出 Move 捕获，只能成功调用一次
-	Captures       []*Capture
+	Name            string
+	NamePos         reader.Position
+	PackagePath     string
+	Pub             bool
+	External        bool
+	ImportSymbol    string
+	ExportSymbol    string
+	ExplicitResult  bool
+	Params          []*Param
+	Result          types.Type
+	Pos             reader.Position
+	Body            *Block
+	DisplayName     string
+	HiddenEnv       bool
+	Restricted      bool // 捕获受限值时该闭包为受限值（E3）
+	Escapes         bool // 闭包值逃逸出当前函数（返回/存入聚合/作为实参）
+	Once            bool // 闭包体会移出 Move 捕获，只能成功调用一次
+	CompileTimeOnly bool // 签名或函数体只在编译期使用（含 type/类型值），不生成运行期代码
+	Captures        []*Capture
 }
 
 func (f *Function) Key() SymbolKey {

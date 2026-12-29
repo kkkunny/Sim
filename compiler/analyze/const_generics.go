@@ -263,14 +263,12 @@ func (a *Analyzer) resolveGenericArgs(owner *Analyzer, params []*ast.TypeParam, 
 			args[i] = arg
 			continue
 		}
-		if _, isConstExpr := argExpr.(*ast.ConstArgExpr); isConstExpr {
-			a.reporter.Report(report.NewError(
-				argExpr.Position(), report.InvalidTypeArguments,
-				"type parameter `%s` expects a type argument, found a compile-time expression", param.Name.Text,
-			).WithHelp("pass a type such as `i32` here"))
-			return nil, false
+		var arg types.Type
+		if constExpr, isConstExpr := argExpr.(*ast.ConstArgExpr); isConstExpr {
+			arg = a.resolveConstTypeValueExpr(constExpr.Value)
+		} else {
+			arg = a.resolveTypeExprAt(argExpr, typePosForbidden)
 		}
-		arg := a.resolveTypeExprAt(argExpr, typePosForbidden)
 		if arg == nil {
 			return nil, false
 		}

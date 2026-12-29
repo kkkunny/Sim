@@ -51,6 +51,8 @@ type Analyzer struct {
 	pendingTraitMethods     []pendingTraitMethod
 	pendingImpls            []*ast.ImplDecl
 	pendingImplMethods      []pendingImplMethod
+	implProcessed           map[*ast.ImplDecl]bool
+	implsProcessing         bool
 	globalImpls             []*hir.TraitImpl
 	globalMethods           []*hir.Method
 	pendingSupertraitChecks []*hir.TraitImpl
@@ -90,6 +92,7 @@ type Analyzer struct {
 	fnBodyStates            map[*hir.Function]fnBodyState
 	constParamTypes         map[*ast.TypeParam]types.Type
 	constParamChecked       map[*ast.TypeParam]bool
+	compileTimeDepth        int
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -180,6 +183,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.pendingTraitMethods = nil
 	a.pendingImpls = nil
 	a.pendingImplMethods = nil
+	a.implProcessed = make(map[*ast.ImplDecl]bool)
+	a.implsProcessing = false
 	a.constsOrder = nil
 	a.globalsOrder = nil
 	a.hiddenFunctions = nil
@@ -193,6 +198,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.fnBodyStates = make(map[*hir.Function]fnBodyState)
 	a.constParamTypes = make(map[*ast.TypeParam]types.Type)
 	a.constParamChecked = make(map[*ast.TypeParam]bool)
+	a.compileTimeDepth = 0
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
@@ -496,9 +502,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		).WithHelp("define a top-level `fn main() {}` entry point"))
 	}
 
-	for _, decl := range a.pendingImpls {
-		a.processImpl(decl, pkg)
-	}
+	a.ensurePendingImplsProcessed(pkg)
 	a.checkImplSupertraits()
 	a.checkGenericImplSupertraits()
 	a.checkCopyImpls()
@@ -559,6 +563,11 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 }
 
 func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {
+	a.markCompileTimeFunction(fn)
+	if fn != nil && fn.CompileTimeOnly {
+		a.compileTimeDepth++
+		defer func() { a.compileTimeDepth-- }()
+	}
 	scope := newLocalScope(nil)
 	prevFn := a.currentFunction
 	a.currentFunction = fn

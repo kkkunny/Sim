@@ -235,6 +235,12 @@ func (t Float) String() string {
 	return fmt.Sprintf("f%d", t.Bits)
 }
 
+// MetaType 是编译期专用类型 `type`：其值为一个具体类型值，不能出现在运行期位置。
+type MetaType struct{}
+
+func (MetaType) typeNode()      {}
+func (MetaType) String() string { return "type" }
+
 type Unit struct{}
 
 func (Unit) typeNode()      {}
@@ -371,6 +377,8 @@ func formatType(t Type, visiting map[Type]bool) string {
 			}
 		}
 		return result + " }"
+	case MetaType:
+		return "type"
 	case Self:
 		return "Self"
 	case *Projection:
@@ -431,6 +439,12 @@ var (
 	Isize     = Int{Bits: uint32(bits.UintSize), Signed: true, Word: true}
 )
 
+// IsMetaType 报告类型是否是编译期专用类型值类型 `type`。
+func IsMetaType(t Type) bool {
+	_, ok := t.(MetaType)
+	return ok
+}
+
 func Builtin(name string) (Type, bool) {
 	switch name {
 	case "bool":
@@ -463,6 +477,8 @@ func Builtin(name string) (Type, bool) {
 		return StrType, true
 	case "unit":
 		return UnitType, true
+	case "type":
+		return MetaType{}, true
 	default:
 		return nil, false
 	}
@@ -483,7 +499,7 @@ func Equal(a, b Type) bool {
 
 func isScalarType(t Type) bool {
 	switch t.(type) {
-	case Bool, Int, Float, Str, Unit, Never, Self:
+	case Bool, Int, Float, Str, Unit, Never, Self, MetaType:
 		return true
 	default:
 		return false

@@ -39,6 +39,12 @@ func (a *Analyzer) analyzeLet(stmt *ast.LetStmt, scope *localScope) hir.Stmt {
 			}
 			return nil
 		}
+		if declared != nil && !a.checkRuntimeType(stmt.Type.Position(), declared, "a runtime local binding") {
+			if !discard {
+				a.bindErroredLocal(scope, stmt)
+			}
+			return nil
+		}
 	}
 
 	var init hir.Expr

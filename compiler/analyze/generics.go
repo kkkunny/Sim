@@ -300,8 +300,20 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 	if trait == nil || t == nil {
 		return false
 	}
+	a.ensurePendingImplsProcessed(a.pkg)
 	if isCopyTrait(trait.Key()) {
-		return a.typeCtx.IsCopy(t)
+		if a.typeCtx.IsCopy(t) {
+			return true
+		}
+		for _, impl := range a.pendingCopyChecks {
+			if impl == nil || !types.Equal(impl.SelfType, t) {
+				continue
+			}
+			if n, ok := t.(*types.Nominal); ok && !a.typeIsDrop(n) && copyNominalComplete(a.typeCtx, n) {
+				return true
+			}
+		}
+		return false
 	}
 	if a.findTraitImpl(trait, t) != nil {
 		return true

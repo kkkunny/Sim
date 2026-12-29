@@ -47,11 +47,7 @@ func (a *Analyzer) resolveTypeExpr(expr ast.TypeExpr) types.Type {
 func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.Type {
 	switch t := expr.(type) {
 	case *ast.ConstArgExpr:
-		a.reporter.Report(report.NewError(
-			t.Position(), report.InvalidTypeArguments,
-			"expected a type expression, found a compile-time value expression",
-		).WithHelp("pass a type argument such as `i32` here"))
-		return nil
+		return a.resolveConstTypeValueExpr(t.Value)
 	case *ast.TypeName:
 		return a.resolveTypeRef(t.Name, t.Args)
 	case *ast.TypePath:
@@ -89,6 +85,23 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 				return nil
 			}
 			return tmpl.owner.instantiateGenericType(tmpl, args, a, pathPosition(t.Segments))
+		}
+		if c, ok := exp.Consts[nameTok.Text]; ok {
+			if !c.Pub {
+				a.reporter.Report(report.NewError(
+					pathPosition(t.Segments), report.PrivateItem,
+					"constant `%s` in package `%s` is private", nameTok.Text, exp.Path,
+				))
+				return nil
+			}
+			if len(t.Args) != 0 {
+				a.reporter.Report(report.NewError(
+					pathPosition(t.Segments), report.InvalidTypeArguments,
+					"constant `%s` is not a generic type", nameTok.Text,
+				))
+				return nil
+			}
+			return a.constTypeValueFromHIR(c, pathPosition(t.Segments))
 		}
 		decl, ok := exp.Types[nameTok.Text]
 		if !ok {
@@ -175,6 +188,10 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 				t.Elem.Position(), report.UnitNotReturnType,
 				"unit is only allowed as a function return type",
 			).WithHelp("use a value type behind the reference"))
+			return nil
+		}
+		if typeContainsCompileTimeOnly(elem) {
+			a.runtimeCompileTimeTypeError(t.Elem.Position(), elem, "a reference")
 			return nil
 		}
 		return a.typeCtx.Ref(elem, t.Mutable)
@@ -425,6 +442,15 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 	if t, ok := a.globTypes[name.Text]; ok {
 		return t
 	}
+	if sym, ok := a.consts[name.Text]; ok {
+		if !a.resolveConst(sym) {
+			return nil
+		}
+		return a.constTypeValueFromHIR(sym.hir, name.Pos)
+	}
+	if c, ok := a.globConsts[name.Text]; ok {
+		return a.constTypeValueFromHIR(c, name.Pos)
+	}
 	sym, ok := a.typeSymbols[name.Text]
 	if ok && sym.generic != nil {
 		a.reporter.Report(report.NewError(
@@ -476,6 +502,11 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 				field.Type.Position(), report.UnitNotReturnType,
 				"unit is only allowed as a function return type",
 			).WithHelp("use a value type for struct fields"))
+			ok = false
+			continue
+		}
+		if typeContainsCompileTimeOnly(fieldType) {
+			a.runtimeCompileTimeTypeError(field.Type.Position(), fieldType, "a struct field")
 			ok = false
 			continue
 		}
@@ -543,6 +574,11 @@ func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
 					variant.Type.Position(), report.UnitNotReturnType,
 					"unit is only allowed as a function return type",
 				).WithHelp("omit `: unit` to declare a unit variant"))
+				ok = false
+				continue
+			}
+			if typeContainsCompileTimeOnly(payload) {
+				a.runtimeCompileTimeTypeError(variant.Type.Position(), payload, "an enum payload")
 				ok = false
 				continue
 			}

@@ -1,0 +1,14 @@
+// 测试内容：has_trait 的 trait 参数必须是已声明 trait
+// 期望：编译错误 unknown-trait，位置覆盖 trait 名
+//@ error unknown-trait
+fn choose<const C: bool>() -> type {
+    if const has_trait(i32, ⟦MissingTrait⟧) {
+        return i32
+    } else {
+        return i64
+    }
+}
+
+type Bad = const choose::<false>()
+
+fn main() {}

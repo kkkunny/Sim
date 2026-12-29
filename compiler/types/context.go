@@ -138,7 +138,7 @@ func (c *Context) IsOpaque(t Type) bool {
 // IsCopy 报告类型在上下文语义下是否具有 Copy 语义。
 func (c *Context) IsCopy(t Type) bool {
 	switch t := t.(type) {
-	case Bool, Int, Float, Unit:
+	case Bool, Int, Float, Unit, MetaType:
 		return true
 	case Str, Never, Self:
 		return false
@@ -295,6 +295,8 @@ func typeKey(t Type, visiting map[Type]bool) string {
 		return "unit"
 	case Never:
 		return "never"
+	case MetaType:
+		return "meta:type"
 	case Self:
 		return "self"
 	case *Nominal:

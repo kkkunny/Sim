@@ -1,0 +1,14 @@
+// 测试内容：条件类型被选中分支必须返回类型值，否则报类型错误
+// 期望：编译错误 return-type-mismatch，位置覆盖错误返回值
+//@ error return-type-mismatch
+fn choose<const C: bool>() -> type {
+    if const C {
+        return i32
+    } else {
+        return ⟦1⟧
+    }
+}
+
+type Bad = const choose::<false>()
+
+fn main() {}

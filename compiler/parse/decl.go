@@ -532,9 +532,18 @@ func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 		assign = p.current
 		p.advance()
 	}
-	underlying := p.parseType()
-	if p.failed {
-		return nil
+	var underlying ast.TypeExpr
+	if assign.Kind == token.Assign && p.current.Kind == token.Const {
+		expr := p.parseExpr()
+		if p.failed {
+			return nil
+		}
+		underlying = &ast.ConstArgExpr{Value: expr}
+	} else {
+		underlying = p.parseType()
+		if p.failed {
+			return nil
+		}
 	}
 	return &ast.TypeDecl{
 		Type:       typeTok,
@@ -815,6 +824,11 @@ func (p *Parser) parseRefType() ast.TypeExpr {
 }
 
 func (p *Parser) parseType() ast.TypeExpr {
+	if p.current.Kind == token.Type {
+		tok := p.current
+		p.advance()
+		return &ast.TypeName{Name: tok}
+	}
 	if p.current.Kind == token.BitAnd || p.current.Kind == token.AndAnd {
 		return p.parseRefType()
 	}

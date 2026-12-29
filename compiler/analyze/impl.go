@@ -19,6 +19,30 @@ type pendingImplMethod struct {
 	subst    map[string]types.Type
 }
 
+func (a *Analyzer) ensurePendingImplsProcessed(pkg *hir.Package) {
+	if a.implsProcessing {
+		return
+	}
+	a.implsProcessing = true
+	defer func() { a.implsProcessing = false }()
+	for _, sym := range a.traitOrder {
+		a.resolveTrait(sym)
+	}
+	for _, decl := range a.pendingImpls {
+		if a.implProcessed[decl] {
+			continue
+		}
+		a.implProcessed[decl] = true
+		if pkg == nil {
+			pkg = a.pkg
+		}
+		if pkg == nil {
+			continue
+		}
+		a.processImpl(decl, pkg)
+	}
+}
+
 func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	if len(decl.TypeParams) > 0 {
 		a.registerGenericImpl(decl, pkg)

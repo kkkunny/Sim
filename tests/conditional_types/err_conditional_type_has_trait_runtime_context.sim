@@ -1,0 +1,8 @@
+// 测试内容：has_trait 内省谓词只能在编译期上下文中使用
+// 期望：编译错误 const-eval-error，位置覆盖 has_trait 调用
+//@ error const-eval-error
+fn main() {
+    let b: bool = ⟦has_trait(i32, Copy)⟧
+    b;
+    {}
+}

@@ -1,0 +1,8 @@
+// 测试内容：非类型值常量不能出现在类型位置
+// 期望：编译错误 unknown-type，位置覆盖常量引用
+//@ error unknown-type
+const N: usize = 1
+
+type A = ⟦N⟧
+
+fn main() {}

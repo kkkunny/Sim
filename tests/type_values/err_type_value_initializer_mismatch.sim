@@ -1,0 +1,6 @@
+// 测试内容：类型值常量的初始化器必须求值为类型值
+// 期望：编译错误 type-mismatch，位置覆盖初始化器
+//@ error type-mismatch
+const T: type = ⟦1⟧
+
+fn main() {}

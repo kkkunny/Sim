@@ -144,6 +144,21 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 			)
 			return nil, nil
 		}
+		if types.IsMetaType(leftType) {
+			if op != hir.Eq && op != hir.Ne {
+				a.reportBinaryTypeMismatch(expr, leftType, rightType,
+					"operator `%s` is not supported on type values", expr.Op.Text)
+				return nil, nil
+			}
+			return &hir.BinaryExpr{
+				Pos:         expr.Position(),
+				Op:          op,
+				Left:        left,
+				Right:       right,
+				Type:        types.BoolType,
+				OperandType: leftType,
+			}, types.BoolType
+		}
 		switch leftType.(type) {
 		case types.Int, types.Bool, types.Float:
 		default:

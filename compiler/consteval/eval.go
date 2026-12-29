@@ -971,6 +971,18 @@ func (ev *Evaluator) evalBinary(e *hir.BinaryExpr, left, right hir.ConstValue) (
 				cmp = 1
 			}
 			return comparisonResult(e.Op, cmp), nil
+		case types.MetaType:
+			if left.Kind != hir.ConstType || right.Kind != hir.ConstType || left.Type == nil || right.Type == nil {
+				return hir.ConstValue{}, ev.fail(pos, ErrorType, "type comparison requires type values")
+			}
+			if e.Op != hir.Eq && e.Op != hir.Ne {
+				return hir.ConstValue{}, ev.fail(pos, ErrorType, "type values only support equality comparison")
+			}
+			equal := types.Equal(left.Type, right.Type)
+			if e.Op == hir.Ne {
+				equal = !equal
+			}
+			return hir.ConstValue{Kind: hir.ConstBool, Bool: equal}, nil
 		case types.Float:
 			if left.Kind != hir.ConstFloat || right.Kind != hir.ConstFloat {
 				return hir.ConstValue{}, ev.fail(pos, ErrorType, "float comparison requires floats")

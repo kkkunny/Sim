@@ -1,0 +1,14 @@
+// 测试内容：类型级函数中的普通 if 仍检查两个分支，未选分支不会删除
+// 期望：编译错误 unknown-identifier，位置覆盖未定义名字
+//@ error unknown-identifier
+fn choose<const COND: bool>() -> type {
+    if COND {
+        return i32
+    } else {
+        return ⟦missing_type_name⟧
+    }
+}
+
+type Bad = const choose::<false>()
+
+fn main() {}

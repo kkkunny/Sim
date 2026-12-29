@@ -1,0 +1,8 @@
+// 测试内容：struct 字段不能使用编译期专用类型 type
+// 期望：编译错误 const-eval-error，位置覆盖字段类型
+//@ error const-eval-error
+type S struct {
+    t: ⟦type⟧,
+}
+
+fn main() {}
