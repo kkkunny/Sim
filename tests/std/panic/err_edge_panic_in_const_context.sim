@@ -1,0 +1,6 @@
+// 测试内容：边界：编译期上下文禁止调用 panic，诊断定位到调用表达式
+// 期望：编译错误 const-eval-error
+//@ error const-eval-error
+fn main() {
+    const ⟦panic("boom")⟧
+}

@@ -600,6 +600,13 @@ func (a *Analyzer) analyzeCallValue(expr *ast.CallExpr, callee hir.Expr, ft *typ
 }
 
 func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displayName string) (hir.Expr, types.Type) {
+	if fn != nil && fn.PackagePath == stdPreludePath() && fn.Name == "panic" && a.inCompileTimeContext() {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ConstEvalError,
+			"`panic` cannot be called at compile time",
+		).WithHelp("remove the panic call from this compile-time expression"))
+		return nil, nil
+	}
 	if len(expr.Args) != len(fn.Params) {
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.ArgumentCount,
