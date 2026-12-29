@@ -335,14 +335,17 @@ func (a *Analyzer) checkTraitCycles() {
 }
 
 func (a *Analyzer) builtinTrait(name string) *hir.Trait {
-	if name != "Copy" && name != "Drop" {
+	switch name {
+	case "Copy", "Drop", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "Not", "PartialEq", "Eq", "PartialOrd", "Ord", "Index":
+	default:
 		return nil
 	}
 	if trait := a.builtinTraits[name]; trait != nil {
 		return trait
 	}
 	trait := &hir.Trait{Name: name, PackagePath: "std"}
-	if name == "Drop" {
+	switch name {
+	case "Drop":
 		fn := &hir.Function{
 			Name:        "drop",
 			Result:      types.UnitType,
@@ -352,9 +355,77 @@ func (a *Analyzer) builtinTrait(name string) *hir.Trait {
 			}},
 		}
 		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverMutable}}
+	case "PartialEq":
+		fn := &hir.Function{
+			Name: "eq", Result: types.BoolType, DisplayName: "PartialEq::eq",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
+				{Local: &hir.Local{Name: "rhs", Type: &types.Ref{Elem: types.SelfType}}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Eq":
+		trait.Supertraits = []*hir.Trait{a.builtinTrait("PartialEq")}
+	case "PartialOrd":
+		optionOrdering, _ := types.InstantiatePreludeGeneric("Option", []types.Type{types.PreludeOrdering()})
+		fn := &hir.Function{
+			Name: "partial_cmp", Result: optionOrdering, DisplayName: "PartialOrd::partial_cmp",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
+				{Local: &hir.Local{Name: "rhs", Type: &types.Ref{Elem: types.SelfType}}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Index":
+		trait.AssocTypes = []*hir.TraitAssocType{{Name: "Output"}}
+		fn := &hir.Function{
+			Name: "index", Result: &types.Projection{Trait: "std::Index", Name: "Output"}, DisplayName: "Index::index",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
+				{Local: &hir.Local{Name: "i", Type: types.Usize}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Ord":
+		trait.Supertraits = []*hir.Trait{a.builtinTrait("PartialOrd"), a.builtinTrait("Eq")}
+		fn := &hir.Function{
+			Name: "cmp", Result: types.PreludeOrdering(), DisplayName: "Ord::cmp",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
+				{Local: &hir.Local{Name: "rhs", Type: &types.Ref{Elem: types.SelfType}}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Neg", "Not":
+		methodName := "neg"
+		if name == "Not" {
+			methodName = "not"
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: &hir.Function{
+			Name: methodName, Result: types.SelfType, DisplayName: name + "::" + methodName,
+			Params: []*hir.Param{{Local: &hir.Local{Name: "self", Type: types.SelfType}}},
+		}, Receiver: hir.ReceiverValue}}
+	case "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr":
+		methodName := map[string]string{
+			"Add": "add", "Sub": "sub", "Mul": "mul", "Div": "div", "Rem": "rem",
+			"BitAnd": "bitand", "BitOr": "bitor", "BitXor": "bitxor", "Shl": "shl", "Shr": "shr",
+		}[name]
+		trait.Methods = []*hir.TraitMethod{{Fn: builtinBinaryFn(methodName, types.SelfType), Receiver: hir.ReceiverValue}}
 	}
 	a.builtinTraits[name] = trait
 	return trait
+}
+
+func builtinBinaryFn(name string, operand types.Type) *hir.Function {
+	return &hir.Function{
+		Name:        name,
+		Result:      types.SelfType,
+		DisplayName: name,
+		Params: []*hir.Param{
+			{Local: &hir.Local{Name: "self", Type: operand}},
+			{Local: &hir.Local{Name: "rhs", Type: operand}},
+		},
+	}
 }
 
 func isCopyTrait(trait *hir.Trait) bool {

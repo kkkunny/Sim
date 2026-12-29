@@ -1,0 +1,8 @@
+// 测试内容：Eq 以 PartialEq 为父 trait，缺少 PartialEq 实现时不能实现 Eq
+// 期望：编译错误 missing-supertrait-impl，位置覆盖 Eq impl 的目标类型
+//@ error missing-supertrait-impl
+type Point struct {}
+
+impl Eq for ⟦Point⟧ {}
+
+fn main() {}

@@ -41,6 +41,16 @@ const (
 	ColonColon
 	Comma
 	Assign
+	PlusAssign
+	MinusAssign
+	StarAssign
+	SlashAssign
+	PercentAssign
+	BitAndAssign
+	BitOrAssign
+	BitXorAssign
+	ShlAssign
+	ShrAssign
 	FatArrow
 	Dot
 	Eq
@@ -146,6 +156,26 @@ func (k Kind) String() string {
 		return "','"
 	case Assign:
 		return "'='"
+	case PlusAssign:
+		return "'+='"
+	case MinusAssign:
+		return "'-='"
+	case StarAssign:
+		return "'*='"
+	case SlashAssign:
+		return "'/='"
+	case PercentAssign:
+		return "'%='"
+	case BitAndAssign:
+		return "'&='"
+	case BitOrAssign:
+		return "'|='"
+	case BitXorAssign:
+		return "'^='"
+	case ShlAssign:
+		return "'<<='"
+	case ShrAssign:
+		return "'>>='"
 	case FatArrow:
 		return "'=>'"
 	case Dot:

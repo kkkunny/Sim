@@ -178,7 +178,12 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 				code:   report.AssignmentTypeMismatch,
 			}
 		}
-		value, _ := a.analyzeExprWith(e.Value, rhs)
+		value, rhsType := a.analyzeExprWith(e.Value, rhs)
+		if e.Op.Kind != token.Assign {
+			if value != nil && targetType != nil && rhsType != nil {
+				value = a.buildCompoundAssignValue(e, target, targetType, value, rhsType)
+			}
+		}
 		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value}
 		actual = types.UnitType
 	case *ast.BinaryExpr:

@@ -1,0 +1,46 @@
+// 测试内容：用户类型实现 BitAnd/BitOr/BitXor/Shl/Shr 后可使用对应位运算符
+// 期望：编译并运行成功
+//@ run
+type Bits struct {
+    value: i32,
+}
+
+impl BitAnd for Bits {
+    fn bitand(self: Self, rhs: Self) -> Self {
+        return Bits { value: self.value & rhs.value }
+    }
+}
+
+impl BitOr for Bits {
+    fn bitor(self: Self, rhs: Self) -> Self {
+        return Bits { value: self.value | rhs.value }
+    }
+}
+
+impl BitXor for Bits {
+    fn bitxor(self: Self, rhs: Self) -> Self {
+        return Bits { value: self.value ^ rhs.value }
+    }
+}
+
+impl Shl for Bits {
+    fn shl(self: Self, rhs: Self) -> Self {
+        return Bits { value: self.value << rhs.value }
+    }
+}
+
+impl Shr for Bits {
+    fn shr(self: Self, rhs: Self) -> Self {
+        return Bits { value: self.value >> rhs.value }
+    }
+}
+
+fn main() {
+    let a: Bits = Bits { value: 6 }
+    let b: Bits = Bits { value: 3 }
+    if (a & b).value != 2 || (a | b).value != 7 || (a ^ b).value != 5 || (a << b).value != 48 || (a >> b).value != 0 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

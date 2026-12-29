@@ -1,0 +1,34 @@
+// 测试内容：用户类型实现 Neg/Not 后可使用一元 - 与 ! 运算符
+// 期望：编译并运行成功
+//@ run
+type Signed struct {
+    value: i32,
+}
+
+impl Neg for Signed {
+    fn neg(self: Self) -> Self {
+        return Signed { value: -self.value }
+    }
+}
+
+type Flag struct {
+    value: bool,
+}
+
+impl Not for Flag {
+    fn not(self: Self) -> Self {
+        return Flag { value: !self.value }
+    }
+}
+
+fn main() {
+    let a: Signed = Signed { value: 5 }
+    let b: Signed = -a
+    let f: Flag = Flag { value: true }
+    let g: Flag = !f
+    if b.value != -5 || g.value {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

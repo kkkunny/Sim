@@ -1,0 +1,22 @@
+// 测试内容：用户类型实现 Index 与关联类型 Output 后可使用下标运算符
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    values: [2]i32,
+}
+
+impl Index for Pair {
+    type Output = i32
+    fn index(self: &Self, i: usize) -> Self::Output {
+        return self.values[i]
+    }
+}
+
+fn main() {
+    let p: Pair = Pair { values: [4, 9] }
+    if p[0] != 4 || p[1] != 9 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

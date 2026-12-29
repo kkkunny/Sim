@@ -1,0 +1,13 @@
+// 测试内容：未实现 Neg 的用户类型不能使用一元 - 运算符
+// 期望：编译错误 operator-type-mismatch，位置覆盖一元表达式
+//@ error operator-type-mismatch
+type Signed struct {
+    value: i32,
+}
+
+fn main() {
+    let a: Signed = Signed { value: 5 }
+    let b: Signed = ⟦-a⟧
+    b;
+    {}
+}

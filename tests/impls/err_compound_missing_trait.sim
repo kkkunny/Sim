@@ -1,0 +1,12 @@
+// 测试内容：用户类型复合赋值要求实现对应二元 trait
+// 期望：编译错误 operator-type-mismatch，位置覆盖复合赋值表达式
+//@ error operator-type-mismatch
+type Num struct {
+    value: i32,
+}
+
+fn main() {
+    let mut a: Num = Num { value: 1 }
+    let b: Num = Num { value: 2 }
+    ⟦a += b⟧
+}

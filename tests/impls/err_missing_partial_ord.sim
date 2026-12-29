@@ -1,0 +1,14 @@
+// 测试内容：未实现 PartialOrd 的用户类型不能使用 < 比较
+// 期望：编译错误 operator-type-mismatch，位置覆盖比较表达式
+//@ error operator-type-mismatch
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    let a: Point = Point { x: 1 }
+    let b: Point = Point { x: 2 }
+    let c: bool = ⟦a < b⟧
+    c;
+    {}
+}

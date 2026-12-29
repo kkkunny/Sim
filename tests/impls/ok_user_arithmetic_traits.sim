@@ -1,0 +1,51 @@
+// 测试内容：用户类型实现 Add/Sub/Mul/Div/Rem 后可使用对应算术运算符
+// 期望：编译并运行成功
+//@ run
+type Num struct {
+    value: i32,
+}
+
+impl Add for Num {
+    fn add(self: Self, rhs: Self) -> Self {
+        return Num { value: self.value + rhs.value }
+    }
+}
+
+impl Sub for Num {
+    fn sub(self: Self, rhs: Self) -> Self {
+        return Num { value: self.value - rhs.value }
+    }
+}
+
+impl Mul for Num {
+    fn mul(self: Self, rhs: Self) -> Self {
+        return Num { value: self.value * rhs.value }
+    }
+}
+
+impl Div for Num {
+    fn div(self: Self, rhs: Self) -> Self {
+        return Num { value: self.value / rhs.value }
+    }
+}
+
+impl Rem for Num {
+    fn rem(self: Self, rhs: Self) -> Self {
+        return Num { value: self.value % rhs.value }
+    }
+}
+
+fn main() {
+    let a: Num = Num { value: 9 }
+    let b: Num = Num { value: 4 }
+    let c: Num = a + b
+    let d: Num = a - b
+    let e: Num = a * b
+    let f: Num = a / b
+    let g: Num = a % b
+    if c.value != 13 || d.value != 5 || e.value != 36 || f.value != 2 || g.value != 1 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

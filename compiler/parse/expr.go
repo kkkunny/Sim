@@ -11,7 +11,7 @@ func (p *Parser) parseExpr() ast.Expr {
 	if p.failed {
 		return nil
 	}
-	if p.current.Kind != token.Assign {
+	if !isAssignOp(p.current.Kind) {
 		return left
 	}
 	op := p.current
@@ -650,4 +650,15 @@ func (p *Parser) parseGroup() ast.Expr {
 	p.parenDepth--
 	p.advance()
 	return &ast.TupleLit{LParen: lparen, Elems: elems, RParen: rparen}
+}
+
+func isAssignOp(kind token.Kind) bool {
+	switch kind {
+	case token.Assign, token.PlusAssign, token.MinusAssign, token.StarAssign, token.SlashAssign,
+		token.PercentAssign, token.BitAndAssign, token.BitOrAssign, token.BitXorAssign,
+		token.ShlAssign, token.ShrAssign:
+		return true
+	default:
+		return false
+	}
 }

@@ -1,0 +1,33 @@
+// 测试内容：复合赋值支持内建数值运算与用户类型二元 trait，并写回可变 place
+// 期望：编译并运行成功
+//@ run
+type Num struct {
+    value: i32,
+}
+
+impl Add for Num {
+    fn add(self: Self, rhs: Self) -> Self {
+        return Num { value: self.value + rhs.value }
+    }
+}
+
+fn main() {
+    let mut n: i32 = 5
+    n += 3
+    n -= 2
+    n *= 4
+    n /= 3
+    n %= 5
+    n &= 6
+    n |= 1
+    n ^= 2
+    n <<= 1
+    n >>= 1
+    let mut p: Num = Num { value: 10 }
+    p += Num { value: 7 }
+    if n != 1 || p.value != 17 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

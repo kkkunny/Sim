@@ -1,0 +1,25 @@
+// 测试内容：用户类型实现 PartialEq/Eq 后可使用 == 与 !=，!= 为 eq 的否定
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    x: i32,
+}
+
+impl PartialEq for Point {
+    fn eq(self: &Self, rhs: &Self) -> bool {
+        return self.x == rhs.x
+    }
+}
+
+impl Eq for Point {}
+
+fn main() {
+    let a: Point = Point { x: 1 }
+    let b: Point = Point { x: 1 }
+    let c: Point = Point { x: 2 }
+    if !(a == b) || a != b || !(a != c) || a == c {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

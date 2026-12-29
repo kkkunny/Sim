@@ -239,11 +239,7 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 	}
 	tupleType, ok := baseType.(*types.Tuple)
 	if !ok {
-		a.reporter.Report(report.NewError(
-			expr.Position(), report.InvalidIndex,
-			"cannot index value of type `%s`", baseType,
-		).WithHelp("only arrays and tuples can be indexed"))
-		return nil, nil
+		return a.analyzeIndexTrait(expr, base, baseType)
 	}
 	lit, ok := expr.Index.(*ast.IntegerLit)
 	if !ok {
@@ -316,4 +312,49 @@ func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected expectation) (hir.E
 	}
 	tupleType := types.NewTuple(elemTypes)
 	return &hir.TupleLit{Pos: expr.Position(), Elems: elems, Type: tupleType}, tupleType
+}
+
+func (a *Analyzer) analyzeIndexTrait(expr *ast.IndexExpr, base hir.Expr, baseType types.Type) (hir.Expr, types.Type) {
+	impl := a.findTraitImpl(a.builtinTrait("Index"), baseType)
+	if impl == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidIndex,
+			"cannot index value of type `%s`", baseType,
+		).WithHelp("implement trait `Index` for this type or index an array/tuple"))
+		return nil, nil
+	}
+	method := impl.Methods["index"]
+	if method == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidIndex,
+			"trait `Index` has no concrete `index` method for `%s`", baseType,
+		))
+		return nil, nil
+	}
+	var index hir.Expr
+	var indexType types.Type
+	if isLiteralOnlyNumericExpr(expr.Index) {
+		index, indexType = a.analyzeExprWith(expr.Index, expectation{typ: types.Usize})
+	} else {
+		index, indexType = a.analyzeExpr(expr.Index, nil)
+	}
+	if index == nil || indexType == nil {
+		return nil, nil
+	}
+	if !types.Equal(indexType, types.Usize) {
+		a.reporter.Report(report.NewError(
+			expr.Index.Position(), report.IndexTypeMismatch,
+			"index must have type `usize`, found `%s`", indexType,
+		))
+		return nil, nil
+	}
+	recvArg, ok := a.adaptReceiver(expr.Position(), expr.Base, base, baseType, method)
+	if !ok {
+		return nil, nil
+	}
+	call := &hir.CallExpr{
+		Pos: expr.Position(), Callee: method.Fn, CalleeType: functionTypeOf(method.Fn),
+		Args: []hir.Expr{recvArg, index}, Type: method.Fn.Result,
+	}
+	return call, method.Fn.Result
 }

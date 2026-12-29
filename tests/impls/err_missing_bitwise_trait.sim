@@ -1,0 +1,14 @@
+// 测试内容：未实现 BitAnd 的用户类型不能使用 & 运算符
+// 期望：编译错误 operator-type-mismatch，位置覆盖按位与表达式
+//@ error operator-type-mismatch
+type Bits struct {
+    value: i32,
+}
+
+fn main() {
+    let a: Bits = Bits { value: 1 }
+    let b: Bits = Bits { value: 2 }
+    let c: Bits = ⟦a & b⟧
+    c;
+    {}
+}

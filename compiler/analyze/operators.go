@@ -93,10 +93,23 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		return nil, nil
 	}
 
+	if !bitwise && !comparison {
+		switch leftType.(type) {
+		case types.Int, types.Float:
+		default:
+			traitName, methodName := arithmeticTraitFor(op)
+			return a.buildTraitOperatorCall(expr, traitName, methodName, left, right, leftType, rightType)
+		}
+	}
+
 	if bitwise {
 		leftInt, leftOK := leftType.(types.Int)
 		rightInt, rightOK := rightType.(types.Int)
 		if !leftOK || !rightOK {
+			if _, ok := leftType.(types.Int); !ok {
+				traitName, methodName := bitwiseTraitFor(op)
+				return a.buildTraitOperatorCall(expr, traitName, methodName, left, right, leftType, rightType)
+			}
 			a.reportBinaryTypeMismatch(
 				expr, leftType, rightType,
 				"operator `%s` requires integer operands, found `%s` and `%s`",
@@ -134,11 +147,10 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 		switch leftType.(type) {
 		case types.Int, types.Bool, types.Float:
 		default:
-			a.reportBinaryTypeMismatch(
-				expr, leftType, rightType,
-				"operator `%s` is not supported for type `%s`", expr.Op.Text, leftType,
-			)
-			return nil, nil
+			if op == hir.Eq || op == hir.Ne {
+				return a.buildEqualityTraitCall(expr, left, right, leftType, rightType, op == hir.Ne)
+			}
+			return a.buildOrderingTraitCall(expr, left, right, leftType, rightType, op)
 		}
 		return &hir.BinaryExpr{
 			Pos:         expr.Position(),
@@ -228,9 +240,7 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 	switch expr.Op.Kind {
 	case token.Bang:
 		if !types.Equal(operandType, types.BoolType) {
-			a.reportUnaryTypeMismatch(expr, operandType,
-				"operator `!` requires a `bool` operand, found `%s`", operandType)
-			return nil, nil
+			return a.buildTraitUnaryCall(expr, "Not", "not", operand, operandType)
 		}
 		return &hir.UnaryExpr{
 			Pos:     expr.Position(),
@@ -242,6 +252,9 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 		switch operandType.(type) {
 		case types.Int, types.Float:
 		default:
+			if expr.Op.Kind == token.Minus {
+				return a.buildTraitUnaryCall(expr, "Neg", "neg", operand, operandType)
+			}
 			a.reportUnaryTypeMismatch(expr, operandType,
 				"operator `%s` requires a numeric operand, found `%s`", expr.Op.Text, operandType)
 			return nil, nil
@@ -338,5 +351,39 @@ func binaryOp(kind token.Kind) (hir.BinaryOp, bool) {
 		return hir.Shr, true
 	default:
 		return 0, false
+	}
+}
+
+func arithmeticTraitFor(op hir.BinaryOp) (string, string) {
+	switch op {
+	case hir.Add:
+		return "Add", "add"
+	case hir.Sub:
+		return "Sub", "sub"
+	case hir.Mul:
+		return "Mul", "mul"
+	case hir.Div:
+		return "Div", "div"
+	case hir.Rem:
+		return "Rem", "rem"
+	default:
+		return "", ""
+	}
+}
+
+func bitwiseTraitFor(op hir.BinaryOp) (string, string) {
+	switch op {
+	case hir.BitAnd:
+		return "BitAnd", "bitand"
+	case hir.BitOr:
+		return "BitOr", "bitor"
+	case hir.BitXor:
+		return "BitXor", "bitxor"
+	case hir.Shl:
+		return "Shl", "shl"
+	case hir.Shr:
+		return "Shr", "shr"
+	default:
+		return "", ""
 	}
 }

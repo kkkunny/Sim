@@ -1,0 +1,13 @@
+// 测试内容：未实现 Index 的用户类型不能使用下标运算符
+// 期望：编译错误 invalid-index，位置覆盖下标表达式
+//@ error invalid-index
+type Pair struct {
+    value: i32,
+}
+
+fn main() {
+    let p: Pair = Pair { value: 1 }
+    let x: i32 = ⟦p[0]⟧
+    x;
+    {}
+}

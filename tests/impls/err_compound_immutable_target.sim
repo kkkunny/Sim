@@ -1,0 +1,7 @@
+// 测试内容：复合赋值要求目标是可变 place
+// 期望：编译错误 immutable-assignment，位置覆盖赋值目标
+//@ error immutable-assignment
+fn main() {
+    let n: i32 = 1
+    ⟦n⟧ += 2
+}

@@ -353,21 +353,21 @@
   - Drop 与 Copy 互斥
 
 ### 7.4 运算符 trait 化
-- [ ] 94. 算术运算符 trait 化
+- [x] 94. 算术运算符 trait 化
   - `Add`/`Sub`/`Mul`/`Div`/`Rem` 声明与调用绑定
   - 标量/基础类型运算符 trait 实现归属标准库（适用于所有运算符 trait）
-- [ ] 95. 位运算符 trait 化
+- [x] 95. 位运算符 trait 化
   - `BitAnd`/`BitOr`/`BitXor`/`Shl`/`Shr` 声明与调用绑定
-- [ ] 96. 一元运算符 trait 化
+- [x] 96. 一元运算符 trait 化
   - `Neg`/`Not` 声明与调用绑定
-- [ ] 97. 相等比较 trait 化
+- [x] 97. 相等比较 trait 化
   - `PartialEq`/`Eq` 声明与 `!=` 作为否定
-- [ ] 98. 顺序比较 trait 化
+- [x] 98. 顺序比较 trait 化
   - `PartialOrd`/`Ord` 声明与 `Ordering`、比较链非结合限制
-- [ ] 99. 用户类型索引 trait `Index`
+- [x] 99. 用户类型索引 trait `Index`
   - 用户类型索引 trait `Index`：关联类型 `Output`、`index` 返回 `usize`、返回值为原则
   - 内建数组/元组/`str` 索引为语言内建表达式、不经过 `Index` trait
-- [ ] 100. 复合赋值运算符
+- [x] 100. 复合赋值运算符
   - 引入 `+= -= *= /= %= &= |= ^= <<= >>=` token
   - 要求可变 place、对应二元 trait、单次求值
 
