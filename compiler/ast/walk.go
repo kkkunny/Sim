@@ -54,6 +54,11 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d == nil {
 			return
 		}
+		for _, bound := range d.Supertraits {
+			for _, arg := range bound.Args {
+				walkType(arg, visitor)
+			}
+		}
 		for _, item := range d.Items {
 			switch it := item.(type) {
 			case *TraitMethod:
@@ -67,6 +72,21 @@ func walkDecl(decl Decl, visitor Visitor) {
 				}
 				walkType(it.Decl.Result, visitor)
 				walkBlock(it.Decl.Body, visitor)
+			case *TraitAssocType:
+				if it == nil {
+					continue
+				}
+				for _, bound := range it.Bounds {
+					for _, arg := range bound.Args {
+						walkType(arg, visitor)
+					}
+				}
+			case *TraitConst:
+				if it == nil {
+					continue
+				}
+				walkType(it.Type, visitor)
+				walkExpr(it.Value, visitor)
 			default:
 				panic(fmt.Sprintf("ast.Walk: unsupported trait item %T", item))
 			}

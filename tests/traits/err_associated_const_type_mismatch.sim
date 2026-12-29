@@ -1,0 +1,8 @@
+// 测试内容：关联常量默认值的类型必须匹配声明类型
+// 期望：编译错误 type-mismatch，位置覆盖默认值表达式
+//@ error type-mismatch
+trait Limits {
+    const MAX: i32 = ⟦true⟧
+}
+
+fn main() {}

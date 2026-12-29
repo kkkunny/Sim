@@ -1,0 +1,12 @@
+// 测试内容：trait 可声明关联类型并附带一个或多个 trait 约束
+// 期望：编译并运行成功
+//@ run
+trait Show {}
+trait Eq {}
+
+trait Container {
+    type Item: Show & Eq
+    type Plain
+}
+
+fn main() {}

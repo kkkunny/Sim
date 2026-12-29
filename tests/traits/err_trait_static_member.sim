@@ -1,0 +1,8 @@
+// 测试内容：trait 中不允许 static 类成员声明
+// 期望：编译错误 unexpected-token，位置覆盖 static
+//@ error unexpected-token
+trait Limits {
+    ⟦static⟧ MAX: i32
+}
+
+fn main() {}

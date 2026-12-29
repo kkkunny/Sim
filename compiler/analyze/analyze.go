@@ -32,6 +32,7 @@ type Analyzer struct {
 	imports             map[string]*packageExports
 	globConsts          map[string]*hir.Const
 	globTypes           map[string]types.Type
+	globTraits          map[string]*hir.Trait
 	globFunctions       map[string]*hir.Function
 	constMode           bool
 	currentFunction     *hir.Function
@@ -56,6 +57,7 @@ func New(reporter *report.Reporter) *Analyzer {
 		imports:       make(map[string]*packageExports),
 		globConsts:    make(map[string]*hir.Const),
 		globTypes:     make(map[string]types.Type),
+		globTraits:    make(map[string]*hir.Trait),
 		globFunctions: make(map[string]*hir.Function),
 	}
 }
@@ -225,6 +227,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	for _, sym := range a.traitOrder {
 		a.resolveTrait(sym)
 	}
+	a.checkTraitCycles()
 
 	// 阶段三：解析函数签名与常量类型标注。
 	for _, item := range pendingFns {

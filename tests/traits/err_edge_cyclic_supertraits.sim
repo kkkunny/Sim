@@ -1,0 +1,7 @@
+// 测试内容：父 trait 关系不能形成环
+// 期望：编译错误 cyclic-trait，位置覆盖形成环的 trait 名
+//@ error cyclic-trait
+trait ⟦A⟧: B {}
+trait B: A {}
+
+fn main() {}

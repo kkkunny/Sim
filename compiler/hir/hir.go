@@ -36,7 +36,10 @@ type Trait struct {
 	Pos         reader.Position
 	Pub         bool
 	PackagePath string
+	Supertraits []*Trait
 	Methods     []*TraitMethod
+	AssocTypes  []*TraitAssocType
+	AssocConsts []*TraitConst
 }
 
 type ReceiverKind uint8
@@ -52,6 +55,22 @@ type TraitMethod struct {
 	Fn       *Function
 	Receiver ReceiverKind
 	HasBody  bool
+}
+
+type TraitAssocType struct {
+	Name    string
+	NamePos reader.Position
+	Pos     reader.Position
+	Bounds  []*Trait
+}
+
+type TraitConst struct {
+	Name       string
+	NamePos    reader.Position
+	Pos        reader.Position
+	Type       types.Type
+	HasDefault bool
+	Value      ConstValue
 }
 
 type ConstKind uint8

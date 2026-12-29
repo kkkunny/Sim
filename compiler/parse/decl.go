@@ -194,11 +194,21 @@ func (p *Parser) parseTrait() *ast.TraitDecl {
 	if p.failed {
 		return nil
 	}
+	var colon token.Token
+	var supertraits []*ast.TraitRef
+	if p.current.Kind == token.Colon {
+		colon = p.current
+		p.advance()
+		supertraits = p.parseTraitBounds()
+		if p.failed {
+			return nil
+		}
+	}
 	lbrace := p.expect(token.LBrace, "`{`")
 	if p.failed {
 		return nil
 	}
-	trait := &ast.TraitDecl{Trait: traitTok, Name: name, LBrace: lbrace}
+	trait := &ast.TraitDecl{Trait: traitTok, Name: name, Colon: colon, Supertraits: supertraits, LBrace: lbrace}
 	p.skipSeparators()
 	for p.current.Kind != token.RBrace {
 		if p.current.Kind == token.Eof {
@@ -216,6 +226,18 @@ func (p *Parser) parseTrait() *ast.TraitDecl {
 				return trait
 			}
 			trait.Items = append(trait.Items, &ast.TraitMethod{Decl: method})
+		case token.Type:
+			item := p.parseTraitAssocType()
+			if p.failed {
+				return trait
+			}
+			trait.Items = append(trait.Items, item)
+		case token.Const:
+			item := p.parseTraitConst()
+			if p.failed {
+				return trait
+			}
+			trait.Items = append(trait.Items, item)
 		default:
 			p.unexpected("a trait item (`fn`, `type`, or `const`)")
 			return trait
@@ -234,6 +256,86 @@ func (p *Parser) parseTrait() *ast.TraitDecl {
 	trait.RBrace = p.current
 	p.advance()
 	return trait
+}
+
+func (p *Parser) parseTraitConst() *ast.TraitConst {
+	constTok := p.expect(token.Const, "`const`")
+	name := p.expect(token.Ident, "associated constant name")
+	if p.failed {
+		return nil
+	}
+	colon := p.expect(token.Colon, "`:`")
+	if p.failed {
+		return nil
+	}
+	constType := p.parseType()
+	if p.failed {
+		return nil
+	}
+	item := &ast.TraitConst{Const: constTok, Name: name, Colon: colon, Type: constType}
+	if p.current.Kind == token.Assign {
+		item.Assign = p.current
+		p.advance()
+		item.Value = p.parseExpr()
+		if p.failed {
+			return nil
+		}
+	}
+	return item
+}
+
+func (p *Parser) parseTraitAssocType() *ast.TraitAssocType {
+	typeTok := p.expect(token.Type, "`type`")
+	name := p.expect(token.Ident, "associated type name")
+	if p.failed {
+		return nil
+	}
+	item := &ast.TraitAssocType{Type: typeTok, Name: name}
+	if p.current.Kind == token.Colon {
+		item.Colon = p.current
+		p.advance()
+		item.Bounds = p.parseTraitBounds()
+		if p.failed {
+			return nil
+		}
+	}
+	return item
+}
+
+func (p *Parser) parseTraitBounds() []*ast.TraitRef {
+	first := p.parseTraitRef()
+	if p.failed {
+		return nil
+	}
+	bounds := []*ast.TraitRef{first}
+	for p.current.Kind == token.BitAnd {
+		p.advance()
+		next := p.parseTraitRef()
+		if p.failed {
+			return nil
+		}
+		bounds = append(bounds, next)
+	}
+	return bounds
+}
+
+func (p *Parser) parseTraitRef() *ast.TraitRef {
+	first := p.expect(token.Ident, "trait name")
+	if p.failed {
+		return nil
+	}
+	segments := p.parsePathTail(first)
+	if p.failed {
+		return nil
+	}
+	ref := &ast.TraitRef{Segments: segments}
+	if p.current.Kind == token.Lt {
+		ref.Args = p.parseTypeArgs()
+		if p.failed {
+			return nil
+		}
+	}
+	return ref
 }
 
 func (p *Parser) parseTraitMethodSig() *ast.FnDecl {

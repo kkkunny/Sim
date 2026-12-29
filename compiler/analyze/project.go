@@ -27,6 +27,7 @@ type packageExports struct {
 	Functions map[string]*hir.Function
 	Consts    map[string]*hir.Const
 	Types     map[string]exportedType
+	Traits    map[string]*hir.Trait
 }
 
 func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
@@ -35,6 +36,7 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 		Functions: make(map[string]*hir.Function),
 		Consts:    make(map[string]*hir.Const),
 		Types:     make(map[string]exportedType),
+		Traits:    make(map[string]*hir.Trait),
 	}
 	for _, fn := range pkg.Functions {
 		exp.Functions[fn.Name] = fn
@@ -48,6 +50,9 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 		if sym.resolved != nil && sym.hir != nil {
 			exp.Types[sym.hir.Name] = exportedType{Type: sym.resolved, Pub: sym.hir.Pub}
 		}
+	}
+	for _, trait := range pkg.Traits {
+		exp.Traits[trait.Name] = trait
 	}
 	return exp
 }
@@ -137,6 +142,7 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 	names := mapKeys(exp.Consts)
 	names = append(names, mapKeys(exp.Functions)...)
 	names = append(names, mapKeys(exp.Types)...)
+	names = append(names, mapKeys(exp.Traits)...)
 	a.addDidYouMean(diag, nameTok.Text, names)
 	addAvailableNames(diag, "declarations in this package", names)
 	a.reporter.Report(diag)
@@ -152,11 +158,12 @@ func tokenTexts(segments []token.Token) []string {
 }
 
 type exportedItem struct {
-	name string
-	kind int // 0 func, 1 const, 2 type
-	fn   *hir.Function
-	c    *hir.Const
-	typ  types.Type
+	name  string
+	kind  int // 0 func, 1 const, 2 type, 3 trait
+	fn    *hir.Function
+	c     *hir.Const
+	typ   types.Type
+	trait *hir.Trait
 }
 
 func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
@@ -193,6 +200,11 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				items = append(items, exportedItem{name: name, kind: 2, typ: t.Type})
 			}
 		}
+		for name, tr := range exp.Traits {
+			if tr.Pub {
+				items = append(items, exportedItem{name: name, kind: 3, trait: tr})
+			}
+		}
 		sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
 		for _, item := range items {
 			conflict := localNames[item.name]
@@ -208,6 +220,9 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			if !conflict {
 				_, conflict = a.globTypes[item.name]
 			}
+			if !conflict {
+				_, conflict = a.globTraits[item.name]
+			}
 			if conflict {
 				a.reporter.Report(report.NewError(
 					use.Position(), report.ImportConflict,
@@ -222,6 +237,8 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 				a.globConsts[item.name] = item.c
 			case 2:
 				a.globTypes[item.name] = item.typ
+			case 3:
+				a.globTraits[item.name] = item.trait
 			}
 		}
 		return
@@ -243,6 +260,9 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 	}
 	if !conflict {
 		_, conflict = a.globTypes[alias]
+	}
+	if !conflict {
+		_, conflict = a.globTraits[alias]
 	}
 	if conflict {
 		a.reporter.Report(report.NewError(

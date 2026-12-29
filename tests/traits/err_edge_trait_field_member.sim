@@ -1,0 +1,8 @@
+// 测试内容：trait 体不允许字段式类成员，只允许方法、关联类型和关联常量
+// 期望：编译错误 unexpected-token，位置覆盖字段名
+//@ error unexpected-token
+trait Point {
+    ⟦x⟧: i32
+}
+
+fn main() {}

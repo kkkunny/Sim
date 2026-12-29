@@ -1,0 +1,9 @@
+// 测试内容：trait 可声明由 & 连接的多个父 trait
+// 期望：编译并运行成功
+//@ run
+trait PartialOrd {}
+trait Eq {}
+
+trait Ord: PartialOrd & Eq {}
+
+fn main() {}

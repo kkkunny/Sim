@@ -1,0 +1,8 @@
+// 测试内容：关联类型约束必须引用已声明的 trait
+// 期望：编译错误 unknown-trait，位置覆盖未知 trait 名
+//@ error unknown-trait
+trait Container {
+    type Item: ⟦Missing⟧
+}
+
+fn main() {}

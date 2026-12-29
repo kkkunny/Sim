@@ -1,0 +1,11 @@
+// 测试内容：trait 可声明带默认值与无默认值的关联常量，默认值可引用顶层常量
+// 期望：编译并运行成功
+//@ run
+const BASE: i32 = 3
+
+trait Limits {
+    const MAX: i32 = BASE + 1
+    const MIN: i32
+}
+
+fn main() {}

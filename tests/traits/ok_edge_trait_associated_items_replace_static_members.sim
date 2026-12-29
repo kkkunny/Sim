@@ -1,0 +1,10 @@
+// 测试内容：trait 用关联常量、关联类型与方法表达类成员，不引入 static 项
+// 期望：编译并运行成功
+//@ run
+trait Limits {
+    const MAX: i32 = 1
+    type Item
+    fn get(self: &Self) -> i32
+}
+
+fn main() {}

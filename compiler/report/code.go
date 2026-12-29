@@ -87,6 +87,8 @@ const (
 	NestedReference          Code = "nested-reference"
 	InvalidSelfReceiver      Code = "invalid-self-receiver"
 	InvalidSelfContext       Code = "invalid-self-context"
+	UnknownTrait             Code = "unknown-trait"
+	CyclicTrait              Code = "cyclic-trait"
 	UnusedMustUse            Code = "unused-must-use"
 )
 
@@ -149,7 +151,7 @@ func CategoryFor(code Code) Category {
 	case ConstEvalError, MissingConstInitializer:
 		return CategoryG12
 	case UnknownPath, DependencyCycle, ImportConflict,
-		UnknownType, UnknownIdentifier, UnknownVariant,
+		UnknownType, UnknownTrait, CyclicTrait, UnknownIdentifier, UnknownVariant,
 		UnknownAttribute, InvalidAttributeArgument, InvalidAttributeTarget:
 		return CategoryG15
 	default:

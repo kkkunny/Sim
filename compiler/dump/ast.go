@@ -65,18 +65,34 @@ func AST(w io.Writer, file *ast.File) {
 				}
 			}
 		case *ast.TraitDecl:
-			fmt.Fprintf(&b, "trait %s {", d.Name.Text)
+			fmt.Fprintf(&b, "trait %s", d.Name.Text)
+			if len(d.Supertraits) > 0 {
+				b.WriteString(": ")
+				for i, bound := range d.Supertraits {
+					if i > 0 {
+						b.WriteString(" & ")
+					}
+					for j, seg := range bound.Segments {
+						if j > 0 {
+							b.WriteString("::")
+						}
+						b.WriteString(seg.Text)
+					}
+				}
+			}
+			b.WriteString(" {")
 			for i, item := range d.Items {
 				if i > 0 {
 					b.WriteString("; ")
 				} else {
 					b.WriteByte(' ')
 				}
-				if m, ok := item.(*ast.TraitMethod); ok {
+				switch it := item.(type) {
+				case *ast.TraitMethod:
 					b.WriteString("fn ")
-					b.WriteString(m.Decl.Name.Text)
+					b.WriteString(it.Decl.Name.Text)
 					b.WriteByte('(')
-					for j, param := range m.Decl.Params {
+					for j, param := range it.Decl.Params {
 						if j > 0 {
 							b.WriteString(", ")
 						}
@@ -85,10 +101,18 @@ func AST(w io.Writer, file *ast.File) {
 						b.WriteString(astTypeString(param.Type))
 					}
 					b.WriteByte(')')
-					if m.Decl.Result != nil {
+					if it.Decl.Result != nil {
 						b.WriteString(" -> ")
-						b.WriteString(astTypeString(m.Decl.Result))
+						b.WriteString(astTypeString(it.Decl.Result))
 					}
+				case *ast.TraitAssocType:
+					b.WriteString("type ")
+					b.WriteString(it.Name.Text)
+				case *ast.TraitConst:
+					b.WriteString("const ")
+					b.WriteString(it.Name.Text)
+					b.WriteString(": ")
+					b.WriteString(astTypeString(it.Type))
 				}
 			}
 			if len(d.Items) > 0 {

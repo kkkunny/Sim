@@ -1,7 +1,9 @@
 package analyze
 
 import (
+	"fmt"
 	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -28,32 +30,184 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 	prevTrait := a.currentTrait
 	a.currentTrait = sym.hir
 	defer func() { a.currentTrait = prevTrait }()
+	sym.hir.Supertraits = a.resolveTraitRefs(sym.decl.Supertraits)
 	seen := make(map[string]bool)
 	for _, item := range sym.decl.Items {
-		method, ok := item.(*ast.TraitMethod)
-		if !ok {
+		var nameTok token.Token
+		switch it := item.(type) {
+		case *ast.TraitMethod:
+			nameTok = it.Decl.Name
+		case *ast.TraitAssocType:
+			nameTok = it.Name
+		case *ast.TraitConst:
+			nameTok = it.Name
+		default:
 			continue
 		}
-		decl := method.Decl
-		if seen[decl.Name.Text] {
+		if seen[nameTok.Text] {
 			a.reporter.Report(report.NewError(
-				decl.Name.Pos, report.DuplicateDeclaration,
-				"trait item `%s` is already defined in trait `%s`", decl.Name.Text, sym.hir.Name,
+				nameTok.Pos, report.DuplicateDeclaration,
+				"trait item `%s` is already defined in trait `%s`", nameTok.Text, sym.hir.Name,
 			).WithHelp("give each trait item a unique name"))
 			continue
 		}
-		seen[decl.Name.Text] = true
-		fn, receiver := a.analyzeTraitMethodSignature(sym.hir, decl)
-		if fn != nil {
-			method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: decl.Body != nil}
-			sym.hir.Methods = append(sym.hir.Methods, method)
-			if decl.Body != nil {
-				a.pendingTraitMethods = append(a.pendingTraitMethods, pendingTraitMethod{
-					decl: decl, trait: sym.hir, method: method,
-				})
+		seen[nameTok.Text] = true
+		switch it := item.(type) {
+		case *ast.TraitMethod:
+			decl := it.Decl
+			fn, receiver := a.analyzeTraitMethodSignature(sym.hir, decl)
+			if fn != nil {
+				method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: decl.Body != nil}
+				sym.hir.Methods = append(sym.hir.Methods, method)
+				if decl.Body != nil {
+					a.pendingTraitMethods = append(a.pendingTraitMethods, pendingTraitMethod{
+						decl: decl, trait: sym.hir, method: method,
+					})
+				}
+			}
+		case *ast.TraitAssocType:
+			assoc := &hir.TraitAssocType{
+				Name:    it.Name.Text,
+				NamePos: it.Name.Pos,
+				Pos:     it.Position(),
+				Bounds:  a.resolveTraitRefs(it.Bounds),
+			}
+			sym.hir.AssocTypes = append(sym.hir.AssocTypes, assoc)
+		case *ast.TraitConst:
+			if assoc := a.analyzeTraitConst(sym.hir, it); assoc != nil {
+				sym.hir.AssocConsts = append(sym.hir.AssocConsts, assoc)
 			}
 		}
 	}
+}
+
+func (a *Analyzer) analyzeTraitConst(trait *hir.Trait, decl *ast.TraitConst) *hir.TraitConst {
+	declared := a.resolveTypeExpr(decl.Type)
+	if declared == nil {
+		return nil
+	}
+	if types.Equal(declared, types.UnitType) {
+		a.reporter.Report(report.NewError(
+			decl.Type.Position(), report.UnitNotReturnType,
+			"unit is only allowed as a function return type",
+		).WithHelp("give the associated constant a value type instead of `unit`"))
+		return nil
+	}
+	assoc := &hir.TraitConst{
+		Name:       decl.Name.Text,
+		NamePos:    decl.Name.Pos,
+		Pos:        decl.Position(),
+		Type:       declared,
+		HasDefault: decl.Value != nil,
+	}
+	if decl.Value == nil {
+		return assoc
+	}
+	mark := a.reporter.Mark()
+	prevMode := a.constMode
+	prevScope := a.scope
+	a.constMode = true
+	a.scope = nil
+	expr, actual := a.analyzeExprWith(decl.Value, expectation{
+		typ:    declared,
+		pos:    decl.Type.Position(),
+		reason: fmt.Sprintf("associated constant `%s` is declared with type `%s` here", assoc.Name, declared),
+	})
+	a.constMode = prevMode
+	a.scope = prevScope
+	if expr == nil || actual == nil {
+		return assoc
+	}
+	if !types.Equal(actual, declared) && !mark.Changed() {
+		diag := report.NewError(
+			decl.Value.Position(), report.TypeMismatch,
+			"associated constant `%s` has type `%s`, expected `%s`", assoc.Name, actual, declared,
+		).WithLabel(decl.Type.Position(), "associated constant type is declared here")
+		if help := typeMismatchHelp(declared, actual); help != "" {
+			diag.WithHelp("%s", help)
+		}
+		a.reporter.Report(diag)
+		return assoc
+	}
+	value, err := consteval.Eval(expr)
+	if err != nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ConstEvalError,
+			"cannot evaluate associated constant `%s`: %v", assoc.Name, err,
+		))
+		return assoc
+	}
+	assoc.Value = value
+	return assoc
+}
+
+func (a *Analyzer) resolveTraitRefs(refs []*ast.TraitRef) []*hir.Trait {
+	var result []*hir.Trait
+	for _, ref := range refs {
+		if ref == nil {
+			continue
+		}
+		trait := a.resolveTraitRef(ref)
+		if trait != nil {
+			result = append(result, trait)
+		}
+	}
+	return result
+}
+
+func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
+	name := ref.Segments[len(ref.Segments)-1]
+	if len(ref.Args) != 0 {
+		a.reporter.Report(report.NewError(
+			ref.Position(), report.InvalidTypeArguments,
+			"trait `%s` does not take type arguments", name.Text,
+		).WithHelp("remove the `<...>` type arguments"))
+		return nil
+	}
+	if len(ref.Segments) == 1 {
+		if sym, ok := a.traitSymbols[name.Text]; ok {
+			return sym.hir
+		}
+		if trait, ok := a.globTraits[name.Text]; ok {
+			return trait
+		}
+	}
+	if len(ref.Segments) > 1 {
+		exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
+		if !ok {
+			a.reporter.Report(report.NewError(
+				ref.Position(), report.UnknownPath,
+				"unknown trait path `%s`", joinTokenText(ref.Segments, "::"),
+			))
+			return nil
+		}
+		if trait, ok := exp.Traits[nameTok.Text]; ok {
+			if !trait.Pub {
+				a.reporter.Report(report.NewError(
+					ref.Position(), report.PrivateItem,
+					"trait `%s` in package `%s` is private", nameTok.Text, exp.Path,
+				).WithHelp("mark the trait with `pub` or use it inside its declaring package"))
+				return nil
+			}
+			return trait
+		}
+	}
+	a.reporter.Report(report.NewError(
+		ref.Position(), report.UnknownTrait,
+		"unknown trait `%s`", name.Text,
+	).WithHelp("declare the trait in this package or import it from its package"))
+	return nil
+}
+
+func joinTokenText(segments []token.Token, sep string) string {
+	result := ""
+	for i, seg := range segments {
+		if i > 0 {
+			result += sep
+		}
+		result += seg.Text
+	}
+	return result
 }
 
 func (a *Analyzer) analyzeTraitMethodSignature(trait *hir.Trait, decl *ast.FnDecl) (*hir.Function, hir.ReceiverKind) {
@@ -138,4 +292,40 @@ func receiverKindOf(t types.Type) (hir.ReceiverKind, bool) {
 		return hir.ReceiverMutable, true
 	}
 	return hir.ReceiverShared, true
+}
+
+func (a *Analyzer) checkTraitCycles() {
+	const (
+		unvisited = iota
+		visiting
+		visited
+	)
+	state := make(map[*hir.Trait]int)
+	reported := false
+	var visit func(*hir.Trait)
+	visit = func(trait *hir.Trait) {
+		switch state[trait] {
+		case visiting:
+			if !reported {
+				a.reporter.Report(report.NewError(
+					trait.NamePos, report.CyclicTrait,
+					"trait `%s` is part of a cyclic supertrait relationship", trait.Name,
+				).WithHelp("remove the cycle so the supertrait graph is acyclic"))
+				reported = true
+			}
+			return
+		case visited:
+			return
+		}
+		state[trait] = visiting
+		for _, parent := range trait.Supertraits {
+			if parent != nil {
+				visit(parent)
+			}
+		}
+		state[trait] = visited
+	}
+	for _, sym := range a.traitOrder {
+		visit(sym.hir)
+	}
 }

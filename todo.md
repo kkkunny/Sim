@@ -175,10 +175,10 @@
 - [x] 126. 方法接收者 `self: Self` / `self: &Self` / `self: &mut Self`（引入 `self`/`Self` 关键字）
 - [x] 127. `self`/`Self` 上下文合法性检查：只在 trait/impl 方法/约束合法，其他位置报错
 - [x] 128. trait 默认方法实现块
-- [ ] 129. 关联类型 `type Item [: Bounds]`（引入 trait 内 `type` 项与 bounds）
-- [ ] 130. 关联常量 `const NAME: Type [= Expr]`（引入 trait/impl 内 `const` 项）
-- [ ] 131. 父 trait 声明 `trait Ord: PartialOrd & Eq`（复用 `&` 作为约束连接）
-- [ ] 132. trait 中禁止 static/类成员（负向约束）
+- [x] 129. 关联类型 `type Item [: Bounds]`（引入 trait 内 `type` 项与 bounds）
+- [x] 130. 关联常量 `const NAME: Type [= Expr]`（引入 trait/impl 内 `const` 项）
+- [x] 131. 父 trait 声明 `trait Ord: PartialOrd & Eq`（复用 `&` 作为约束连接）
+- [x] 132. trait 中禁止 static/类成员（负向约束）
 
 ### 7.2 impl、关联项与一致性
 - [ ] 133. `impl Trait for Type { ... }` 声明（引入 `impl` 关键字、复用 `for` 关键字语法位置）

@@ -38,7 +38,17 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 		}
 	}
 	for _, tr := range pkg.Traits {
-		fmt.Fprintf(b, "trait %s {", tr.Name)
+		fmt.Fprintf(b, "trait %s", tr.Name)
+		if len(tr.Supertraits) > 0 {
+			b.WriteString(": ")
+			for i, parent := range tr.Supertraits {
+				if i > 0 {
+					b.WriteString(" & ")
+				}
+				b.WriteString(parent.Name)
+			}
+		}
+		b.WriteString(" {")
 		for i, method := range tr.Methods {
 			if i > 0 {
 				b.WriteByte(';')
@@ -51,6 +61,12 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 				fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
 			}
 			fmt.Fprintf(b, ") -> %s", method.Fn.Result)
+		}
+		for _, assoc := range tr.AssocTypes {
+			fmt.Fprintf(b, " type %s", assoc.Name)
+		}
+		for _, assoc := range tr.AssocConsts {
+			fmt.Fprintf(b, " const %s: %s", assoc.Name, assoc.Type)
 		}
 		b.WriteString(" }\n")
 	}

@@ -169,6 +169,54 @@ type TraitItem interface {
 	Position() reader.Position
 }
 
+// TraitRef 是 trait 约束中的 trait 路径引用。
+type TraitRef struct {
+	Segments []token.Token
+	Args     []TypeExpr
+}
+
+func (r *TraitRef) Position() reader.Position {
+	return reader.Mix(r.Segments[0].Pos, r.Segments[len(r.Segments)-1].Pos)
+}
+
+// TraitAssocType 是 trait 中的关联类型声明 type Name [: Bounds]。
+type TraitAssocType struct {
+	Type   token.Token
+	Name   token.Token
+	Colon  token.Token
+	Bounds []*TraitRef
+}
+
+func (*TraitAssocType) traitItemNode() {}
+
+func (t *TraitAssocType) Position() reader.Position {
+	end := t.Name.Pos
+	if len(t.Bounds) > 0 {
+		end = t.Bounds[len(t.Bounds)-1].Position()
+	}
+	return reader.Mix(t.Type.Pos, end)
+}
+
+// TraitConst 是 trait 中的关联常量声明 const NAME: Type [= Expr]。
+type TraitConst struct {
+	Const  token.Token
+	Name   token.Token
+	Colon  token.Token
+	Type   TypeExpr
+	Assign token.Token
+	Value  Expr
+}
+
+func (*TraitConst) traitItemNode() {}
+
+func (c *TraitConst) Position() reader.Position {
+	end := c.Type.Position()
+	if c.Value != nil {
+		end = c.Value.Position()
+	}
+	return reader.Mix(c.Const.Pos, end)
+}
+
 // TraitMethod 是 trait 中的方法签名，可带默认实现体。
 type TraitMethod struct {
 	Decl *FnDecl
@@ -181,13 +229,15 @@ func (m *TraitMethod) Position() reader.Position {
 }
 
 type TraitDecl struct {
-	Pub    bool
-	Attrs  []*Attr
-	Trait  token.Token
-	Name   token.Token
-	LBrace token.Token
-	Items  []TraitItem
-	RBrace token.Token
+	Pub         bool
+	Attrs       []*Attr
+	Trait       token.Token
+	Name        token.Token
+	Colon       token.Token
+	Supertraits []*TraitRef
+	LBrace      token.Token
+	Items       []TraitItem
+	RBrace      token.Token
 }
 
 func (*TraitDecl) declNode() {}

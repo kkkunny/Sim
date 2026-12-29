@@ -1,0 +1,8 @@
+// 测试内容：父 trait 可以引用稍后声明的 trait
+// 期望：编译并运行成功
+//@ run
+trait Ord: Eq {}
+
+trait Eq {}
+
+fn main() {}

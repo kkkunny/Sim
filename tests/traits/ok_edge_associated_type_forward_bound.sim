@@ -1,0 +1,10 @@
+// 测试内容：关联类型的约束可以引用稍后声明的 trait
+// 期望：编译并运行成功
+//@ run
+trait Container {
+    type Item: Show
+}
+
+trait Show {}
+
+fn main() {}
