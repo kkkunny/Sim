@@ -1,0 +1,10 @@
+// 测试内容：不能通过共享引用的解引用写入
+// 期望：编译错误 immutable-field-assignment，位置覆盖赋值目标解引用表达式
+//@ error immutable-field-assignment
+fn main() {
+    let mut x: i32 = 1
+    let r: &i32 = &x
+    ⟦*r⟧ = 2
+    x;
+    {}
+}

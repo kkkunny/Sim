@@ -1,0 +1,45 @@
+// 测试内容：&place / &mut place 借用与 * 解引用读写，并可作为函数实参
+// 期望：编译并运行成功
+//@ run
+fn read(r: &i32) -> i32 {
+    return *r
+}
+
+fn write(r: &mut i32, v: i32) {
+    *r = v
+}
+
+type NumBox struct {
+    mut value: i32,
+}
+
+fn bump_box(b: &mut NumBox) {
+    b.value = b.value + 1
+    (*b).value = (*b).value + 1
+}
+
+fn main() {
+    let x: i32 = 7
+    let r: &i32 = &x
+    let v: i32 = *r
+    let via_fn: i32 = read(&x)
+    let mut y: i32 = 1
+    let m: &mut i32 = &mut y
+    *m = 5
+    let m2: i32 = *m
+    write(&mut *m, 9)
+    let via_y: i32 = read(&y)
+    let mut nb = NumBox { value: 1 }
+    bump_box(&mut nb)
+    let nb_ref: &i32 = &nb.value
+    let nb_v: i32 = *nb_ref
+    let ok: bool = v == 7 && via_fn == 7 && m2 == 5 && via_y == 9 && x == 7 && y == 9 &&
+        nb_v == 3
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

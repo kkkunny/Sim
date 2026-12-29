@@ -353,7 +353,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
 		*hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef:
 		return
-	case *hir.LocalRef, *hir.FieldExpr, *hir.IndexExpr:
+	case *hir.LocalRef, *hir.FieldExpr, *hir.IndexExpr, *hir.DerefExpr:
 		access := c.accessExpr(expr, state)
 		if !state.reachable {
 			return
@@ -494,6 +494,12 @@ func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
 			place: movePlace{local: e.Local},
 			typ:   e.Local.Type,
 		}
+	case *hir.DerefExpr:
+		c.evalExpr(e.Value, state, useBorrow)
+		if !state.reachable {
+			return exprAccess{kind: accessRvalue}
+		}
+		return exprAccess{kind: accessBorrowed, typ: e.Type}
 	case *hir.FieldExpr:
 		base := c.accessExpr(e.Base, state)
 		if !state.reachable {
@@ -638,6 +644,8 @@ func exprType(expr hir.Expr) types.Type {
 	case *hir.FieldExpr:
 		return e.Type
 	case *hir.BorrowExpr:
+		return e.Type
+	case *hir.DerefExpr:
 		return e.Type
 	case *hir.CastExpr:
 		return e.Type

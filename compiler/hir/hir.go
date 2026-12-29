@@ -614,7 +614,7 @@ type FieldExpr struct {
 func (*FieldExpr) exprNode()                   {}
 func (e *FieldExpr) Position() reader.Position { return e.Pos }
 
-// BorrowExpr 在方法调用等内部场景中取得 place 的地址，类型为引用类型。
+// BorrowExpr 是借用表达式 / 内部隐式借用，取 place 的地址；类型为引用类型。
 type BorrowExpr struct {
 	Pos   reader.Position
 	Value Expr
@@ -623,6 +623,17 @@ type BorrowExpr struct {
 
 func (*BorrowExpr) exprNode()                   {}
 func (e *BorrowExpr) Position() reader.Position { return e.Pos }
+
+// DerefExpr 是解引用表达式 *expr；结果是一个 place，类型为其引用的目标类型。
+type DerefExpr struct {
+	Pos     reader.Position
+	Value   Expr
+	Type    types.Type
+	Mutable bool // true 表示目标 place 可写（来自 &mut T）
+}
+
+func (*DerefExpr) exprNode()                   {}
+func (e *DerefExpr) Position() reader.Position { return e.Pos }
 
 type CastExpr struct {
 	Pos    reader.Position

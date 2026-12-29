@@ -249,6 +249,37 @@ func (p *Parser) parseUnary() ast.Expr {
 			return nil
 		}
 		return &ast.UnaryExpr{Op: op, Operand: operand}
+	case token.Star:
+		star := p.current
+		p.advance()
+		value := p.parseUnary()
+		if p.failed {
+			return nil
+		}
+		return &ast.DerefExpr{Star: star, Value: value}
+	case token.BitAnd, token.AndAnd:
+		and := p.current
+		mutable := false
+		var mutTok token.Token
+		if and.Kind == token.AndAnd {
+			p.reporter.Report(report.NewError(
+				and.Pos, report.NestedReference,
+				"nested references are not allowed in expressions",
+			).WithHelp("references are single-layer; write `&r` to reborrow a reference"))
+			p.failed = true
+			return nil
+		}
+		p.advance()
+		if p.current.Kind == token.Mut {
+			mutTok = p.current
+			mutable = true
+			p.advance()
+		}
+		value := p.parseUnary()
+		if p.failed {
+			return nil
+		}
+		return &ast.BorrowExpr{And: and, Mut: mutTok, Mutable: mutable, Value: value}
 	default:
 		return p.parsePostfix()
 	}

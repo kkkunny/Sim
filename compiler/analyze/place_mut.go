@@ -84,6 +84,11 @@ func (a *Analyzer) placeMutability(expr hir.Expr) placeMutResult {
 			return base
 		}
 		return base
+	case *hir.DerefExpr:
+		if e.Mutable {
+			return placeMutResult{mutable: true}
+		}
+		return placeMutResult{mutable: false, sharedRef: true}
 	default:
 		return placeMutResult{}
 	}

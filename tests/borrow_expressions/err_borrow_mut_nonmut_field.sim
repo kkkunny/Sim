@@ -1,0 +1,14 @@
+// 测试内容：非 mut 字段不能取可变借用
+// 期望：编译错误 immutable-borrow，位置覆盖可变借用表达式
+//@ error immutable-borrow
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    let mut p = Point { x: 1 }
+    let r = ⟦&mut p.x⟧
+    let _ = r
+    p;
+    {}
+}

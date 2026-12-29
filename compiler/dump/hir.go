@@ -356,5 +356,15 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 		b.WriteString(e.Op.String())
 		printHIRExpr(b, e.Operand)
 		b.WriteByte(')')
+	case *hir.BorrowExpr:
+		if ref, ok := e.Type.(*types.Ref); ok && ref.Mutable {
+			b.WriteString("&mut ")
+		} else {
+			b.WriteByte('&')
+		}
+		printHIRExpr(b, e.Value)
+	case *hir.DerefExpr:
+		b.WriteByte('*')
+		printHIRExpr(b, e.Value)
 	}
 }

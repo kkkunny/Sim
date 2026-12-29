@@ -296,6 +296,21 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			return value{}, false, err
 		}
 		return ptr, true, nil
+	case *hir.DerefExpr:
+		addr, err := g.addressOf(e)
+		if err != nil {
+			return value{}, false, err
+		}
+		ptr, err := addr.As[llvm.PtrT]()
+		if err != nil {
+			return value{}, false, err
+		}
+		t, err := llvmTypeOf(g.ctx, g.layout, e.Type)
+		if err != nil {
+			return value{}, false, err
+		}
+		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), "")
+		return loaded.Value, true, nil
 	case *hir.CastExpr:
 		operand, hasOperand, err := g.expr(e.Value)
 		if err != nil {
@@ -414,6 +429,73 @@ func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 		}
 		fieldPtr := g.builder.GEP(structLLVM, ptrVal, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
 		return fieldPtr.Dyn(), nil
+	case *hir.IndexExpr:
+		base, err := g.addressOf(p.Base)
+		if err != nil {
+			return value{}, err
+		}
+		basePtr, err := base.As[llvm.PtrT]()
+		if err != nil {
+			return value{}, err
+		}
+		if p.IsTuple {
+			tupleLLVM, err := llvmTypeOf(g.ctx, g.layout, p.BaseType)
+			if err != nil {
+				return value{}, err
+			}
+			zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+			idx := g.ctx.ConstInt(g.ctx.Int(32), uint64(p.TupleIndex)).Value
+			ptr := g.builder.GEP(tupleLLVM, basePtr, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
+			return ptr.Dyn(), nil
+		}
+		arrayType, ok := p.BaseType.(*types.Array)
+		if !ok {
+			return value{}, fmt.Errorf("unsupported index place base type %s", p.BaseType)
+		}
+		indexDyn, hasIndex, err := g.expr(p.Index)
+		if err != nil {
+			return value{}, err
+		}
+		if g.term {
+			return value{}, nil
+		}
+		if !hasIndex {
+			return value{}, fmt.Errorf("index expression has no value")
+		}
+		index, err := g.asInt(indexDyn)
+		if err != nil {
+			return value{}, err
+		}
+		indexType := g.ctx.Int(types.Usize.Bits)
+		lengthConst := g.ctx.ConstInt(indexType, arrayType.Length).Value
+		outOfBounds := g.builder.ICmp(llvm.IntUGE, index, lengthConst, "")
+		if err := g.branchOnTrap(outOfBounds); err != nil {
+			return value{}, err
+		}
+		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, arrayType.Elem)
+		if err != nil {
+			return value{}, err
+		}
+		llvmArr := g.ctx.Array(elemLLVM, arrayType.Length)
+		zero := g.ctx.ConstInt(indexType, 0).Value
+		ptr := g.builder.GEP(llvmArr, basePtr, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
+		return ptr.Dyn(), nil
+	case *hir.DerefExpr:
+		ref, hasRef, err := g.expr(p.Value)
+		if err != nil {
+			return value{}, err
+		}
+		if g.term {
+			return value{}, nil
+		}
+		if !hasRef {
+			return value{}, fmt.Errorf("dereference operand has no value")
+		}
+		ptr, err := ref.As[llvm.PtrT]()
+		if err != nil {
+			return value{}, err
+		}
+		return ptr.Dyn(), nil
 	default:
 		return value{}, fmt.Errorf("unsupported borrow place %T", place)
 	}

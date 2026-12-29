@@ -643,6 +643,32 @@ func (e *UnaryExpr) Position() reader.Position {
 	return reader.Mix(e.Op.Pos, e.Operand.Position())
 }
 
+// BorrowExpr 是借用表达式 &place / &mut place，operand 必须是 place。
+type BorrowExpr struct {
+	And     token.Token
+	Mut     token.Token
+	Mutable bool
+	Value   Expr
+}
+
+func (*BorrowExpr) exprNode() {}
+
+func (e *BorrowExpr) Position() reader.Position {
+	return reader.Mix(e.And.Pos, e.Value.Position())
+}
+
+// DerefExpr 是解引用表达式 *expr，结果类型为引用指向的类型 T。
+type DerefExpr struct {
+	Star  token.Token
+	Value Expr
+}
+
+func (*DerefExpr) exprNode() {}
+
+func (e *DerefExpr) Position() reader.Position {
+	return reader.Mix(e.Star.Pos, e.Value.Position())
+}
+
 type BlockExpr struct {
 	Block *Block
 }

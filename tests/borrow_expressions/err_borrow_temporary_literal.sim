@@ -1,0 +1,8 @@
+// 测试内容：不能对字面量临时值取引用
+// 期望：编译错误 invalid-borrow-place，位置覆盖被借用表达式
+//@ error invalid-borrow-place
+fn main() {
+    let r = &⟦42⟧
+    let _ = r
+    {}
+}

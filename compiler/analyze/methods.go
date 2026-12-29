@@ -435,6 +435,8 @@ func isPlaceExpr(expr ast.Expr) bool {
 		return isPlaceExpr(e.Base)
 	case *ast.IndexExpr:
 		return isPlaceExpr(e.Base)
+	case *ast.DerefExpr:
+		return true
 	case *ast.GroupExpr:
 		return isPlaceExpr(e.Value)
 	default:

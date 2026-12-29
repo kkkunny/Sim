@@ -1,0 +1,41 @@
+// 测试内容：借用字段、数组元素、元组元素和解引用结果，并通过引用/元素 place 写回
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    mut n: i32,
+    text: str,
+    mut values: [2]i32,
+}
+
+type Box struct {
+    mut inner: Pair,
+}
+
+fn main() {
+    let mut b = Box { inner: Pair { n: 1, text: "x", values: [2, 3] } }
+    let rn: &mut i32 = &mut b.inner.n
+    *rn = 10
+    let rv: &mut i32 = &mut b.inner.values[1]
+    *rv = 20
+    let rp: &i32 = &b.inner.values[0]
+    let v0: i32 = *rp
+    let mut arr: [2]i32 = [1, 2]
+    let ar: &mut i32 = &mut arr[0]
+    *ar = 7
+    arr[1] = 8
+    let mut tup: (i32, bool) = (3, false)
+    let tr: &i32 = &tup[0]
+    let tv: i32 = *tr
+    tup[1] = true
+    let rn2: &mut i32 = &mut *rn
+    *rn2 = 11
+    let ok: bool = b.inner.n == 11 && b.inner.values[1] == 20 && v0 == 2 &&
+        arr[0] == 7 && arr[1] == 8 && tv == 3 && tup[1]
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

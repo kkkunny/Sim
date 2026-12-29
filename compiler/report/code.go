@@ -55,8 +55,11 @@ const (
 	DuplicateLocal             Code = "duplicate-local"
 	UnusedLocal                Code = "unused-local"
 	InvalidAssignmentTarget    Code = "invalid-assignment-target"
+	InvalidBorrowPlace         Code = "invalid-borrow-place"
+	ImmutableBorrow            Code = "immutable-borrow"
 	ImmutableAssignment        Code = "immutable-assignment"
 	ImmutableFieldAssignment   Code = "immutable-field-assignment"
+	InvalidDeref               Code = "invalid-deref"
 	UnitNotStorable            Code = "unit-not-storable"
 	MissingLetTypeOrValue      Code = "missing-let-type-or-value"
 	MissingZeroValue           Code = "missing-zero-value"
@@ -150,14 +153,16 @@ func CategoryFor(code Code) Category {
 		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
 		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
 		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
-		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference, NestedReference, InvalidSelfReceiver, InvalidSelfContext:
+		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference, NestedReference,
+		InvalidDeref, InvalidSelfReceiver, InvalidSelfContext:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
 		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal, UnusedMustUse:
 		return CategoryG3
 	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
 		return CategoryG6
-	case ImmutableAssignment, ImmutableFieldAssignment, InvalidAssignmentTarget, UseAfterMove, InvalidMove:
+	case ImmutableAssignment, ImmutableFieldAssignment, InvalidAssignmentTarget,
+		InvalidBorrowPlace, ImmutableBorrow, UseAfterMove, InvalidMove:
 		return CategoryG4
 	case ReturnTypeMismatch, MissingReturn, MissingMain,
 		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:

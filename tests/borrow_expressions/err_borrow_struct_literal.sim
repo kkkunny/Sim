@@ -1,0 +1,12 @@
+// 测试内容：不能对 struct 字面量临时值取引用
+// 期望：编译错误 invalid-borrow-place，位置覆盖 struct 字面量
+//@ error invalid-borrow-place
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    let r = &⟦Point { x: 1 }⟧
+    let _ = r
+    {}
+}

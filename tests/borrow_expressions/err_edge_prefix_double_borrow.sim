@@ -1,0 +1,9 @@
+// 测试内容：边界：表达式前缀 && 不是合法嵌套借用语法
+// 期望：编译错误 nested-reference，位置覆盖 &&
+//@ error nested-reference
+fn main() {
+    let x: i32 = 1
+    let r = ⟦&&⟧x
+    let _ = r
+    {}
+}

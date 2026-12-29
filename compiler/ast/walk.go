@@ -311,6 +311,20 @@ func walkExpr(expr Expr, visitor Visitor) {
 		if e.Operand != nil {
 			walkExpr(e.Operand, visitor)
 		}
+	case *BorrowExpr:
+		if e == nil {
+			return
+		}
+		if e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
+	case *DerefExpr:
+		if e == nil {
+			return
+		}
+		if e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
 	case *BlockExpr:
 		if e != nil {
 			walkBlock(e.Block, visitor)

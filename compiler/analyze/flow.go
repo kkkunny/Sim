@@ -145,6 +145,10 @@ func exprFlow(expr hir.Expr) flowInfo {
 		return exprFlow(e.Payload)
 	case *hir.FieldExpr:
 		return exprFlow(e.Base)
+	case *hir.BorrowExpr:
+		return exprFlow(e.Value)
+	case *hir.DerefExpr:
+		return exprFlow(e.Value)
 	case *hir.IndexExpr:
 		cur := seqFlow(exprFlow(e.Base), exprFlow(e.Index))
 		return cur

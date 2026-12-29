@@ -1,0 +1,26 @@
+// 测试内容：边界：部分移动后仍可借用未移动字段，且借用不移动源 place
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    text: str,
+    mut n: i32,
+}
+
+fn main() {
+    let mut p = Pair { text: "x", n: 1 }
+    let t = p.text
+    let r: &mut i32 = &mut p.n
+    *r = 2
+    let n = p.n
+    let ok: bool = n == 2 && match t {
+        "x" => true,
+        _ => false,
+    }
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

@@ -194,6 +194,10 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		}
 	case *ast.UnaryExpr:
 		result, actual = a.analyzeUnary(e, expectedType)
+	case *ast.BorrowExpr:
+		result, actual = a.analyzeBorrow(e)
+	case *ast.DerefExpr:
+		result, actual = a.analyzeDerefExpr(e)
 	case *ast.CastExpr:
 		result, actual = a.analyzeCast(e)
 	case *ast.TupleLit:

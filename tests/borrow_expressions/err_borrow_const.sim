@@ -1,0 +1,10 @@
+// 测试内容：常量是编译期值，没有可借用位置
+// 期望：编译错误 invalid-borrow-place，位置覆盖常量名
+//@ error invalid-borrow-place
+const C: i32 = 1
+
+fn main() {
+    let r = &⟦C⟧
+    let _ = r
+    {}
+}

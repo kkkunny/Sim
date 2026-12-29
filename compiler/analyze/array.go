@@ -3,6 +3,7 @@ package analyze
 import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -208,43 +209,59 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 		return nil, nil
 	}
 	if arrayType, ok := baseType.(*types.Array); ok {
-		var index hir.Expr
-		var indexType types.Type
-		if isLiteralOnlyNumericExpr(expr.Index) {
-			index, indexType = a.analyzeExprWith(expr.Index, expectation{typ: types.Usize})
-		} else {
-			index, indexType = a.analyzeExpr(expr.Index, nil)
-		}
-		if index == nil || indexType == nil {
+		idx, typ := a.analyzeArrayIndex(base, arrayType, expr.Index, expr.Position())
+		if idx == nil {
 			return nil, nil
 		}
-		if !types.Equal(indexType, types.Usize) {
-			diag := report.NewError(
-				expr.Index.Position(), report.IndexTypeMismatch,
-				"array index must have type `usize`, found `%s`", indexType,
-			)
-			if help := typeMismatchHelp(types.Usize, indexType); help != "" {
-				diag.WithHelp("%s", help)
-			}
-			a.reporter.Report(diag)
-			return nil, nil
-		}
-		return &hir.IndexExpr{
-			Pos:      expr.Position(),
-			Base:     base,
-			BaseType: baseType,
-			Index:    index,
-			Type:     arrayType.Elem,
-		}, arrayType.Elem
+		return idx, typ
 	}
 	tupleType, ok := baseType.(*types.Tuple)
 	if !ok {
 		return a.analyzeIndexTrait(expr, base, baseType)
 	}
-	lit, ok := expr.Index.(*ast.IntegerLit)
+	idx, typ := a.analyzeTupleIndex(base, tupleType, expr.Index, expr.Position())
+	if idx == nil {
+		return nil, nil
+	}
+	return idx, typ
+}
+
+func (a *Analyzer) analyzeArrayIndex(base hir.Expr, arrayType *types.Array, indexExpr ast.Expr, pos reader.Position) (*hir.IndexExpr, types.Type) {
+	var index hir.Expr
+	var indexType types.Type
+	if isLiteralOnlyNumericExpr(indexExpr) {
+		index, indexType = a.analyzeExprWith(indexExpr, expectation{typ: types.Usize})
+	} else {
+		index, indexType = a.analyzeExpr(indexExpr, nil)
+	}
+	if index == nil || indexType == nil {
+		return nil, nil
+	}
+	if !types.Equal(indexType, types.Usize) {
+		diag := report.NewError(
+			indexExpr.Position(), report.IndexTypeMismatch,
+			"array index must have type `usize`, found `%s`", indexType,
+		)
+		if help := typeMismatchHelp(types.Usize, indexType); help != "" {
+			diag.WithHelp("%s", help)
+		}
+		a.reporter.Report(diag)
+		return nil, nil
+	}
+	return &hir.IndexExpr{
+		Pos:      pos,
+		Base:     base,
+		BaseType: arrayType,
+		Index:    index,
+		Type:     arrayType.Elem,
+	}, arrayType.Elem
+}
+
+func (a *Analyzer) analyzeTupleIndex(base hir.Expr, tupleType *types.Tuple, indexExpr ast.Expr, pos reader.Position) (*hir.IndexExpr, types.Type) {
+	lit, ok := indexExpr.(*ast.IntegerLit)
 	if !ok {
 		a.reporter.Report(report.NewError(
-			expr.Index.Position(), report.InvalidIndex,
+			indexExpr.Position(), report.InvalidIndex,
 			"tuple index must be a compile-time integer literal",
 		).WithHelp("write the tuple element position as an integer literal such as `0`"))
 		return nil, nil
@@ -252,7 +269,7 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 	index := lit.Value.Lit.Int
 	if lit.Value.Lit.IntOverflow || index >= uint64(len(tupleType.Elems)) {
 		diag := report.NewError(
-			expr.Index.Position(), report.InvalidIndex,
+			indexExpr.Position(), report.InvalidIndex,
 			"tuple index `%s` is out of bounds for `%s`", lit.Value.Text, tupleType,
 		)
 		if len(tupleType.Elems) == 0 {
@@ -265,9 +282,9 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 	}
 	elemType := tupleType.Elems[index]
 	return &hir.IndexExpr{
-		Pos:        expr.Position(),
+		Pos:        pos,
 		Base:       base,
-		BaseType:   baseType,
+		BaseType:   tupleType,
 		Type:       elemType,
 		IsTuple:    true,
 		TupleIndex: int(index),

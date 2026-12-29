@@ -1,0 +1,12 @@
+// 测试内容：不能对函数调用返回的临时值取引用
+// 期望：编译错误 invalid-borrow-place，位置覆盖调用表达式
+//@ error invalid-borrow-place
+fn make() -> i32 {
+    return 1
+}
+
+fn main() {
+    let r = &⟦make()⟧
+    let _ = r
+    {}
+}

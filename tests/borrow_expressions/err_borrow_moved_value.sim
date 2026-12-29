@@ -1,0 +1,11 @@
+// 测试内容：不能借用已移动的值
+// 期望：编译错误 use-after-move，位置覆盖被借用的变量
+//@ error use-after-move
+fn main() {
+    let s: str = "a"
+    let t = s
+    let _ = t
+    let r = &⟦s⟧
+    let _ = r
+    {}
+}

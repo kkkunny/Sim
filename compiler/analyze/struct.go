@@ -244,6 +244,36 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 			return nil, nil, root, false
 		}
 		return target, typ, root, true
+	case *ast.IndexExpr:
+		base, baseType, root, ok := a.analyzePlace(e.Base)
+		if !ok {
+			return nil, nil, nil, false
+		}
+		if baseType == nil {
+			return nil, nil, nil, true
+		}
+		switch bt := baseType.(type) {
+		case *types.Array:
+			idx, typ := a.analyzeArrayIndex(base, bt, e.Index, e.Position())
+			if idx == nil || typ == nil {
+				return nil, nil, root, false
+			}
+			return idx, typ, root, true
+		case *types.Tuple:
+			idx, typ := a.analyzeTupleIndex(base, bt, e.Index, e.Position())
+			if idx == nil || typ == nil {
+				return nil, nil, root, false
+			}
+			return idx, typ, root, true
+		default:
+			return nil, nil, root, false
+		}
+	case *ast.DerefExpr:
+		target, typ := a.analyzeDerefExpr(e)
+		if target == nil || typ == nil {
+			return nil, nil, nil, false
+		}
+		return target, typ, nil, true
 	default:
 		return nil, nil, nil, false
 	}

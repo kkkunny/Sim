@@ -269,6 +269,15 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 	case *ast.UnaryExpr:
 		b.WriteString(e.Op.Text)
 		printASTExpr(b, e.Operand)
+	case *ast.BorrowExpr:
+		b.WriteByte('&')
+		if e.Mutable {
+			b.WriteString("mut ")
+		}
+		printASTExpr(b, e.Value)
+	case *ast.DerefExpr:
+		b.WriteByte('*')
+		printASTExpr(b, e.Value)
 	case *ast.BlockExpr:
 		printASTBlock(b, e.Block, 0)
 	case *ast.IfExpr:

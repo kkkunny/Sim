@@ -1,0 +1,10 @@
+// 测试内容：不能从解引用借用位置移出非 Copy 值
+// 期望：编译错误 invalid-move，位置覆盖解引用表达式
+//@ error invalid-move
+fn main() {
+    let s: str = "a"
+    let r: &str = &s
+    let t = ⟦*r⟧
+    let _ = t
+    {}
+}
