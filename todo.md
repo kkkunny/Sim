@@ -669,7 +669,7 @@
   - 声明、HIR、LLVM codegen、链接与正向/负向/边界测试
 
 ### 13.3 核心 trait、基础类型实现与迭代协议
-- [ ] 137. `Clone` trait 与基础类型实现
+- [x] 137. `Clone` trait 与基础类型实现
   - `Clone` trait 声明（`fn clone(self: &Self) -> Self`）
   - `str` 等 Move 类型与基础类型实现 `Clone`
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试

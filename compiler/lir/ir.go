@@ -172,6 +172,90 @@ type StringEqual struct {
 func (*StringEqual) rvalueNode()                 {}
 func (r *StringEqual) Position() reader.Position { return r.Pos }
 
+type StringLen struct {
+	Pos   reader.Position
+	Value Operand
+}
+
+func (*StringLen) rvalueNode()                 {}
+func (r *StringLen) Position() reader.Position { return r.Pos }
+
+type StringClone struct {
+	Pos   reader.Position
+	Value Operand
+}
+
+func (*StringClone) rvalueNode()                 {}
+func (r *StringClone) Position() reader.Position { return r.Pos }
+
+type StringConcat struct {
+	Pos        reader.Position
+	Left, Right Operand
+}
+
+func (*StringConcat) rvalueNode()                 {}
+func (r *StringConcat) Position() reader.Position { return r.Pos }
+
+type StringCompare struct {
+	Pos        reader.Position
+	Left, Right Operand
+}
+
+func (*StringCompare) rvalueNode()                 {}
+func (r *StringCompare) Position() reader.Position { return r.Pos }
+
+type StringByte struct {
+	Pos   reader.Position
+	Value Operand
+	Index Operand
+}
+
+func (*StringByte) rvalueNode()                 {}
+func (r *StringByte) Position() reader.Position { return r.Pos }
+
+type StringFromByte struct {
+	Pos   reader.Position
+	Value Operand
+}
+
+func (*StringFromByte) rvalueNode()                 {}
+func (r *StringFromByte) Position() reader.Position { return r.Pos }
+
+type IntToStr struct {
+	Pos    reader.Position
+	Value  Operand
+	Signed bool
+}
+
+func (*IntToStr) rvalueNode()                 {}
+func (r *IntToStr) Position() reader.Position { return r.Pos }
+
+type FloatToStr struct {
+	Pos   reader.Position
+	Value Operand
+}
+
+func (*FloatToStr) rvalueNode()                 {}
+func (r *FloatToStr) Position() reader.Position { return r.Pos }
+
+type OptionTake struct {
+	Pos   reader.Position
+	Place Place
+	Type  types.Type
+}
+
+func (*OptionTake) rvalueNode()                 {}
+func (r *OptionTake) Position() reader.Position { return r.Pos }
+
+type ArrayWrapOptions struct {
+	Pos   reader.Position
+	Value Operand
+	Type  types.Type
+}
+
+func (*ArrayWrapOptions) rvalueNode()                 {}
+func (r *ArrayWrapOptions) Position() reader.Position { return r.Pos }
+
 type AddrOf struct {
 	Pos   reader.Position
 	Place Place

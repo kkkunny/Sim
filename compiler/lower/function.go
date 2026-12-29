@@ -68,6 +68,12 @@ func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
 	if fn.External {
 		return
 	}
+	if fn.Intrinsic != "" {
+		fl.start(fl.newBlock("entry"))
+		fl.lowerIntrinsic(fn)
+		fl.finish()
+		return
+	}
 	entry := fl.newBlock("entry")
 	fl.start(entry)
 	root := &scope{}

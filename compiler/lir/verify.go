@@ -233,6 +233,35 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				return err
 			}
 			return checkOperand(r.Right)
+		case *StringLen:
+			return checkOperand(r.Value)
+		case *StringClone:
+			return checkOperand(r.Value)
+		case *StringConcat:
+			if err := checkOperand(r.Left); err != nil {
+				return err
+			}
+			return checkOperand(r.Right)
+		case *StringCompare:
+			if err := checkOperand(r.Left); err != nil {
+				return err
+			}
+			return checkOperand(r.Right)
+		case *StringByte:
+			if err := checkOperand(r.Value); err != nil {
+				return err
+			}
+			return checkOperand(r.Index)
+		case *StringFromByte:
+			return checkOperand(r.Value)
+		case *IntToStr:
+			return checkOperand(r.Value)
+		case *FloatToStr:
+			return checkOperand(r.Value)
+		case *OptionTake:
+			return checkPlace(r.Place)
+		case *ArrayWrapOptions:
+			return checkOperand(r.Value)
 		default:
 			return fmt.Errorf("unsupported rvalue %T", rv)
 		}

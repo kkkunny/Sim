@@ -17,3 +17,153 @@ pub fn panic(msg: str) {
     let _ = __panic_write("\n", 1, STDERR)
     __panic_abort()
 }
+
+pub trait Clone {
+    fn clone(self: &Self) -> Self
+}
+
+impl Clone for bool {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for i8 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for i16 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for i32 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for i64 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for u8 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for u16 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for u32 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for u64 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for usize {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for isize {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for f32 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for f64 {
+    fn clone(self: &Self) -> Self {
+        return *self
+    }
+}
+
+impl Clone for () {
+    fn clone(self: &Self) -> Self {
+        return ()
+    }
+}
+
+impl Clone for str {
+    fn clone(self: &Self) -> Self {
+        return __sim_str_clone(self)
+    }
+}
+
+impl<A: Clone, B: Clone> Clone for (A, B) {
+    fn clone(self: &Self) -> Self {
+        let v0: A = (*self)[0].clone()
+        let v1: B = (*self)[1].clone()
+        return (v0, v1)
+    }
+}
+
+impl<A: Clone, B: Clone, C: Clone> Clone for (A, B, C) {
+    fn clone(self: &Self) -> Self {
+        let v0: A = (*self)[0].clone()
+        let v1: B = (*self)[1].clone()
+        let v2: C = (*self)[2].clone()
+        return (v0, v1, v2)
+    }
+}
+
+impl<A: Clone, B: Clone, C: Clone, D: Clone> Clone for (A, B, C, D) {
+    fn clone(self: &Self) -> Self {
+        let v0: A = (*self)[0].clone()
+        let v1: B = (*self)[1].clone()
+        let v2: C = (*self)[2].clone()
+        let v3: D = (*self)[3].clone()
+        return (v0, v1, v2, v3)
+    }
+}
+
+impl<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone> Clone for (A, B, C, D, E) {
+    fn clone(self: &Self) -> Self {
+        let v0: A = (*self)[0].clone()
+        let v1: B = (*self)[1].clone()
+        let v2: C = (*self)[2].clone()
+        let v3: D = (*self)[3].clone()
+        let v4: E = (*self)[4].clone()
+        return (v0, v1, v2, v3, v4)
+    }
+}
+
+impl<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone> Clone for (A, B, C, D, E, F) {
+    fn clone(self: &Self) -> Self {
+        let v0: A = (*self)[0].clone()
+        let v1: B = (*self)[1].clone()
+        let v2: C = (*self)[2].clone()
+        let v3: D = (*self)[3].clone()
+        let v4: E = (*self)[4].clone()
+        let v5: F = (*self)[5].clone()
+        return (v0, v1, v2, v3, v4, v5)
+    }
+}
+
+impl<T: Clone, const N: usize> Clone for [N]T {
+    fn clone(self: &Self) -> Self {
+        return __sim_array_clone(self)
+    }
+}

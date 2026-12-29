@@ -1,0 +1,231 @@
+package analyze
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+const stdIntrinsicPrefix = "__sim_"
+
+// stdIntrinsicSignature 返回固定签名标准库内建函数的参数与结果类型。
+func (a *Analyzer) stdIntrinsicSignature(name string) ([]types.Type, types.Type, bool) {
+	strRef := a.typeCtx.Ref(types.StrType, false)
+	switch name {
+	case "__sim_str_len":
+		return []types.Type{strRef}, types.Usize, true
+	case "__sim_str_clone":
+		return []types.Type{strRef}, types.StrType, true
+	case "__sim_str_concat":
+		return []types.Type{strRef, strRef}, types.StrType, true
+	case "__sim_str_cmp":
+		return []types.Type{strRef, strRef}, types.I32, true
+	case "__sim_str_byte":
+		return []types.Type{strRef, types.Usize}, types.U8, true
+	case "__sim_byte_to_str":
+		return []types.Type{types.U8}, types.StrType, true
+	case "__sim_i64_to_str":
+		return []types.Type{types.I64}, types.StrType, true
+	case "__sim_u64_to_str":
+		return []types.Type{types.U64}, types.StrType, true
+	case "__sim_f64_to_str":
+		return []types.Type{types.F64}, types.StrType, true
+	default:
+		return nil, nil, false
+	}
+}
+
+func intrinsicCacheKey(name string, params []types.Type, result types.Type) string {
+	parts := make([]string, len(params))
+	for i, p := range params {
+		parts[i] = types.Key(p)
+	}
+	return name + "(" + strings.Join(parts, ",") + ")->" + types.Key(result)
+}
+
+func (a *Analyzer) intrinsicFunction(name string, params []types.Type, result types.Type) *hir.Function {
+	key := intrinsicCacheKey(name, params, result)
+	if fn := a.intrinsicFns[key]; fn != nil {
+		return fn
+	}
+	fnName := fmt.Sprintf("$intrinsic$%s$%d", strings.TrimPrefix(name, stdIntrinsicPrefix), a.hiddenCounter)
+	a.hiddenCounter++
+	fn := &hir.Function{
+		Name:           fnName,
+		PackagePath:    a.packagePath,
+		ExplicitResult: true,
+		Result:         result,
+		DisplayName:    name,
+		Intrinsic:      strings.TrimPrefix(name, stdIntrinsicPrefix),
+	}
+	for i, paramType := range params {
+		local := &hir.Local{
+			Name: fmt.Sprintf("$arg%d", i),
+			Type: paramType,
+			Used: true,
+			Pos:  fn.Pos,
+		}
+		fn.Params = append(fn.Params, &hir.Param{Local: local})
+	}
+	a.intrinsicFns[key] = fn
+	a.symbols.AddFunction(fn)
+	if a.pkg != nil {
+		a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, fn)
+	}
+	return fn
+}
+
+func (a *Analyzer) tryAnalyzeStdIntrinsicCall(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type, bool) {
+	if len(path) != 1 || !a.isStdPackage() || !strings.HasPrefix(path[0].Text, stdIntrinsicPrefix) {
+		return nil, nil, false
+	}
+	name := path[0].Text
+	if name == "__sim_array_clone" {
+		return a.analyzeArrayCloneIntrinsic(expr, expected)
+	}
+	params, result, ok := a.stdIntrinsicSignature(name)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.UnknownIdentifier,
+			"unknown standard library intrinsic `%s`", name,
+		))
+		return nil, nil, true
+	}
+	fn := a.intrinsicFunction(name, params, result)
+	if len(expr.Args) != len(fn.Params) {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"intrinsic `%s` expects %d argument(s), found %d", name, len(fn.Params), len(expr.Args),
+		))
+		return nil, nil, true
+	}
+	args := make([]hir.Expr, len(expr.Args))
+	for i, argExpr := range expr.Args {
+		param := fn.Params[i]
+		value, valueType := a.analyzeExprWith(argExpr, expectation{
+			typ:    param.Local.Type,
+			pos:    param.Pos,
+			reason: fmt.Sprintf("intrinsic `%s` parameter %d has type `%s` here", name, i+1, param.Local.Type),
+			code:   report.ArgumentTypeMismatch,
+		})
+		if value == nil || valueType == nil {
+			return nil, nil, true
+		}
+		value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, param.Local.Type)
+		args[i] = value
+	}
+	call := &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
+		Args:       args,
+		Type:       fn.Result,
+	}
+	return call, fn.Result, true
+}
+
+// analyzeArrayCloneIntrinsic 为具体数组类型生成逐元素调用 Clone 的隐藏函数。
+func (a *Analyzer) analyzeArrayCloneIntrinsic(expr *ast.CallExpr, expected types.Type) (hir.Expr, types.Type, bool) {
+	arr, ok := expected.(*types.Array)
+	if !ok {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.TypeMismatch,
+			"cannot infer array type for array clone",
+		).WithHelp("annotate the target type as `[N]T`"))
+		return nil, nil, true
+	}
+	if len(expr.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.ArgumentCount,
+			"array clone expects 1 argument, found %d", len(expr.Args),
+		))
+		return nil, nil, true
+	}
+	paramType := a.typeCtx.Ref(arr, false)
+	arg, argType := a.analyzeExprWith(expr.Args[0], expectation{
+		typ: paramType, pos: expr.Position(), code: report.ArgumentTypeMismatch,
+	})
+	if arg == nil || argType == nil {
+		return nil, nil, true
+	}
+	cloneTrait := a.lookupTraitByName("Clone")
+	if cloneTrait == nil {
+		a.reporter.Report(report.NewError(expr.Position(), report.UnknownTrait, "unknown trait `Clone`"))
+		return nil, nil, true
+	}
+	impl := a.findTraitImpl(cloneTrait, arr.Elem)
+	if impl == nil || impl.Methods["clone"] == nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.MissingTraitImpl,
+			"type `%s` does not implement trait `Clone`", arr.Elem,
+		).WithHelp("implement `Clone` for `%s`", arr.Elem))
+		return nil, nil, true
+	}
+	method := impl.Methods["clone"]
+	key := "array_clone:" + types.Key(arr)
+	fn := a.intrinsicFns[key]
+	if fn == nil {
+		pos := expr.Position()
+		selfLocal := &hir.Local{Name: "self", Pos: pos, Type: paramType, Used: true}
+		fn = &hir.Function{
+			Name:           fmt.Sprintf("$intrinsic$array_clone$%d", a.hiddenCounter),
+			PackagePath:    a.packagePath,
+			ExplicitResult: true,
+			Result:         arr,
+			Params:         []*hir.Param{{Local: selfLocal, Pos: pos}},
+		}
+		a.hiddenCounter++
+		elems := make([]hir.Expr, arr.Length)
+		for i := uint64(0); i < arr.Length; i++ {
+			base := &hir.DerefExpr{
+				Pos:     pos,
+				Value:   &hir.LocalRef{Pos: pos, Local: selfLocal},
+				Type:    arr,
+				Mutable: false,
+			}
+			index := &hir.IndexExpr{
+				Pos:      pos,
+				Base:     base,
+				BaseType: arr,
+				Index:    &hir.IntLit{Pos: pos, Type: types.Usize, Value: i},
+				Type:     arr.Elem,
+			}
+			borrow := &hir.BorrowExpr{Pos: pos, Value: index, Type: paramTypeForElem(a, arr.Elem)}
+			elems[i] = &hir.CallExpr{
+				Pos:        pos,
+				Callee:     method.Fn.Key(),
+				CalleeType: a.functionTypeOf(method.Fn),
+				Args:       []hir.Expr{borrow},
+				Type:       arr.Elem,
+			}
+		}
+		lit := &hir.ArrayLit{Pos: pos, Elems: elems, Type: arr}
+		fn.Body = &hir.Block{
+			Pos:   pos,
+			Type:  types.NeverType,
+			Stmts: []hir.Stmt{&hir.ReturnStmt{Pos: pos, Value: lit}},
+		}
+		a.intrinsicFns[key] = fn
+		a.symbols.AddFunction(fn)
+		if a.pkg != nil {
+			a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, fn)
+		}
+	}
+	call := &hir.CallExpr{
+		Pos:        expr.Position(),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
+		Args:       []hir.Expr{arg},
+		Type:       arr,
+	}
+	return call, arr, true
+}
+
+func paramTypeForElem(a *Analyzer, elem types.Type) *types.Ref {
+	return a.typeCtx.Ref(elem, false)
+}

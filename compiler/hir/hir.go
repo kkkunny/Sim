@@ -187,6 +187,7 @@ type Function struct {
 	External        bool
 	ImportSymbol    string
 	ExportSymbol    string
+	Intrinsic       string
 	ExplicitResult  bool
 	Params          []*Param
 	Result          types.Type

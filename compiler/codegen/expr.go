@@ -175,6 +175,40 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 			return value{}, err
 		}
 		return g.stringEqualValue(left, right)
+	case *lir.StringLen:
+		return g.evalStringLen(r)
+	case *lir.StringClone:
+		return g.evalStringClone(r)
+	case *lir.StringConcat:
+		return g.evalStringConcat(r)
+	case *lir.StringCompare:
+		return g.evalStringCompare(r)
+	case *lir.StringByte:
+		return g.evalStringByte(r)
+	case *lir.StringFromByte:
+		return g.evalStringFromByte(r)
+	case *lir.IntToStr:
+		return g.evalIntToStr(r)
+	case *lir.FloatToStr:
+		return g.evalFloatToStr(r)
+	case *lir.OptionTake:
+		addr, err := g.placeAddress(r.Place)
+		if err != nil {
+			return value{}, err
+		}
+		optType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.Type)
+		if err != nil {
+			return value{}, err
+		}
+		loaded := g.builder.Load[llvm.DynT](addr, optType.DynType(), "opt.old")
+		none, err := g.enumConstruct(&lir.EnumConstruct{Pos: r.Pos, Type: r.Type, VariantIndex: 0})
+		if err != nil {
+			return value{}, err
+		}
+		g.builder.Store(none, addr)
+		return loaded.Value, nil
+	case *lir.ArrayWrapOptions:
+		return value{}, fmt.Errorf("ArrayWrapOptions should be lowered in intrinsic body")
 	default:
 		return value{}, fmt.Errorf("unsupported LIR rvalue %T", rv)
 	}

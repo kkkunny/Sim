@@ -340,6 +340,13 @@ func typeKey(t Type, visiting map[Type]bool) string {
 		visiting[t] = true
 		defer delete(visiting, t)
 		return fmt.Sprintf("A%d:%s", t.Length, typeKey(t.Elem, visiting))
+	case *ArrayPattern:
+		if t == nil {
+			return "arraypattern:nil"
+		}
+		visiting[t] = true
+		defer delete(visiting, t)
+		return fmt.Sprintf("AP%s:%s:%s", t.LengthParam, typeKey(t.LengthType, visiting), typeKey(t.Elem, visiting))
 	case *Struct:
 		if t == nil {
 			return "struct:nil"

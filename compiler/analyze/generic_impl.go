@@ -59,7 +59,7 @@ func isPatternVar(t types.Type) (*types.Nominal, bool) {
 }
 
 // buildTypePattern 将 impl 目标/约束中的类型表达式转换为只含名义身份与模式变量的类型。
-func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Type) types.Type {
+func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Type, constParams map[string]*ast.TypeParam) types.Type {
 	if expr == nil {
 		return nil
 	}
@@ -115,7 +115,7 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 		}
 		args := make([]types.Type, len(t.Args))
 		for i, argExpr := range t.Args {
-			arg := a.buildTypePattern(argExpr, vars)
+			arg := a.buildTypePattern(argExpr, vars, constParams)
 			if arg == nil {
 				return nil
 			}
@@ -172,7 +172,7 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 		}
 		args := make([]types.Type, len(t.Args))
 		for i, argExpr := range t.Args {
-			arg := a.buildTypePattern(argExpr, vars)
+			arg := a.buildTypePattern(argExpr, vars, constParams)
 			if arg == nil {
 				return nil
 			}
@@ -205,25 +205,32 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 		}
 		return decl.Type
 	case *ast.RefType:
-		elem := a.buildTypePattern(t.Elem, vars)
+		elem := a.buildTypePattern(t.Elem, vars, constParams)
 		if elem == nil {
 			return nil
 		}
 		return a.typeCtx.Ref(elem, t.Mutable)
 	case *ast.ArrayType:
-		length, ok := a.evalArrayLength(t.Length)
-		if !ok {
+		elem := a.buildTypePattern(t.Elem, vars, constParams)
+		if elem == nil {
 			return nil
 		}
-		elem := a.buildTypePattern(t.Elem, vars)
-		if elem == nil {
+		if param := constParamInExpr(t.Length, constParams); param != nil {
+			return &types.ArrayPattern{
+				LengthParam: param.Name.Text,
+				LengthType:  a.constParamType(param),
+				Elem:        elem,
+			}
+		}
+		length, ok := a.evalArrayLength(t.Length)
+		if !ok {
 			return nil
 		}
 		return a.typeCtx.Array(length, elem)
 	case *ast.TupleType:
 		elems := make([]types.Type, len(t.Elems))
 		for i, e := range t.Elems {
-			el := a.buildTypePattern(e, vars)
+			el := a.buildTypePattern(e, vars, constParams)
 			if el == nil {
 				return nil
 			}
@@ -233,13 +240,13 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 	case *ast.FunctionType:
 		params := make([]types.Type, len(t.Params))
 		for i, p := range t.Params {
-			pt := a.buildTypePattern(p, vars)
+			pt := a.buildTypePattern(p, vars, constParams)
 			if pt == nil {
 				return nil
 			}
 			params[i] = pt
 		}
-		result := a.buildTypePattern(t.Result, vars)
+		result := a.buildTypePattern(t.Result, vars, constParams)
 		if result == nil {
 			return nil
 		}
@@ -247,6 +254,80 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 	default:
 		return nil
 	}
+}
+
+func constParamInExpr(expr ast.Expr, constParams map[string]*ast.TypeParam) *ast.TypeParam {
+	if expr == nil || len(constParams) == 0 {
+		return nil
+	}
+	for {
+		switch e := expr.(type) {
+		case *ast.GroupExpr:
+			expr = e.Value
+			continue
+		case *ast.ConstExpr:
+			expr = e.Value
+			continue
+		}
+		break
+	}
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+		return constParams[e.Name.Text]
+	case *ast.PathExpr:
+		if len(e.Path) == 1 {
+			return constParams[e.Path[0].Text]
+		}
+	}
+	return nil
+}
+
+func bindArrayPatternLength(pattern *types.ArrayPattern, length uint64, bindings map[string]types.Type) bool {
+	if pattern == nil {
+		return false
+	}
+	arg := &types.ConstArg{
+		Value:     types.ConstValue{Kind: types.ConstInt, Int: length},
+		ValueType: pattern.LengthType,
+	}
+	if existing, ok := bindings[pattern.LengthParam]; ok {
+		prev, ok := existing.(*types.ConstArg)
+		return ok && types.Equal(prev, arg)
+	}
+	bindings[pattern.LengthParam] = arg
+	return true
+}
+
+func extractGenericImplPatternArgs(gi *genericImpl, bindings map[string]types.Type) ([]types.Type, bool) {
+	args := make([]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		if p.IsConst {
+			if v, ok := bindings[p.Name.Text]; ok {
+				arg, ok := v.(*types.ConstArg)
+				if !ok {
+					return nil, false
+				}
+				args[i] = arg
+				continue
+			}
+			v := gi.subst[p.Name.Text]
+			if patternContainsVar(v, bindings) {
+				return nil, false
+			}
+			arg, ok := resolveBoundPattern(v, bindings).(*types.ConstArg)
+			if !ok {
+				return nil, false
+			}
+			args[i] = arg
+			continue
+		}
+		v := gi.subst[p.Name.Text]
+		if patternContainsVar(v, bindings) {
+			return nil, false
+		}
+		args[i] = resolveBoundPattern(v, bindings)
+	}
+	return args, true
 }
 
 func patternVarOccurs(name string, t types.Type, bindings map[string]types.Type) bool {
@@ -276,6 +357,8 @@ func patternVarOccurs(name string, t types.Type, bindings map[string]types.Type)
 			}
 		}
 	case *types.Array:
+		return patternVarOccurs(name, t.Elem, bindings)
+	case *types.ArrayPattern:
 		return patternVarOccurs(name, t.Elem, bindings)
 	case *types.Ref:
 		return patternVarOccurs(name, t.Elem, bindings)
@@ -309,6 +392,30 @@ func unifyTypePatterns(ctx *types.Context, left, right types.Type, bindings map[
 	right = follow(right)
 	if left == nil || right == nil {
 		return left == right
+	}
+	if lp, ok := left.(*types.ArrayPattern); ok {
+		if rp, ok := right.(*types.ArrayPattern); ok {
+			if lp.LengthParam != rp.LengthParam && !types.Equal(lp.LengthType, rp.LengthType) {
+				return false
+			}
+			return unifyTypePatterns(ctx, lp.Elem, rp.Elem, bindings)
+		}
+		if ra, ok := right.(*types.Array); ok {
+			if !bindArrayPatternLength(lp, ra.Length, bindings) {
+				return false
+			}
+			return unifyTypePatterns(ctx, lp.Elem, ra.Elem, bindings)
+		}
+		return false
+	}
+	if rp, ok := right.(*types.ArrayPattern); ok {
+		if la, ok := left.(*types.Array); ok {
+			if !bindArrayPatternLength(rp, la.Length, bindings) {
+				return false
+			}
+			return unifyTypePatterns(ctx, la.Elem, rp.Elem, bindings)
+		}
+		return false
 	}
 	if ln, ok := isPatternVar(left); ok {
 		if rn, ok := isPatternVar(right); ok && ln.Name == rn.Name {
@@ -425,6 +532,8 @@ func patternContainsVar(t types.Type, bindings map[string]types.Type) bool {
 		}
 	case *types.Array:
 		return patternContainsVar(t.Elem, bindings)
+	case *types.ArrayPattern:
+		return patternContainsVar(t.Elem, bindings)
 	case *types.Ref:
 		return patternContainsVar(t.Elem, bindings)
 	case *types.Function:
@@ -464,6 +573,8 @@ func resolveBoundPattern(t types.Type, bindings map[string]types.Type) types.Typ
 		return &types.Tuple{Elems: elems}
 	case *types.Array:
 		return &types.Array{Length: t.Length, Elem: resolveBoundPattern(t.Elem, bindings)}
+	case *types.ArrayPattern:
+		return &types.ArrayPattern{LengthParam: t.LengthParam, LengthType: t.LengthType, Elem: resolveBoundPattern(t.Elem, bindings)}
 	case *types.Ref:
 		return &types.Ref{Elem: resolveBoundPattern(t.Elem, bindings), Mutable: t.Mutable}
 	case *types.Function:
@@ -492,6 +603,7 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		uid:      fmt.Sprintf("%p", decl),
 	}
 	gi.subst = a.newPatternVars(decl.TypeParams, gi.uid)
+	constParams := constParamsMap(decl.TypeParams)
 	if decl.Trait != nil {
 		if tmpl := a.lookupGenericTraitTemplate(decl.Trait); tmpl != nil {
 			gi.traitTmpl = tmpl
@@ -503,7 +615,7 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				return
 			}
 			for _, argExpr := range decl.Trait.Args {
-				arg := a.buildTypePattern(argExpr, gi.subst)
+				arg := a.buildTypePattern(argExpr, gi.subst, constParams)
 				if arg == nil {
 					return
 				}
@@ -517,7 +629,7 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			gi.trait = trait
 		}
 	}
-	gi.target = a.buildTypePattern(decl.Target, gi.subst)
+	gi.target = a.buildTypePattern(decl.Target, gi.subst, constParams)
 	if gi.target == nil {
 		return
 	}
@@ -755,13 +867,9 @@ func (a *Analyzer) matchGenericImpl(gi *genericImpl, trait *hir.Trait, selfType 
 	if !unifyTypePatterns(a.typeCtx, gi.target, selfType, bindings) {
 		return nil, false
 	}
-	args := make([]types.Type, len(gi.params))
-	for i, p := range gi.params {
-		v := gi.subst[p.Name.Text]
-		if patternContainsVar(v, bindings) {
-			return nil, false
-		}
-		args[i] = resolveBoundPattern(v, bindings)
+	args, ok := extractGenericImplPatternArgs(gi, bindings)
+	if !ok {
+		return nil, false
 	}
 	return args, true
 }
@@ -1260,13 +1368,9 @@ func (a *Analyzer) matchGenericInherentImpl(gi *genericImpl, selfType types.Type
 	if !unifyTypePatterns(a.typeCtx, gi.target, selfType, bindings) {
 		return nil, false
 	}
-	args := make([]types.Type, len(gi.params))
-	for i, p := range gi.params {
-		v := gi.subst[p.Name.Text]
-		if patternContainsVar(v, bindings) {
-			return nil, false
-		}
-		args[i] = resolveBoundPattern(v, bindings)
+	args, ok := extractGenericImplPatternArgs(gi, bindings)
+	if !ok {
+		return nil, false
 	}
 	return args, true
 }
@@ -1360,13 +1464,9 @@ func (a *Analyzer) matchGenericImplTargetOnly(gi *genericImpl, selfType types.Ty
 	if !unifyTypePatterns(a.typeCtx, gi.target, selfType, bindings) {
 		return nil, false
 	}
-	args := make([]types.Type, len(gi.params))
-	for i, p := range gi.params {
-		v := gi.subst[p.Name.Text]
-		if patternContainsVar(v, bindings) {
-			return nil, false
-		}
-		args[i] = resolveBoundPattern(v, bindings)
+	args, ok := extractGenericImplPatternArgs(gi, bindings)
+	if !ok {
+		return nil, false
 	}
 	return args, true
 }

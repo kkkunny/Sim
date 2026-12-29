@@ -123,6 +123,16 @@ type Array struct {
 func (*Array) typeNode()        {}
 func (a *Array) String() string { return formatType(a, make(map[Type]bool)) }
 
+// ArrayPattern 仅用于泛型 impl 目标模式中长度由 const 泛型参数决定的数组类型。
+type ArrayPattern struct {
+	LengthParam string
+	LengthType  Type
+	Elem        Type
+}
+
+func (*ArrayPattern) typeNode()        {}
+func (a *ArrayPattern) String() string { return formatType(a, make(map[Type]bool)) }
+
 type StructField struct {
 	Name    string
 	Type    Type
@@ -350,6 +360,8 @@ func formatType(t Type, visiting map[Type]bool) string {
 		return result + ")"
 	case *Array:
 		return fmt.Sprintf("[%d]%s", t.Length, formatType(t.Elem, visiting))
+	case *ArrayPattern:
+		return fmt.Sprintf("[%s]%s", t.LengthParam, formatType(t.Elem, visiting))
 	case *Struct:
 		if len(t.Fields) == 0 {
 			return "struct {}"
@@ -536,6 +548,10 @@ func equalTypes(a, b Type, seen map[[2]Type]bool) bool {
 	if aa, ok := a.(*Array); ok {
 		ab, ok := b.(*Array)
 		return ok && aa.Length == ab.Length && equalTypes(aa.Elem, ab.Elem, seen)
+	}
+	if aa, ok := a.(*ArrayPattern); ok {
+		ab, ok := b.(*ArrayPattern)
+		return ok && aa.LengthParam == ab.LengthParam && equalTypes(aa.LengthType, ab.LengthType, seen) && equalTypes(aa.Elem, ab.Elem, seen)
 	}
 	if ta, ok := a.(*Tuple); ok {
 		tb, ok := b.(*Tuple)

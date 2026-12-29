@@ -101,6 +101,7 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		}
 		l.out.Main = mainFn
 	}
+	pruneUnusedStdCode(l.out)
 	if err := lir.Verify(l.out); err != nil {
 		return nil, fmt.Errorf("invalid LIR: %w", err)
 	}

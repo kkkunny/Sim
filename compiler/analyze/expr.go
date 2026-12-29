@@ -409,6 +409,9 @@ func (a *Analyzer) analyzeCall(expr *ast.CallExpr, expected types.Type) (hir.Exp
 	if result, typ, handled := a.tryAnalyzeMetaBuiltinCall(expr, path); handled {
 		return result, typ
 	}
+	if result, typ, handled := a.tryAnalyzeStdIntrinsicCall(expr, path, expected); handled {
+		return result, typ
+	}
 	headTypeArgs := pathHeadTypeArgs(expr)
 	typeArgs := callTypeArgs(expr)
 	if result, typ, handled := a.tryAnalyzeAssociatedCall(expr, path, headTypeArgs, expected); handled {

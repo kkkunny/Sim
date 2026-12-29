@@ -94,6 +94,7 @@ type Analyzer struct {
 	constParamTypes         map[*ast.TypeParam]types.Type
 	constParamChecked       map[*ast.TypeParam]bool
 	compileTimeDepth        int
+	intrinsicFns            map[string]*hir.Function
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -141,6 +142,7 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		fnBodyStates:           make(map[*hir.Function]fnBodyState),
 		constParamTypes:        make(map[*ast.TypeParam]types.Type),
 		constParamChecked:      make(map[*ast.TypeParam]bool),
+		intrinsicFns:           make(map[string]*hir.Function),
 	}
 }
 

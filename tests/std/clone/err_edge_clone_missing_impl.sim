@@ -1,0 +1,15 @@
+// 测试内容：边界：未实现 Clone 的类型不能作为 Clone 约束实参
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+type Plain struct {
+    value: i32,
+}
+
+fn clone_it<T: Clone>(value: &T) -> T {
+    return value.clone()
+}
+
+fn main() {
+    let p = Plain { value: 1 }
+    let _ = ⟦clone_it(&p)⟧
+}

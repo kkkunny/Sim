@@ -1,0 +1,39 @@
+// 测试内容：Clone trait 为整数/浮点/bool/()/str 提供显式复制，且不改变源值 Move 语义
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let n: i32 = 7
+    let m: i32 = n.clone()
+    let flag: bool = true
+    let copy_flag: bool = flag.clone()
+    let f: f64 = 1.5
+    let g: f64 = f.clone()
+    let empty: () = ()
+    let unit: () = empty.clone()
+    let s: str = "hello"
+    let t: str = s.clone()
+    let u: str = s
+    let ok_t: bool = match t {
+        "hello" => true,
+        _ => false,
+    }
+    let ok_u: bool = match u {
+        "hello" => true,
+        _ => false,
+    }
+    let arr: [2]i32 = [3, 4]
+    let arr2: [2]i32 = arr.clone()
+    let pair: (i32, str) = (9, "pair")
+    let pair2 = pair.clone()
+    let ok_pair: bool = match pair2[1] {
+        "pair" => true,
+        _ => false,
+    }
+    if m != 7 || !copy_flag || g != 1.5 || ok_t != true || !ok_u ||
+        arr2[0] != 3 || arr2[1] != 4 || pair2[0] != 9 || !ok_pair {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    let _ = unit
+    {}
+}
