@@ -25,6 +25,8 @@ const (
 	ErrorStepLimit
 	ErrorDepthLimit
 	ErrorUnsupported
+	ErrorRecursion
+	ErrorExternal
 )
 
 type Error struct {
@@ -48,12 +50,23 @@ type Limits struct {
 
 var DefaultLimits = Limits{MaxSteps: 1_000_000, MaxDepth: 256}
 
-// Evaluator 是一个可复用的编译期求值器；后续可扩展纯函数调用与环境。
+// FunctionResolver 按符号查找纯函数定义；供 const 求值中的函数调用使用。
+type FunctionResolver func(key hir.SymbolKey) (*hir.Function, bool)
+
+// Evaluator 是一个可复用的编译期求值器，支持纯函数调用与聚合常量构造。
 type Evaluator struct {
-	limits Limits
-	steps  uint64
-	depth  uint32
-	scopes []map[*hir.Local]hir.ConstValue
+	limits      Limits
+	steps       uint64
+	depth       uint32
+	scopes      []map[*hir.Local]hir.ConstValue
+	resolveFunc FunctionResolver
+	activeCalls map[hir.SymbolKey]bool
+
+	returning   bool
+	returnValue hir.ConstValue
+	breaking    bool
+	breakValue  hir.ConstValue
+	continuing  bool
 }
 
 func NewEvaluator(limits Limits) *Evaluator {
@@ -66,6 +79,11 @@ func NewEvaluator(limits Limits) *Evaluator {
 	return &Evaluator{limits: limits}
 }
 
+// SetFunctionResolver 设置纯函数定义解析器，允许在求值中调用本语言函数。
+func (ev *Evaluator) SetFunctionResolver(resolver FunctionResolver) {
+	ev.resolveFunc = resolver
+}
+
 // Eval 使用默认预算求值一个纯 HIR 常量表达式。
 func Eval(expr hir.Expr) (hir.ConstValue, error) {
 	return NewEvaluator(DefaultLimits).Eval(expr)
@@ -75,7 +93,26 @@ func (ev *Evaluator) Eval(expr hir.Expr) (hir.ConstValue, error) {
 	ev.steps = ev.limits.MaxSteps
 	ev.depth = 0
 	ev.scopes = []map[*hir.Local]hir.ConstValue{{}}
+	ev.activeCalls = make(map[hir.SymbolKey]bool)
+	ev.returning = false
+	ev.breaking = false
+	ev.continuing = false
 	return ev.evalExpr(expr)
+}
+
+func (ev *Evaluator) abrupt() bool {
+	return ev.returning || ev.breaking || ev.continuing
+}
+
+func cloneConstValue(v hir.ConstValue) hir.ConstValue {
+	if len(v.Elems) > 0 {
+		elems := make([]hir.ConstValue, len(v.Elems))
+		for i, elem := range v.Elems {
+			elems[i] = cloneConstValue(elem)
+		}
+		v.Elems = elems
+	}
+	return v
 }
 
 func (ev *Evaluator) fail(pos reader.Position, kind ErrorKind, format string, args ...any) error {
@@ -104,7 +141,7 @@ func (ev *Evaluator) lookupLocal(local *hir.Local) (hir.ConstValue, bool) {
 	}
 	for i := len(ev.scopes) - 1; i >= 0; i-- {
 		if v, ok := ev.scopes[i][local]; ok {
-			return v, true
+			return cloneConstValue(v), true
 		}
 	}
 	return hir.ConstValue{}, false
@@ -114,7 +151,20 @@ func (ev *Evaluator) bindLocal(local *hir.Local, value hir.ConstValue) {
 	if local == nil || len(ev.scopes) == 0 {
 		return
 	}
-	ev.scopes[len(ev.scopes)-1][local] = value
+	ev.scopes[len(ev.scopes)-1][local] = cloneConstValue(value)
+}
+
+func (ev *Evaluator) setLocal(local *hir.Local, value hir.ConstValue) bool {
+	if local == nil {
+		return false
+	}
+	for i := len(ev.scopes) - 1; i >= 0; i-- {
+		if _, ok := ev.scopes[i][local]; ok {
+			ev.scopes[i][local] = cloneConstValue(value)
+			return true
+		}
+	}
+	return false
 }
 
 func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
@@ -130,6 +180,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	}
 	ev.depth++
 	defer func() { ev.depth-- }()
+	if ev.abrupt() {
+		return hir.ConstValue{}, nil
+	}
 
 	switch e := expr.(type) {
 	case *hir.IntLit:
@@ -144,7 +197,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		if e.Value.Kind == 0 {
 			return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "constant has no evaluated value")
 		}
-		return e.Value, nil
+		return cloneConstValue(e.Value), nil
+	case *hir.GlobalRef:
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "global variable `%s` is not a compile-time value", e.Target.Name)
 	case *hir.LocalRef:
 		if value, ok := ev.lookupLocal(e.Local); ok {
 			return value, nil
@@ -152,23 +207,23 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "local `%s` is not a compile-time value", localName(e.Local))
 	case *hir.UnaryExpr:
 		value, err := ev.evalExpr(e.Operand)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		return ev.evalUnary(e, value)
 	case *hir.BinaryExpr:
 		left, err := ev.evalExpr(e.Left)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		right, err := ev.evalExpr(e.Right)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		return ev.evalBinary(e, left, right)
 	case *hir.LogicalExpr:
 		left, err := ev.evalExpr(e.Left)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		if left.Kind != hir.ConstBool {
@@ -181,7 +236,7 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 			return hir.ConstValue{Kind: hir.ConstBool, Bool: true}, nil
 		}
 		right, err := ev.evalExpr(e.Right)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		if right.Kind != hir.ConstBool {
@@ -190,30 +245,144 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		return hir.ConstValue{Kind: hir.ConstBool, Bool: right.Bool}, nil
 	case *hir.CastExpr:
 		value, err := ev.evalExpr(e.Value)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		return ev.evalCast(pos, e.Source, e.Type, value)
 	case *hir.BlockExpr:
-		value, has, err := ev.evalBlock(e.Block, true)
-		if err != nil {
+		wantValue := !types.Equal(e.Type, types.UnitType)
+		value, has, err := ev.evalBlock(e.Block, wantValue)
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
+		}
+		if !wantValue {
+			return hir.ConstValue{Kind: hir.ConstUnit}, nil
 		}
 		if !has {
 			return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "block does not produce a compile-time value")
 		}
 		return value, nil
 	case *hir.IfExpr:
-		cond, err := ev.evalExpr(e.Cond)
-		if err != nil {
+		return ev.evalIf(e)
+	case *hir.ForExpr:
+		return ev.evalFor(e)
+	case *hir.MatchExpr:
+		return ev.evalMatch(e)
+	case *hir.ArrayLit:
+		elems := make([]hir.ConstValue, len(e.Elems))
+		for i, elem := range e.Elems {
+			value, err := ev.evalExpr(elem)
+			if err != nil || ev.abrupt() {
+				return hir.ConstValue{}, err
+			}
+			elems[i] = value
+		}
+		return hir.ConstValue{Kind: hir.ConstArray, Elems: elems}, nil
+	case *hir.TupleLit:
+		elems := make([]hir.ConstValue, len(e.Elems))
+		for i, elem := range e.Elems {
+			value, err := ev.evalExpr(elem)
+			if err != nil || ev.abrupt() {
+				return hir.ConstValue{}, err
+			}
+			elems[i] = value
+		}
+		return hir.ConstValue{Kind: hir.ConstTuple, Elems: elems}, nil
+	case *hir.StructLit:
+		elems := make([]hir.ConstValue, len(e.Fields))
+		for i, field := range e.Fields {
+			value, err := ev.evalExpr(field)
+			if err != nil || ev.abrupt() {
+				return hir.ConstValue{}, err
+			}
+			elems[i] = value
+		}
+		return hir.ConstValue{Kind: hir.ConstStruct, Elems: elems}, nil
+	case *hir.EnumLit:
+		var elems []hir.ConstValue
+		if e.Payload != nil {
+			value, err := ev.evalExpr(e.Payload)
+			if err != nil || ev.abrupt() {
+				return hir.ConstValue{}, err
+			}
+			elems = []hir.ConstValue{value}
+		}
+		return hir.ConstValue{Kind: hir.ConstEnum, VariantIndex: e.VariantIndex, Elems: elems}, nil
+	case *hir.FieldExpr:
+		base, err := ev.evalExpr(e.Base)
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
-		if cond.Kind != hir.ConstBool {
-			return hir.ConstValue{}, ev.fail(pos, ErrorType, "if condition requires bool")
+		if base.Kind != hir.ConstStruct {
+			return hir.ConstValue{}, ev.fail(pos, ErrorType, "field access requires a struct value")
 		}
+		if e.FieldIndex < 0 || e.FieldIndex >= len(base.Elems) {
+			return hir.ConstValue{}, ev.fail(pos, ErrorType, "field index %d is out of range", e.FieldIndex)
+		}
+		return cloneConstValue(base.Elems[e.FieldIndex]), nil
+	case *hir.IndexExpr:
+		base, err := ev.evalExpr(e.Base)
+		if err != nil || ev.abrupt() {
+			return hir.ConstValue{}, err
+		}
+		idx := e.TupleIndex
+		if !e.IsTuple {
+			indexValue, err := ev.evalExpr(e.Index)
+			if err != nil || ev.abrupt() {
+				return hir.ConstValue{}, err
+			}
+			if indexValue.Kind != hir.ConstInt {
+				return hir.ConstValue{}, ev.fail(pos, ErrorType, "array index must be an integer")
+			}
+			idx = int(indexValue.Int)
+			if uint64(idx) != indexValue.Int {
+				return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "array index is out of range")
+			}
+		}
+		if idx < 0 || idx >= len(base.Elems) {
+			return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "index %d is out of range", idx)
+		}
+		return cloneConstValue(base.Elems[idx]), nil
+	case *hir.CallExpr:
+		return ev.evalCall(e)
+	case *hir.AssignExpr:
+		value, err := ev.evalExpr(e.Value)
+		if err != nil || ev.abrupt() {
+			return hir.ConstValue{}, err
+		}
+		if err := ev.assignTarget(e.Target, value); err != nil {
+			return hir.ConstValue{}, err
+		}
+		return hir.ConstValue{Kind: hir.ConstUnit}, nil
+	case *hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef, *hir.BorrowExpr, *hir.DerefExpr:
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "expression %T is not supported in compile-time evaluation", expr)
+	default:
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "expression %T cannot be evaluated at compile time", expr)
+	}
+}
+
+func (ev *Evaluator) evalIf(e *hir.IfExpr) (hir.ConstValue, error) {
+	pos := e.Position()
+	cond, err := ev.evalExpr(e.Cond)
+	if err != nil || ev.abrupt() {
+		return hir.ConstValue{}, err
+	}
+	if cond.Kind != hir.ConstBool {
+		return hir.ConstValue{}, ev.fail(pos, ErrorType, "if condition requires bool")
+	}
+	wantValue := !types.Equal(e.Type, types.UnitType)
+	if e.Else == nil {
 		if cond.Bool {
+			if _, _, err := ev.evalBlock(e.Then, false); err != nil {
+				return hir.ConstValue{}, err
+			}
+		}
+		return hir.ConstValue{Kind: hir.ConstUnit}, nil
+	}
+	if cond.Bool {
+		if wantValue {
 			value, has, err := ev.evalBlock(e.Then, true)
-			if err != nil {
+			if err != nil || ev.abrupt() {
 				return hir.ConstValue{}, err
 			}
 			if !has {
@@ -221,12 +390,260 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 			}
 			return value, nil
 		}
-		if e.Else == nil {
-			return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "if expression has no else branch")
+		if _, _, err := ev.evalBlock(e.Then, false); err != nil {
+			return hir.ConstValue{}, err
 		}
+		if ev.abrupt() {
+			return hir.ConstValue{}, nil
+		}
+		return hir.ConstValue{Kind: hir.ConstUnit}, nil
+	}
+	if wantValue {
 		return ev.evalExpr(e.Else)
+	}
+	if _, err := ev.evalExpr(e.Else); err != nil {
+		return hir.ConstValue{}, err
+	}
+	if ev.abrupt() {
+		return hir.ConstValue{}, nil
+	}
+	return hir.ConstValue{Kind: hir.ConstUnit}, nil
+}
+
+func (ev *Evaluator) evalFor(e *hir.ForExpr) (hir.ConstValue, error) {
+	for {
+		if !e.Infinite {
+			cond, err := ev.evalExpr(e.Cond)
+			if err != nil || ev.abrupt() {
+				return hir.ConstValue{}, err
+			}
+			if cond.Kind != hir.ConstBool {
+				return hir.ConstValue{}, ev.fail(e.Cond.Position(), ErrorType, "for condition requires bool")
+			}
+			if !cond.Bool {
+				return hir.ConstValue{Kind: hir.ConstUnit}, nil
+			}
+		}
+		if _, _, err := ev.evalBlock(e.Body, false); err != nil {
+			return hir.ConstValue{}, err
+		}
+		if ev.returning {
+			return hir.ConstValue{}, nil
+		}
+		if ev.breaking {
+			value := ev.breakValue
+			ev.breaking = false
+			ev.breakValue = hir.ConstValue{}
+			if e.Infinite && value.Kind != hir.ConstUnit {
+				return value, nil
+			}
+			return hir.ConstValue{Kind: hir.ConstUnit}, nil
+		}
+		if ev.continuing {
+			ev.continuing = false
+			continue
+		}
+	}
+}
+
+func (ev *Evaluator) evalMatch(e *hir.MatchExpr) (hir.ConstValue, error) {
+	scrutinee, err := ev.evalExpr(e.Scrutinee)
+	if err != nil || ev.abrupt() {
+		return hir.ConstValue{}, err
+	}
+	for _, arm := range e.Arms {
+		bindings, matched, err := ev.matchPattern(arm.Pattern, scrutinee)
+		if err != nil {
+			return hir.ConstValue{}, err
+		}
+		if !matched {
+			continue
+		}
+		ev.pushScope()
+		for local, value := range bindings {
+			ev.bindLocal(local, value)
+		}
+		value, err := ev.evalExpr(arm.Value)
+		ev.popScope()
+		return value, err
+	}
+	return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "match expression has no matching arm")
+}
+
+func (ev *Evaluator) matchPattern(pattern hir.Pattern, value hir.ConstValue) (map[*hir.Local]hir.ConstValue, bool, error) {
+	bindings := make(map[*hir.Local]hir.ConstValue)
+	matched, err := ev.matchPatternInto(pattern, value, bindings)
+	return bindings, matched, err
+}
+
+func (ev *Evaluator) matchPatternInto(pattern hir.Pattern, value hir.ConstValue, bindings map[*hir.Local]hir.ConstValue) (bool, error) {
+	switch p := pattern.(type) {
+	case *hir.WildcardPattern:
+		return true, nil
+	case *hir.BindingPattern:
+		if p.Local != nil {
+			bindings[p.Local] = cloneConstValue(value)
+		}
+		return true, nil
+	case *hir.LiteralPattern:
+		switch p.Kind {
+		case hir.PatternInt:
+			return value.Kind == hir.ConstInt && value.Int == p.Int, nil
+		case hir.PatternFloat:
+			return value.Kind == hir.ConstFloat && value.Float == p.Float, nil
+		case hir.PatternStr:
+			return value.Kind == hir.ConstStr && value.Str == p.Str, nil
+		case hir.PatternBool:
+			return value.Kind == hir.ConstBool && value.Bool == p.Bool, nil
+		default:
+			return false, ev.fail(p.Position(), ErrorUnsupported, "unsupported literal pattern")
+		}
+	case *hir.TuplePattern:
+		if value.Kind != hir.ConstTuple || len(value.Elems) != len(p.Elems) {
+			return false, nil
+		}
+		for i, elem := range p.Elems {
+			ok, err := ev.matchPatternInto(elem, value.Elems[i], bindings)
+			if err != nil || !ok {
+				return ok, err
+			}
+		}
+		return true, nil
+	case *hir.VariantPattern:
+		if value.Kind != hir.ConstEnum || value.VariantIndex != p.VariantIndex {
+			return false, nil
+		}
+		if p.Payload == nil {
+			return len(value.Elems) == 0, nil
+		}
+		if len(value.Elems) == 0 {
+			return false, nil
+		}
+		return ev.matchPatternInto(p.Payload, value.Elems[0], bindings)
 	default:
-		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "expression %T cannot be evaluated at compile time", expr)
+		return false, ev.fail(pattern.Position(), ErrorUnsupported, "unsupported pattern %T", pattern)
+	}
+}
+
+func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
+	pos := e.Position()
+	if e.CalleeValue != nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "calling function values is not supported in compile-time evaluation")
+	}
+	if e.Callee.IsZero() {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "call has no resolved function")
+	}
+	if ev.resolveFunc == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` cannot be called at compile time", e.Callee.Name)
+	}
+	fn, ok := ev.resolveFunc(e.Callee)
+	if !ok || fn == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` cannot be resolved at compile time", e.Callee.Name)
+	}
+	if fn.External {
+		return hir.ConstValue{}, ev.fail(pos, ErrorExternal, "external function `%s` cannot be called at compile time", e.Callee.Name)
+	}
+	if fn.Body == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` has no body available for compile-time evaluation", e.Callee.Name)
+	}
+	if ev.activeCalls[e.Callee] {
+		return hir.ConstValue{}, ev.fail(pos, ErrorRecursion, "recursive compile-time call to `%s` is not allowed", e.Callee.Name)
+	}
+	if len(e.Args) != len(fn.Params) {
+		return hir.ConstValue{}, ev.fail(pos, ErrorType, "function `%s` expects %d argument(s), found %d", e.Callee.Name, len(fn.Params), len(e.Args))
+	}
+	args := make([]hir.ConstValue, len(e.Args))
+	for i, argExpr := range e.Args {
+		if err := ev.step(argExpr.Position()); err != nil {
+			return hir.ConstValue{}, err
+		}
+		value, err := ev.evalExpr(argExpr)
+		if err != nil {
+			return hir.ConstValue{}, err
+		}
+		if ev.abrupt() {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "abrupt control flow in call argument")
+		}
+		args[i] = value
+	}
+
+	savedReturning, savedReturnValue := ev.returning, ev.returnValue
+	savedBreaking, savedBreakValue := ev.breaking, ev.breakValue
+	savedContinuing := ev.continuing
+	ev.returning, ev.breakValue, ev.continuing = false, hir.ConstValue{}, false
+	ev.breaking = false
+	ev.activeCalls[e.Callee] = true
+	ev.pushScope()
+	for i, param := range fn.Params {
+		if param != nil && param.Local != nil {
+			ev.bindLocal(param.Local, args[i])
+		}
+	}
+	_, _, err := ev.evalBlock(fn.Body, false)
+	ev.popScope()
+	delete(ev.activeCalls, e.Callee)
+	result := hir.ConstValue{Kind: hir.ConstUnit}
+	if err == nil {
+		if ev.returning {
+			result = ev.returnValue
+		} else if ev.breaking || ev.continuing {
+			err = ev.fail(pos, ErrorUnsupported, "loop control escaped function `%s`", e.Callee.Name)
+		} else if !types.Equal(fn.Result, types.UnitType) {
+			err = ev.fail(pos, ErrorNotConstant, "function `%s` did not return a value", e.Callee.Name)
+		}
+	}
+	ev.returning, ev.returnValue = savedReturning, savedReturnValue
+	ev.breaking, ev.breakValue = savedBreaking, savedBreakValue
+	ev.continuing = savedContinuing
+	if err != nil {
+		return hir.ConstValue{}, err
+	}
+	return result, nil
+}
+
+func (ev *Evaluator) assignTarget(target hir.Expr, value hir.ConstValue) error {
+	switch t := target.(type) {
+	case *hir.LocalRef:
+		if t.Local == nil || !ev.setLocal(t.Local, value) {
+			return ev.fail(t.Position(), ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(t.Local))
+		}
+		return nil
+	case *hir.FieldExpr:
+		base, err := ev.evalExpr(t.Base)
+		if err != nil {
+			return err
+		}
+		if base.Kind != hir.ConstStruct {
+			return ev.fail(t.Position(), ErrorType, "field assignment requires a struct value")
+		}
+		if t.FieldIndex < 0 || t.FieldIndex >= len(base.Elems) {
+			return ev.fail(t.Position(), ErrorType, "field index %d is out of range", t.FieldIndex)
+		}
+		base.Elems[t.FieldIndex] = cloneConstValue(value)
+		return ev.assignTarget(t.Base, base)
+	case *hir.IndexExpr:
+		base, err := ev.evalExpr(t.Base)
+		if err != nil {
+			return err
+		}
+		idx := t.TupleIndex
+		if !t.IsTuple {
+			indexValue, err := ev.evalExpr(t.Index)
+			if err != nil {
+				return err
+			}
+			if indexValue.Kind != hir.ConstInt || uint64(int(indexValue.Int)) != indexValue.Int {
+				return ev.fail(t.Position(), ErrorType, "array index must be an integer in range")
+			}
+			idx = int(indexValue.Int)
+		}
+		if idx < 0 || idx >= len(base.Elems) {
+			return ev.fail(t.Position(), ErrorOverflow, "index %d is out of range", idx)
+		}
+		base.Elems[idx] = cloneConstValue(value)
+		return ev.assignTarget(t.Base, base)
+	default:
+		return ev.fail(target.Position(), ErrorUnsupported, "assignment target %T is not supported in compile-time evaluation", target)
 	}
 }
 
@@ -245,19 +662,29 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 	defer ev.popScope()
 	stmts := block.Stmts
 	for i, stmt := range stmts {
+		if ev.abrupt() {
+			return hir.ConstValue{}, false, nil
+		}
 		isTail := wantValue && i == len(stmts)-1
 		switch s := stmt.(type) {
 		case *hir.BlockStmt:
-			if isTail {
-				return ev.evalBlock(s.Block, true)
-			}
-			if _, _, err := ev.evalBlock(s.Block, false); err != nil {
+			value, has, err := ev.evalBlock(s.Block, isTail)
+			if err != nil {
 				return hir.ConstValue{}, false, err
+			}
+			if ev.abrupt() {
+				return hir.ConstValue{}, false, nil
+			}
+			if isTail {
+				return value, has, nil
 			}
 		case *hir.LetStmt:
 			value, err := ev.evalExpr(s.Init)
 			if err != nil {
 				return hir.ConstValue{}, false, err
+			}
+			if ev.abrupt() {
+				return hir.ConstValue{}, false, nil
 			}
 			ev.bindLocal(s.Local, value)
 			if isTail {
@@ -268,6 +695,9 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 			if err != nil {
 				return hir.ConstValue{}, false, err
 			}
+			if ev.abrupt() {
+				return hir.ConstValue{}, false, nil
+			}
 			if isTail {
 				return value, true, nil
 			}
@@ -275,6 +705,42 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 			if _, err := ev.evalExpr(s.Value); err != nil {
 				return hir.ConstValue{}, false, err
 			}
+			if ev.abrupt() {
+				return hir.ConstValue{}, false, nil
+			}
+		case *hir.ReturnStmt:
+			value := hir.ConstValue{Kind: hir.ConstUnit}
+			if s.Value != nil {
+				var err error
+				value, err = ev.evalExpr(s.Value)
+				if err != nil {
+					return hir.ConstValue{}, false, err
+				}
+				if ev.abrupt() {
+					return hir.ConstValue{}, false, nil
+				}
+			}
+			ev.returning = true
+			ev.returnValue = value
+			return hir.ConstValue{}, false, nil
+		case *hir.BreakStmt:
+			value := hir.ConstValue{Kind: hir.ConstUnit}
+			if s.Value != nil {
+				var err error
+				value, err = ev.evalExpr(s.Value)
+				if err != nil {
+					return hir.ConstValue{}, false, err
+				}
+				if ev.abrupt() {
+					return hir.ConstValue{}, false, nil
+				}
+			}
+			ev.breaking = true
+			ev.breakValue = value
+			return hir.ConstValue{}, false, nil
+		case *hir.ContinueStmt:
+			ev.continuing = true
+			return hir.ConstValue{}, false, nil
 		default:
 			if isTail {
 				return hir.ConstValue{}, false, ev.fail(stmt.Position(), ErrorUnsupported, "statement %T cannot be evaluated at compile time", stmt)

@@ -1,0 +1,37 @@
+// 测试内容：const 前缀优先级、块表达式与元组/数组/struct/enum 常量内联
+// 期望：编译并运行成功
+//@ run
+type Point struct { x: i32, y: i32 }
+type Color enum { Red, Green: i32 }
+type Alias = i32
+
+fn double(x: i32) -> i32 { return x * 2 }
+
+const BASE: i64 = 4
+const P: Point = Point { x: double(3), y: 5 }
+const T: (i32, bool) = (7, true)
+const A: [3]i32 = [1, double(2), 4]
+const C: Color = Color::Green(double(6))
+const E: i32 = { let x: i32 = 4; if x > 2 { x * 2 } else { 0 } }
+const F: Alias = F_RAW
+const F_RAW: i32 = 11
+
+fn main() {
+    let p: Point = P
+    let t: (i32, bool) = T
+    let a: [3]i32 = A
+    let c: Color = C
+    let e: i32 = E
+    let f: i32 = F
+    let g: i64 = (const BASE) + 2
+    let h: i32 = const (double(5) + 1)
+    if p.x != 6 || p.y != 5 || t[0] != 7 || !t[1] || a[1] != 4 || e != 8 || f != 11 || g != 6 || h != 11 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    match c {
+        Color::Red => { let boom: i32 = 1 / 0; boom; {} },
+        Color::Green(v) => { if v != 12 { let boom: i32 = 4 / 0; boom; }; {} },
+    }
+    {}
+}

@@ -286,6 +286,9 @@ func printASTExpr(b *strings.Builder, expr ast.Expr) {
 	case *ast.UnaryExpr:
 		b.WriteString(e.Op.Text)
 		printASTExpr(b, e.Operand)
+	case *ast.ConstExpr:
+		b.WriteString("const ")
+		printASTExpr(b, e.Value)
 	case *ast.BorrowExpr:
 		b.WriteByte('&')
 		if e.Mutable {

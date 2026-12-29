@@ -22,7 +22,10 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 	case *hir.StrLit:
 		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstStr, Str: e.Value}, e.Type), true
 	case *hir.ConstRef:
-		return lir.ConstOperand(convertConstValue(e.Value), e.Type), true
+		if e.Value.Kind == hir.ConstUnit {
+			return lir.Operand{}, false
+		}
+		return f.lowerConstValue(e.Value, e.Type, pos)
 	case *hir.FunctionValueExpr:
 		ft, ok := e.Type.(*types.Function)
 		if !ok {
@@ -160,6 +163,79 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		return f.materialize(rv, e.Type, pos, "unary"), true
 	default:
 		f.fail("unsupported HIR expression %T", expr)
+		return lir.Operand{}, false
+	}
+}
+
+func (f *funcLowerer) lowerConstValue(value hir.ConstValue, typ types.Type, pos reader.Position) (lir.Operand, bool) {
+	base := types.Underlying(typ)
+	switch value.Kind {
+	case hir.ConstInt, hir.ConstBool, hir.ConstFloat, hir.ConstStr:
+		return lir.ConstOperand(convertConstValue(value), typ), true
+	case hir.ConstUnit:
+		return lir.Operand{}, false
+	case hir.ConstTuple:
+		tuple, ok := base.(*types.Tuple)
+		if !ok || len(tuple.Elems) != len(value.Elems) {
+			f.fail("tuple constant does not match type %s", typ)
+		}
+		elems := make([]lir.Operand, len(value.Elems))
+		for i, elem := range value.Elems {
+			op, has := f.lowerConstValue(elem, tuple.Elems[i], pos)
+			if !has {
+				f.fail("tuple constant element %d has no value", i)
+			}
+			elems[i] = op
+		}
+		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateTuple, Type: typ, Elems: elems}, typ, pos, "const.tuple"), true
+	case hir.ConstArray:
+		arr, ok := base.(*types.Array)
+		if !ok || int(arr.Length) != len(value.Elems) {
+			f.fail("array constant does not match type %s", typ)
+		}
+		elems := make([]lir.Operand, len(value.Elems))
+		for i, elem := range value.Elems {
+			op, has := f.lowerConstValue(elem, arr.Elem, pos)
+			if !has {
+				f.fail("array constant element %d has no value", i)
+			}
+			elems[i] = op
+		}
+		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateArray, Type: typ, Elems: elems}, typ, pos, "const.array"), true
+	case hir.ConstStruct:
+		st, ok := base.(*types.Struct)
+		if !ok || len(st.Fields) != len(value.Elems) {
+			f.fail("struct constant does not match type %s", typ)
+		}
+		elems := make([]lir.Operand, len(value.Elems))
+		for i, elem := range value.Elems {
+			op, has := f.lowerConstValue(elem, st.Fields[i].Type, pos)
+			if !has {
+				f.fail("struct constant field %d has no value", i)
+			}
+			elems[i] = op
+		}
+		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateStruct, Type: typ, Elems: elems}, typ, pos, "const.struct"), true
+	case hir.ConstEnum:
+		en, ok := base.(*types.Enum)
+		if !ok || value.VariantIndex < 0 || value.VariantIndex >= len(en.Variants) {
+			f.fail("enum constant does not match type %s", typ)
+		}
+		var payload *lir.Operand
+		if len(value.Elems) > 0 {
+			payloadType := en.Variants[value.VariantIndex].Type
+			if payloadType == nil || len(value.Elems) != 1 {
+				f.fail("enum constant payload does not match variant of %s", typ)
+			}
+			op, has := f.lowerConstValue(value.Elems[0], payloadType, pos)
+			if !has {
+				f.fail("enum constant payload has no value")
+			}
+			payload = &op
+		}
+		return f.materialize(&lir.EnumConstruct{Pos: pos, Type: typ, VariantIndex: value.VariantIndex, Payload: payload}, typ, pos, "const.enum"), true
+	default:
+		f.fail("unsupported constant value kind %d", value.Kind)
 		return lir.Operand{}, false
 	}
 }

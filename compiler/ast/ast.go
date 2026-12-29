@@ -723,6 +723,18 @@ func (e *UnaryExpr) Position() reader.Position {
 	return reader.Mix(e.Op.Pos, e.Operand.Position())
 }
 
+// ConstExpr 是一元前缀表达式 const Expr，强制在编译期求值 Expr。
+type ConstExpr struct {
+	Const token.Token
+	Value Expr
+}
+
+func (*ConstExpr) exprNode() {}
+
+func (e *ConstExpr) Position() reader.Position {
+	return reader.Mix(e.Const.Pos, e.Value.Position())
+}
+
 // BorrowExpr 是借用表达式 &place / &mut place，operand 必须是 place。
 type BorrowExpr struct {
 	And     token.Token

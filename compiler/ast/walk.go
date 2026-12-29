@@ -319,6 +319,13 @@ func walkExpr(expr Expr, visitor Visitor) {
 		if e.Operand != nil {
 			walkExpr(e.Operand, visitor)
 		}
+	case *ConstExpr:
+		if e == nil {
+			return
+		}
+		if e.Value != nil {
+			walkExpr(e.Value, visitor)
+		}
 	case *BorrowExpr:
 		if e == nil {
 			return

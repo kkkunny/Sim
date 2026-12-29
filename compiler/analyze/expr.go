@@ -21,19 +21,6 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 	var actual types.Type
 	mark := a.reporter.Mark()
 	expectedType := expected.typ
-	if a.constMode {
-		switch expr.(type) {
-		case *ast.IntegerLit, *ast.FloatLit, *ast.CharLit, *ast.StringLit, *ast.BoolLit,
-			*ast.IdentExpr, *ast.UnaryExpr, *ast.BinaryExpr, *ast.GroupExpr:
-		default:
-			a.reporter.Report(report.NewError(
-				expr.Position(), report.ConstEvalError,
-				"expression cannot be evaluated at compile time",
-			).WithNote("only literals, constants, and pure operator expressions are allowed in `const` values"))
-			return nil, nil
-		}
-	}
-
 	switch e := expr.(type) {
 	case *ast.IntegerLit:
 		if floatType, ok := expectedType.(types.Float); ok {
@@ -117,22 +104,20 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			).WithHelp("use a method receiver to access the current value"))
 			return nil, nil
 		}
-		if !a.constMode {
-			if b, ok := a.scope.lookup(e.Name.Text); ok {
-				b.local.Used = true
-				if a.currentFunction != nil && a.currentFunction.HiddenEnv && b.owner != a.currentFunction {
-					if b.local.Type == nil {
-						return nil, nil
-					}
-					capture := a.ensureCapture(a.currentFunction, b)
-					result = &hir.CaptureRef{Pos: e.Position(), Capture: capture, Type: b.local.Type}
-					actual = b.local.Type
-					break
+		if b, ok := a.scope.lookup(e.Name.Text); ok {
+			b.local.Used = true
+			if a.currentFunction != nil && a.currentFunction.HiddenEnv && b.owner != a.currentFunction {
+				if b.local.Type == nil {
+					return nil, nil
 				}
-				result = &hir.LocalRef{Pos: e.Position(), Local: b.local}
+				capture := a.ensureCapture(a.currentFunction, b)
+				result = &hir.CaptureRef{Pos: e.Position(), Capture: capture, Type: b.local.Type}
 				actual = b.local.Type
 				break
 			}
+			result = &hir.LocalRef{Pos: e.Position(), Local: b.local}
+			actual = b.local.Type
+			break
 		}
 		if sym, ok := a.consts[e.Name.Text]; ok {
 			if !a.resolveConst(sym) {
@@ -252,6 +237,8 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		result, actual = a.analyzeMatch(e, expected)
 	case *ast.BlockExpr:
 		result, actual = a.analyzeBlockExpr(e, expected)
+	case *ast.ConstExpr:
+		result, actual = a.analyzeConstExpr(e, expected)
 	case *ast.GroupExpr:
 		return a.analyzeExprWith(e.Value, expected)
 	case *ast.FnExpr:
@@ -268,6 +255,22 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		}
 	}
 	return result, actual
+}
+
+func (a *Analyzer) analyzeConstExpr(expr *ast.ConstExpr, expected expectation) (hir.Expr, types.Type) {
+	prevMode := a.constMode
+	a.constMode = true
+	value, typ := a.analyzeExprWith(expr.Value, expected)
+	a.constMode = prevMode
+	if value == nil || typ == nil {
+		return nil, nil
+	}
+	constValue, err := a.evalConst(value)
+	if err != nil {
+		a.reportConstEvalError(expr.Position(), "cannot evaluate `const` expression", err)
+		return nil, nil
+	}
+	return &hir.ConstRef{Pos: expr.Position(), Type: typ, Value: constValue}, typ
 }
 
 // coerceImplicitRef 实现 D16 的 &mut T -> &T 引用弱化。

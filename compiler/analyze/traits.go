@@ -3,7 +3,6 @@ package analyze
 import (
 	"fmt"
 	"github.com/kkkunny/Sim/compiler/ast"
-	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
@@ -137,12 +136,9 @@ func (a *Analyzer) analyzeTraitConst(trait *hir.Trait, decl *ast.TraitConst) *hi
 		a.reporter.Report(diag)
 		return assoc
 	}
-	value, err := consteval.Eval(expr)
+	value, err := a.evalConst(expr)
 	if err != nil {
-		a.reporter.Report(report.NewError(
-			expr.Position(), report.ConstEvalError,
-			"cannot evaluate associated constant `%s`: %v", assoc.Name, err,
-		))
+		a.reportConstEvalError(expr.Position(), fmt.Sprintf("cannot evaluate associated constant `%s`", assoc.Name), err)
 		return assoc
 	}
 	assoc.Value = value

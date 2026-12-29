@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/kkkunny/Sim/compiler/ast"
-	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -512,12 +511,9 @@ func (a *Analyzer) analyzeImplConst(trait *hir.Trait, tc *hir.TraitConst, decl *
 		))
 		return nil
 	}
-	value, err := consteval.Eval(expr)
+	value, err := a.evalConst(expr)
 	if err != nil {
-		a.reporter.Report(report.NewError(
-			expr.Position(), report.ConstEvalError,
-			"cannot evaluate associated constant `%s`: %v", decl.Name.Text, err,
-		))
+		a.reportConstEvalError(expr.Position(), fmt.Sprintf("cannot evaluate associated constant `%s`", decl.Name.Text), err)
 		return nil
 	}
 	return &hir.Const{

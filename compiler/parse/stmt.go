@@ -85,6 +85,16 @@ func (p *Parser) parseStmt() ast.Stmt {
 			return nil
 		}
 		return &ast.ContinueStmt{Continue: tok}
+	case token.Const:
+		if p.peekToken(1).Kind == token.Ident && p.peekToken(2).Kind == token.Colon {
+			p.unexpected("a statement")
+			return nil
+		}
+		value := p.parseExpr()
+		if p.failed {
+			return nil
+		}
+		return &ast.ExprStmt{Value: value}
 	case token.Ident, token.Self, token.SelfType, token.Integer, token.Float, token.Char, token.String, token.True, token.False, token.LBracket,
 		token.Bang, token.Minus, token.Plus, token.Star, token.BitAnd, token.AndAnd, token.LParen, token.If, token.For, token.Match, token.Fn:
 		value := p.parseExpr()

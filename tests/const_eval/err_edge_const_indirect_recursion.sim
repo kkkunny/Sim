@@ -1,0 +1,15 @@
+// 测试内容：编译期求值禁止间接递归调用
+// 期望：编译错误 const-eval-error，位置覆盖再次进入递归的调用表达式
+//@ error const-eval-error
+fn a(x: i32) -> i32 {
+    if x == 0 { return 0 }
+    return b(x - 1)
+}
+
+fn b(x: i32) -> i32 {
+    return ⟦a(x)⟧
+}
+
+const X: i32 = a(2)
+
+fn main() {}

@@ -1,9 +1,8 @@
-// 测试内容：常量初始化不能包含运行期函数调用
+// 测试内容：常量初始化不能调用 @import 外部函数
 // 期望：编译错误 const-eval-error，位置覆盖调用表达式
 //@ error const-eval-error
-fn foo() -> i32 {
-    return 1
-}
+@import(c_value)
+fn foo() -> i32
 
 const X: i32 = ⟦foo()⟧
 

@@ -1,0 +1,15 @@
+// 测试内容：块内 const 仅作表达式前缀且与一元运算符同优先级
+// 期望：编译并运行成功
+//@ run
+const A: i64 = 2
+
+fn main() {
+    const 1
+    let x: i64 = const A + 3
+    let y: i64 = const (A + 3)
+    if x != 5 || y != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

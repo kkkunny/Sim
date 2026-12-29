@@ -1,0 +1,12 @@
+// 测试内容：const 纯函数不能读取运行期全局变量
+// 期望：编译错误 const-eval-error，位置覆盖全局变量引用
+//@ error const-eval-error
+let BASE: i32 = 4
+
+fn get() -> i32 {
+    return ⟦BASE⟧
+}
+
+const X: i32 = get()
+
+fn main() {}

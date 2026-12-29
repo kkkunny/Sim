@@ -128,14 +128,21 @@ const (
 	ConstBool
 	ConstFloat
 	ConstStr
+	ConstUnit
+	ConstTuple
+	ConstArray
+	ConstStruct
+	ConstEnum
 )
 
 type ConstValue struct {
-	Kind  ConstKind
-	Int   uint64
-	Bool  bool
-	Float float64
-	Str   string
+	Kind         ConstKind
+	Int          uint64
+	Bool         bool
+	Float        float64
+	Str          string
+	Elems        []ConstValue
+	VariantIndex int
 }
 
 type Const struct {

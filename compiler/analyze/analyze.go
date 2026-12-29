@@ -86,6 +86,8 @@ type Analyzer struct {
 	traitDeclStore          *traitDeclStore
 	hasNewFunctions         bool
 	genericImplSolving      map[string]bool
+	pendingFnDecls          map[*hir.Function]*ast.FnDecl
+	fnBodyStates            map[*hir.Function]fnBodyState
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -129,6 +131,8 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		genericImplInstances:   make(map[*genericImpl]map[string]*hir.TraitImpl),
 		traitMethodSubst:       make(map[*hir.TraitMethod]map[string]types.Type),
 		traitDeclStore:         newTraitDeclStore(),
+		pendingFnDecls:         make(map[*hir.Function]*ast.FnDecl),
+		fnBodyStates:           make(map[*hir.Function]fnBodyState),
 	}
 }
 
@@ -181,6 +185,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.captures = make(map[*hir.Function]map[*hir.Local]*hir.Capture)
 	a.restrictedLocals = make(map[*hir.Local]bool)
 	a.indirectDepth = 0
+	a.pendingFnDecls = make(map[*hir.Function]*ast.FnDecl)
+	a.fnBodyStates = make(map[*hir.Function]fnBodyState)
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
@@ -231,6 +237,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			pkg.Functions = append(pkg.Functions, fn)
 			a.functions[name] = fn
 			a.symbols.AddFunction(fn)
+			if decl.Body != nil {
+				a.pendingFnDecls[fn] = decl
+			}
 			pendingFns = append(pendingFns, pendingFn{decl: decl, fn: fn, attrs: attrs})
 		case *ast.ConstDecl:
 			attrs := a.validateAttrs(decl.Attrs, decl)
@@ -523,7 +532,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			item.fn.Body = &hir.Block{Pos: item.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
 			continue
 		}
-		item.fn.Body = a.analyzeFunctionBody(item.decl, item.fn)
+		a.analyzePendingFunction(item.decl, item.fn)
 	}
 	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
 	a.analyzeClosures(pkg)

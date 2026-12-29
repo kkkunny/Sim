@@ -1,0 +1,11 @@
+// 测试内容：编译期求值禁止直接递归调用
+// 期望：编译错误 const-eval-error，位置覆盖递归调用表达式
+//@ error const-eval-error
+fn rec(x: i32) -> i32 {
+    if x == 0 { return 0 }
+    return ⟦rec(x - 1)⟧
+}
+
+const X: i32 = rec(3)
+
+fn main() {}

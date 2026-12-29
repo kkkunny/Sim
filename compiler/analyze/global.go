@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/kkkunny/Sim/compiler/ast"
-	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
@@ -152,12 +151,9 @@ func (a *Analyzer) resolveGlobal(sym *globalSymbol) bool {
 		sym.failed = true
 		return false
 	}
-	value, err := consteval.Eval(expr)
+	value, err := a.evalConst(expr)
 	if err != nil {
-		a.reporter.Report(report.NewError(
-			expr.Position(), report.ConstEvalError,
-			"cannot evaluate initializer of global variable `%s`: %v", sym.hir.Name, err,
-		).WithHelp("global variable initializers must be compile-time constant expressions"))
+		a.reportConstEvalError(expr.Position(), fmt.Sprintf("cannot evaluate initializer of global variable `%s`", sym.hir.Name), err)
 		sym.failed = true
 		return false
 	}

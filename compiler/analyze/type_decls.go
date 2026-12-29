@@ -380,7 +380,7 @@ func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 		).WithHelp("use an integer constant expression as the array length"))
 		return 0, false
 	}
-	value, err := consteval.Eval(h)
+	value, err := a.evalConst(h)
 	if err != nil || value.Kind != hir.ConstInt {
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.InvalidArrayLength,

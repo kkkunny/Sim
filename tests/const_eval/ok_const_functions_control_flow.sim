@@ -1,0 +1,40 @@
+// 测试内容：const 初始化可调用纯函数并使用控制流与匹配求值
+// 期望：编译并运行成功
+//@ run
+type Pair enum { Left: i32, Right }
+
+fn sum_to(n: i32) -> i32 {
+    let mut total: i32 = 0
+    let mut i: i32 = 0
+    for i < n {
+        if i == 2 {
+            i = i + 1
+            continue
+        }
+        total = total + i
+        i = i + 1
+    }
+    return total
+}
+
+fn pick(p: Pair) -> i32 {
+    match p {
+        Pair::Left(v) => { return v + 1 },
+        Pair::Right => { return 0 },
+    }
+}
+
+const SUM: i32 = sum_to(5)
+const PICKED: i32 = pick(Pair::Left(41))
+const CHOSEN: i32 = if SUM == 8 { 7 } else { 9 }
+
+fn main() {
+    let a: i32 = SUM
+    let b: i32 = PICKED
+    let c: i32 = CHOSEN
+    if a != 8 || b != 42 || c != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

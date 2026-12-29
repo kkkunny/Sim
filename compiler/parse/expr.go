@@ -249,6 +249,14 @@ func (p *Parser) parseUnary() ast.Expr {
 			return nil
 		}
 		return &ast.UnaryExpr{Op: op, Operand: operand}
+	case token.Const:
+		constTok := p.current
+		p.advance()
+		value := p.parseUnary()
+		if p.failed {
+			return nil
+		}
+		return &ast.ConstExpr{Const: constTok, Value: value}
 	case token.Star:
 		star := p.current
 		p.advance()
