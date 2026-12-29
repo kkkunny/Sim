@@ -1,0 +1,4 @@
+// 测试内容：跨包调用使用 @import 的 pub 函数与 @export 的私有函数，@export 与 pub 正交
+// 期望：编译并运行成功
+//@ project testdata/cross
+//@ run

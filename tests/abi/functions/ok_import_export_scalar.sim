@@ -1,0 +1,23 @@
+// 测试内容：@import 外部 C 标量函数与 @export 导出标量函数可正常调用
+// 期望：编译并运行成功
+//@ run
+@import(abs)
+fn c_abs(x: i32) -> i32
+
+@export(sim_add)
+fn add(a: i32, b: i32) -> i32 {
+    return a + b
+}
+
+fn main() {
+    let x: i32 = c_abs(-7)
+    let y: i32 = add(2, 3)
+    if x == 7 && y == 5 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    x; y;
+    {}
+}

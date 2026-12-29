@@ -1,0 +1,30 @@
+// 测试内容：@import/@export 函数可取名地址存入函数值并作普通 Sim 回调传递
+// 期望：编译并运行成功
+//@ run
+@import(labs)
+fn c_labs(x: i64) -> i64
+
+@export(sim_neg)
+fn neg(x: i32) -> i32 {
+    return -x
+}
+
+fn apply(f: (i32) -> i32, x: i32) -> i32 {
+    return f(x)
+}
+
+fn main() {
+    let f: (i64) -> i64 = c_labs
+    let a: i64 = f(-9)
+    let g: (i32) -> i32 = neg
+    let b: i32 = apply(g, 4)
+    let c: i32 = apply(neg, 6)
+    if a == 9 && b == -4 && c == -6 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    a; b; c;
+    {}
+}

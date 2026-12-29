@@ -20,6 +20,29 @@ type declAttrInfo struct {
 
 func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo {
 	var info declAttrInfo
+	var importAttr, exportAttr *ast.Attr
+	for _, attr := range attrs {
+		if attr == nil {
+			continue
+		}
+		switch attr.Name.Text {
+		case "import":
+			if importAttr == nil {
+				importAttr = attr
+			}
+		case "export":
+			if exportAttr == nil {
+				exportAttr = attr
+			}
+		}
+	}
+	if importAttr != nil && exportAttr != nil {
+		a.reporter.Report(report.NewError(
+			exportAttr.Name.Pos, report.ConflictingAttributes,
+			"`@export` and `@import` cannot be used together",
+		).WithHelp("remove one of the attributes"))
+		return declAttrInfo{}
+	}
 	for _, attr := range attrs {
 		if attr == nil {
 			continue

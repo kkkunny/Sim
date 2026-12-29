@@ -53,6 +53,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		dropImpls:    collectDropImpls(program),
 		closureDrops: make(map[*hir.Function]ir.Function),
 		globals:      make(map[*hir.Global]llvm.Value[llvm.PtrT]),
+		abiWrappers:  make(map[string]ir.Function),
 	}
 
 	if err := declareGlobals(ctx, module, layout, program, shared.globals); err != nil {
@@ -61,25 +62,38 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 
 	// 先声明全部函数，支持任意顺序的前向调用。
 	for _, fn := range functionsHir {
+		abiFn := isABIFunction(fn)
 		paramTypes := make([]llvm.AnyType, 0, len(fn.Params)+1)
 		if fn.HiddenEnv {
 			paramTypes = append(paramTypes, ctx.Ptr(0))
 		}
 		for i, param := range fn.Params {
-			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
+			var t llvm.AnyType
+			var err error
+			if abiFn {
+				t, err = abiLLVMTypeOf(ctx, layout, param.Local.Type)
+			} else {
+				t, err = llvmTypeOf(ctx, layout, param.Local.Type)
+			}
 			if err != nil {
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}
 			paramTypes = append(paramTypes, t)
 		}
 		resultType := functionResult(fn)
-		retType, err := llvmTypeOf(ctx, layout, resultType)
+		var retType llvm.AnyType
+		var err error
+		if abiFn {
+			retType, err = abiLLVMTypeOf(ctx, layout, resultType)
+		} else {
+			retType, err = llvmTypeOf(ctx, layout, resultType)
+		}
 		if err != nil {
 			return fmt.Errorf("function %s return type: %w", fn.Name, err)
 		}
 		fnType := ctx.Fn(retType, paramTypes, false)
 		llvmFn := module.NewFunction(functionSymbol(fn), fnType)
-		if fn.External || fn.ExportSymbol != "" {
+		if abiFn {
 			llvmFn.SetLinkage(llvm.LinkageExternal)
 		} else {
 			llvmFn.SetLinkage(llvm.LinkageInternal)
@@ -122,7 +136,16 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			}
 			slot := builder.Alloca(t, param.Local.Name)
 			gen.slots[param.Local] = slot
-			builder.Store(llvmFn.Param(uint(i)+paramOffset).Dyn(), slot)
+			paramValue := llvmFn.Param(uint(i) + paramOffset).Dyn()
+			if isABIFunction(fn) {
+				if ft, ok := param.Local.Type.(*types.Function); ok {
+					paramValue, err = gen.abiRawFunctionPointerToValue(paramValue, ft)
+					if err != nil {
+						return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
+					}
+				}
+			}
+			builder.Store(paramValue, slot)
 			if err := gen.ensureLocalDrop(param.Local, slot); err != nil {
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}
@@ -145,6 +168,17 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		if err := shared.emitClosureDrop(hirFn); err != nil {
 			return fmt.Errorf("closure drop %s: %w", hirFn.Name, err)
 		}
+	}
+	for len(shared.pendingABIWrappers) > 0 {
+		job := shared.pendingABIWrappers[0]
+		shared.pendingABIWrappers = shared.pendingABIWrappers[1:]
+		if err := shared.emitABIWrapper(job); err != nil {
+			return fmt.Errorf("ABI callback wrapper: %w", err)
+		}
+	}
+	if shared.pendingABINoopDrop {
+		builder.MoveToEnd(shared.abiNoopDrop.NewBlock("entry"))
+		builder.RetVoid()
 	}
 
 	mainFn, ok := functions[mainHir]
@@ -247,6 +281,12 @@ type sharedCodegen struct {
 	functions           map[*hir.Function]ir.Function
 	adapters            map[*hir.Function]ir.Function
 	globals             map[*hir.Global]llvm.Value[llvm.PtrT]
+	abiWrappers         map[string]ir.Function
+	pendingABIWrappers  []abiWrapperJob
+	abiWrapperCounter   int
+	abiNoopDrop         ir.Function
+	hasABINoopDrop      bool
+	pendingABINoopDrop  bool
 	pendingAdapters     []adapterJob
 	adapterCounter      int
 	mallocFn            ir.Function

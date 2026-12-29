@@ -1,0 +1,9 @@
+// 测试内容：ABI 函数指针参数只能指向标量参数/返回值的函数签名
+// 期望：编译错误 invalid-abi-type，位置覆盖函数类型参数
+//@ error invalid-abi-type
+type Point struct { x: i32 }
+
+@import(c_call)
+fn call(f: ⟦(Point) -> i32⟧) -> i32
+
+fn main() {}

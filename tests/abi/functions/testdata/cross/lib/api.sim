@@ -1,0 +1,15 @@
+@import(abs)
+fn c_abs(x: i32) -> i32
+
+pub fn abs_value(x: i32) -> i32 {
+    return c_abs(x)
+}
+
+@export(c_private_export)
+fn private_export(x: i32) -> i32 {
+    return x + 1
+}
+
+pub fn call_private(x: i32) -> i32 {
+    return private_export(x)
+}

@@ -528,6 +528,7 @@ func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displ
 		}
 		value, valueType := a.analyzeExprWith(argExpr, arg)
 		if i < len(fn.Params) {
+			a.validateABIFunctionPointerArg(fn, fn.Params[i].Local.Type, value, valueType, argExpr.Position())
 			value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, fn.Params[i].Local.Type)
 		}
 		args[i] = value

@@ -154,7 +154,7 @@ func TestCategoryForAllCodes(t *testing.T) {
 	codes := []Code{
 		InvalidUTF8, InvalidCharacter, UnterminatedBlockComment, UnexpectedToken,
 		ExpectedToken, ExpectedSeparator, UnclosedBlock, DuplicateFunction,
-		DuplicateDeclaration, MissingConstInitializer, InvalidGlobalType, ConstEvalError, RecursiveType,
+		DuplicateDeclaration, MissingConstInitializer, InvalidGlobalType, InvalidABIType, ConflictingAttributes, ConstEvalError, RecursiveType,
 		InvalidCast, InvalidIndex, InvalidArrayLength, UnknownPath,
 		DependencyCycle, PrivateItem, ImportConflict, DuplicateParameter,
 		MissingMain, InvalidMainSignature, UnknownType, TypeMismatch,

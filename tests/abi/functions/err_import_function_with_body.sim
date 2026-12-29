@@ -1,0 +1,7 @@
+// 测试内容：@import 只能用于无函数体的外部函数声明
+// 期望：编译错误 invalid-attribute-target，位置覆盖 import 属性名
+//@ error invalid-attribute-target
+@⟦import⟧(abs)
+fn c_abs(x: i32) -> i32 { return x }
+
+fn main() {}

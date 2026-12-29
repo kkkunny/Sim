@@ -72,6 +72,16 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		}
 		args := make([]llvm.AnyValue, len(e.Args))
 		for i, arg := range e.Args {
+			if isABIFunction(e.Callee) && i < len(e.Callee.Params) {
+				if _, ok := e.Callee.Params[i].Local.Type.(*types.Function); ok {
+					raw, err := g.abiFunctionPointerArgument(arg)
+					if err != nil {
+						return value{}, false, err
+					}
+					args[i] = raw
+					continue
+				}
+			}
 			v, hasValue, err := g.expr(arg)
 			if err != nil {
 				return value{}, false, err

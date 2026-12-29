@@ -1,0 +1,7 @@
+// 测试内容：@export 函数返回值不能是 str 等非 ABI 标量类型
+// 期望：编译错误 invalid-abi-type，位置覆盖返回类型
+//@ error invalid-abi-type
+@export(c_bad)
+fn bad() -> ⟦str⟧ { return "x" }
+
+fn main() {}

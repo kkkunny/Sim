@@ -130,6 +130,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			if name == "main" && a.packagePath == "" {
 				hasMain = true
 			}
+			exportSymbol := ""
+			if attrs.exportValid {
+				exportSymbol = attrs.exportSymbol
+			}
 			fn := &hir.Function{
 				Name:           name,
 				NamePos:        decl.Name.Pos,
@@ -137,7 +141,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				Pub:            decl.Pub,
 				External:       decl.Body == nil && attrs.importValid,
 				ImportSymbol:   attrs.importSymbol,
-				ExportSymbol:   attrs.exportSymbol,
+				ExportSymbol:   exportSymbol,
 				ExplicitResult: decl.Result != nil,
 				Result:         types.UnitType,
 				Pos:            decl.Position(),
@@ -343,6 +347,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 				decl.Name.Pos, report.InvalidMainSignature,
 				"`main` must have signature `fn main()`",
 			).WithHelp("remove parameters and the explicit return type from `main`"))
+		}
+		if fn.External || fn.ExportSymbol != "" {
+			a.validateABIFunction(fn, decl)
 		}
 	}
 

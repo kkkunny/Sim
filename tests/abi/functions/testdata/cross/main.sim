@@ -1,0 +1,12 @@
+fn main() {
+    let x: i32 = lib::abs_value(-5)
+    let y: i32 = lib::call_private(1)
+    if x == 5 && y == 2 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    x; y;
+    {}
+}

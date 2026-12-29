@@ -1,0 +1,8 @@
+// 测试内容：同一函数不能同时使用 @import 与 @export
+// 期望：编译错误 conflicting-attributes，位置覆盖 export 属性名
+//@ error conflicting-attributes
+@import(c_a)
+@⟦export⟧(c_b)
+fn f(x: i32) -> i32 { return x }
+
+fn main() {}

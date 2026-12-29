@@ -603,7 +603,7 @@
   - `let` 全局只读；`let mut` 支持整体赋值、`mut` 字段赋值、下标赋值与复合赋值；禁止对全局变量（含字段/元素）取 `&` / `&mut`
   - 全局变量不是编译期已知值，不得用于 `const` 上下文或作为其他全局变量的初始化器引用；全局变量不执行 `Drop`，无退出析构；闭包按名字直接访问而非捕获
   - 属性解析、名称解析、类型检查、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 127. `@import`/`@export` 外部函数与标量 ABI
+- [x] 127. `@import`/`@export` 外部函数与标量 ABI
   - `@import(c_symbol) fn ...` 外部 C 函数声明（必须无函数体）
   - `@export(c_symbol) fn ... { ... }` 指定 C 符号导出
   - `@export` 与 `@import` 互斥、`@export` 与 `pub` 正交

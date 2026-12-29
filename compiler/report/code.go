@@ -14,6 +14,8 @@ const (
 	DuplicateDeclaration       Code = "duplicate-declaration"
 	MissingConstInitializer    Code = "missing-const-initializer"
 	InvalidGlobalType          Code = "invalid-global-type"
+	InvalidABIType             Code = "invalid-abi-type"
+	ConflictingAttributes      Code = "conflicting-attributes"
 	ConstEvalError             Code = "const-eval-error"
 	RecursiveType              Code = "recursive-type"
 	InvalidCast                Code = "invalid-cast"
@@ -157,7 +159,7 @@ func CategoryFor(code Code) Category {
 		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
 		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
 		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference, NestedReference,
-		InvalidDeref, InvalidSelfReceiver, InvalidSelfContext, InvalidGlobalType:
+		InvalidDeref, InvalidSelfReceiver, InvalidSelfContext, InvalidGlobalType, InvalidABIType:
 		return CategoryG2
 	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
 		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal, UnusedMustUse:
@@ -185,7 +187,7 @@ func CategoryFor(code Code) Category {
 		return CategoryG12
 	case UnknownPath, DependencyCycle, ImportConflict,
 		UnknownType, UnknownTrait, CyclicTrait, UnknownIdentifier, UnknownVariant,
-		UnknownAttribute, InvalidAttributeArgument, InvalidAttributeTarget:
+		UnknownAttribute, InvalidAttributeArgument, InvalidAttributeTarget, ConflictingAttributes:
 		return CategoryG15
 	default:
 		return CategoryG1
