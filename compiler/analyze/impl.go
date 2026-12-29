@@ -12,9 +12,11 @@ import (
 )
 
 type pendingImplMethod struct {
-	decl   *ast.FnDecl
-	impl   *hir.TraitImpl
-	method *hir.Method
+	decl     *ast.FnDecl
+	impl     *hir.TraitImpl
+	selfType types.Type
+	trait    *hir.Trait
+	method   *hir.Method
 }
 
 func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
@@ -140,7 +142,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			a.globalMethods = append(a.globalMethods, method)
 			pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
 			a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
-				decl: it.Decl, impl: impl, method: method,
+				decl: it.Decl, impl: impl, selfType: target, trait: trait, method: method,
 			})
 		case *ast.ImplAssocType:
 			ta, ok := traitTypes[nameTok.Text]
@@ -206,6 +208,10 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 }
 
 func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDecl, decl *ast.FnDecl, selfType types.Type) (*hir.Function, hir.ReceiverKind) {
+	displayOwner := "inherent"
+	if trait != nil {
+		displayOwner = trait.Name
+	}
 	fn := &hir.Function{
 		Name:           fmt.Sprintf("$method$%d", a.hiddenCounter),
 		NamePos:        decl.Name.Pos,
@@ -213,7 +219,7 @@ func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDe
 		ExplicitResult: decl.Result != nil,
 		Result:         types.UnitType,
 		Pos:            decl.Position(),
-		DisplayName:    trait.Name + "::" + decl.Name.Text + " for " + selfType.String(),
+		DisplayName:    displayOwner + "::" + decl.Name.Text + " for " + selfType.String(),
 	}
 	a.hiddenCounter++
 	if decl.Result != nil {
@@ -382,8 +388,109 @@ func receiverKindName(kind hir.ReceiverKind) string {
 }
 
 func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
-	a.reporter.Report(report.NewError(
-		decl.Impl.Pos, report.UnexpectedToken,
-		"inherent impl is not supported yet",
-	))
+	prevImpl := a.currentImpl
+	prevSelf := a.implSelf
+	prevTrait := a.currentTrait
+	a.currentImpl = nil
+	a.implSelf = nil
+	a.currentTrait = nil
+	target := a.resolveTypeExpr(decl.Target)
+	a.currentImpl = prevImpl
+	a.implSelf = prevSelf
+	a.currentTrait = prevTrait
+	if target == nil {
+		return
+	}
+	if types.Equal(target, types.UnitType) {
+		a.reporter.Report(report.NewError(
+			decl.Target.Position(), report.UnitNotReturnType,
+			"unit is only allowed as a function return type",
+		).WithHelp("implement inherent items on a value type"))
+		return
+	}
+	if !a.isLocalNominal(target) {
+		a.reporter.Report(report.NewError(
+			decl.Target.Position(), report.InherentImplForeign,
+			"inherent impl is only allowed for types defined in the current package",
+		).WithHelp("move this impl into the package that defines the type"))
+		return
+	}
+	a.implSelf = target
+	defer func() {
+		a.currentImpl = prevImpl
+		a.implSelf = prevSelf
+		a.currentTrait = prevTrait
+	}()
+	seen := make(map[string]bool)
+	for _, item := range decl.Items {
+		switch it := item.(type) {
+		case *ast.ImplFn:
+			nameTok := it.Decl.Name
+			if seen[nameTok.Text] {
+				a.reporter.Report(report.NewError(
+					nameTok.Pos, report.DuplicateDeclaration,
+					"inherent item `%s` is already defined in this impl", nameTok.Text,
+				).WithHelp("give each inherent item a unique name"))
+				continue
+			}
+			seen[nameTok.Text] = true
+			if a.findInherentMethod(target, nameTok.Text) != nil {
+				a.reporter.Report(report.NewError(
+					nameTok.Pos, report.DuplicateInherentItem,
+					"type `%s` already has an inherent item named `%s`", target, nameTok.Text,
+				).WithHelp("remove the duplicate or merge the inherent impl blocks"))
+				continue
+			}
+			fn, receiver := a.analyzeImplFnSignature(nil, decl, it.Decl, target)
+			if fn == nil {
+				continue
+			}
+			fn.DisplayName = "inherent " + target.String() + "::" + nameTok.Text
+			method := &hir.Method{
+				Fn:          fn,
+				Name:        nameTok.Text,
+				NamePos:     nameTok.Pos,
+				SelfType:    target,
+				Receiver:    receiver,
+				Inherent:    true,
+				PackagePath: a.packagePath,
+			}
+			pkg.Methods = append(pkg.Methods, method)
+			a.globalMethods = append(a.globalMethods, method)
+			pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+			a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
+				decl: it.Decl, selfType: target, method: method,
+			})
+		default:
+			pos := item.Position()
+			switch it := item.(type) {
+			case *ast.ImplAssocType:
+				pos = it.Type.Pos
+			case *ast.ImplConst:
+				pos = it.Const.Pos
+			}
+			a.reporter.Report(report.NewError(
+				pos, report.InvalidInherentItem,
+				"inherent impl can only contain functions",
+			).WithHelp("use an associated function or method; associated types/constants require a trait impl"))
+		}
+	}
+}
+
+func (a *Analyzer) isLocalNominal(t types.Type) bool {
+	for _, sym := range a.typeSymbols {
+		if sym.nominal != nil && types.Equal(sym.nominal, t) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) findInherentMethod(selfType types.Type, name string) *hir.Method {
+	for _, m := range a.globalMethods {
+		if m.Inherent && m.Name == name && types.Equal(m.SelfType, selfType) {
+			return m
+		}
+	}
+	return nil
 }

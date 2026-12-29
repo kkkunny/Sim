@@ -92,6 +92,9 @@ const (
 	MissingTraitItem         Code = "missing-trait-item"
 	UnknownTraitItem         Code = "unknown-trait-item"
 	TraitSignatureMismatch   Code = "trait-signature-mismatch"
+	InherentImplForeign      Code = "inherent-impl-foreign"
+	InvalidInherentItem      Code = "invalid-inherent-item"
+	DuplicateInherentItem    Code = "duplicate-inherent-item"
 	UnusedMustUse            Code = "unused-must-use"
 )
 
@@ -147,7 +150,7 @@ func CategoryFor(code Code) Category {
 	case PrivateItem, PrivateField, MissingField, UnknownField,
 		InvalidFieldAccess, NotStruct:
 		return CategoryG8
-	case MissingTraitItem, UnknownTraitItem, TraitSignatureMismatch:
+	case MissingTraitItem, UnknownTraitItem, TraitSignatureMismatch, InherentImplForeign, InvalidInherentItem, DuplicateInherentItem:
 		return CategoryG10
 	case MissingZeroValue:
 		return CategoryG9

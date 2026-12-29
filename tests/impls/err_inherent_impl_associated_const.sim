@@ -1,0 +1,10 @@
+// 测试内容：固有 impl 只能包含函数，不能包含关联常量
+// 期望：编译错误 invalid-inherent-item，位置覆盖 const
+//@ error invalid-inherent-item
+type Point struct {}
+
+impl Point {
+    ⟦const⟧ CAP: i32 = 1
+}
+
+fn main() {}

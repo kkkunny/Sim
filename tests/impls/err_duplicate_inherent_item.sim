@@ -1,0 +1,14 @@
+// 测试内容：同一类型的固有 impl 项不能跨 impl 块重复定义
+// 期望：编译错误 duplicate-inherent-item，位置覆盖重复项名
+//@ error duplicate-inherent-item
+type Point struct {}
+
+impl Point {
+    fn value(self: &Self) {}
+}
+
+impl Point {
+    fn ⟦value⟧(self: &Self) {}
+}
+
+fn main() {}

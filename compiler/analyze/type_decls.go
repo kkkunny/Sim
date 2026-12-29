@@ -164,7 +164,7 @@ func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
 
 func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) types.Type {
 	if name.Kind == token.SelfType {
-		if a.currentTrait == nil && a.currentImpl == nil {
+		if a.currentTrait == nil && a.currentImpl == nil && a.implSelf == nil {
 			a.reporter.Report(report.NewError(
 				name.Pos, report.InvalidSelfContext,
 				"`Self` is only allowed inside trait or impl declarations",

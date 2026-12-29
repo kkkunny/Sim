@@ -1,0 +1,14 @@
+// 测试内容：同一本地类型可拆分多个固有 impl 块，只要项名不重复
+// 期望：编译并运行成功
+//@ run
+type Point struct {}
+
+impl Point {
+    fn first(self: &Self) {}
+}
+
+impl Point {
+    fn second(self: &Self) {}
+}
+
+fn main() {}

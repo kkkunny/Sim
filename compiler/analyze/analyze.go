@@ -336,8 +336,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		prevSelf := a.implSelf
 		prevTrait := a.currentTrait
 		a.currentImpl = item.impl
-		a.implSelf = item.impl.SelfType
-		a.currentTrait = item.impl.Trait
+		a.implSelf = item.selfType
+		a.currentTrait = item.trait
 		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
 		a.currentImpl = prevImpl
 		a.implSelf = prevSelf

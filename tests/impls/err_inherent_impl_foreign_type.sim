@@ -1,0 +1,10 @@
+// 测试内容：固有 impl 只能为当前包定义的类型编写
+// 期望：编译错误 inherent-impl-foreign，位置覆盖外部类型
+//@ error inherent-impl-foreign
+impl ⟦i32⟧ {
+    fn value(self: Self) -> i32 {
+        return 0
+    }
+}
+
+fn main() {}
