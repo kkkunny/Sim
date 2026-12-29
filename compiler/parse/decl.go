@@ -253,11 +253,16 @@ func (p *Parser) parseTraitMethodSig() *ast.FnDecl {
 			return nil
 		}
 	}
+	var body *ast.Block
 	if p.current.Kind == token.LBrace {
-		p.unexpected("a trait method signature without a body")
-		return nil
+		lbrace := p.current
+		p.advance()
+		body = p.parseBlock(lbrace)
+		if p.failed {
+			return nil
+		}
 	}
-	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result}
+	return &ast.FnDecl{Fn: fn, Name: name, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Body: body}
 }
 
 func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {

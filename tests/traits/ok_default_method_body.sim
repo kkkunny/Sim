@@ -1,0 +1,11 @@
+// 测试内容：trait 方法可以带默认实现体，并在体内使用 self 接收者
+// 期望：编译并运行成功
+//@ run
+trait Answer {
+    fn answer(self: &Self) -> i32 {
+        return 42
+    }
+    fn noop(self: &Self) {}
+}
+
+fn main() {}

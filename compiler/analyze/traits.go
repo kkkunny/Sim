@@ -14,6 +14,12 @@ type traitSymbol struct {
 	resolved bool
 }
 
+type pendingTraitMethod struct {
+	decl   *ast.FnDecl
+	trait  *hir.Trait
+	method *hir.TraitMethod
+}
+
 func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 	if sym == nil || sym.resolved {
 		return
@@ -39,7 +45,13 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 		seen[decl.Name.Text] = true
 		fn, receiver := a.analyzeTraitMethodSignature(sym.hir, decl)
 		if fn != nil {
-			sym.hir.Methods = append(sym.hir.Methods, &hir.TraitMethod{Fn: fn, Receiver: receiver})
+			method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: decl.Body != nil}
+			sym.hir.Methods = append(sym.hir.Methods, method)
+			if decl.Body != nil {
+				a.pendingTraitMethods = append(a.pendingTraitMethods, pendingTraitMethod{
+					decl: decl, trait: sym.hir, method: method,
+				})
+			}
 		}
 	}
 }

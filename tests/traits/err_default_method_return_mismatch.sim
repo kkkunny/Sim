@@ -1,0 +1,10 @@
+// 测试内容：trait 默认方法体同样检查返回类型
+// 期望：编译错误 return-type-mismatch，位置覆盖返回表达式
+//@ error return-type-mismatch
+trait Answer {
+    fn answer(self: &Self) -> i32 {
+        return ⟦true⟧
+    }
+}
+
+fn main() {}

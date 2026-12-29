@@ -18,31 +18,32 @@ type loopInfo struct {
 }
 
 type Analyzer struct {
-	reporter        *report.Reporter
-	scope           *localScope
-	functions       map[string]*hir.Function
-	consts          map[string]*constSymbol
-	constsOrder     []*constSymbol
-	typeSymbols     map[string]*typeSymbol
-	typeOrder       []*typeSymbol
-	traitSymbols    map[string]*traitSymbol
-	traitOrder      []*traitSymbol
-	packagePath     string
-	projectPackages map[string]*packageExports
-	imports         map[string]*packageExports
-	globConsts      map[string]*hir.Const
-	globTypes       map[string]types.Type
-	globFunctions   map[string]*hir.Function
-	constMode       bool
-	currentFunction *hir.Function
-	currentTrait    *hir.Trait
-	loops           []*loopInfo
-	hiddenFunctions []*hir.Function
-	zeroFunctions   map[types.Type]*hir.Function
-	hiddenCounter   int
-	closureParents  map[*hir.Function]*hir.Function
-	captures        map[*hir.Function]map[*hir.Local]*hir.Capture
-	indirectDepth   int
+	reporter            *report.Reporter
+	scope               *localScope
+	functions           map[string]*hir.Function
+	consts              map[string]*constSymbol
+	constsOrder         []*constSymbol
+	typeSymbols         map[string]*typeSymbol
+	typeOrder           []*typeSymbol
+	traitSymbols        map[string]*traitSymbol
+	traitOrder          []*traitSymbol
+	packagePath         string
+	projectPackages     map[string]*packageExports
+	imports             map[string]*packageExports
+	globConsts          map[string]*hir.Const
+	globTypes           map[string]types.Type
+	globFunctions       map[string]*hir.Function
+	constMode           bool
+	currentFunction     *hir.Function
+	currentTrait        *hir.Trait
+	pendingTraitMethods []pendingTraitMethod
+	loops               []*loopInfo
+	hiddenFunctions     []*hir.Function
+	zeroFunctions       map[types.Type]*hir.Function
+	hiddenCounter       int
+	closureParents      map[*hir.Function]*hir.Function
+	captures            map[*hir.Function]map[*hir.Local]*hir.Capture
+	indirectDepth       int
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -74,6 +75,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.typeOrder = nil
 	a.traitSymbols = make(map[string]*traitSymbol)
 	a.traitOrder = nil
+	a.pendingTraitMethods = nil
 	a.constsOrder = nil
 	a.hiddenFunctions = nil
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
@@ -302,6 +304,13 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		if sym.state == constUnvisited {
 			a.resolveConst(sym)
 		}
+	}
+
+	for _, item := range a.pendingTraitMethods {
+		prevTrait := a.currentTrait
+		a.currentTrait = item.trait
+		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
+		a.currentTrait = prevTrait
 	}
 
 	for _, item := range pendingFns {

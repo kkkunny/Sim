@@ -174,7 +174,7 @@
 - [x] 125. `trait` 声明（引入 `trait` 关键字与 trait 体）
 - [x] 126. 方法接收者 `self: Self` / `self: &Self` / `self: &mut Self`（引入 `self`/`Self` 关键字）
 - [x] 127. `self`/`Self` 上下文合法性检查：只在 trait/impl 方法/约束合法，其他位置报错
-- [ ] 128. trait 默认方法实现块
+- [x] 128. trait 默认方法实现块
 - [ ] 129. 关联类型 `type Item [: Bounds]`（引入 trait 内 `type` 项与 bounds）
 - [ ] 130. 关联常量 `const NAME: Type [= Expr]`（引入 trait/impl 内 `const` 项）
 - [ ] 131. 父 trait 声明 `trait Ord: PartialOrd & Eq`（复用 `&` 作为约束连接）
