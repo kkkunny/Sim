@@ -359,12 +359,13 @@ func (a *Analyzer) finishMethodCall(expr *ast.CallExpr, method *hir.Method, recv
 	args = append(args, recvArg)
 	for i, argExpr := range argExprs {
 		param := fn.Params[i+1]
-		value, _ := a.analyzeExprWith(argExpr, expectation{
+		value, valueType := a.analyzeExprWith(argExpr, expectation{
 			typ:    param.Local.Type,
 			pos:    param.Pos,
 			reason: fmt.Sprintf("parameter `%s` of `%s` has type `%s` here", param.Local.Name, method.Name, param.Local.Type),
 			code:   report.ArgumentTypeMismatch,
 		})
+		value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, param.Local.Type)
 		args = append(args, value)
 	}
 	return &hir.CallExpr{
@@ -392,7 +393,10 @@ func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir
 		}
 		return recv, true
 	case hir.ReceiverShared:
-		if _, isRef := recvType.(*types.Ref); isRef {
+		if ref, isRef := recvType.(*types.Ref); isRef {
+			if ref.Mutable {
+				return a.makeRefReborrow(pos, recv, ref, paramType), true
+			}
 			return recv, true
 		}
 		if !isPlaceExpr(recvAST) {
@@ -412,7 +416,7 @@ func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir
 				).WithHelp("obtain a mutable binding or `&mut` reference"))
 				return nil, false
 			}
-			return recv, true
+			return a.makeRefReborrow(pos, recv, ref, paramType), true
 		}
 		if !a.isMutableHIRPlace(recv) {
 			a.reporter.Report(report.NewError(

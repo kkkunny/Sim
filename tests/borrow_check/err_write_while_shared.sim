@@ -1,0 +1,10 @@
+// 测试内容：共享借用活跃期间不能写入所有者
+// 期望：编译错误 borrow-conflict，位置覆盖赋值目标
+//@ error borrow-conflict
+fn main() {
+    let mut x: i32 = 1
+    let r: &i32 = &x
+    ⟦x⟧ = 2
+    let _ = r
+    {}
+}

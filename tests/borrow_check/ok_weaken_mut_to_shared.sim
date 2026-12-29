@@ -1,0 +1,22 @@
+// 测试内容：&mut T 在实参和赋值处可隐式弱化为 &T
+// 期望：编译并运行成功
+//@ run
+fn read(p: &i32) -> i32 {
+    return *p
+}
+
+fn main() {
+    let mut x: i32 = 5
+    let m: &mut i32 = &mut x
+    let s: &i32 = m
+    let v: i32 = read(m) + *s
+    *m = 6
+    let z: i32 = read(m)
+    let ok: bool = v == 10 && z == 6
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

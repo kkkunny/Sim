@@ -1,0 +1,21 @@
+// 测试内容：&mut T 作为函数实参自动重借用，不移动原引用且调用后可继续使用
+// 期望：编译并运行成功
+//@ run
+fn inc(p: &mut i32) {
+    *p = *p + 1
+}
+
+fn main() {
+    let mut x: i32 = 10
+    let r: &mut i32 = &mut x
+    inc(r)
+    inc(r)
+    let v: i32 = *r
+    let ok: bool = v == 12 && x == 12
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

@@ -1,0 +1,11 @@
+// 测试内容：边界：可变重借用的子借用活跃时不能继续使用父引用
+// 期望：编译错误 borrow-conflict，位置覆盖父引用解引用写目标
+//@ error borrow-conflict
+fn main() {
+    let mut x: i32 = 1
+    let r: &mut i32 = &mut x
+    let t: &mut i32 = &mut *r
+    ⟦*r⟧ = 2
+    *t = 3
+    {}
+}

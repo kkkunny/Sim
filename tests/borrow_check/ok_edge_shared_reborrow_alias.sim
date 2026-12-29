@@ -1,0 +1,17 @@
+// 测试内容：边界：对共享引用多次重借用可共存且不产生嵌套引用类型
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let x: i32 = 1
+    let r: &i32 = &x
+    let a: &i32 = &r
+    let b: &i32 = &r
+    let v: i32 = *a + *b
+    let ok: bool = v == 2
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

@@ -1,0 +1,11 @@
+// 测试内容：借用活跃期间不能移动所有者
+// 期望：编译错误 borrow-conflict，位置覆盖移动的源表达式
+//@ error borrow-conflict
+fn main() {
+    let s: str = "x"
+    let r: &str = &s
+    let t: str = ⟦s⟧
+    let _ = r
+    let _ = t
+    {}
+}

@@ -1,0 +1,16 @@
+// 测试内容：边界：赋值右值使用共享引用后，最后一次使用结束即可写回所有者
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut x: i32 = 1
+    let r: &i32 = &x
+    let v: i32 = *r
+    x = *r
+    let ok: bool = v == 1 && x == 1
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

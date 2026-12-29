@@ -11,14 +11,14 @@ import (
 func (a *Analyzer) adaptParam(pos ast.Expr, value hir.Expr, valueType types.Type, paramType types.Type) (hir.Expr, bool) {
 	if ref, ok := paramType.(*types.Ref); ok {
 		if actualRef, ok := valueType.(*types.Ref); ok {
-			if actualRef.Mutable || !ref.Mutable {
-				return value, true
+			if !actualRef.Mutable && ref.Mutable {
+				a.reporter.Report(report.NewError(
+					pos.Position(), report.InvalidReceiver,
+					"cannot pass shared reference `%s` where `%s` is required", valueType, paramType,
+				))
+				return nil, false
 			}
-			a.reporter.Report(report.NewError(
-				pos.Position(), report.InvalidReceiver,
-				"cannot pass shared reference `%s` where `%s` is required", valueType, paramType,
-			))
-			return nil, false
+			return a.adaptCallRefArg(pos.Position(), value, valueType, paramType)
 		}
 		if !isPlaceExpr(pos) {
 			a.reporter.Report(report.NewError(

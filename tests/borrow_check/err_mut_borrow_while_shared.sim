@@ -1,0 +1,11 @@
+// 测试内容：共享借用活跃期间不能取得独占可变借用
+// 期望：编译错误 borrow-conflict，位置覆盖冲突的可变借用表达式
+//@ error borrow-conflict
+fn main() {
+    let mut x: i32 = 1
+    let r: &i32 = &x
+    let m: &mut i32 = ⟦&mut x⟧
+    let _ = r
+    let _ = m
+    {}
+}

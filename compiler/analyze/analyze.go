@@ -368,6 +368,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
 	a.checkMoves(pkg)
+	a.checkBorrows(pkg)
 	a.insertDrops(pkg)
 	return pkg
 }

@@ -1,0 +1,399 @@
+package analyze
+
+import (
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+type liveSet map[*hir.Local]bool
+
+func newLiveSet() liveSet { return make(liveSet) }
+
+func cloneLive(s liveSet) liveSet {
+	out := make(liveSet, len(s))
+	for k := range s {
+		out[k] = true
+	}
+	return out
+}
+
+func liveAdd(s liveSet, local *hir.Local) {
+	if local != nil {
+		s[local] = true
+	}
+}
+
+func liveUnion(a, b liveSet) liveSet {
+	out := make(liveSet, len(a)+len(b))
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
+}
+
+func liveRemove(s liveSet, local *hir.Local) {
+	delete(s, local)
+}
+
+func liveEqual(a, b liveSet) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
+
+type liveCtx struct {
+	breakLive    liveSet
+	continueLive liveSet
+}
+
+type liveChecker struct {
+	stmtLiveOut map[hir.Stmt]liveSet
+	exprLiveOut map[hir.Expr]liveSet
+}
+
+func newLiveChecker() *liveChecker {
+	return &liveChecker{
+		stmtLiveOut: make(map[hir.Stmt]liveSet),
+		exprLiveOut: make(map[hir.Expr]liveSet),
+	}
+}
+
+func isRefLocal(local *hir.Local) bool {
+	if local == nil || local.Type == nil {
+		return false
+	}
+	_, ok := local.Type.(*types.Ref)
+	return ok
+}
+
+func (lc *liveChecker) computeFunction(fn *hir.Function) {
+	if fn == nil || fn.Body == nil {
+		return
+	}
+	lc.stmtLiveOut = make(map[hir.Stmt]liveSet)
+	lc.exprLiveOut = make(map[hir.Expr]liveSet)
+	ctx := liveCtx{breakLive: newLiveSet(), continueLive: newLiveSet()}
+	lc.block(fn.Body, newLiveSet(), ctx)
+}
+
+func (lc *liveChecker) recordExpr(expr hir.Expr, out liveSet) {
+	if expr == nil {
+		return
+	}
+	lc.exprLiveOut[expr] = cloneLive(out)
+}
+
+func (lc *liveChecker) recordStmt(stmt hir.Stmt, out liveSet) {
+	if stmt == nil {
+		return
+	}
+	lc.stmtLiveOut[stmt] = cloneLive(out)
+}
+
+func (lc *liveChecker) block(block *hir.Block, liveOut liveSet, ctx liveCtx) liveSet {
+	if block == nil {
+		return cloneLive(liveOut)
+	}
+	cur := cloneLive(liveOut)
+	for i := len(block.Stmts) - 1; i >= 0; i-- {
+		cur = lc.stmt(block.Stmts[i], cur, ctx)
+	}
+	return cur
+}
+
+func (lc *liveChecker) stmt(stmt hir.Stmt, liveOut liveSet, ctx liveCtx) liveSet {
+	if stmt == nil {
+		return cloneLive(liveOut)
+	}
+	switch s := stmt.(type) {
+	case *hir.BlockStmt:
+		lc.recordStmt(stmt, liveOut)
+		return lc.block(s.Block, liveOut, ctx)
+	case *hir.LetStmt:
+		lc.recordStmt(stmt, liveOut)
+		out := cloneLive(liveOut)
+		liveRemove(out, s.Local)
+		if s.Init == nil {
+			return out
+		}
+		return lc.expr(s.Init, out, ctx)
+	case *hir.DiscardStmt:
+		lc.recordStmt(stmt, liveOut)
+		if s.Value == nil {
+			return cloneLive(liveOut)
+		}
+		out := liveOut
+		if !exprFlow(s.Value).canFallthrough {
+			out = newLiveSet()
+		}
+		return lc.expr(s.Value, out, ctx)
+	case *hir.ExprStmt:
+		lc.recordStmt(stmt, liveOut)
+		if s.Value == nil {
+			return cloneLive(liveOut)
+		}
+		out := liveOut
+		if !exprFlow(s.Value).canFallthrough {
+			out = newLiveSet()
+		}
+		return lc.expr(s.Value, out, ctx)
+	case *hir.ReturnStmt:
+		lc.recordStmt(stmt, newLiveSet())
+		if s.Value == nil {
+			return newLiveSet()
+		}
+		return lc.expr(s.Value, newLiveSet(), ctx)
+	case *hir.BreakStmt:
+		out := cloneLive(ctx.breakLive)
+		lc.recordStmt(stmt, out)
+		if s.Value == nil {
+			return out
+		}
+		return lc.expr(s.Value, out, ctx)
+	case *hir.ContinueStmt:
+		out := cloneLive(ctx.continueLive)
+		lc.recordStmt(stmt, out)
+		return out
+	case *hir.DropStmt:
+		lc.recordStmt(stmt, liveOut)
+		return cloneLive(liveOut)
+	default:
+		lc.recordStmt(stmt, liveOut)
+		return cloneLive(liveOut)
+	}
+}
+
+func (lc *liveChecker) expr(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
+	if expr == nil {
+		return cloneLive(liveOut)
+	}
+	switch expr.(type) {
+	case *hir.BlockExpr, *hir.IfExpr, *hir.MatchExpr, *hir.ForExpr:
+		if !exprFlow(expr).canFallthrough {
+			liveOut = newLiveSet()
+		}
+	}
+	lc.recordExpr(expr, liveOut)
+	switch e := expr.(type) {
+	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef,
+		*hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef:
+		return cloneLive(liveOut)
+	case *hir.LocalRef:
+		out := cloneLive(liveOut)
+		if isRefLocal(e.Local) {
+			liveAdd(out, e.Local)
+		}
+		return out
+	case *hir.FieldExpr:
+		return lc.place(e, liveOut, ctx)
+	case *hir.IndexExpr:
+		out := cloneLive(liveOut)
+		if !e.IsTuple && e.Index != nil {
+			out = lc.expr(e.Index, out, ctx)
+		}
+		return lc.place(e.Base, out, ctx)
+	case *hir.DerefExpr:
+		return lc.expr(e.Value, liveOut, ctx)
+	case *hir.BorrowExpr:
+		return lc.place(e.Value, liveOut, ctx)
+	case *hir.AssignExpr:
+		out := cloneLive(liveOut)
+		if lr, ok := e.Target.(*hir.LocalRef); ok && isRefLocal(lr.Local) {
+			liveRemove(out, lr.Local)
+		}
+		targetOut := lc.place(e.Target, out, ctx)
+		if e.Value == nil {
+			return targetOut
+		}
+		return lc.expr(e.Value, targetOut, ctx)
+	case *hir.CallExpr:
+		out := cloneLive(liveOut)
+		for i := len(e.Args) - 1; i >= 0; i-- {
+			out = lc.expr(e.Args[i], out, ctx)
+		}
+		if e.CalleeValue != nil {
+			out = lc.expr(e.CalleeValue, out, ctx)
+		}
+		return out
+	case *hir.BinaryExpr:
+		out := lc.expr(e.Right, liveOut, ctx)
+		return lc.expr(e.Left, out, ctx)
+	case *hir.LogicalExpr:
+		out := lc.expr(e.Right, liveOut, ctx)
+		return lc.expr(e.Left, out, ctx)
+	case *hir.UnaryExpr:
+		return lc.expr(e.Operand, liveOut, ctx)
+	case *hir.CastExpr:
+		return lc.expr(e.Value, liveOut, ctx)
+	case *hir.TupleLit:
+		out := cloneLive(liveOut)
+		for i := len(e.Elems) - 1; i >= 0; i-- {
+			out = lc.expr(e.Elems[i], out, ctx)
+		}
+		return out
+	case *hir.ArrayLit:
+		out := cloneLive(liveOut)
+		for i := len(e.Elems) - 1; i >= 0; i-- {
+			out = lc.expr(e.Elems[i], out, ctx)
+		}
+		return out
+	case *hir.StructLit:
+		out := cloneLive(liveOut)
+		for i := len(e.Fields) - 1; i >= 0; i-- {
+			out = lc.expr(e.Fields[i], out, ctx)
+		}
+		return out
+	case *hir.EnumLit:
+		if e.Payload == nil {
+			return cloneLive(liveOut)
+		}
+		return lc.expr(e.Payload, liveOut, ctx)
+	case *hir.BlockExpr:
+		return lc.block(e.Block, liveOut, ctx)
+	case *hir.IfExpr:
+		thenOut := liveOut
+		if !blockFlow(e.Then).canFallthrough {
+			thenOut = newLiveSet()
+		}
+		thenIn := lc.block(e.Then, thenOut, ctx)
+		elseIn := cloneLive(liveOut)
+		if e.Else != nil {
+			elseOut := liveOut
+			if !exprFlow(e.Else).canFallthrough {
+				elseOut = newLiveSet()
+			}
+			elseIn = lc.expr(e.Else, elseOut, ctx)
+		}
+		condOut := liveUnion(thenIn, elseIn)
+		if e.Cond == nil {
+			return condOut
+		}
+		return lc.expr(e.Cond, condOut, ctx)
+	case *hir.MatchExpr:
+		armUnion := newLiveSet()
+		for _, arm := range e.Arms {
+			armOut := liveOut
+			if arm.Value != nil && !exprFlow(arm.Value).canFallthrough {
+				armOut = newLiveSet()
+			}
+			armIn := newLiveSet()
+			if arm.Value != nil {
+				armIn = lc.expr(arm.Value, armOut, ctx)
+			} else {
+				armIn = cloneLive(armOut)
+			}
+			for _, local := range patternRefLocals(arm.Pattern) {
+				liveRemove(armIn, local)
+			}
+			armUnion = liveUnion(armUnion, armIn)
+		}
+		if e.Scrutinee == nil {
+			return armUnion
+		}
+		return lc.expr(e.Scrutinee, armUnion, ctx)
+	case *hir.ForExpr:
+		return lc.forExpr(e, liveOut, ctx)
+	}
+	return cloneLive(liveOut)
+}
+
+func patternRefLocals(pattern hir.Pattern) []*hir.Local {
+	var out []*hir.Local
+	var visit func(hir.Pattern)
+	visit = func(p hir.Pattern) {
+		if p == nil {
+			return
+		}
+		switch p := p.(type) {
+		case *hir.BindingPattern:
+			if isRefLocal(p.Local) {
+				out = append(out, p.Local)
+			}
+		case *hir.TuplePattern:
+			for _, elem := range p.Elems {
+				visit(elem)
+			}
+		case *hir.VariantPattern:
+			visit(p.Payload)
+		}
+	}
+	visit(pattern)
+	return out
+}
+
+func (lc *liveChecker) place(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
+	if expr == nil {
+		return cloneLive(liveOut)
+	}
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		lc.recordExpr(expr, liveOut)
+		return cloneLive(liveOut)
+	case *hir.FieldExpr:
+		lc.recordExpr(expr, liveOut)
+		if e.AutoDeref {
+			return lc.expr(e.Base, liveOut, ctx)
+		}
+		return lc.place(e.Base, liveOut, ctx)
+	case *hir.IndexExpr:
+		lc.recordExpr(expr, liveOut)
+		out := cloneLive(liveOut)
+		if !e.IsTuple && e.Index != nil {
+			out = lc.expr(e.Index, out, ctx)
+		}
+		return lc.place(e.Base, out, ctx)
+	case *hir.DerefExpr:
+		lc.recordExpr(expr, liveOut)
+		return lc.expr(e.Value, liveOut, ctx)
+	default:
+		return lc.expr(expr, liveOut, ctx)
+	}
+}
+
+func (lc *liveChecker) forExpr(e *hir.ForExpr, liveOut liveSet, ctx liveCtx) liveSet {
+	after := cloneLive(liveOut)
+	if !e.Infinite {
+		bodyIn := cloneLive(after)
+		condIn := cloneLive(after)
+		prevCond := liveSet(nil)
+		for iter := 0; iter < 64; iter++ {
+			condOut := liveUnion(bodyIn, after)
+			condIn = lc.expr(e.Cond, condOut, ctx)
+			bodyCtx := liveCtx{breakLive: after, continueLive: condIn}
+			newBodyIn := lc.block(e.Body, condIn, bodyCtx)
+			converged := liveEqual(newBodyIn, bodyIn) && prevCond != nil && liveEqual(condIn, prevCond)
+			prevCond = cloneLive(condIn)
+			bodyIn = newBodyIn
+			if converged {
+				break
+			}
+		}
+		condOut := liveUnion(bodyIn, after)
+		condIn = lc.expr(e.Cond, condOut, ctx)
+		bodyCtx := liveCtx{breakLive: after, continueLive: condIn}
+		_ = lc.block(e.Body, condIn, bodyCtx)
+		return condIn
+	}
+	bodyIn := cloneLive(after)
+	for iter := 0; iter < 64; iter++ {
+		bodyCtx := liveCtx{breakLive: after, continueLive: bodyIn}
+		newBodyIn := lc.block(e.Body, bodyIn, bodyCtx)
+		if liveEqual(newBodyIn, bodyIn) {
+			bodyIn = newBodyIn
+			break
+		}
+		bodyIn = newBodyIn
+	}
+	bodyCtx := liveCtx{breakLive: after, continueLive: bodyIn}
+	_ = lc.block(e.Body, bodyIn, bodyCtx)
+	return bodyIn
+}

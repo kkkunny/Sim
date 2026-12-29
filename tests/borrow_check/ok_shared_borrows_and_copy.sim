@@ -1,0 +1,19 @@
+// 测试内容：多个共享借用可共存，&T 复制出的别名仍指向同一所有者
+// 期望：编译并运行成功
+//@ run
+fn read(r: &i32) -> i32 {
+    return *r
+}
+
+fn main() {
+    let x: i32 = 7
+    let a: &i32 = &x
+    let b: &i32 = &x
+    let c: &i32 = a
+    let v: i32 = *a + *b + *c + read(&x)
+    if v != 28 {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

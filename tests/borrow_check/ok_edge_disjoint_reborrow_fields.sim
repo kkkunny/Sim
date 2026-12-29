@@ -1,0 +1,23 @@
+// 测试内容：边界：通过 &mut 引用重借用的互不重叠字段可同时读写
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    mut a: i32,
+    mut b: i32,
+}
+
+fn main() {
+    let mut p = Pair { a: 1, b: 2 }
+    let r: &mut Pair = &mut p
+    let a: &mut i32 = &mut r.a
+    let b: &mut i32 = &mut r.b
+    *a = 3
+    *b = 4
+    let ok: bool = p.a == 3 && p.b == 4
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

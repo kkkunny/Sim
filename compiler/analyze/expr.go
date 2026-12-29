@@ -6,6 +6,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -226,9 +227,58 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 
 	if expectedType != nil && actual != nil && !types.Equal(actual, expectedType) &&
 		!types.IsNever(actual) && !mark.Changed() {
-		a.reportTypeMismatch(expr.Position(), expected, actual)
+		if coerced, ok := a.coerceImplicitRef(expr.Position(), result, actual, expectedType); ok {
+			result = coerced
+			actual = expectedType
+		} else {
+			a.reportTypeMismatch(expr.Position(), expected, actual)
+		}
 	}
 	return result, actual
+}
+
+// coerceImplicitRef 实现 D16 的 &mut T -> &T 引用弱化。
+func (a *Analyzer) coerceImplicitRef(pos reader.Position, value hir.Expr, actual, expected types.Type) (hir.Expr, bool) {
+	if value == nil {
+		return nil, false
+	}
+	actualRef, ok := actual.(*types.Ref)
+	if !ok || !actualRef.Mutable {
+		return nil, false
+	}
+	expectedRef, ok := expected.(*types.Ref)
+	if !ok || expectedRef.Mutable || !types.Equal(actualRef.Elem, expectedRef.Elem) {
+		return nil, false
+	}
+	return a.makeRefReborrow(pos, value, actualRef, expected), true
+}
+
+// makeRefReborrow 为引用实参自动重借用或弱化生成显式 HIR 重借用节点。
+func (a *Analyzer) makeRefReborrow(pos reader.Position, value hir.Expr, source *types.Ref, target types.Type) hir.Expr {
+	deref := &hir.DerefExpr{Pos: pos, Value: value, Type: source.Elem, Mutable: source.Mutable}
+	return &hir.BorrowExpr{Pos: pos, Value: deref, Type: target}
+}
+
+// adaptCallRefArg 处理函数/方法实参位置的引用自动重借用与弱化。
+func (a *Analyzer) adaptCallRefArg(pos reader.Position, value hir.Expr, valueType, paramType types.Type) (hir.Expr, bool) {
+	if value == nil {
+		return nil, true
+	}
+	want, ok := paramType.(*types.Ref)
+	if !ok {
+		return value, true
+	}
+	actual, ok := valueType.(*types.Ref)
+	if !ok || !types.Equal(actual.Elem, want.Elem) {
+		return value, true
+	}
+	if !actual.Mutable {
+		return value, true
+	}
+	if _, isBorrow := value.(*hir.BorrowExpr); isBorrow {
+		return value, true
+	}
+	return a.makeRefReborrow(pos, value, actual, paramType), true
 }
 
 func (a *Analyzer) analyzeBlockExpr(expr *ast.BlockExpr, expected expectation) (hir.Expr, types.Type) {
@@ -405,7 +455,10 @@ func (a *Analyzer) analyzeCallValue(expr *ast.CallExpr, callee hir.Expr, ft *typ
 				code:   report.ArgumentTypeMismatch,
 			}
 		}
-		value, _ := a.analyzeExprWith(argExpr, arg)
+		value, valueType := a.analyzeExprWith(argExpr, arg)
+		if i < len(ft.Params) {
+			value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, ft.Params[i])
+		}
 		args[i] = value
 	}
 	if len(expr.Args) != len(ft.Params) {
@@ -440,7 +493,10 @@ func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displ
 				code:   report.ArgumentTypeMismatch,
 			}
 		}
-		value, _ := a.analyzeExprWith(argExpr, arg)
+		value, valueType := a.analyzeExprWith(argExpr, arg)
+		if i < len(fn.Params) {
+			value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, fn.Params[i].Local.Type)
+		}
 		args[i] = value
 	}
 	if len(expr.Args) != len(fn.Params) {

@@ -113,6 +113,7 @@ const (
 	CopyDropConflict           Code = "copy-drop-conflict"
 	UseAfterMove               Code = "use-after-move"
 	InvalidMove                Code = "invalid-move"
+	BorrowConflict             Code = "borrow-conflict"
 	UnusedMustUse              Code = "unused-must-use"
 )
 
@@ -162,7 +163,7 @@ func CategoryFor(code Code) Category {
 	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
 		return CategoryG6
 	case ImmutableAssignment, ImmutableFieldAssignment, InvalidAssignmentTarget,
-		InvalidBorrowPlace, ImmutableBorrow, UseAfterMove, InvalidMove:
+		InvalidBorrowPlace, ImmutableBorrow, UseAfterMove, InvalidMove, BorrowConflict:
 		return CategoryG4
 	case ReturnTypeMismatch, MissingReturn, MissingMain,
 		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:
