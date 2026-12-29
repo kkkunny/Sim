@@ -52,7 +52,24 @@ type Target struct {
 
 // Options 是单个编译会话的配置，由 CLI 构造并贯通 driver/分析/lowering/后端。
 type Options struct {
-	// ProjectRoot 是主包所在目录，包路径相对它解析
+	// ProjectRoot 是主包所在目录，包路径相对它解析。
 	ProjectRoot string
-	Target      Target
+	// StdRoot 是标准库根目录（其下为 prelude/、io/ 等包目录）；为空时使用随编译器内嵌的标准库。
+	StdRoot string
+	// Prelude 是自动导入每个包的标准库包路径列表；为空时默认导入 std/prelude。
+	Prelude []string
+	Target  Target
+}
+
+// DefaultPreludePaths 返回默认的标准库预导入包路径。
+func DefaultPreludePaths() []string {
+	return []string{"std/prelude"}
+}
+
+// EffectivePreludePaths 返回配置生效的预导入包路径列表。
+func (o Options) EffectivePreludePaths() []string {
+	if len(o.Prelude) == 0 {
+		return DefaultPreludePaths()
+	}
+	return append([]string(nil), o.Prelude...)
 }

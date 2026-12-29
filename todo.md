@@ -641,7 +641,7 @@
 ## 13. 标准库 **[基础→进阶]**
 
 ### 13.1 模块与 prelude
-- [ ] 132. `std::prelude` 自动导入与标准库根目录
+- [x] 132. `std::prelude` 自动导入与标准库根目录
   - `std::prelude` 自动导入每个包（`Option`/`Result`/常用 trait/`panic`/基础类型 trait 实现）
   - `Option::<T>`/`Result::<T, E>`/`Ordering` 在 `std` 中声明并导出到 prelude
   - 标准库根目录与项目根解耦：`Options` 区分项目根、std 根与预导入路径，支持标准库随编译器分发而非依赖项目目录下的 `std/`

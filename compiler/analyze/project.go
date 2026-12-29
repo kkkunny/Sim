@@ -81,10 +81,22 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 
 // AnalyzePackages 按依赖优先顺序分析多个包并合并为可供后端的程序
 func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Program {
+	return AnalyzePackagesWithPrelude(inputs, nil, reporter)
+}
+
+// AnalyzePackagesWithPrelude 分析多个包，并把指定包路径的公开声明自动导入每个包。
+func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, reporter *report.Reporter) *hir.Program {
 	exports := make(map[string]*packageExports)
 	typeCtx := types.NewContext()
 	symbols := hir.NewSymbolTable()
 	program := &hir.Program{Types: typeCtx, Symbols: symbols}
+	preludeSet := make(map[string]bool, len(preludePaths))
+	for _, p := range preludePaths {
+		if p != "" {
+			preludeSet[p] = true
+		}
+	}
+	var preludeExports []*packageExports
 	var analyzers []*Analyzer
 	var globalImpls []*hir.TraitImpl
 	var globalMethods []*hir.Method
@@ -99,6 +111,7 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 		a.traitDeclStore = traitStore
 		a.packagePath = input.Path
 		a.projectPackages = exports
+		a.preludeExports = append([]*packageExports(nil), preludeExports...)
 		a.globalImpls = append(a.globalImpls, globalImpls...)
 		a.globalMethods = append(a.globalMethods, globalMethods...)
 		pkg := a.Analyze(input.File)
@@ -113,7 +126,11 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 		}
 		globalImpls = append(globalImpls, pkg.Impls...)
 		globalMethods = append(globalMethods, pkg.Methods...)
-		exports[input.Path] = a.buildPackageExports(pkg)
+		exp := a.buildPackageExports(pkg)
+		exports[input.Path] = exp
+		if preludeSet[input.Path] {
+			preludeExports = append(preludeExports, exp)
+		}
 		program.Packages = append(program.Packages, pkg)
 	}
 	if !reporter.HasErrors() {
@@ -127,6 +144,92 @@ func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Prog
 		}
 	}
 	return program
+}
+
+// injectPreludeExports 将预导入包的公开声明加入当前包的名称查找表；
+// 本地声明与显式 use 别名优先，不会被覆盖。
+func (a *Analyzer) injectPreludeExports(localDefined map[string]bool) {
+	if len(a.preludeExports) == 0 {
+		return
+	}
+	blocked := func(name string) bool {
+		if name == "" || localDefined[name] {
+			return true
+		}
+		if _, ok := a.imports[name]; ok {
+			return true
+		}
+		if _, ok := a.globFunctions[name]; ok {
+			return true
+		}
+		if _, ok := a.globConsts[name]; ok {
+			return true
+		}
+		if _, ok := a.globGlobals[name]; ok {
+			return true
+		}
+		if _, ok := a.globTypes[name]; ok {
+			return true
+		}
+		if _, ok := a.globTraits[name]; ok {
+			return true
+		}
+		if _, ok := a.globGenericFuncs[name]; ok {
+			return true
+		}
+		if _, ok := a.globGenericTypes[name]; ok {
+			return true
+		}
+		if _, ok := a.globGenericTraits[name]; ok {
+			return true
+		}
+		return false
+	}
+	for _, exp := range a.preludeExports {
+		if exp == nil || exp.Path == a.packagePath {
+			continue
+		}
+		for name, fn := range exp.Functions {
+			if fn.Pub && !blocked(name) {
+				a.globFunctions[name] = fn
+			}
+		}
+		for name, tmpl := range exp.GenericFunctions {
+			if tmpl != nil && tmpl.decl.Pub && !blocked(name) {
+				a.globGenericFuncs[name] = tmpl
+			}
+		}
+		for name, c := range exp.Consts {
+			if c.Pub && !blocked(name) {
+				a.globConsts[name] = c
+			}
+		}
+		for name, g := range exp.Globals {
+			if g.Pub && !blocked(name) {
+				a.globGlobals[name] = g
+			}
+		}
+		for name, typ := range exp.Types {
+			if typ.Pub && !blocked(name) {
+				a.globTypes[name] = typ.Type
+			}
+		}
+		for name, tmpl := range exp.GenericTypes {
+			if tmpl != nil && tmpl.decl.Pub && !blocked(name) {
+				a.globGenericTypes[name] = tmpl
+			}
+		}
+		for name, tr := range exp.Traits {
+			if tr.Pub && !blocked(name) {
+				a.globTraits[name] = tr
+			}
+		}
+		for name, tmpl := range exp.GenericTraits {
+			if tmpl != nil && tmpl.decl.Pub && !blocked(name) {
+				a.globGenericTraits[name] = tmpl
+			}
+		}
+	}
 }
 
 func pathPosition(segments []token.Token) reader.Position {

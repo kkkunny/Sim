@@ -439,8 +439,15 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 	if t, ok := types.Builtin(name.Text); ok {
 		return t
 	}
-	if t, ok := a.globTypes[name.Text]; ok {
-		return t
+	if sym, ok := a.typeSymbols[name.Text]; ok {
+		if sym.generic != nil {
+			a.reporter.Report(report.NewError(
+				name.Pos, report.InvalidTypeArguments,
+				"generic type `%s` requires %d type argument(s)", name.Text, len(sym.generic.params),
+			).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
+			return nil
+		}
+		return a.resolveTypeSymbol(sym, name.Pos)
 	}
 	if sym, ok := a.consts[name.Text]; ok {
 		if !a.resolveConst(sym) {
@@ -448,28 +455,20 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 		}
 		return a.constTypeValueFromHIR(sym.hir, name.Pos)
 	}
+	if t, ok := a.globTypes[name.Text]; ok {
+		return t
+	}
 	if c, ok := a.globConsts[name.Text]; ok {
 		return a.constTypeValueFromHIR(c, name.Pos)
 	}
-	sym, ok := a.typeSymbols[name.Text]
-	if ok && sym.generic != nil {
-		a.reporter.Report(report.NewError(
-			name.Pos, report.InvalidTypeArguments,
-			"generic type `%s` requires %d type argument(s)", name.Text, len(sym.generic.params),
-		).WithHelp("write `%s::<...>` with concrete type arguments", name.Text))
-		return nil
+	if prelude.IsBuiltinTypeName(name.Text) {
+		return prelude.Ordering(a.typeCtx)
 	}
-	if !ok {
-		if prelude.IsBuiltinTypeName(name.Text) {
-			return prelude.Ordering(a.typeCtx)
-		}
-		diag := report.NewError(name.Pos, report.UnknownType, "unknown type `%s`", name.Text)
-		a.addDidYouMean(diag, name.Text, a.typeCandidates())
-		diag.WithHelp("declare a type with `type` or check the spelling")
-		a.reporter.Report(diag)
-		return nil
-	}
-	return a.resolveTypeSymbol(sym, name.Pos)
+	diag := report.NewError(name.Pos, report.UnknownType, "unknown type `%s`", name.Text)
+	a.addDidYouMean(diag, name.Text, a.typeCandidates())
+	diag.WithHelp("declare a type with `type` or check the spelling")
+	a.reporter.Report(diag)
+	return nil
 }
 
 func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool) {

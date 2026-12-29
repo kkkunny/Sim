@@ -1,0 +1,4 @@
+// 测试内容：边界：项目目录下的 std/prelude 不会覆盖随编译器分发的内嵌标准库
+// 期望：编译并运行成功
+//@ project testdata/local_shadow
+//@ run

@@ -21,6 +21,7 @@ type Analyzer struct {
 	reporter                *report.Reporter
 	typeCtx                 *types.Context
 	symbols                 *hir.SymbolTable
+	preludeExports          []*packageExports
 	structFieldPos          map[*types.Struct][]reader.Position
 	enumVariantPos          map[*types.Enum][]reader.Position
 	scope                   *localScope
@@ -404,6 +405,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.processUse(use, defined)
 		}
 	}
+	// 自动导入标准库 prelude；本地顶层声明与显式导入优先。
+	a.injectPreludeExports(defined)
 
 	// 阶段二：解析所有类型声明（按需递归解析依赖）。
 	for _, sym := range a.typeOrder {

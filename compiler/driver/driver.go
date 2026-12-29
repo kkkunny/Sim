@@ -42,7 +42,11 @@ func (s *Session) AnalyzeSource(path string, data []byte) *hir.Program {
 	if s.reporter.HasErrors() {
 		return nil
 	}
-	program := analyze.AnalyzePackages([]analyze.PackageInput{{Path: "", File: file}}, s.reporter)
+	inputs := load.ParseSource(file, s.loadOptions(), s.reporter)
+	if s.reporter.HasErrors() {
+		return nil
+	}
+	program := analyze.AnalyzePackagesWithPrelude(toAnalyzeInputs(inputs), s.opts.EffectivePreludePaths(), s.reporter)
 	if s.reporter.HasErrors() {
 		return nil
 	}
@@ -51,19 +55,31 @@ func (s *Session) AnalyzeSource(path string, data []byte) *hir.Program {
 
 // LoadProgram 加载并分析会话 ProjectRoot 下的主包及其依赖包
 func (s *Session) LoadProgram() *hir.Program {
-	inputs := load.ParseProject(s.opts.ProjectRoot, s.reporter)
+	inputs := load.ParseProjectWithOptions(s.loadOptions(), s.reporter)
 	if s.reporter.HasErrors() {
 		return nil
 	}
-	analyzeInputs := make([]analyze.PackageInput, len(inputs))
-	for i, input := range inputs {
-		analyzeInputs[i] = analyze.PackageInput{Path: input.Path, File: input.File}
-	}
-	program := analyze.AnalyzePackages(analyzeInputs, s.reporter)
+	program := analyze.AnalyzePackagesWithPrelude(toAnalyzeInputs(inputs), s.opts.EffectivePreludePaths(), s.reporter)
 	if s.reporter.HasErrors() {
 		return nil
 	}
 	return program
+}
+
+func (s *Session) loadOptions() load.Options {
+	return load.Options{
+		ProjectRoot: s.opts.ProjectRoot,
+		StdRoot:     s.opts.StdRoot,
+		Prelude:     s.opts.EffectivePreludePaths(),
+	}
+}
+
+func toAnalyzeInputs(inputs []load.PackageInput) []analyze.PackageInput {
+	out := make([]analyze.PackageInput, len(inputs))
+	for i, input := range inputs {
+		out[i] = analyze.PackageInput{Path: input.Path, File: input.File}
+	}
+	return out
 }
 
 // Compile 将程序按会话配置编译为原生可执行文件 output

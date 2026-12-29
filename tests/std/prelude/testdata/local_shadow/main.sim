@@ -1,0 +1,14 @@
+fn main() {
+    let x: Option::<i32> = Option::Some(1)
+    let ok: bool = match x {
+        Option::None => false,
+        Option::Some(v) => v == 1,
+    }
+    if ok {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

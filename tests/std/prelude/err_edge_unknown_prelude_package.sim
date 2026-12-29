@@ -1,0 +1,6 @@
+// 测试内容：标准库自动预导入不使不存在的 std 包路径合法
+// 期望：编译错误 unknown-path，位置覆盖完整包路径
+//@ error unknown-path
+use ⟦std::prelude_missing⟧
+
+fn main() {}

@@ -26,3 +26,13 @@ func TestParseOptLevel(t *testing.T) {
 		t.Fatal("ParseOptLevel(4) should fail")
 	}
 }
+
+func TestOptionsEffectivePreludePaths(t *testing.T) {
+	if got := (config.Options{}).EffectivePreludePaths(); len(got) != 1 || got[0] != "std/prelude" {
+		t.Fatalf("default prelude = %v", got)
+	}
+	custom := config.Options{Prelude: []string{"std/custom"}}
+	if got := custom.EffectivePreludePaths(); len(got) != 1 || got[0] != "std/custom" {
+		t.Fatalf("custom prelude = %v", got)
+	}
+}

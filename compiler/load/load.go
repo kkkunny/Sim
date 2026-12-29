@@ -1,7 +1,9 @@
 package load
 
 import (
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/stdlib"
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
@@ -25,7 +28,6 @@ const (
 
 type sourcePackage struct {
 	path  string
-	dir   string
 	file  *ast.File
 	state packageState
 }
@@ -35,8 +37,16 @@ type pathRef struct {
 	pos     reader.Position
 }
 
+// Options 描述包加载时的目录配置：项目根、标准库根与自动导入的 prelude 路径相互独立。
+type Options struct {
+	ProjectRoot string
+	StdRoot     string
+	Prelude     []string
+}
+
 type loader struct {
 	root     string
+	stdFS    fs.FS
 	reporter *report.Reporter
 	nodes    map[string]*sourcePackage
 	order    []*sourcePackage
@@ -50,12 +60,57 @@ type PackageInput struct {
 
 // ParseProject 从项目根目录 root 开始解析主包及其依赖包，按依赖优先顺序返回
 func ParseProject(root string, reporter *report.Reporter) []PackageInput {
-	l := &loader{
-		root:     root,
+	return ParseProjectWithOptions(Options{ProjectRoot: root}, reporter)
+}
+
+// ParseProjectWithOptions 按显式目录配置解析项目与标准库包，按依赖优先顺序返回。
+// 标准库包根目录与项目根解耦：StdRoot 为空时使用内嵌标准库，项目根下同名 std 包仅作回退。
+func ParseProjectWithOptions(opts Options, reporter *report.Reporter) []PackageInput {
+	l := newLoader(opts, reporter)
+	for _, prelude := range effectivePrelude(opts.Prelude) {
+		l.loadPackage(prelude)
+	}
+	l.loadPackage("")
+	return l.inputs()
+}
+
+// ParseSource 将单个内存源文件（作为主包）与它引用的标准库包一起加载为待分析输入。
+func ParseSource(file *ast.File, opts Options, reporter *report.Reporter) []PackageInput {
+	l := newLoader(opts, reporter)
+	for _, prelude := range effectivePrelude(opts.Prelude) {
+		l.loadPackage(prelude)
+	}
+	mainNode := &sourcePackage{path: "", file: file, state: pkgLoading}
+	l.nodes[""] = mainNode
+	l.loadDependencies(mainNode)
+	mainNode.state = pkgLoaded
+	l.order = append(l.order, mainNode)
+	return l.inputs()
+}
+
+func effectivePrelude(prelude []string) []string {
+	if len(prelude) == 0 {
+		return config.DefaultPreludePaths()
+	}
+	return prelude
+}
+
+func newLoader(opts Options, reporter *report.Reporter) *loader {
+	var stdFS fs.FS
+	if opts.StdRoot != "" {
+		stdFS = os.DirFS(opts.StdRoot)
+	} else {
+		stdFS = stdlib.FS()
+	}
+	return &loader{
+		root:     opts.ProjectRoot,
+		stdFS:    stdFS,
 		reporter: reporter,
 		nodes:    make(map[string]*sourcePackage),
 	}
-	l.loadPackage("")
+}
+
+func (l *loader) inputs() []PackageInput {
 	inputs := make([]PackageInput, 0, len(l.order))
 	for _, node := range l.order {
 		inputs = append(inputs, PackageInput{Path: node.path, File: node.file})
@@ -67,13 +122,16 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 	if node, ok := l.nodes[pkgPath]; ok {
 		return node
 	}
-	dir := l.root
-	if pkgPath != "" {
-		dir = filepath.Join(l.root, filepath.FromSlash(pkgPath))
-	}
-	node := &sourcePackage{path: pkgPath, dir: dir, state: pkgLoading}
+	node := &sourcePackage{path: pkgPath, state: pkgLoading}
 	l.nodes[pkgPath] = node
-	node.file = l.parsePackage(dir)
+	node.file = l.parsePackage(pkgPath)
+	l.loadDependencies(node)
+	node.state = pkgLoaded
+	l.order = append(l.order, node)
+	return node
+}
+
+func (l *loader) loadDependencies(node *sourcePackage) {
 	refs := collectReferencedPackages(node.file)
 	seen := make(map[string]bool)
 	for _, ref := range refs {
@@ -81,9 +139,7 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 			continue
 		}
 		seen[ref.pkgPath] = true
-		depDir := filepath.Join(l.root, filepath.FromSlash(ref.pkgPath))
-		info, err := os.Stat(depDir)
-		if err != nil || !info.IsDir() {
+		if !l.hasPackage(ref.pkgPath) {
 			continue
 		}
 		if dep, exists := l.nodes[ref.pkgPath]; exists {
@@ -97,12 +153,56 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 		}
 		l.loadPackage(ref.pkgPath)
 	}
-	node.state = pkgLoaded
-	l.order = append(l.order, node)
-	return node
 }
 
-func (l *loader) parsePackage(dir string) *ast.File {
+func (l *loader) hasPackage(pkgPath string) bool {
+	if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
+		return true
+	}
+	dir := l.root
+	if pkgPath != "" {
+		dir = filepath.Join(l.root, filepath.FromSlash(pkgPath))
+	}
+	info, err := os.Stat(dir)
+	return err == nil && info.IsDir()
+}
+
+func (l *loader) readStdPackage(pkgPath string) (map[string][]byte, bool) {
+	if !strings.HasPrefix(pkgPath, "std/") {
+		return nil, false
+	}
+	rel := strings.TrimPrefix(pkgPath, "std/")
+	if rel == "" {
+		rel = "."
+	}
+	entries, err := fs.ReadDir(l.stdFS, rel)
+	if err != nil {
+		return nil, false
+	}
+	data := make(map[string][]byte)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), config.SourceCodeFileExtName) {
+			continue
+		}
+		content, err := fs.ReadFile(l.stdFS, path.Join(rel, entry.Name()))
+		if err != nil {
+			continue
+		}
+		data[entry.Name()] = content
+	}
+	return data, true
+}
+
+func (l *loader) parsePackage(pkgPath string) *ast.File {
+	if pkgPath == "std" || strings.HasPrefix(pkgPath, "std/") {
+		if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
+			return l.parseFiles(pkgPath, "std/"+strings.TrimPrefix(pkgPath, "std/"), data, false)
+		}
+	}
+	dir := l.root
+	if pkgPath != "" {
+		dir = filepath.Join(l.root, filepath.FromSlash(pkgPath))
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		src := reader.New(filepath.Join(dir, "<unreadable>"), nil)
@@ -122,10 +222,10 @@ func (l *loader) parsePackage(dir string) *ast.File {
 		}
 	}
 	sort.Strings(names)
-	merged := &ast.File{}
+	data := make(map[string][]byte, len(names))
 	for _, name := range names {
 		full := filepath.Join(dir, name)
-		data, err := os.ReadFile(full)
+		content, err := os.ReadFile(full)
 		if err != nil {
 			src := reader.New(full, nil)
 			l.reporter.Report(report.NewError(
@@ -134,13 +234,41 @@ func (l *loader) parsePackage(dir string) *ast.File {
 			).WithHelp("check that the file exists and is readable"))
 			continue
 		}
-		src := reader.New(full, data)
+		data[name] = content
+	}
+	return l.parseFiles(dir, dir, data, true)
+}
+
+func (l *loader) parseFiles(displayDir, sourcePrefix string, data map[string][]byte, osPath bool) *ast.File {
+	names := make([]string, 0, len(data))
+	for name := range data {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	merged := &ast.File{}
+	for _, name := range names {
+		var virtual string
+		if osPath {
+			virtual = filepath.Join(sourcePrefix, name)
+		} else {
+			virtual = path.Join(sourcePrefix, name)
+			if sourcePrefix == "" || sourcePrefix == "." {
+				virtual = name
+			}
+		}
+		src := reader.New(virtual, data[name])
 		parsed := parse.New(lex.New(src, l.reporter), l.reporter).Parse()
 		merged.Decls = append(merged.Decls, parsed.Decls...)
 		merged.EOF = parsed.EOF
 	}
 	if merged.EOF.Pos.Source == nil {
-		src := reader.New(filepath.Join(dir, "<empty>"), nil)
+		var emptyPath string
+		if osPath {
+			emptyPath = filepath.Join(displayDir, "<empty>")
+		} else {
+			emptyPath = path.Join(filepath.ToSlash(displayDir), "<empty>")
+		}
+		src := reader.New(emptyPath, nil)
 		merged.EOF = token.Token{Kind: token.Eof, Pos: src.Position(0, 0)}
 	}
 	return merged
