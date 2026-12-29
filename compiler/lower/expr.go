@@ -1,0 +1,636 @@
+package lower
+
+import (
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
+	if expr == nil || f.terminated {
+		return lir.Operand{}, false
+	}
+	pos := expr.Position()
+	switch e := expr.(type) {
+	case *hir.IntLit:
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstInt, Int: e.Value}, e.Type), true
+	case *hir.BoolLit:
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: e.Value}, types.BoolType), true
+	case *hir.FloatLit:
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstFloat, Float: e.Value}, e.Type), true
+	case *hir.StrLit:
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstStr, Str: e.Value}, e.Type), true
+	case *hir.ConstRef:
+		return lir.ConstOperand(convertConstValue(e.Value), e.Type), true
+	case *hir.FunctionValueExpr:
+		ft, ok := e.Type.(*types.Function)
+		if !ok {
+			f.fail("function value has non-function type %s", e.Type)
+		}
+		return lir.FunctionOperand(e.Target, ft), true
+	case *hir.GlobalRef:
+		place := lir.GlobalPlace(e.Target)
+		return f.loadSnapshot(place, e.Type, pos, "global"), true
+	case *hir.LocalRef, *hir.CaptureRef, *hir.FieldExpr, *hir.IndexExpr, *hir.DerefExpr:
+		place, typ, ok := f.lowerPlace(expr)
+		if !ok {
+			f.fail("expression %T is not a place", expr)
+		}
+		op := f.loadSnapshot(place, typ, pos, "read")
+		f.clearMovedExpr(expr)
+		return op, true
+	case *hir.FnExpr:
+		return f.lowerClosure(e)
+	case *hir.CallExpr:
+		return f.lowerCall(e)
+	case *hir.AssignExpr:
+		return f.lowerAssign(e)
+	case *hir.LogicalExpr:
+		return f.lowerLogical(e)
+	case *hir.BlockExpr:
+		return f.lowerBlock(e.Block, true, true)
+	case *hir.IfExpr:
+		return f.lowerIf(e)
+	case *hir.ForExpr:
+		return f.lowerFor(e)
+	case *hir.MatchExpr:
+		return f.lowerMatch(e)
+	case *hir.ArrayLit:
+		elems := make([]lir.Operand, len(e.Elems))
+		for i, elem := range e.Elems {
+			op, has := f.lowerExpr(elem)
+			if f.terminated {
+				return lir.Operand{}, false
+			}
+			if !has {
+				f.fail("array element %d has no value", i)
+			}
+			elems[i] = op
+		}
+		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateArray, Type: e.Type, Elems: elems}, e.Type, pos, "array"), true
+	case *hir.TupleLit:
+		elems := make([]lir.Operand, len(e.Elems))
+		for i, elem := range e.Elems {
+			op, has := f.lowerExpr(elem)
+			if f.terminated {
+				return lir.Operand{}, false
+			}
+			if !has {
+				f.fail("tuple element %d has no value", i)
+			}
+			elems[i] = op
+		}
+		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateTuple, Type: e.Type, Elems: elems}, e.Type, pos, "tuple"), true
+	case *hir.StructLit:
+		elems := make([]lir.Operand, len(e.Fields))
+		for i, field := range e.Fields {
+			op, has := f.lowerExpr(field)
+			if f.terminated {
+				return lir.Operand{}, false
+			}
+			if !has {
+				f.fail("struct field %d has no value", i)
+			}
+			elems[i] = op
+		}
+		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateStruct, Type: e.Type, Elems: elems}, e.Type, pos, "struct"), true
+	case *hir.EnumLit:
+		var payload *lir.Operand
+		if e.Payload != nil {
+			op, has := f.lowerExpr(e.Payload)
+			if f.terminated {
+				return lir.Operand{}, false
+			}
+			if !has {
+				f.fail("enum payload has no value")
+			}
+			payload = &op
+		}
+		return f.materialize(&lir.EnumConstruct{Pos: pos, Type: e.Type, VariantIndex: e.VariantIndex, Payload: payload}, e.Type, pos, "enum"), true
+	case *hir.BorrowExpr:
+		place, _, ok := f.lowerPlace(e.Value)
+		if !ok {
+			f.fail("borrow operand is not a place")
+		}
+		return f.materialize(&lir.Borrow{Pos: pos, Place: place, Type: e.Type}, e.Type, pos, "borrow"), true
+	case *hir.CastExpr:
+		op, has := f.lowerExpr(e.Value)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.fail("cast operand has no value")
+		}
+		rv := &lir.Cast{Pos: pos, Value: op, SourceType: e.Source, Type: e.Type}
+		return f.materialize(rv, e.Type, pos, "cast"), true
+	case *hir.BinaryExpr:
+		left, hasLeft := f.lowerExpr(e.Left)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		if !hasLeft {
+			f.fail("binary left operand has no value")
+		}
+		right, hasRight := f.lowerExpr(e.Right)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		if !hasRight {
+			f.fail("binary right operand has no value")
+		}
+		opType := e.OperandType
+		if opType == nil {
+			opType = left.Type
+		}
+		rv := &lir.Binary{
+			Pos: pos, Op: lowerBinaryOp(e.Op), Left: left, Right: right,
+			Type: e.Type, OperandType: opType,
+		}
+		return f.materialize(rv, e.Type, pos, "binary"), true
+	case *hir.UnaryExpr:
+		op, has := f.lowerExpr(e.Operand)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.fail("unary operand has no value")
+		}
+		rv := &lir.Unary{Pos: pos, Op: lowerUnaryOp(e.Op), Operand: op, Type: e.Type}
+		return f.materialize(rv, e.Type, pos, "unary"), true
+	default:
+		f.fail("unsupported HIR expression %T", expr)
+		return lir.Operand{}, false
+	}
+}
+
+func lowerBinaryOp(op hir.BinaryOp) lir.BinaryOp {
+	switch op {
+	case hir.Add:
+		return lir.Add
+	case hir.Sub:
+		return lir.Sub
+	case hir.Mul:
+		return lir.Mul
+	case hir.Div:
+		return lir.Div
+	case hir.Rem:
+		return lir.Rem
+	case hir.Eq:
+		return lir.Eq
+	case hir.Ne:
+		return lir.Ne
+	case hir.Lt:
+		return lir.Lt
+	case hir.Le:
+		return lir.Le
+	case hir.Gt:
+		return lir.Gt
+	case hir.Ge:
+		return lir.Ge
+	case hir.BitAnd:
+		return lir.BitAnd
+	case hir.BitOr:
+		return lir.BitOr
+	case hir.BitXor:
+		return lir.BitXor
+	case hir.Shl:
+		return lir.Shl
+	case hir.Shr:
+		return lir.Shr
+	default:
+		fail("unknown HIR binary operator %d", op)
+		return 0
+	}
+}
+
+func lowerUnaryOp(op hir.UnaryOp) lir.UnaryOp {
+	switch op {
+	case hir.Neg:
+		return lir.Neg
+	case hir.Pos:
+		return lir.Pos
+	case hir.Not:
+		return lir.Not
+	default:
+		fail("unknown HIR unary operator %d", op)
+		return 0
+	}
+}
+
+func (f *funcLowerer) loadSnapshot(place lir.Place, typ types.Type, pos reader.Position, prefix string) lir.Operand {
+	return f.materialize(&lir.Use{Pos: pos, Value: lir.PlaceOperand(place, typ)}, typ, pos, prefix)
+}
+
+func (f *funcLowerer) spillToPlace(op lir.Operand, pos reader.Position) lir.Place {
+	if op.Kind == lir.OperandPlace {
+		return op.Place
+	}
+	local := f.newTemp(op.Type, "spill")
+	place := lir.LocalPlace(local)
+	f.assign(place, &lir.Use{Pos: pos, Value: op}, pos)
+	return place
+}
+
+func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
+	pos := e.Position()
+	if e.CalleeValue != nil {
+		callee, hasCallee := f.lowerExpr(e.CalleeValue)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		if !hasCallee {
+			f.fail("indirect callee has no value")
+		}
+		args, ok := f.lowerArgs(e.Args)
+		if !ok {
+			return lir.Operand{}, false
+		}
+		if e.CalleeType == nil {
+			f.fail("indirect call has no function type")
+		}
+		resType := e.Type
+		if resType == nil {
+			resType = e.CalleeType.Result
+		}
+		if isUnitOrNever(resType) {
+			f.emit(&lir.CallIndirect{Pos: pos, Callee: callee, CalleeType: e.CalleeType, Args: args, Result: types.UnitType})
+			return lir.Operand{}, false
+		}
+		destLocal := f.newTemp(resType, "call")
+		dest := lir.LocalPlace(destLocal)
+		f.emit(&lir.CallIndirect{Pos: pos, Callee: callee, CalleeType: e.CalleeType, Args: args, Dest: &dest, Result: resType})
+		return lir.PlaceOperand(dest, resType), true
+	}
+	if e.Callee.IsZero() {
+		f.fail("direct call has no callee")
+	}
+	args, ok := f.lowerArgs(e.Args)
+	if !ok {
+		return lir.Operand{}, false
+	}
+	resType := e.Type
+	if resType == nil {
+		resType = types.UnitType
+	}
+	if isUnitOrNever(resType) {
+		f.emit(&lir.Call{Pos: pos, Callee: e.Callee, Args: args, Result: types.UnitType})
+		return lir.Operand{}, false
+	}
+	destLocal := f.newTemp(resType, "call")
+	dest := lir.LocalPlace(destLocal)
+	f.emit(&lir.Call{Pos: pos, Callee: e.Callee, Args: args, Dest: &dest, Result: resType})
+	return lir.PlaceOperand(dest, resType), true
+}
+
+func (f *funcLowerer) lowerArgs(exprs []hir.Expr) ([]lir.Operand, bool) {
+	args := make([]lir.Operand, len(exprs))
+	for i, arg := range exprs {
+		op, has := f.lowerExpr(arg)
+		if f.terminated {
+			return nil, false
+		}
+		if !has {
+			f.fail("call argument %d has no value", i)
+		}
+		args[i] = op
+	}
+	return args, true
+}
+
+func (f *funcLowerer) lowerAssign(e *hir.AssignExpr) (lir.Operand, bool) {
+	pos := e.Position()
+	value, hasValue := f.lowerExpr(e.Value)
+	if f.terminated {
+		return lir.Operand{}, false
+	}
+	if !hasValue {
+		f.fail("assignment value has no value")
+	}
+	// 语言求值顺序：右值先于目标 place 求值。
+	target, targetType, ok := f.lowerPlace(e.Target)
+	if !ok {
+		f.fail("assignment target is not a place")
+	}
+	if f.terminated {
+		return lir.Operand{}, false
+	}
+	f.dropPlaceOld(target, e.Target, targetType, pos)
+	if f.terminated {
+		return lir.Operand{}, false
+	}
+	f.assign(target, &lir.Use{Pos: pos, Value: value}, pos)
+	f.initPlaceDrop(e.Target)
+	return lir.Operand{}, false
+}
+
+func (f *funcLowerer) lowerLogical(e *hir.LogicalExpr) (lir.Operand, bool) {
+	pos := e.Position()
+	left, hasLeft := f.lowerExpr(e.Left)
+	if f.terminated {
+		return lir.Operand{}, false
+	}
+	if !hasLeft {
+		f.fail("logical left operand has no value")
+	}
+	result := f.newTemp(types.BoolType, "logical")
+	resultPlace := lir.LocalPlace(result)
+	f.assign(resultPlace, &lir.Use{Pos: pos, Value: left}, pos)
+	rhsBlock := f.newBlock("logical.rhs")
+	mergeBlock := f.newBlock("logical.merge")
+	if e.Op == hir.LogicalAnd {
+		f.branch(left, rhsBlock, mergeBlock, pos)
+	} else {
+		f.branch(left, mergeBlock, rhsBlock, pos)
+	}
+	f.start(rhsBlock)
+	right, hasRight := f.lowerExpr(e.Right)
+	if f.terminated {
+		if !f.terminated {
+			f.fail("unreachable")
+		}
+		// 右操作数自身终止了控制流时，短路路径仍可到达 merge 块。
+		f.start(mergeBlock)
+		return lir.PlaceOperand(resultPlace, types.BoolType), true
+	}
+	if !hasRight {
+		f.fail("logical right operand has no value")
+	}
+	f.assign(resultPlace, &lir.Use{Pos: pos, Value: right}, pos)
+	f.jump(mergeBlock, pos)
+	f.start(mergeBlock)
+	return lir.PlaceOperand(resultPlace, types.BoolType), true
+}
+
+func (f *funcLowerer) lowerIf(e *hir.IfExpr) (lir.Operand, bool) {
+	pos := e.Position()
+	cond, hasCond := f.lowerExpr(e.Cond)
+	if f.terminated {
+		return lir.Operand{}, false
+	}
+	if !hasCond {
+		f.fail("if condition has no value")
+	}
+	needValue := !isUnitOrNever(e.Type)
+	var resultLocal lir.LocalID
+	if needValue {
+		resultLocal = f.newTemp(e.Type, "if.result")
+	}
+	thenBlock := f.newBlock("if.then")
+	mergeBlock := f.newBlock("if.merge")
+	elseBlock := mergeBlock
+	if e.Else != nil {
+		elseBlock = f.newBlock("if.else")
+	}
+	f.branch(cond, thenBlock, elseBlock, pos)
+
+	f.start(thenBlock)
+	thenOp, thenHas := f.lowerBlock(e.Then, true, needValue)
+	thenFalls := false
+	if !f.terminated {
+		if needValue {
+			if !thenHas {
+				f.fail("if then branch has no value")
+			}
+			f.assign(lir.LocalPlace(resultLocal), &lir.Use{Pos: pos, Value: thenOp}, pos)
+		}
+		f.jump(mergeBlock, pos)
+		thenFalls = true
+	}
+	elseFalls := true
+	if e.Else != nil {
+		f.start(elseBlock)
+		elseOp, elseHas := f.lowerExpr(e.Else)
+		if f.terminated {
+			elseFalls = false
+		} else {
+			if needValue {
+				if !elseHas {
+					f.fail("if else branch has no value")
+				}
+				f.assign(lir.LocalPlace(resultLocal), &lir.Use{Pos: pos, Value: elseOp}, pos)
+			}
+			f.jump(mergeBlock, pos)
+		}
+	}
+	f.start(mergeBlock)
+	if !thenFalls && !elseFalls {
+		f.unreachable(pos)
+		return lir.Operand{}, false
+	}
+	if needValue {
+		return lir.PlaceOperand(lir.LocalPlace(resultLocal), e.Type), true
+	}
+	return lir.Operand{}, false
+}
+
+func (f *funcLowerer) lowerFor(e *hir.ForExpr) (lir.Operand, bool) {
+	pos := e.Position()
+	if !e.Infinite {
+		condBlock := f.newBlock("for.cond")
+		bodyBlock := f.newBlock("for.body")
+		endBlock := f.newBlock("for.end")
+		f.jump(condBlock, pos)
+		f.start(condBlock)
+		cond, hasCond := f.lowerExpr(e.Cond)
+		if f.terminated {
+			f.start(endBlock)
+			return lir.Operand{}, false
+		}
+		if !hasCond {
+			f.fail("for condition has no value")
+		}
+		f.branch(cond, bodyBlock, endBlock, pos)
+		f.start(bodyBlock)
+		scopeBase := len(f.scopes)
+		f.loops = append(f.loops, &loopContext{
+			breakBlock: endBlock, continueBlock: condBlock,
+			resultType: types.UnitType, scopeBase: scopeBase,
+		})
+		f.lowerBlock(e.Body, true, false)
+		f.loops = f.loops[:len(f.loops)-1]
+		if !f.terminated {
+			f.jump(condBlock, pos)
+		}
+		f.start(endBlock)
+		return lir.Operand{}, false
+	}
+	endBlock := f.newBlock("for.end")
+	bodyBlock := f.newBlock("for.body")
+	needResult := !isUnitOrNever(e.Type)
+	var resultLocal lir.LocalID
+	if needResult {
+		resultLocal = f.newTemp(e.Type, "for.result")
+	}
+	f.jump(bodyBlock, pos)
+	f.start(bodyBlock)
+	scopeBase := len(f.scopes)
+	f.loops = append(f.loops, &loopContext{
+		breakBlock: endBlock, continueBlock: bodyBlock,
+		resultLocal: resultLocal, hasResult: needResult,
+		resultType: e.Type, scopeBase: scopeBase,
+	})
+	f.lowerBlock(e.Body, true, false)
+	f.loops = f.loops[:len(f.loops)-1]
+	if !f.terminated {
+		f.jump(bodyBlock, pos)
+	}
+	f.start(endBlock)
+	if needResult {
+		return lir.PlaceOperand(lir.LocalPlace(resultLocal), e.Type), true
+	}
+	return lir.Operand{}, false
+}
+
+func (f *funcLowerer) discardOperand(op lir.Operand, typ types.Type, pos reader.Position) {
+	if typ == nil || !f.l.needsDrop(typ) {
+		return
+	}
+	place := f.spillToPlace(op, pos)
+	f.emitDropGlueCall(typ, place, pos)
+}
+
+// lowerPlace 将 HIR place 表达式降低为 LIR place。
+func (f *funcLowerer) lowerPlace(expr hir.Expr) (lir.Place, types.Type, bool) {
+	if expr == nil || f.terminated {
+		return lir.Place{}, nil, false
+	}
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		id, ok := f.locals[e.Local]
+		if !ok {
+			f.fail("unknown local %s", e.Local.Name)
+		}
+		return lir.LocalPlace(id), e.Local.Type, true
+	case *hir.GlobalRef:
+		return lir.GlobalPlace(e.Target), e.Type, true
+	case *hir.CaptureRef:
+		place, typ := f.capturePlace(e.Capture)
+		return place, typ, true
+	case *hir.FieldExpr:
+		var base lir.Place
+		if e.AutoDeref {
+			refOp, has := f.lowerExpr(e.Base)
+			if f.terminated {
+				return lir.Place{}, nil, false
+			}
+			if !has {
+				f.fail("auto-deref field base has no value")
+			}
+			ptrType := refOp.Type
+			ptrLocal := f.newTemp(ptrType, "field.ref")
+			ptrPlace := lir.LocalPlace(ptrLocal)
+			f.assign(ptrPlace, &lir.Use{Pos: e.Pos, Value: refOp}, e.Pos)
+			base = ptrPlace.With(lir.Projection{Kind: lir.ProjDeref})
+		} else {
+			var ok bool
+			base, _, ok = f.lowerPlaceOrTemp(e.Base)
+			if !ok {
+				return lir.Place{}, nil, false
+			}
+		}
+		place := base.With(lir.Projection{Kind: lir.ProjField, Index: uint64(e.FieldIndex)})
+		return place, e.Type, true
+	case *hir.IndexExpr:
+		base, _, ok := f.lowerPlaceOrTemp(e.Base)
+		if !ok {
+			return lir.Place{}, nil, false
+		}
+		if e.IsTuple {
+			place := base.With(lir.Projection{Kind: lir.ProjTuple, Index: uint64(e.TupleIndex)})
+			return place, e.Type, true
+		}
+		indexOp, hasIndex := f.lowerExpr(e.Index)
+		if f.terminated {
+			return lir.Place{}, nil, false
+		}
+		if !hasIndex {
+			f.fail("array index has no value")
+		}
+		indexLocal := f.newTemp(types.Usize, "index")
+		f.assign(lir.LocalPlace(indexLocal), &lir.Use{Pos: e.Pos, Value: indexOp}, e.Pos)
+		place := base.With(lir.Projection{Kind: lir.ProjArrayDynamic, IndexLocal: indexLocal})
+		return place, e.Type, true
+	case *hir.DerefExpr:
+		ptrOp, has := f.lowerExpr(e.Value)
+		if f.terminated {
+			return lir.Place{}, nil, false
+		}
+		if !has {
+			f.fail("dereference operand has no value")
+		}
+		ptrLocal := f.newTemp(ptrOp.Type, "deref.ptr")
+		ptrPlace := lir.LocalPlace(ptrLocal)
+		f.assign(ptrPlace, &lir.Use{Pos: e.Pos, Value: ptrOp}, e.Pos)
+		place := ptrPlace.With(lir.Projection{Kind: lir.ProjDeref})
+		return place, e.Type, true
+	default:
+		return lir.Place{}, nil, false
+	}
+}
+
+func (f *funcLowerer) lowerPlaceOrTemp(expr hir.Expr) (lir.Place, types.Type, bool) {
+	if expr == nil {
+		return lir.Place{}, nil, false
+	}
+	if place, typ, ok := f.lowerPlace(expr); ok {
+		return place, typ, true
+	}
+	op, has := f.lowerExpr(expr)
+	if f.terminated || !has {
+		return lir.Place{}, nil, false
+	}
+	if op.Kind == lir.OperandPlace {
+		return op.Place, op.Type, true
+	}
+	local := f.newTemp(op.Type, "base")
+	place := lir.LocalPlace(local)
+	f.assign(place, &lir.Use{Pos: expr.Position(), Value: op}, expr.Position())
+	return place, op.Type, true
+}
+
+func (f *funcLowerer) clearMovedExpr(expr hir.Expr) {
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		if e.Move {
+			f.clearLocalDrop(e.Local)
+		}
+	case *hir.CaptureRef:
+		if e.Move && e.Capture != nil && e.Capture.Mode == hir.CaptureMove {
+			f.clearCaptureMoveFlag(e.Capture)
+		}
+	case *hir.FieldExpr:
+		if e.Move {
+			f.clearPlaceDrop(expr)
+			if e.AutoDeref {
+				return
+			}
+			if cap := captureRootOfHIR(e); cap != nil {
+				f.clearCaptureMoveFlag(cap)
+			}
+		}
+	case *hir.IndexExpr:
+		if e.Move {
+			f.clearPlaceDrop(expr)
+			if cap := captureRootOfHIR(e); cap != nil {
+				f.clearCaptureMoveFlag(cap)
+			}
+		}
+	}
+}
+
+func captureRootOfHIR(expr hir.Expr) *hir.Capture {
+	switch e := expr.(type) {
+	case *hir.CaptureRef:
+		return e.Capture
+	case *hir.FieldExpr:
+		if e.AutoDeref {
+			return nil
+		}
+		return captureRootOfHIR(e.Base)
+	case *hir.IndexExpr:
+		return captureRootOfHIR(e.Base)
+	default:
+		return nil
+	}
+}

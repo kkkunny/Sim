@@ -8,7 +8,7 @@ import (
 	"github.com/kkkunny/go-llvm/target"
 
 	"github.com/kkkunny/Sim/compiler/codegen"
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 )
 
 // Backend 持有本机 LLVM 目标，负责生成带目标布局的模块并输出目标文件
@@ -44,7 +44,7 @@ func (b *Backend) Close() {
 }
 
 // Generate 将程序降低为已应用目标布局的 LLVM 模块；调用方负责关闭返回的模块
-func (b *Backend) Generate(ctx *llvm.Context, program *hir.Program) (*ir.Module, error) {
+func (b *Backend) Generate(ctx *llvm.Context, program *lir.Program) (*ir.Module, error) {
 	module := ir.NewModule(ctx, "sim")
 	// ApplyTo 必须先于任何依赖数据布局的 IR 构造
 	b.tm.ApplyTo(module)

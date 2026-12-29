@@ -3,46 +3,33 @@ package codegen
 import (
 	"fmt"
 
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 )
-
-type loopContext struct {
-	breakBlock    ir.Block
-	continueBlock ir.Block
-	resultSlot    ir.Alloca
-	resultType    types.Type
-}
 
 type functionGenerator struct {
 	ctx           *llvm.Context
 	builder       *ir.Builder
 	module        *ir.Module
 	fn            ir.Function
-	fnHir         *hir.Function
-	functions     map[hir.SymbolKey]ir.Function
+	fnLIR         *lir.Function
 	shared        *sharedCodegen
-	env           llvm.Value[llvm.PtrT]
 	resultType    types.Type
 	trapIntrinsic ir.Intrinsic
-	slots         map[*hir.Local]ir.Alloca
-	dropStates    map[*hir.Local]*dropNode
-	dropCounter   int
+	slots         map[lir.LocalID]ir.Alloca
 	abiPlan       *abiCallPlan
 	sretPtr       llvm.Value[llvm.PtrT]
 
-	trapBlock     ir.Block
-	hasTrapBlock  bool
-	term          bool
-	loops         []loopContext
-	stringCounter *int
-	layout        *llvm.DataLayout
+	trapBlock    ir.Block
+	hasTrapBlock bool
+	blocks       map[lir.BlockID]ir.Block
+	layout       *llvm.DataLayout
 }
 
-func functionResult(fn *hir.Function) types.Type {
-	if fn.Result == nil {
+func functionResult(fn *lir.Function) types.Type {
+	if fn == nil || fn.Result == nil {
 		return types.UnitType
 	}
 	return fn.Result
@@ -54,6 +41,8 @@ func floatLLVMType(ctx *llvm.Context, t types.Float) llvm.FloatType {
 	}
 	return ctx.Float(llvm.FloatDouble)
 }
+
+type valueInt = llvm.Value[llvm.IntT]
 
 type enumLLVMInfo struct {
 	llvmType     llvm.AnyType
@@ -154,6 +143,8 @@ func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context,
 		return info.llvmType, nil
 	case *types.Ref:
 		return ctx.Ptr(0), nil
+	case *types.Ptr:
+		return ctx.Ptr(0), nil
 	case *types.Function:
 		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Ptr(0)}, false), nil
 	case *types.Nominal:
@@ -161,7 +152,7 @@ func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context,
 			return ctx.Ptr(0), nil
 		}
 		return llvmTypeOf(ctx, layout, tctx, t.Underlying)
-	case types.Unit:
+	case types.Unit, types.Never:
 		return ctx.Void(), nil
 	default:
 		return nil, fmt.Errorf("unsupported value type %s", t)

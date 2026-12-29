@@ -3,577 +3,523 @@ package codegen
 import (
 	"fmt"
 
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 )
 
-func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
-	switch e := expr.(type) {
-	case *hir.IntLit:
-		i := g.ctx.Int(e.Type.Bits)
-		return g.ctx.ConstInt(i, e.Value).Dyn(), true, nil
-	case *hir.BoolLit:
-		var v uint64
-		if e.Value {
-			v = 1
-		}
-		return g.ctx.ConstInt(g.ctx.Int(1), v).Dyn(), true, nil
-	case *hir.FloatLit:
-		ft := floatLLVMType(g.ctx, e.Type)
-		return g.ctx.ConstFloat(ft, e.Value).Dyn(), true, nil
-	case *hir.StrLit:
-		return g.strLiteral(e.Value)
-	case *hir.ConstRef:
-		return g.constValue(e)
-	case *hir.GlobalRef:
-		ptr, ok := g.shared.globals[e.Target]
-		if !ok {
-			return value{}, false, fmt.Errorf("global %s has no declaration", e.Target)
-		}
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
+func (g *functionGenerator) evalOperand(op lir.Operand) (value, error) {
+	switch op.Kind {
+	case lir.OperandConst:
+		return g.constOperandValue(op)
+	case lir.OperandPlace:
+		addr, err := g.placeAddress(op.Place)
 		if err != nil {
-			return value{}, false, err
+			return value{}, err
 		}
-		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), e.Target.Name)
-		return loaded.Value, true, nil
-	case *hir.LocalRef:
-		slot, ok := g.slots[e.Local]
-		if !ok {
-			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
-		}
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Local.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, op.Type)
 		if err != nil {
-			return value{}, false, err
-		}
-		// Copy 类型读取栈槽得到独立的 LLVM 值（聚合类型按位 load），源槽保持可用；
-		// 非 Copy 类型的移动由前端所有权分析标记（LocalRef.Move）并静态作废源位置，
-		// 这里只需生成一次值读取，不需要运行期所有权标记。
-		loaded := g.builder.Load[llvm.DynT](slot, t.DynType(), e.Local.Name)
-		if e.Move {
-			g.clearLocalDrop(e.Local)
-		}
-		return loaded.Value, true, nil
-	case *hir.FunctionValueExpr:
-		return g.functionValueExpr(e)
-	case *hir.FnExpr:
-		return g.fnExpr(e)
-	case *hir.CaptureRef:
-		return g.captureRef(e)
-	case *hir.CallExpr:
-		if e.CalleeValue != nil {
-			return g.callValue(e)
-		}
-		if e.Callee.IsZero() {
-			return value{}, false, fmt.Errorf("call has no callee")
-		}
-		if e.Type == nil {
-			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee)
-		}
-		target, ok := g.shared.symbols.Function(e.Callee)
-		if !ok || target == nil {
-			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee)
-		}
-		callee, ok := g.functions[e.Callee]
-		if !ok {
-			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee)
-		}
-		if isABIFunction(target) {
-			plan, ok := g.shared.abiPlans[target]
-			if !ok || plan == nil {
-				var err error
-				plan, err = g.shared.planABIForFunction(target)
-				if err != nil {
-					return value{}, false, err
-				}
-			}
-			argVals := make([]value, len(e.Args))
-			rawFnArgs := make(map[int]llvm.AnyValue)
-			for i, arg := range e.Args {
-				if i < len(plan.params) && plan.params[i].kind == abiValueFunctionPtr {
-					raw, err := g.abiFunctionPointerArgument(arg)
-					if err != nil {
-						return value{}, false, err
-					}
-					rawFnArgs[i] = raw
-					continue
-				}
-				v, hasValue, err := g.expr(arg)
-				if err != nil {
-					return value{}, false, err
-				}
-				if g.term {
-					return value{}, false, nil
-				}
-				if !hasValue {
-					return value{}, false, fmt.Errorf("call argument %d has no value", i)
-				}
-				argVals[i] = v
-			}
-			return g.callABIFunction(callee, plan, argVals, rawFnArgs)
-		}
-		args := make([]llvm.AnyValue, len(e.Args))
-		for i, arg := range e.Args {
-			v, hasValue, err := g.expr(arg)
-			if err != nil {
-				return value{}, false, err
-			}
-			if g.term {
-				return value{}, false, nil
-			}
-			if !hasValue {
-				return value{}, false, fmt.Errorf("call argument %d has no value", i)
-			}
-			args[i] = v
-		}
-		if types.Equal(e.Type, types.UnitType) {
-			g.builder.Call[llvm.VoidT](callee, args, "")
-			return value{}, false, nil
-		}
-		call := g.builder.Call[llvm.DynT](callee, args, "")
-		return call.Value, true, nil
-	case *hir.AssignExpr:
-		v, hasValue, err := g.expr(e.Value)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasValue {
-			return value{}, false, fmt.Errorf("assignment value has no value")
-		}
-		if e.Target == nil {
-			return value{}, false, fmt.Errorf("assignment has no target")
-		}
-		ptr, err := g.addressOf(e.Target)
-		if err != nil {
-			return value{}, false, err
-		}
-		ptrVal, err := ptr.As[llvm.PtrT]()
-		if err != nil {
-			return value{}, false, err
-		}
-		if err := g.dropPlaceOld(ptrVal, e.Target, e.TargetType); err != nil {
-			return value{}, false, err
-		}
-		g.builder.Store(v, ptrVal)
-		g.initPlaceDrop(e.Target)
-		if e.Restored != nil {
-			g.initLocalDrop(e.Restored)
-		}
-		return value{}, false, nil
-	case *hir.LogicalExpr:
-		return g.logical(e)
-	case *hir.BlockExpr:
-		return g.blockValue(e.Block)
-	case *hir.IfExpr:
-		return g.ifExpr(e)
-	case *hir.ForExpr:
-		return g.forExpr(e)
-	case *hir.MatchExpr:
-		return g.matchExpr(e)
-	case *hir.ArrayLit:
-		arrType, ok := e.Type.(*types.Array)
-		if !ok {
-			return value{}, false, fmt.Errorf("array literal has non-array type %s", e.Type)
-		}
-		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arrType.Elem)
-		if err != nil {
-			return value{}, false, err
-		}
-		llvmArr := g.ctx.Array(elemLLVM, arrType.Length)
-		if len(e.Elems) == 0 {
-			return g.ctx.ConstZero(llvmArr).Dyn(), true, nil
-		}
-		agg := g.ctx.ConstZero(llvmArr).Dyn()
-		for i, elemExpr := range e.Elems {
-			v, hasValue, err := g.expr(elemExpr)
-			if err != nil {
-				return value{}, false, err
-			}
-			if g.term {
-				return value{}, false, nil
-			}
-			if !hasValue {
-				return value{}, false, fmt.Errorf("array element %d has no value", i)
-			}
-			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
-		}
-		return agg, true, nil
-	case *hir.IndexExpr:
-		base, hasBase, err := g.expr(e.Base)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasBase {
-			return value{}, false, fmt.Errorf("index base has no value")
-		}
-		if e.IsTuple {
-			result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.TupleIndex)}, "")
-			if e.Move {
-				g.clearPlaceDrop(e)
-			}
-			return result, true, nil
-		}
-		arrayType, ok := e.BaseType.(*types.Array)
-		if !ok {
-			return value{}, false, fmt.Errorf("unsupported index base type %s", e.BaseType)
-		}
-		indexDyn, hasIndex, err := g.expr(e.Index)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasIndex {
-			return value{}, false, fmt.Errorf("index expression has no value")
-		}
-		index, err := g.asInt(indexDyn)
-		if err != nil {
-			return value{}, false, err
-		}
-		indexType := g.ctx.Int(types.Usize.Bits)
-		lengthConst := g.ctx.ConstInt(indexType, arrayType.Length).Value
-		outOfBounds := g.builder.ICmp(llvm.IntUGE, index, lengthConst, "")
-		if err := g.branchOnTrap(outOfBounds); err != nil {
-			return value{}, false, err
-		}
-		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arrayType.Elem)
-		if err != nil {
-			return value{}, false, err
-		}
-		llvmArr := g.ctx.Array(elemLLVM, arrayType.Length)
-		slot := g.builder.Alloca(llvmArr, "index.base")
-		g.builder.Store(base, slot)
-		zero := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
-		ptr := g.builder.GEP(llvmArr, slot, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
-		loaded := g.builder.Load[llvm.DynT](ptr, elemLLVM.DynType(), "")
-		if e.Move {
-			g.clearPlaceDrop(e)
-		}
-		return loaded.Value, true, nil
-	case *hir.TupleLit:
-		tt, ok := e.Type.(*types.Tuple)
-		if !ok {
-			return value{}, false, fmt.Errorf("tuple literal has non-tuple type %s", e.Type)
-		}
-		elemTypes, err := llvmTypes(g.ctx, g.layout, g.shared.typeCtx, tt.Elems)
-		if err != nil {
-			return value{}, false, err
-		}
-		structType := g.ctx.Struct(elemTypes, false)
-		if len(e.Elems) == 0 {
-			return g.ctx.ConstStruct(false).Dyn(), true, nil
-		}
-		agg := g.ctx.ConstZero(structType).Dyn()
-		for i, elem := range e.Elems {
-			v, hasValue, err := g.expr(elem)
-			if err != nil {
-				return value{}, false, err
-			}
-			if g.term {
-				return value{}, false, nil
-			}
-			if !hasValue {
-				return value{}, false, fmt.Errorf("tuple element %d has no value", i)
-			}
-			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
-		}
-		return agg, true, nil
-	case *hir.StructLit:
-		_, st, ok := types.AsStruct(e.Type)
-		if !ok {
-			return value{}, false, fmt.Errorf("struct literal has non-struct type %s", e.Type)
-		}
-		if len(e.Fields) != len(st.Fields) {
-			return value{}, false, fmt.Errorf("struct literal %s has %d field value(s), want %d",
-				e.Type, len(e.Fields), len(st.Fields))
-		}
-		fieldTypes, err := llvmTypes(g.ctx, g.layout, g.shared.typeCtx, structFieldTypes(st))
-		if err != nil {
-			return value{}, false, err
-		}
-		structType := g.ctx.Struct(fieldTypes, false)
-		if len(e.Fields) == 0 {
-			return g.ctx.ConstZero(structType).Dyn(), true, nil
-		}
-		agg := g.ctx.ConstZero(structType).Dyn()
-		for i, field := range e.Fields {
-			v, hasValue, err := g.expr(field)
-			if err != nil {
-				return value{}, false, err
-			}
-			if g.term {
-				return value{}, false, nil
-			}
-			if !hasValue {
-				return value{}, false, fmt.Errorf("struct field %s has no value", st.Fields[i].Name)
-			}
-			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
-		}
-		return agg, true, nil
-	case *hir.EnumLit:
-		return g.enumLit(e)
-	case *hir.FieldExpr:
-		base, hasBase, err := g.expr(e.Base)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasBase {
-			return value{}, false, fmt.Errorf("field access base has no value")
-		}
-		if e.AutoDeref {
-			ref, ok := e.BaseType.(*types.Ref)
-			if !ok {
-				return value{}, false, fmt.Errorf("auto-deref field base is not a reference")
-			}
-			structLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, ref.Elem)
-			if err != nil {
-				return value{}, false, err
-			}
-			zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
-			idx := g.ctx.ConstInt(g.ctx.Int(32), uint64(e.FieldIndex)).Value
-			basePtr, err := base.As[llvm.PtrT]()
-			if err != nil {
-				return value{}, false, err
-			}
-			fieldPtr := g.builder.GEP(structLLVM, basePtr, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
-			fieldLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
-			if err != nil {
-				return value{}, false, err
-			}
-			loaded := g.builder.Load[llvm.DynT](fieldPtr, fieldLLVM.DynType(), "")
-			return loaded.Value, true, nil
-		}
-		result := g.builder.ExtractValue[llvm.DynT](base, []uint32{uint32(e.FieldIndex)}, "")
-		if e.Move {
-			g.clearPlaceDrop(e)
-			g.clearCaptureMoveIfRoot(e)
-		}
-		return result, true, nil
-	case *hir.BorrowExpr:
-		ptr, err := g.addressOf(e.Value)
-		if err != nil {
-			return value{}, false, err
-		}
-		return ptr, true, nil
-	case *hir.DerefExpr:
-		addr, err := g.addressOf(e)
-		if err != nil {
-			return value{}, false, err
-		}
-		ptr, err := addr.As[llvm.PtrT]()
-		if err != nil {
-			return value{}, false, err
-		}
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
-		if err != nil {
-			return value{}, false, err
-		}
-		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), "")
-		return loaded.Value, true, nil
-	case *hir.CastExpr:
-		operand, hasOperand, err := g.expr(e.Value)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasOperand {
-			return value{}, false, fmt.Errorf("cast operand has no value")
-		}
-		result, err := g.cast(e, operand)
-		if err != nil {
-			return value{}, false, err
-		}
-		return result, true, nil
-	case *hir.BinaryExpr:
-		left, hasLeft, err := g.expr(e.Left)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasLeft {
-			return value{}, false, fmt.Errorf("binary expression left operand has no value")
-		}
-		right, hasRight, err := g.expr(e.Right)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasRight {
-			return value{}, false, fmt.Errorf("binary expression right operand has no value")
-		}
-		result, err := g.binary(e, left, right)
-		if err != nil {
-			return value{}, false, err
-		}
-		return result, true, nil
-	case *hir.UnaryExpr:
-		operand, hasOperand, err := g.expr(e.Operand)
-		if err != nil {
-			return value{}, false, err
-		}
-		if g.term {
-			return value{}, false, nil
-		}
-		if !hasOperand {
-			return value{}, false, fmt.Errorf("unary expression operand has no value")
-		}
-		result, err := g.unary(e, operand)
-		if err != nil {
-			return value{}, false, err
-		}
-		return result, true, nil
+			return value{}, err
+		}
+		if t.Equal(g.ctx.Void()) {
+			return value{}, fmt.Errorf("load from void place")
+		}
+		loaded := g.builder.Load[llvm.DynT](addr, t.DynType(), "")
+		return loaded.Value, nil
+	case lir.OperandFunction:
+		return g.functionOperandValue(op)
 	default:
-		return value{}, false, fmt.Errorf("unsupported expression %T", expr)
+		return value{}, fmt.Errorf("unsupported LIR operand kind %d", op.Kind)
 	}
 }
 
-func structFieldTypes(st *types.Struct) []types.Type {
-	result := make([]types.Type, len(st.Fields))
-	for i, field := range st.Fields {
-		result[i] = field.Type
+func (g *functionGenerator) constOperandValue(op lir.Operand) (value, error) {
+	switch op.Const.Kind {
+	case lir.ConstInt:
+		t, ok := types.Underlying(op.Type).(types.Int)
+		if !ok {
+			return value{}, fmt.Errorf("integer constant has non-integer type %s", op.Type)
+		}
+		return g.ctx.ConstInt(g.ctx.Int(t.Bits), op.Const.Int).Dyn(), nil
+	case lir.ConstBool:
+		var n uint64
+		if op.Const.Bool {
+			n = 1
+		}
+		return g.ctx.ConstInt(g.ctx.Int(1), n).Dyn(), nil
+	case lir.ConstFloat:
+		t, ok := types.Underlying(op.Type).(types.Float)
+		if !ok {
+			return value{}, fmt.Errorf("float constant has non-float type %s", op.Type)
+		}
+		return g.ctx.ConstFloat(floatLLVMType(g.ctx, t), op.Const.Float).Dyn(), nil
+	case lir.ConstStr:
+		v, _, err := g.strLiteral(op.Const.Str)
+		return v, err
+	case lir.ConstNull:
+		return g.ctx.ConstNull(g.ctx.Ptr(0)).Dyn(), nil
+	default:
+		return value{}, fmt.Errorf("unsupported constant kind %d", op.Const.Kind)
 	}
-	return result
 }
 
-func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
-	switch p := place.(type) {
-	case *hir.GlobalRef:
-		ptr, ok := g.shared.globals[p.Target]
-		if !ok {
-			return value{}, fmt.Errorf("global %s has no declaration", p.Target)
+func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
+	switch r := rv.(type) {
+	case *lir.Use:
+		return g.evalOperand(r.Value)
+	case *lir.Binary:
+		left, err := g.evalOperand(r.Left)
+		if err != nil {
+			return value{}, err
 		}
-		return ptr.Dyn(), nil
-	case *hir.LocalRef:
-		slot, ok := g.slots[p.Local]
-		if !ok {
-			return value{}, fmt.Errorf("local %s has no stack slot", p.Local.Name)
+		right, err := g.evalOperand(r.Right)
+		if err != nil {
+			return value{}, err
 		}
-		return slot.Dyn(), nil
-	case *hir.CaptureRef:
-		return g.captureAddress(p)
-	case *hir.FieldExpr:
-		var basePtr value
-		if p.AutoDeref {
-			ref, ok := p.BaseType.(*types.Ref)
-			if !ok {
-				return value{}, fmt.Errorf("auto-deref field base is not a reference")
-			}
-			base, hasBase, err := g.expr(p.Base)
+		return g.binaryOp(r.Op, r.OperandType, r.Type, left, right)
+	case *lir.Unary:
+		operand, err := g.evalOperand(r.Operand)
+		if err != nil {
+			return value{}, err
+		}
+		return g.unaryOp(r.Op, r.Type, operand)
+	case *lir.Cast:
+		operand, err := g.evalOperand(r.Value)
+		if err != nil {
+			return value{}, err
+		}
+		return g.castValue(r.SourceType, r.Type, operand)
+	case *lir.Aggregate:
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.Type)
+		if err != nil {
+			return value{}, err
+		}
+		if len(r.Elems) == 0 {
+			return g.ctx.ConstZero(t.DynType()).Dyn(), nil
+		}
+		agg := g.ctx.ConstZero(t.DynType()).Dyn()
+		for i, elem := range r.Elems {
+			v, err := g.evalOperand(elem)
 			if err != nil {
 				return value{}, err
 			}
-			if !hasBase {
-				return value{}, fmt.Errorf("field access base has no value")
-			}
-			basePtr = base
-			_ = ref
-		} else {
-			ptr, err := g.addressOf(p.Base)
-			if err != nil {
-				return value{}, err
-			}
-			basePtr = ptr
+			agg = g.builder.InsertValue[llvm.DynT](agg, v, []uint32{uint32(i)}, "")
 		}
-		baseType := p.BaseType
-		if ref, ok := baseType.(*types.Ref); ok && p.AutoDeref {
-			baseType = ref.Elem
-		}
-		structLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, baseType)
-		if err != nil {
-			return value{}, err
-		}
-		zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
-		idx := g.ctx.ConstInt(g.ctx.Int(32), uint64(p.FieldIndex)).Value
-		ptrVal, err := basePtr.As[llvm.PtrT]()
-		if err != nil {
-			return value{}, err
-		}
-		fieldPtr := g.builder.GEP(structLLVM, ptrVal, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
-		return fieldPtr.Dyn(), nil
-	case *hir.IndexExpr:
-		base, err := g.addressOf(p.Base)
-		if err != nil {
-			return value{}, err
-		}
-		basePtr, err := base.As[llvm.PtrT]()
-		if err != nil {
-			return value{}, err
-		}
-		if p.IsTuple {
-			tupleLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, p.BaseType)
-			if err != nil {
-				return value{}, err
-			}
-			zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
-			idx := g.ctx.ConstInt(g.ctx.Int(32), uint64(p.TupleIndex)).Value
-			ptr := g.builder.GEP(tupleLLVM, basePtr, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
-			return ptr.Dyn(), nil
-		}
-		arrayType, ok := p.BaseType.(*types.Array)
-		if !ok {
-			return value{}, fmt.Errorf("unsupported index place base type %s", p.BaseType)
-		}
-		indexDyn, hasIndex, err := g.expr(p.Index)
-		if err != nil {
-			return value{}, err
-		}
-		if g.term {
-			return value{}, nil
-		}
-		if !hasIndex {
-			return value{}, fmt.Errorf("index expression has no value")
-		}
-		index, err := g.asInt(indexDyn)
-		if err != nil {
-			return value{}, err
-		}
-		indexType := g.ctx.Int(types.Usize.Bits)
-		lengthConst := g.ctx.ConstInt(indexType, arrayType.Length).Value
-		outOfBounds := g.builder.ICmp(llvm.IntUGE, index, lengthConst, "")
-		if err := g.branchOnTrap(outOfBounds); err != nil {
-			return value{}, err
-		}
-		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arrayType.Elem)
-		if err != nil {
-			return value{}, err
-		}
-		llvmArr := g.ctx.Array(elemLLVM, arrayType.Length)
-		zero := g.ctx.ConstInt(indexType, 0).Value
-		ptr := g.builder.GEP(llvmArr, basePtr, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
-		return ptr.Dyn(), nil
-	case *hir.DerefExpr:
-		ref, hasRef, err := g.expr(p.Value)
-		if err != nil {
-			return value{}, err
-		}
-		if g.term {
-			return value{}, nil
-		}
-		if !hasRef {
-			return value{}, fmt.Errorf("dereference operand has no value")
-		}
-		ptr, err := ref.As[llvm.PtrT]()
+		return agg, nil
+	case *lir.EnumConstruct:
+		return g.enumConstruct(r)
+	case *lir.Borrow:
+		ptr, err := g.placeAddress(r.Place)
 		if err != nil {
 			return value{}, err
 		}
 		return ptr.Dyn(), nil
+	case *lir.AddrOf:
+		ptr, err := g.placeAddress(r.Place)
+		if err != nil {
+			return value{}, err
+		}
+		return ptr.Dyn(), nil
+	case *lir.FnAddr:
+		target, ok := g.shared.functions[r.Target]
+		if !ok {
+			return value{}, fmt.Errorf("function %s has no declaration", r.Target)
+		}
+		ptr, err := functionPointer(target)
+		if err != nil {
+			return value{}, err
+		}
+		return ptr.Dyn(), nil
+	case *lir.ClosureValue:
+		target, ok := g.shared.functions[r.Target]
+		if !ok {
+			return value{}, fmt.Errorf("closure %s has no declaration", r.Target)
+		}
+		codePtr, err := functionPointer(target)
+		if err != nil {
+			return value{}, err
+		}
+		envVal, err := g.evalOperand(r.Env)
+		if err != nil {
+			return value{}, err
+		}
+		pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.Type)
+		if err != nil {
+			return value{}, err
+		}
+		agg := g.ctx.ConstZero(pairType.DynType()).Dyn()
+		agg = g.builder.InsertValue[llvm.DynT](agg, codePtr.Dyn(), []uint32{0}, "closure.code")
+		agg = g.builder.InsertValue[llvm.DynT](agg, envVal, []uint32{1}, "closure.env")
+		return agg, nil
+	case *lir.HeapAlloc:
+		v, err := g.evalOperand(r.Value)
+		if err != nil {
+			return value{}, err
+		}
+		elemType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.ElemType)
+		if err != nil {
+			return value{}, err
+		}
+		size := g.layout.StoreSizeOfType(elemType)
+		sizeValue := g.ctx.ConstInt(g.ctx.Int(64), size)
+		alloc := g.builder.Call[llvm.PtrT](g.shared.mallocFunction(), []llvm.AnyValue{sizeValue.Dyn()}, "heap.alloc")
+		g.builder.Store(v, alloc.Value)
+		return alloc.Value.Dyn(), nil
+	case *lir.StringEqual:
+		left, err := g.evalOperand(r.Left)
+		if err != nil {
+			return value{}, err
+		}
+		right, err := g.evalOperand(r.Right)
+		if err != nil {
+			return value{}, err
+		}
+		return g.stringEqualValue(left, right)
 	default:
-		return value{}, fmt.Errorf("unsupported borrow place %T", place)
+		return value{}, fmt.Errorf("unsupported LIR rvalue %T", rv)
 	}
+}
+
+func (g *functionGenerator) enumConstruct(r *lir.EnumConstruct) (value, error) {
+	_, en, ok := types.AsEnum(r.Type)
+	if !ok {
+		return value{}, fmt.Errorf("enum literal has non-enum type %s", r.Type)
+	}
+	if r.VariantIndex < 0 || r.VariantIndex >= len(en.Variants) {
+		return value{}, fmt.Errorf("enum literal %s has invalid variant index %d", r.Type, r.VariantIndex)
+	}
+	variant := en.Variants[r.VariantIndex]
+	info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.tctx, en)
+	if err != nil {
+		return value{}, err
+	}
+	var payload value
+	hasPayload := false
+	if r.Payload != nil {
+		v, err := g.evalOperand(*r.Payload)
+		if err != nil {
+			return value{}, err
+		}
+		payload = v
+		hasPayload = true
+	}
+	switch len(en.Variants) {
+	case 0:
+		return value{}, fmt.Errorf("empty enum %s cannot be constructed", r.Type)
+	case 1:
+		if variant.Type == nil {
+			return g.ctx.ConstZero(info.llvmType.DynType()).Dyn(), nil
+		}
+		if !hasPayload {
+			return value{}, fmt.Errorf("enum variant %s requires a payload", variant.Name)
+		}
+		return payload, nil
+	}
+	if variant.Type != nil && !hasPayload {
+		return value{}, fmt.Errorf("enum variant %s requires a payload", variant.Name)
+	}
+	slot := g.builder.Alloca(info.llvmType, "enum.tmp")
+	g.builder.Store(g.ctx.ConstZero(info.llvmType.DynType()).Dyn(), slot)
+	zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+	one := g.ctx.ConstInt(g.ctx.Int(32), 1).Value
+	tag := g.ctx.ConstInt(g.ctx.Int(en.TagBits), variant.Discriminant)
+	tagPtr := g.builder.GEP(info.llvmType, slot.Value, []llvm.ValueRef[llvm.IntT]{zero, zero}, "")
+	g.builder.Store(tag, tagPtr)
+	if variant.Type != nil && info.hasUnion {
+		payloadPtr := g.builder.GEP(info.llvmType, slot.Value, []llvm.ValueRef[llvm.IntT]{zero, one}, "")
+		g.builder.Store(payload, payloadPtr)
+	}
+	loaded := g.builder.Load[llvm.DynT](slot.Value, info.llvmType.DynType(), "")
+	return loaded.Value, nil
+}
+
+func (g *functionGenerator) functionOperandValue(op lir.Operand) (value, error) {
+	ft, ok := op.Type.(*types.Function)
+	if !ok {
+		return value{}, fmt.Errorf("function operand has non-function type %s", op.Type)
+	}
+	target, ok := g.shared.lirFunctions[op.Function]
+	if !ok || target == nil {
+		return value{}, fmt.Errorf("function %s has no LIR declaration", op.Function)
+	}
+	targetLLVM, ok := g.shared.functions[op.Function]
+	if !ok {
+		return value{}, fmt.Errorf("function %s has no LLVM declaration", op.Function)
+	}
+	if !target.HasEnv {
+		adapter, err := g.shared.ensureAdapter(target)
+		if err != nil {
+			return value{}, err
+		}
+		targetLLVM = adapter
+	}
+	codePtr, err := functionPointer(targetLLVM)
+	if err != nil {
+		return value{}, err
+	}
+	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, ft)
+	if err != nil {
+		return value{}, err
+	}
+	agg := g.ctx.ConstZero(pairType.DynType()).Dyn()
+	agg = g.builder.InsertValue[llvm.DynT](agg, codePtr.Dyn(), []uint32{0}, "fn.code")
+	env := g.ctx.ConstNull(g.ctx.Ptr(0))
+	agg = g.builder.InsertValue[llvm.DynT](agg, env.Dyn(), []uint32{1}, "fn.env")
+	return agg, nil
+}
+
+func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT], error) {
+	var curPtr llvm.Value[llvm.PtrT]
+	var curType types.Type
+	if place.IsGlobal {
+		ptr, ok := g.shared.globals[place.Global]
+		if !ok {
+			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("global %s has no declaration", place.Global)
+		}
+		gobj, ok := g.shared.lirGlobals[place.Global]
+		if !ok {
+			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("global %s has no LIR declaration", place.Global)
+		}
+		curPtr = ptr
+		curType = gobj.Type
+	} else {
+		slot, ok := g.slots[place.Local]
+		if !ok {
+			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("local %d has no stack slot", place.Local)
+		}
+		curPtr = slot.Value
+		curType = g.fnLIR.LocalType(place.Local)
+		if curType == nil {
+			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("local %d has no type", place.Local)
+		}
+	}
+	zero32 := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+	one32 := g.ctx.ConstInt(g.ctx.Int(32), 1).Value
+	for _, proj := range place.Projs {
+		switch proj.Kind {
+		case lir.ProjDeref:
+			loaded := g.builder.Load[llvm.DynT](curPtr, g.ctx.Ptr(0).DynType(), "deref")
+			ptr, err := loaded.Value.As[llvm.PtrT]()
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			curPtr = ptr
+			switch t := curType.(type) {
+			case *types.Ref:
+				if t.Elem == nil {
+					return llvm.Value[llvm.PtrT]{}, fmt.Errorf("deref reference without element type")
+				}
+				curType = t.Elem
+			case *types.Ptr:
+				if t.Elem == nil {
+					return llvm.Value[llvm.PtrT]{}, fmt.Errorf("deref untyped pointer")
+				}
+				curType = t.Elem
+			default:
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("deref non-pointer type %s", curType)
+			}
+		case lir.ProjField:
+			_, st, ok := types.AsStruct(curType)
+			if !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("field projection on non-struct %s", curType)
+			}
+			if proj.Index >= uint64(len(st.Fields)) {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("field index %d out of range for %s", proj.Index, curType)
+			}
+			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			idx := g.ctx.ConstInt(g.ctx.Int(32), proj.Index).Value
+			curPtr = g.builder.GEP(container, curPtr, []llvm.ValueRef[llvm.IntT]{zero32, idx}, "")
+			curType = st.Fields[proj.Index].Type
+		case lir.ProjTuple:
+			tuple, ok := curType.(*types.Tuple)
+			if !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("tuple projection on non-tuple %s", curType)
+			}
+			if proj.Index >= uint64(len(tuple.Elems)) {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("tuple index %d out of range for %s", proj.Index, curType)
+			}
+			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			idx := g.ctx.ConstInt(g.ctx.Int(32), proj.Index).Value
+			curPtr = g.builder.GEP(container, curPtr, []llvm.ValueRef[llvm.IntT]{zero32, idx}, "")
+			curType = tuple.Elems[proj.Index]
+		case lir.ProjArrayConst:
+			arr, ok := types.Underlying(curType).(*types.Array)
+			if !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("array projection on non-array %s", curType)
+			}
+			if proj.Index >= arr.Length {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("array index %d out of range for %s", proj.Index, curType)
+			}
+			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			zero64 := g.ctx.ConstInt(g.ctx.Int(64), 0).Value
+			idx := g.ctx.ConstInt(g.ctx.Int(64), proj.Index).Value
+			curPtr = g.builder.GEP(container, curPtr, []llvm.ValueRef[llvm.IntT]{zero64, idx}, "")
+			curType = arr.Elem
+		case lir.ProjArrayDynamic:
+			arr, ok := types.Underlying(curType).(*types.Array)
+			if !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("array projection on non-array %s", curType)
+			}
+			indexType := g.ctx.Int(types.Usize.Bits)
+			indexVal, err := g.evalOperand(lir.PlaceOperand(lir.LocalPlace(proj.IndexLocal), types.Usize))
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			index, err := g.asInt(indexVal)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			lengthConst := g.ctx.ConstInt(indexType, arr.Length).Value
+			outOfBounds := g.builder.ICmp(llvm.IntUGE, index, lengthConst, "")
+			if err := g.branchOnTrap(outOfBounds); err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			zero := g.ctx.ConstInt(indexType, 0).Value
+			curPtr = g.builder.GEP(container, curPtr, []llvm.ValueRef[llvm.IntT]{zero, index}, "")
+			curType = arr.Elem
+		case lir.ProjVariantPayload:
+			_, en, ok := types.AsEnum(curType)
+			if !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("variant payload projection on non-enum %s", curType)
+			}
+			if proj.Index >= uint64(len(en.Variants)) {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("variant index %d out of range for %s", proj.Index, curType)
+			}
+			variant := en.Variants[proj.Index]
+			if variant.Type == nil {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("variant %d of %s has no payload", proj.Index, curType)
+			}
+			if len(en.Variants) > 1 {
+				info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.tctx, en)
+				if err != nil {
+					return llvm.Value[llvm.PtrT]{}, err
+				}
+				if info.hasUnion {
+					curPtr = g.builder.GEP(info.llvmType, curPtr, []llvm.ValueRef[llvm.IntT]{zero32, one32}, "")
+				}
+			}
+			curType = variant.Type
+		case lir.ProjEnumTag:
+			_, en, ok := types.AsEnum(curType)
+			if !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("enum tag projection on non-enum %s", curType)
+			}
+			if len(en.Variants) <= 1 {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("enum %s has no tag", curType)
+			}
+			info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.tctx, en)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			curPtr = g.builder.GEP(info.llvmType, curPtr, []llvm.ValueRef[llvm.IntT]{zero32, zero32}, "")
+			curType = types.Int{Bits: en.TagBits, Signed: false}
+		case lir.ProjFnCode, lir.ProjFnEnv:
+			if _, ok := types.Underlying(curType).(*types.Function); !ok {
+				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("function projection on non-function %s", curType)
+			}
+			pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			if err != nil {
+				return llvm.Value[llvm.PtrT]{}, err
+			}
+			field := zero32
+			if proj.Kind == lir.ProjFnEnv {
+				field = one32
+			}
+			curPtr = g.builder.GEP(pairType, curPtr, []llvm.ValueRef[llvm.IntT]{zero32, field}, "")
+			curType = &types.Ptr{}
+		default:
+			return llvm.Value[llvm.PtrT]{}, fmt.Errorf("unknown projection kind %d", proj.Kind)
+		}
+	}
+	return curPtr, nil
+}
+
+func (g *functionGenerator) stringParts(v value) (llvm.Value[llvm.PtrT], llvm.Value[llvm.IntT], error) {
+	ptrDyn := g.builder.ExtractValue[llvm.DynT](v, []uint32{0}, "")
+	ptr, err := ptrDyn.As[llvm.PtrT]()
+	if err != nil {
+		return llvm.Value[llvm.PtrT]{}, llvm.Value[llvm.IntT]{}, err
+	}
+	lenDyn := g.builder.ExtractValue[llvm.DynT](v, []uint32{1}, "")
+	length, err := lenDyn.As[llvm.IntT]()
+	if err != nil {
+		return llvm.Value[llvm.PtrT]{}, llvm.Value[llvm.IntT]{}, err
+	}
+	return ptr, length, nil
+}
+
+func (g *functionGenerator) stringEqualValue(left, right value) (value, error) {
+	leftPtr, leftLen, err := g.stringParts(left)
+	if err != nil {
+		return value{}, err
+	}
+	rightPtr, rightLen, err := g.stringParts(right)
+	if err != nil {
+		return value{}, err
+	}
+	i64 := g.ctx.Int(64)
+	i8 := g.ctx.Int(8)
+	resultSlot := g.builder.Alloca(g.ctx.Int(1), "str.eq.result")
+	g.builder.Store(g.ctx.ConstInt(g.ctx.Int(1), 0), resultSlot)
+	idxSlot := g.builder.Alloca(i64, "str.eq.idx")
+	g.builder.Store(g.ctx.ConstInt(i64, 0), idxSlot)
+
+	lenEqual := g.builder.ICmp(llvm.IntEQ, leftLen, rightLen, "")
+	loopBlock := g.fn.NewBlock("str.eq.loop")
+	bodyBlock := g.fn.NewBlock("str.eq.body")
+	successBlock := g.fn.NewBlock("str.eq.ok")
+	endBlock := g.fn.NewBlock("str.eq.end")
+	g.builder.CondBr(lenEqual, loopBlock, endBlock)
+
+	g.builder.MoveToEnd(loopBlock)
+	loadedIdx := g.builder.Load[llvm.DynT](idxSlot.Value, i64.DynType(), "")
+	idx, err := loadedIdx.Value.As[llvm.IntT]()
+	if err != nil {
+		return value{}, err
+	}
+	inRange := g.builder.ICmp(llvm.IntULT, idx, rightLen, "")
+	g.builder.CondBr(inRange, bodyBlock, successBlock)
+
+	g.builder.MoveToEnd(bodyBlock)
+	leftBytePtr := g.builder.GEP(i8, leftPtr, []llvm.ValueRef[llvm.IntT]{idx}, "")
+	rightBytePtr := g.builder.GEP(i8, rightPtr, []llvm.ValueRef[llvm.IntT]{idx}, "")
+	leftByteDyn := g.builder.Load[llvm.DynT](leftBytePtr, i8.DynType(), "").Value
+	leftByte, err := leftByteDyn.As[llvm.IntT]()
+	if err != nil {
+		return value{}, err
+	}
+	rightByteDyn := g.builder.Load[llvm.DynT](rightBytePtr, i8.DynType(), "").Value
+	rightByte, err := rightByteDyn.As[llvm.IntT]()
+	if err != nil {
+		return value{}, err
+	}
+	byteEqual := g.builder.ICmp(llvm.IntEQ, leftByte, rightByte, "")
+	matchBlock := g.fn.NewBlock("str.eq.match")
+	g.builder.CondBr(byteEqual, matchBlock, endBlock)
+
+	g.builder.MoveToEnd(matchBlock)
+	next := g.builder.Add(idx, g.ctx.ConstInt(i64, 1), "")
+	g.builder.Store(next, idxSlot.Value)
+	g.builder.Br(loopBlock)
+
+	g.builder.MoveToEnd(successBlock)
+	g.builder.Store(g.ctx.ConstInt(g.ctx.Int(1), 1), resultSlot.Value)
+	g.builder.Br(endBlock)
+
+	g.builder.MoveToEnd(endBlock)
+	loaded := g.builder.Load[llvm.DynT](resultSlot.Value, g.ctx.Int(1).DynType(), "")
+	return loaded.Value, nil
 }

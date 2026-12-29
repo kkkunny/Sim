@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/codegen"
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/mangle"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
@@ -101,21 +101,13 @@ fn main() {
 	}
 }
 
-func dropMethodSymbol(t *testing.T, program *hir.Program, typeName string) string {
+func dropMethodSymbol(t *testing.T, program *lir.Program, typeName string) string {
 	t.Helper()
 	for _, pkg := range program.Packages {
-		for _, impl := range pkg.Impls {
-			if impl == nil || impl.Trait.Name != "Drop" || !impl.Trait.Builtin {
-				continue
+		for _, fn := range pkg.Functions {
+			if fn.DisplayName == "Drop::drop for "+typeName {
+				return mangle.FunctionSymbolKey(fn.Symbol)
 			}
-			if impl.SelfType.String() != typeName {
-				continue
-			}
-			method := impl.Methods["drop"]
-			if method == nil || method.Fn == nil {
-				t.Fatalf("Drop impl for %s has no drop method", typeName)
-			}
-			return mangle.FunctionSymbol(method.Fn)
 		}
 	}
 	t.Fatalf("drop method for %s not found", typeName)

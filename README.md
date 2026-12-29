@@ -1,7 +1,7 @@
 # Sim
 
 Sim is a statically typed compiled language. The compiler is written in Go and
-lowers Sim through `reader → lex → parse → analyze → codegen` to LLVM IR using
+lowers Sim through `reader → lex → parse → analyze (HIR) → lower (LIR) → codegen` to LLVM IR using
 [`github.com/kkkunny/go-llvm`](https://github.com/kkkunny/go-llvm), then emits a
 native object and links an executable.
 

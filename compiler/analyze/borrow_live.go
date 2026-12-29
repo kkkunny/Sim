@@ -167,9 +167,6 @@ func (lc *liveChecker) stmt(stmt hir.Stmt, liveOut liveSet, ctx liveCtx) liveSet
 		out := cloneLive(ctx.continueLive)
 		lc.recordStmt(stmt, out)
 		return out
-	case *hir.DropStmt:
-		lc.recordStmt(stmt, liveOut)
-		return cloneLive(liveOut)
 	default:
 		lc.recordStmt(stmt, liveOut)
 		return cloneLive(liveOut)

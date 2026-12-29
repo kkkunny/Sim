@@ -4,17 +4,17 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 )
 
-func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (value, error) {
-	switch expr.Op {
-	case hir.Eq, hir.Ne, hir.Lt, hir.Le, hir.Gt, hir.Ge:
-		return g.compare(expr, left, right)
+func (g *functionGenerator) binaryOp(op lir.BinaryOp, operandType, resultType types.Type, left, right value) (value, error) {
+	switch op {
+	case lir.Eq, lir.Ne, lir.Lt, lir.Le, lir.Gt, lir.Ge:
+		return g.compare(op, operandType, left, right)
 	}
-	if expr.Op == hir.BitAnd || expr.Op == hir.BitOr || expr.Op == hir.BitXor || expr.Op == hir.Shl || expr.Op == hir.Shr {
+	if op == lir.BitAnd || op == lir.BitOr || op == lir.BitXor || op == lir.Shl || op == lir.Shr {
 		l, err := g.asInt(left)
 		if err != nil {
 			return value{}, err
@@ -23,26 +23,26 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (val
 		if err != nil {
 			return value{}, err
 		}
-		t, ok := expr.Type.(types.Int)
+		t, ok := resultType.(types.Int)
 		if !ok {
-			return value{}, fmt.Errorf("bitwise operator %s requires integer result", expr.Op)
+			return value{}, fmt.Errorf("bitwise operator requires integer result, found %s", resultType)
 		}
-		switch expr.Op {
-		case hir.BitAnd:
+		switch op {
+		case lir.BitAnd:
 			return g.builder.And(l, r, "").Dyn(), nil
-		case hir.BitOr:
+		case lir.BitOr:
 			return g.builder.Or(l, r, "").Dyn(), nil
-		case hir.BitXor:
+		case lir.BitXor:
 			return g.builder.Xor(l, r, "").Dyn(), nil
-		case hir.Shl, hir.Shr:
-			result, err := g.shift(t, expr.Op, l, r)
+		case lir.Shl, lir.Shr:
+			result, err := g.shift(t, op, l, r)
 			if err != nil {
 				return value{}, err
 			}
 			return result.Dyn(), nil
 		}
 	}
-	switch t := expr.Type.(type) {
+	switch t := resultType.(type) {
 	case types.Float:
 		l, err := g.asFloat(left)
 		if err != nil {
@@ -52,16 +52,16 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (val
 		if err != nil {
 			return value{}, err
 		}
-		switch expr.Op {
-		case hir.Add:
+		switch op {
+		case lir.Add:
 			return g.builder.FAdd(l, r, "").Dyn(), nil
-		case hir.Sub:
+		case lir.Sub:
 			return g.builder.FSub(l, r, "").Dyn(), nil
-		case hir.Mul:
+		case lir.Mul:
 			return g.builder.FMul(l, r, "").Dyn(), nil
-		case hir.Div:
+		case lir.Div:
 			return g.builder.FDiv(l, r, "").Dyn(), nil
-		case hir.Rem:
+		case lir.Rem:
 			return g.builder.FRem(l, r, "").Dyn(), nil
 		}
 	case types.Int:
@@ -73,18 +73,21 @@ func (g *functionGenerator) binary(expr *hir.BinaryExpr, left, right value) (val
 		if err != nil {
 			return value{}, err
 		}
-		result, err := g.intBinary(expr, t, l, r)
+		result, err := g.intBinary(op, t, l, r)
 		if err != nil {
 			return value{}, err
 		}
 		return result.Dyn(), nil
 	}
-	return value{}, fmt.Errorf("operator %s is not implemented for %s", expr.Op, expr.Type)
+	return value{}, fmt.Errorf("operator is not implemented for %s", resultType)
 }
 
-func (g *functionGenerator) cast(expr *hir.CastExpr, operand value) (value, error) {
-	srcBase := types.Underlying(expr.Source)
-	dstBase := types.Underlying(expr.Type)
+func (g *functionGenerator) castValue(sourceType, targetType types.Type, operand value) (value, error) {
+	if isPointerLikeType(sourceType) && isPointerLikeType(targetType) {
+		return operand, nil
+	}
+	srcBase := types.Underlying(sourceType)
+	dstBase := types.Underlying(targetType)
 	if types.Equal(srcBase, dstBase) {
 		return operand, nil
 	}
@@ -164,12 +167,21 @@ func (g *functionGenerator) cast(expr *hir.CastExpr, operand value) (value, erro
 			return g.builder.FPToUI(v, targetInt, "").Dyn(), nil
 		}
 	}
-	return value{}, fmt.Errorf("unsupported cast from %s to %s", expr.Source, expr.Type)
+	return value{}, fmt.Errorf("unsupported cast from %s to %s", sourceType, targetType)
 }
 
-func (g *functionGenerator) intBinary(expr *hir.BinaryExpr, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
-	switch expr.Op {
-	case hir.Add:
+func isPointerLikeType(t types.Type) bool {
+	switch t.(type) {
+	case *types.Ref, *types.Ptr:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *functionGenerator) intBinary(op lir.BinaryOp, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+	switch op {
+	case lir.Add:
 		result := g.builder.Add(left, right, "")
 		var overflow llvm.Value[llvm.IntT]
 		if t.Signed {
@@ -181,7 +193,7 @@ func (g *functionGenerator) intBinary(expr *hir.BinaryExpr, t types.Int, left, r
 			return valueInt{}, err
 		}
 		return result, nil
-	case hir.Sub:
+	case lir.Sub:
 		result := g.builder.Sub(left, right, "")
 		var overflow llvm.Value[llvm.IntT]
 		if t.Signed {
@@ -193,7 +205,7 @@ func (g *functionGenerator) intBinary(expr *hir.BinaryExpr, t types.Int, left, r
 			return valueInt{}, err
 		}
 		return result, nil
-	case hir.Mul:
+	case lir.Mul:
 		result, overflow, err := g.mulWithOverflow(t, left, right)
 		if err != nil {
 			return valueInt{}, err
@@ -202,15 +214,15 @@ func (g *functionGenerator) intBinary(expr *hir.BinaryExpr, t types.Int, left, r
 			return valueInt{}, err
 		}
 		return result, nil
-	case hir.Div, hir.Rem:
-		return g.divRem(expr, t, left, right)
+	case lir.Div, lir.Rem:
+		return g.divRem(op, t, left, right)
 	default:
-		return valueInt{}, fmt.Errorf("unsupported integer operator %s", expr.Op)
+		return valueInt{}, fmt.Errorf("unsupported integer operator %d", op)
 	}
 }
 
-func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right value) (value, error) {
-	switch t := expr.OperandType.(type) {
+func (g *functionGenerator) compare(op lir.BinaryOp, operandType types.Type, left, right value) (value, error) {
+	switch t := operandType.(type) {
 	case types.Int:
 		l, err := g.asInt(left)
 		if err != nil {
@@ -220,7 +232,7 @@ func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right value) (va
 		if err != nil {
 			return value{}, err
 		}
-		pred := intComparePredicate(expr.Op, t.Signed)
+		pred := intComparePredicate(op, t.Signed)
 		return g.builder.ICmp(pred, l, r, "").Dyn(), nil
 	case types.Bool:
 		l, err := g.asInt(left)
@@ -231,7 +243,7 @@ func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right value) (va
 		if err != nil {
 			return value{}, err
 		}
-		pred := intComparePredicate(expr.Op, false)
+		pred := intComparePredicate(op, false)
 		return g.builder.ICmp(pred, l, r, "").Dyn(), nil
 	case types.Float:
 		l, err := g.asFloat(left)
@@ -242,38 +254,38 @@ func (g *functionGenerator) compare(expr *hir.BinaryExpr, left, right value) (va
 		if err != nil {
 			return value{}, err
 		}
-		pred, err := floatComparePredicate(expr.Op)
+		pred, err := floatComparePredicate(op)
 		if err != nil {
 			return value{}, err
 		}
 		return g.builder.FCmp(pred, l, r, "").Dyn(), nil
 	default:
-		return value{}, fmt.Errorf("comparison %s is not implemented for %s", expr.Op, expr.OperandType)
+		return value{}, fmt.Errorf("comparison is not implemented for %s", operandType)
 	}
 }
 
-func intComparePredicate(op hir.BinaryOp, signed bool) llvm.IntPred {
+func intComparePredicate(op lir.BinaryOp, signed bool) llvm.IntPred {
 	switch op {
-	case hir.Eq:
+	case lir.Eq:
 		return llvm.IntEQ
-	case hir.Ne:
+	case lir.Ne:
 		return llvm.IntNE
-	case hir.Lt:
+	case lir.Lt:
 		if signed {
 			return llvm.IntSLT
 		}
 		return llvm.IntULT
-	case hir.Le:
+	case lir.Le:
 		if signed {
 			return llvm.IntSLE
 		}
 		return llvm.IntULE
-	case hir.Gt:
+	case lir.Gt:
 		if signed {
 			return llvm.IntSGT
 		}
 		return llvm.IntUGT
-	case hir.Ge:
+	case lir.Ge:
 		if signed {
 			return llvm.IntSGE
 		}
@@ -283,37 +295,39 @@ func intComparePredicate(op hir.BinaryOp, signed bool) llvm.IntPred {
 	}
 }
 
-func floatComparePredicate(op hir.BinaryOp) (llvm.FloatPred, error) {
+func floatComparePredicate(op lir.BinaryOp) (llvm.FloatPred, error) {
 	switch op {
-	case hir.Eq:
+	case lir.Eq:
 		return llvm.FloatOEQ, nil
-	case hir.Ne:
+	case lir.Ne:
 		return llvm.FloatUNE, nil
-	case hir.Lt:
+	case lir.Lt:
 		return llvm.FloatOLT, nil
-	case hir.Le:
+	case lir.Le:
 		return llvm.FloatOLE, nil
-	case hir.Gt:
+	case lir.Gt:
 		return llvm.FloatOGT, nil
-	case hir.Ge:
+	case lir.Ge:
 		return llvm.FloatOGE, nil
 	default:
-		return 0, fmt.Errorf("unsupported float comparison %s", op)
+		return 0, fmt.Errorf("unsupported float comparison")
 	}
 }
 
-func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand value) (value, error) {
-	switch expr.Op {
-	case hir.Pos:
+func (g *functionGenerator) unaryOp(op lir.UnaryOp, resultType types.Type, operand value) (value, error) {
+	switch op {
+	case lir.Pos:
 		return operand, nil
-	case hir.Not:
+	case lir.Not:
 		v, err := g.asInt(operand)
 		if err != nil {
 			return value{}, err
 		}
 		return g.builder.Xor(v, g.ctx.ConstBool(true), "").Dyn(), nil
-	case hir.Neg:
-		switch expr.Type.(type) {
+	case lir.IsNull:
+		return g.builder.IsNull(operand, "").Dyn(), nil
+	case lir.Neg:
+		switch resultType.(type) {
 		case types.Float:
 			v, err := g.asFloat(operand)
 			if err != nil {
@@ -321,7 +335,7 @@ func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand value) (value, er
 			}
 			return g.builder.FNeg(v, "").Dyn(), nil
 		case types.Int:
-			t := expr.Type.(types.Int)
+			t := resultType.(types.Int)
 			v, err := g.asInt(operand)
 			if err != nil {
 				return value{}, err
@@ -339,5 +353,5 @@ func (g *functionGenerator) unary(expr *hir.UnaryExpr, operand value) (value, er
 			return result.Dyn(), nil
 		}
 	}
-	return value{}, fmt.Errorf("unsupported unary operator %s on %s", expr.Op, expr.Type)
+	return value{}, fmt.Errorf("unsupported unary operator on %s", resultType)
 }

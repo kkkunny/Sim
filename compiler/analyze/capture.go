@@ -131,8 +131,6 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 		}
 		for i := len(block.Stmts) - 1; i >= 0; i-- {
 			switch s := block.Stmts[i].(type) {
-			case *hir.DropStmt:
-				continue
 			case *hir.ExprStmt:
 				collect(s.Value)
 				return

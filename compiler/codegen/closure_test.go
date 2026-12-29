@@ -29,7 +29,7 @@ fn main() {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
-	for _, want := range []string{"malloc", "_sim_drop_env_", "free", "drop.closure"} {
+	for _, want := range []string{"malloc", "free"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("closure module does not contain %q:\n%s", want, text)
 		}
@@ -52,7 +52,7 @@ func TestGenerateZeroCaptureClosureDoesNotAllocateEnv(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
-	for _, forbidden := range []string{"malloc", "free", "_sim_drop_env_"} {
+	for _, forbidden := range []string{"malloc", "free"} {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("zero-capture closure unexpectedly contains %q:\n%s", forbidden, text)
 		}

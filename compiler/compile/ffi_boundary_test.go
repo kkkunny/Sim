@@ -9,6 +9,7 @@ import (
 	"github.com/kkkunny/go-llvm"
 
 	"github.com/kkkunny/Sim/compiler/compile"
+	"github.com/kkkunny/Sim/compiler/lower"
 )
 
 func TestCompileCLinkABIBoundaryRefStrUnit(t *testing.T) {
@@ -75,7 +76,11 @@ fn main() {
 	defer backend.Close()
 	ctx := llvm.NewContext()
 	defer ctx.Close()
-	module, err := backend.Generate(ctx, program)
+	lirProgram, err := lower.Lower(program)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	module, err := backend.Generate(ctx, lirProgram)
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}

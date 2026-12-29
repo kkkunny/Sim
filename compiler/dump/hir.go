@@ -139,11 +139,6 @@ func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {
 			}
 		case *hir.ExprStmt:
 			printHIRExpr(b, s.Value)
-		case *hir.DropStmt:
-			b.WriteString("drop ")
-			if s.Local != nil {
-				b.WriteString(s.Local.Name)
-			}
 		}
 		b.WriteByte('\n')
 	}

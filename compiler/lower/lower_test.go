@@ -1,0 +1,231 @@
+package lower_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
+	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/lower"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+func lowerSource(t *testing.T, source string) *lir.Program {
+	t.Helper()
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("test.sim", []byte(source))
+	if program == nil {
+		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
+	}
+	out, err := lower.Lower(program)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	return out
+}
+
+func findFunction(t *testing.T, program *lir.Program, name string) *lir.Function {
+	t.Helper()
+	for _, fn := range program.Functions() {
+		if fn.Symbol.PackagePath == "" && fn.Symbol.Name == name {
+			return fn
+		}
+	}
+	t.Fatalf("function %s not found", name)
+	return nil
+}
+
+func TestLowerControlFlowBecomesCFG(t *testing.T) {
+	program := lowerSource(t, `fn pick(x: i32) -> i32 {
+    if x > 0 {
+        return x
+    } else {
+        return 0
+    }
+}
+fn main() {
+    let v = pick(1)
+    v;
+}`)
+	fn := findFunction(t, program, "pick")
+	if len(fn.Blocks) < 4 {
+		t.Fatalf("pick has %d blocks, want CFG with branch blocks", len(fn.Blocks))
+	}
+	var sawBranch, sawReturn bool
+	for _, block := range fn.Blocks {
+		if block.Term == nil {
+			t.Fatalf("block %s has no terminator", block.Name)
+		}
+		switch block.Term.(type) {
+		case *lir.Branch:
+			sawBranch = true
+		case *lir.Return:
+			sawReturn = true
+		}
+	}
+	if !sawBranch || !sawReturn {
+		t.Fatalf("pick CFG lacks branch/return terminators: branch=%v return=%v", sawBranch, sawReturn)
+	}
+}
+
+func TestLowerMatchBecomesCFGWithTagTest(t *testing.T) {
+	program := lowerSource(t, `type Choice enum { A, B: i32 }
+fn pick(e: Choice) -> i32 {
+    return match e {
+        Choice::A => 1 as i32,
+        Choice::B(x) => x,
+    }
+}
+fn main() {
+    let v = pick(Choice::B(3))
+    v;
+}`)
+	fn := findFunction(t, program, "pick")
+	if len(fn.Blocks) < 4 {
+		t.Fatalf("pick has %d blocks, want lowered match CFG", len(fn.Blocks))
+	}
+	var sawTagCompare bool
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Insts {
+			assign, ok := inst.(*lir.Assign)
+			if !ok {
+				continue
+			}
+			bin, ok := assign.Value.(*lir.Binary)
+			if !ok {
+				continue
+			}
+			if bin.Op == lir.Eq {
+				if _, ok := bin.OperandType.(types.Int); ok {
+					sawTagCompare = true
+				}
+			}
+		}
+	}
+	if !sawTagCompare {
+		t.Fatal("lowered match has no discriminant comparison")
+	}
+}
+
+func TestLowerDropUsesExplicitGlueAndScopeOrder(t *testing.T) {
+	program := lowerSource(t, `type Guard struct {
+    mut id: i32,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        let seen: i32 = self.id
+        let _ = seen
+    }
+}
+fn use_guard() {
+    let first = Guard { id: 1 }
+    let second = Guard { id: 2 }
+    let seen: i32 = first.id + second.id
+    let _ = seen
+}
+fn main() {
+    use_guard()
+}`)
+	var methodSymbol string
+	for _, fn := range program.Functions() {
+		if fn.DisplayName == "Drop::drop for Guard" {
+			methodSymbol = fn.Symbol.Name
+		}
+	}
+	if methodSymbol == "" {
+		t.Fatal("drop method function not found in LIR")
+	}
+	useFn := findFunction(t, program, "use_guard")
+	var methodCalls []int
+	for blockIdx, block := range useFn.Blocks {
+		for _, inst := range block.Insts {
+			if call, ok := inst.(*lir.Call); ok && call.Callee.Name == methodSymbol {
+				methodCalls = append(methodCalls, blockIdx)
+			}
+		}
+	}
+	if len(methodCalls) != 2 {
+		t.Fatalf("use_guard has %d drop method calls, want 2 (guarded scope cleanup)", len(methodCalls))
+	}
+	if methodCalls[0] == methodCalls[1] {
+		t.Fatal("drop calls for distinct locals must be guarded in CFG blocks")
+	}
+}
+
+func TestLowerClosureConvertsCaptureAndEnvironment(t *testing.T) {
+	program := lowerSource(t, `fn make() -> () -> i32 {
+    let k: i32 = 7
+    return fn() -> i32 { return k }
+}
+fn main() {
+    let f = make()
+    let v: i32 = f()
+    v;
+}`)
+	var closureFn, envDropFn *lir.Function
+	for _, fn := range program.Functions() {
+		switch {
+		case strings.HasPrefix(fn.Symbol.Name, "$closure$"):
+			closureFn = fn
+		case strings.HasPrefix(fn.Symbol.Name, "$envdrop$"):
+			envDropFn = fn
+		}
+	}
+	if closureFn == nil || !closureFn.HasEnv || len(closureFn.Params) == 0 {
+		t.Fatal("closure function must have an explicit environment parameter")
+	}
+	envType, ok := closureFn.LocalType(closureFn.Params[0]).(*types.Ptr)
+	if !ok || envType.Elem == nil {
+		t.Fatalf("closure env parameter type = %v, want typed pointer", closureFn.LocalType(closureFn.Params[0]))
+	}
+	if envDropFn == nil {
+		t.Fatal("closure environment drop function not generated")
+	}
+	var sawHeapAlloc, sawHeapFree bool
+	for _, fn := range program.Functions() {
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Insts {
+				switch i := inst.(type) {
+				case *lir.Assign:
+					if _, ok := i.Value.(*lir.HeapAlloc); ok {
+						sawHeapAlloc = true
+					}
+				case *lir.HeapFree:
+					sawHeapFree = true
+				}
+			}
+		}
+	}
+	if !sawHeapAlloc || !sawHeapFree {
+		t.Fatalf("closure lowering must make env allocation/free explicit: alloc=%v free=%v", sawHeapAlloc, sawHeapFree)
+	}
+}
+
+func TestLowerHasNoBlockWithoutTerminator(t *testing.T) {
+	program := lowerSource(t, `fn main() {
+    let mut i: i32 = 0
+    for i < 3 {
+        if i == 1 {
+            i = i + 1
+            continue
+        }
+        i = i + 1
+    }
+    let mut f = false
+    let g = true
+    let h = f && g
+    let k = f || h
+    f = k
+}`)
+	for _, fn := range program.Functions() {
+		if fn.External {
+			continue
+		}
+		for _, block := range fn.Blocks {
+			if block.Term == nil {
+				t.Fatalf("function %s block %s has no terminator", fn.Symbol, block.Name)
+			}
+		}
+	}
+}

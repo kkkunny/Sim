@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/report"
 )
 
 func TestAnalyzeProgramCarriesTypeContextAndSymbolTable(t *testing.T) {
@@ -49,5 +50,18 @@ fn main() {
 	fn, ok := program.Symbols.Function(call.Callee)
 	if !ok || fn.Name != "helper" {
 		t.Fatalf("symbol table resolved %+v, want helper", fn)
+	}
+}
+
+func TestABIFunctionWithFunctionPointerParamCannotBecomeSimValue(t *testing.T) {
+	_, diags := analyzeProgram(`@import(c_cb_take)
+fn c_cb_take(f: (i32) -> i32) -> i32
+
+fn main() {
+    let g = c_cb_take
+    let _ = g
+}`)
+	if len(diags) == 0 || diags[0].Code != report.InvalidABIType {
+		t.Fatalf("diagnostics = %+v, want %s", diags, report.InvalidABIType)
 	}
 }

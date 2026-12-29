@@ -42,8 +42,6 @@ func (a *Analyzer) isRestrictedBlockValue(block *hir.Block) bool {
 	}
 	for i := len(block.Stmts) - 1; i >= 0; i-- {
 		switch s := block.Stmts[i].(type) {
-		case *hir.DropStmt:
-			continue
 		case *hir.ExprStmt:
 			return a.isRestrictedExpr(s.Value)
 		case *hir.BlockStmt:

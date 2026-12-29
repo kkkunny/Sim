@@ -1,21 +1,9 @@
 package hir
 
-// SymbolKey 是跨包/跨阶段的稳定符号名：包路径 + 包内名字。
-type SymbolKey struct {
-	PackagePath string
-	Name        string
-}
+import "github.com/kkkunny/Sim/compiler/symbol"
 
-func (k SymbolKey) String() string {
-	if k.PackagePath == "" {
-		return k.Name
-	}
-	return k.PackagePath + "::" + k.Name
-}
-
-func (k SymbolKey) IsZero() bool {
-	return k.PackagePath == "" && k.Name == ""
-}
+// SymbolKey 是 hir 中使用的稳定符号名，与 LIR 共享同一身份表示。
+type SymbolKey = symbol.Key
 
 // TraitKey 是 trait 的稳定身份；Builtin 区分编译器内建 trait 与用户同名声明。
 type TraitKey struct {

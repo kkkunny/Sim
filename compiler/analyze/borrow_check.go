@@ -1578,7 +1578,6 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 			loop.continueStates = append(loop.continueStates, s.clone())
 		}
 		s.reachable = false
-	case *hir.DropStmt:
 	}
 }
 

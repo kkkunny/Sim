@@ -3,56 +3,383 @@ package codegen
 import (
 	"fmt"
 
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 )
 
-func (g *functionGenerator) constValue(c *hir.ConstRef) (value, bool, error) {
-	name := c.Target.Name
-	switch c.Value.Kind {
-	case hir.ConstInt:
-		t, ok := types.Underlying(c.Type).(types.Int)
+func (g *functionGenerator) functionBody(fn *lir.Function) error {
+	if len(fn.Blocks) == 0 {
+		return fmt.Errorf("function has no LIR blocks")
+	}
+	for _, block := range fn.Blocks {
+		g.blocks[block.ID] = g.fn.NewBlock(block.Name)
+	}
+	entry := g.blocks[fn.Blocks[0].ID]
+	g.builder.MoveToEnd(entry)
+	for _, local := range fn.Locals {
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, local.Type)
+		if err != nil {
+			return fmt.Errorf("local %s type: %w", local.Name, err)
+		}
+		if t.Equal(g.ctx.Void()) {
+			return fmt.Errorf("local %s has void type", local.Name)
+		}
+		slot := g.builder.Alloca(t, local.Name)
+		g.slots[local.ID] = slot
+	}
+	for i, paramID := range fn.Params {
+		slot, ok := g.slots[paramID]
 		if !ok {
-			return value{}, false, fmt.Errorf("integer constant %s has non-integer type %s", name, c.Type)
+			return fmt.Errorf("parameter local %d has no stack slot", paramID)
 		}
-		return g.ctx.ConstInt(g.ctx.Int(t.Bits), c.Value.Int).Dyn(), true, nil
-	case hir.ConstBool:
-		var n uint64
-		if c.Value.Bool {
-			n = 1
+		var paramValue value
+		if g.abiPlan != nil {
+			if i >= len(g.abiPlan.params) {
+				return fmt.Errorf("missing ABI parameter plan %d", i)
+			}
+			v, err := g.loadABIParameter(g.abiPlan.params[i])
+			if err != nil {
+				return fmt.Errorf("ABI parameter %d: %w", i, err)
+			}
+			paramValue = v
+		} else {
+			paramValue = g.fn.Param(uint(i)).Dyn()
 		}
-		return g.ctx.ConstInt(g.ctx.Int(1), n).Dyn(), true, nil
-	case hir.ConstFloat:
-		t, ok := types.Underlying(c.Type).(types.Float)
+		g.builder.Store(paramValue, slot)
+	}
+
+	for _, block := range fn.Blocks {
+		llvmBlock, ok := g.blocks[block.ID]
 		if !ok {
-			return value{}, false, fmt.Errorf("float constant %s has non-float type %s", name, c.Type)
+			return fmt.Errorf("missing LLVM block for %d", block.ID)
 		}
-		return g.ctx.ConstFloat(floatLLVMType(g.ctx, t), c.Value.Float).Dyn(), true, nil
-	case hir.ConstStr:
-		return g.strLiteral(c.Value.Str)
+		g.builder.MoveToEnd(llvmBlock)
+		for _, inst := range block.Insts {
+			if err := g.emitInst(inst); err != nil {
+				return fmt.Errorf("block %s: %w", block.Name, err)
+			}
+		}
+		if block.Term == nil {
+			return fmt.Errorf("block %s has no terminator", block.Name)
+		}
+		if err := g.emitTerm(block.Term); err != nil {
+			return fmt.Errorf("block %s terminator: %w", block.Name, err)
+		}
+	}
+	return nil
+}
+
+func (g *functionGenerator) emitInst(inst lir.Inst) error {
+	switch i := inst.(type) {
+	case *lir.Assign:
+		v, err := g.evalRvalue(i.Value)
+		if err != nil {
+			return err
+		}
+		ptr, err := g.placeAddress(i.Dest)
+		if err != nil {
+			return err
+		}
+		g.builder.Store(v, ptr)
+		return nil
+	case *lir.Call:
+		return g.emitCall(i)
+	case *lir.CallIndirect:
+		return g.emitCallIndirect(i)
+	case *lir.CallRaw:
+		return g.emitCallRaw(i)
+	case *lir.HeapFree:
+		v, err := g.evalOperand(i.Pointer)
+		if err != nil {
+			return err
+		}
+		ptr, err := v.As[llvm.PtrT]()
+		if err != nil {
+			return err
+		}
+		g.builder.Call[llvm.VoidT](g.shared.freeFunction(), []llvm.AnyValue{ptr.Dyn()}, "")
+		return nil
 	default:
-		return value{}, false, fmt.Errorf("constant %s has unsupported value", name)
+		return fmt.Errorf("unsupported LIR instruction %T", inst)
 	}
 }
 
-func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
-	ptrType := g.ctx.Ptr(0)
-	i64 := g.ctx.Int(64)
-	var ptr llvm.Value[llvm.PtrT]
-	if len(s) == 0 {
-		ptr = g.ctx.ConstNull(ptrType)
-	} else {
-		arr := g.ctx.ConstString(s, false)
-		id := *g.stringCounter
-		*g.stringCounter++
-		glob := g.module.NewGlobalConst(fmt.Sprintf("_sim_str_%d", id), arr)
-		glob.SetLinkage(llvm.LinkageInternal)
-		ptr = glob.Value
+func (g *functionGenerator) emitTerm(term lir.Terminator) error {
+	switch t := term.(type) {
+	case *lir.Goto:
+		target, ok := g.blocks[t.Target]
+		if !ok {
+			return fmt.Errorf("unknown target block %d", t.Target)
+		}
+		g.builder.Br(target)
+		return nil
+	case *lir.Branch:
+		condVal, err := g.evalOperand(t.Cond)
+		if err != nil {
+			return err
+		}
+		cond, err := g.asInt(condVal)
+		if err != nil {
+			return err
+		}
+		thenBlock, ok := g.blocks[t.Then]
+		if !ok {
+			return fmt.Errorf("unknown then block %d", t.Then)
+		}
+		elseBlock, ok := g.blocks[t.Else]
+		if !ok {
+			return fmt.Errorf("unknown else block %d", t.Else)
+		}
+		g.builder.CondBr(cond, thenBlock, elseBlock)
+		return nil
+	case *lir.Return:
+		var v value
+		hasValue := false
+		if t.Value != nil {
+			evaluated, err := g.evalOperand(*t.Value)
+			if err != nil {
+				return err
+			}
+			v = evaluated
+			hasValue = true
+		}
+		if g.abiPlan != nil {
+			if g.abiPlan.sret {
+				if hasValue {
+					g.builder.Store(v, g.sretPtr)
+				}
+				g.builder.RetVoid()
+				return nil
+			}
+			if g.abiPlan.result.kind == abiValueStructReg {
+				if !hasValue {
+					return fmt.Errorf("ABI struct result has no value")
+				}
+				packed, err := g.packABIStructResult(v, g.abiPlan)
+				if err != nil {
+					return err
+				}
+				g.builder.Ret(packed)
+				return nil
+			}
+			if !hasValue || g.abiPlan.result.kind == abiValueVoid {
+				g.builder.RetVoid()
+				return nil
+			}
+			g.builder.Ret(v)
+			return nil
+		}
+		if !hasValue || types.Equal(g.resultType, types.UnitType) {
+			g.builder.RetVoid()
+			return nil
+		}
+		g.builder.Ret(v)
+		return nil
+	case *lir.Trap:
+		g.builder.Call[llvm.VoidT](g.shared.trapFn, nil, "")
+		g.builder.Unreachable()
+		return nil
+	case *lir.Unreachable:
+		g.builder.Unreachable()
+		return nil
+	default:
+		return fmt.Errorf("unsupported LIR terminator %T", term)
 	}
-	lenVal := g.ctx.ConstInt(i64, uint64(len(s)))
-	st := g.ctx.ConstStruct(false, ptr.Dyn(), lenVal.Dyn())
-	return st.Dyn(), true, nil
+}
+
+func (g *functionGenerator) emitCall(call *lir.Call) error {
+	target, ok := g.shared.lirFunctions[call.Callee]
+	if !ok || target == nil {
+		return fmt.Errorf("function %s has no LIR declaration", call.Callee)
+	}
+	targetLLVM, ok := g.shared.functions[call.Callee]
+	if !ok {
+		return fmt.Errorf("function %s has no LLVM declaration", call.Callee)
+	}
+	if isABIFunction(target) {
+		plan, err := g.shared.planABIForFunction(target)
+		if err != nil {
+			return err
+		}
+		argVals := make([]value, len(call.Args))
+		rawFnArgs := make(map[int]llvm.AnyValue)
+		for i, arg := range call.Args {
+			if i < len(plan.params) && plan.params[i].kind == abiValueFunctionPtr {
+				raw, err := g.abiFunctionPointerArgument(arg)
+				if err != nil {
+					return err
+				}
+				rawFnArgs[i] = raw
+				continue
+			}
+			v, err := g.evalOperand(arg)
+			if err != nil {
+				return err
+			}
+			argVals[i] = v
+		}
+		result, hasValue, err := g.callABIFunction(targetLLVM, plan, argVals, rawFnArgs)
+		if err != nil {
+			return err
+		}
+		if call.Dest != nil {
+			if !hasValue {
+				return fmt.Errorf("call to %s has no value", call.Callee)
+			}
+			ptr, err := g.placeAddress(*call.Dest)
+			if err != nil {
+				return err
+			}
+			g.builder.Store(result, ptr)
+		}
+		return nil
+	}
+	args := make([]llvm.AnyValue, len(call.Args))
+	for i, arg := range call.Args {
+		v, err := g.evalOperand(arg)
+		if err != nil {
+			return err
+		}
+		args[i] = v
+	}
+	if types.Equal(functionResult(target), types.UnitType) {
+		g.builder.Call[llvm.VoidT](targetLLVM, args, "")
+		return nil
+	}
+	res := g.builder.Call[llvm.DynT](targetLLVM, args, "")
+	if call.Dest != nil {
+		ptr, err := g.placeAddress(*call.Dest)
+		if err != nil {
+			return err
+		}
+		g.builder.Store(res.Value, ptr)
+	}
+	return nil
+}
+
+func (g *functionGenerator) emitCallIndirect(call *lir.CallIndirect) error {
+	if call.CalleeType == nil {
+		return fmt.Errorf("indirect call has no function type")
+	}
+	calleeVal, err := g.evalOperand(call.Callee)
+	if err != nil {
+		return err
+	}
+	codePtr := g.builder.ExtractValue[llvm.PtrT](calleeVal, []uint32{0}, "fn.code")
+	envPtr := g.builder.ExtractValue[llvm.PtrT](calleeVal, []uint32{1}, "fn.env")
+	paramTypes := make([]llvm.AnyType, 0, len(call.CalleeType.Params)+1)
+	paramTypes = append(paramTypes, g.ctx.Ptr(0))
+	for i, param := range call.CalleeType.Params {
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, param)
+		if err != nil {
+			return fmt.Errorf("parameter %d: %w", i, err)
+		}
+		paramTypes = append(paramTypes, t)
+	}
+	args := make([]llvm.AnyValue, 0, len(call.Args)+1)
+	args = append(args, envPtr.Dyn())
+	for _, arg := range call.Args {
+		v, err := g.evalOperand(arg)
+		if err != nil {
+			return err
+		}
+		args = append(args, v)
+	}
+	unitResult := isUnitType(call.CalleeType.Result)
+	var retType llvm.AnyType
+	if unitResult {
+		retType = g.ctx.Void()
+	} else {
+		retType, err = llvmTypeOf(g.ctx, g.layout, g.shared.tctx, call.CalleeType.Result)
+		if err != nil {
+			return fmt.Errorf("return type: %w", err)
+		}
+	}
+	sig := g.ctx.Fn(retType, paramTypes, false)
+	if unitResult {
+		g.builder.CallIndirect[llvm.VoidT](codePtr, sig, args, "")
+		return nil
+	}
+	res := g.builder.CallIndirect[llvm.DynT](codePtr, sig, args, "")
+	if call.Dest != nil {
+		ptr, err := g.placeAddress(*call.Dest)
+		if err != nil {
+			return err
+		}
+		g.builder.Store(res.Value, ptr)
+	}
+	return nil
+}
+
+func (g *functionGenerator) emitCallRaw(call *lir.CallRaw) error {
+	calleeVal, err := g.evalOperand(call.Callee)
+	if err != nil {
+		return err
+	}
+	calleePtr, err := calleeVal.As[llvm.PtrT]()
+	if err != nil {
+		return err
+	}
+	args := make([]llvm.AnyValue, len(call.Args))
+	paramTypes := make([]llvm.AnyType, len(call.Args))
+	for i, arg := range call.Args {
+		v, err := g.evalOperand(arg)
+		if err != nil {
+			return err
+		}
+		args[i] = v
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, arg.Type)
+		if err != nil {
+			return err
+		}
+		paramTypes[i] = t
+	}
+	unitResult := isUnitType(call.Result)
+	var retType llvm.AnyType
+	if unitResult {
+		retType = g.ctx.Void()
+	} else {
+		retType, err = llvmTypeOf(g.ctx, g.layout, g.shared.tctx, call.Result)
+		if err != nil {
+			return err
+		}
+	}
+	sig := g.ctx.Fn(retType, paramTypes, false)
+	if unitResult {
+		g.builder.CallIndirect[llvm.VoidT](calleePtr, sig, args, "")
+		return nil
+	}
+	res := g.builder.CallIndirect[llvm.DynT](calleePtr, sig, args, "")
+	if call.Dest != nil {
+		ptr, err := g.placeAddress(*call.Dest)
+		if err != nil {
+			return err
+		}
+		g.builder.Store(res.Value, ptr)
+	}
+	return nil
+}
+
+func isUnitType(t types.Type) bool {
+	return t == nil || types.Equal(t, types.UnitType)
+}
+
+func (g *functionGenerator) branchOnTrap(cond llvm.ValueRef[llvm.IntT]) error {
+	first := !g.hasTrapBlock
+	if first {
+		g.trapBlock = g.fn.NewBlock("trap")
+		g.hasTrapBlock = true
+	}
+	cont := g.fn.NewBlock("cont")
+	g.builder.CondBr(cond, g.trapBlock, cont)
+	if first {
+		g.builder.MoveToEnd(g.trapBlock)
+		g.builder.Call[llvm.VoidT](g.shared.trapFn, nil, "")
+		g.builder.Unreachable()
+	}
+	g.builder.MoveToEnd(cont)
+	return nil
 }
 
 func (g *functionGenerator) asInt(v value) (llvm.Value[llvm.IntT], error) {
@@ -63,263 +390,21 @@ func (g *functionGenerator) asFloat(v value) (llvm.Value[llvm.FloatT], error) {
 	return v.As[llvm.FloatT]()
 }
 
-func (g *functionGenerator) functionBody(block *hir.Block) error {
-	if err := g.checkOnceEntry(); err != nil {
-		return err
+func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
+	ptrType := g.ctx.Ptr(0)
+	i64 := g.ctx.Int(64)
+	var ptr llvm.Value[llvm.PtrT]
+	if len(s) == 0 {
+		ptr = g.ctx.ConstNull(ptrType)
+	} else {
+		arr := g.ctx.ConstString(s, false)
+		id := g.shared.stringCounter
+		g.shared.stringCounter++
+		glob := g.module.NewGlobalConst(fmt.Sprintf("_sim_str_%d", id), arr)
+		glob.SetLinkage(llvm.LinkageInternal)
+		ptr = glob.Value
 	}
-	if err := g.block(block); err != nil {
-		return err
-	}
-	if g.term {
-		return nil
-	}
-	if g.fnHir != nil && g.fnHir.ExplicitResult {
-		g.builder.Unreachable()
-		g.term = true
-		return nil
-	}
-	g.builder.RetVoid()
-	g.term = true
-	return nil
-}
-
-func (g *functionGenerator) blockValue(block *hir.Block) (value, bool, error) {
-	stmts := block.Stmts
-	for i, stmt := range stmts {
-		if g.term {
-			return value{}, false, nil
-		}
-		if isBlockValueStmt(stmt) && onlyDropStmts(stmts[i+1:]) {
-			var v value
-			var has bool
-			var err error
-			switch s := stmt.(type) {
-			case *hir.ExprStmt:
-				v, has, err = g.expr(s.Value)
-			case *hir.BlockStmt:
-				v, has, err = g.blockValue(s.Block)
-			}
-			if err != nil {
-				return value{}, false, err
-			}
-			if g.term {
-				return value{}, false, nil
-			}
-			for _, cleanup := range stmts[i+1:] {
-				if err := g.stmt(cleanup); err != nil {
-					return value{}, false, err
-				}
-			}
-			return v, has, nil
-		}
-		if err := g.stmt(stmt); err != nil {
-			return value{}, false, err
-		}
-	}
-	return value{}, false, nil
-}
-
-func isBlockValueStmt(stmt hir.Stmt) bool {
-	switch stmt.(type) {
-	case *hir.ExprStmt, *hir.BlockStmt:
-		return true
-	default:
-		return false
-	}
-}
-
-func onlyDropStmts(stmts []hir.Stmt) bool {
-	for _, stmt := range stmts {
-		if _, ok := stmt.(*hir.DropStmt); !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func (g *functionGenerator) block(block *hir.Block) error {
-	for _, stmt := range block.Stmts {
-		if g.term {
-			break
-		}
-		if err := g.stmt(stmt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (g *functionGenerator) runCleanup(cleanup []*hir.DropStmt) error {
-	for _, drop := range cleanup {
-		if g.term {
-			return nil
-		}
-		if err := g.dropLocal(drop.Local); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (g *functionGenerator) discardValue(v value, typ types.Type) error {
-	if typ == nil || !g.shared.needsDrop(typ) {
-		return nil
-	}
-	llvmType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, typ)
-	if err != nil {
-		return err
-	}
-	slot := g.builder.Alloca(llvmType, "discard.tmp")
-	g.builder.Store(v, slot)
-	return g.dropValueAt(slot.Value, typ)
-}
-
-func (g *functionGenerator) stmt(stmt hir.Stmt) error {
-	if g.term {
-		return nil
-	}
-	switch s := stmt.(type) {
-	case *hir.BlockStmt:
-		return g.block(s.Block)
-	case *hir.ContinueStmt:
-		if len(g.loops) == 0 {
-			return fmt.Errorf("continue outside loop reached codegen")
-		}
-		if err := g.runCleanup(s.Cleanup); err != nil {
-			return err
-		}
-		if g.term {
-			return nil
-		}
-		loop := g.loops[len(g.loops)-1]
-		g.builder.Br(loop.continueBlock)
-		g.term = true
-		return nil
-	case *hir.BreakStmt:
-		if len(g.loops) == 0 {
-			return fmt.Errorf("break outside loop reached codegen")
-		}
-		loop := g.loops[len(g.loops)-1]
-		hasResult := loop.resultType != nil && !types.Equal(loop.resultType, types.UnitType) && !types.IsNever(loop.resultType)
-		if s.Value != nil {
-			v, hasValue, err := g.expr(s.Value)
-			if err != nil {
-				return err
-			}
-			if g.term {
-				return nil
-			}
-			if hasResult {
-				if !hasValue {
-					return fmt.Errorf("break value has no value")
-				}
-				g.builder.Store(v, loop.resultSlot)
-			}
-		} else if hasResult {
-			return fmt.Errorf("infinite loop result requires break value")
-		}
-		if err := g.runCleanup(s.Cleanup); err != nil {
-			return err
-		}
-		if g.term {
-			return nil
-		}
-		g.builder.Br(loop.breakBlock)
-		g.term = true
-		return nil
-	case *hir.ReturnStmt:
-		if s.Value == nil {
-			if err := g.runCleanup(s.Cleanup); err != nil {
-				return err
-			}
-			if g.term {
-				return nil
-			}
-			g.builder.RetVoid()
-			g.term = true
-			return nil
-		}
-		v, hasValue, err := g.expr(s.Value)
-		if err != nil {
-			return err
-		}
-		if g.term {
-			return nil
-		}
-		if err := g.runCleanup(s.Cleanup); err != nil {
-			return err
-		}
-		if g.term {
-			return nil
-		}
-		if g.abiPlan != nil && g.abiPlan.sret {
-			if hasValue {
-				g.builder.Store(v, g.sretPtr)
-			}
-			g.builder.RetVoid()
-			g.term = true
-			return nil
-		}
-		if g.abiPlan != nil && g.abiPlan.result.kind == abiValueStructReg && hasValue {
-			packed, err := g.packABIStructResult(v, g.abiPlan)
-			if err != nil {
-				return err
-			}
-			g.builder.Ret(packed)
-			g.term = true
-			return nil
-		}
-		if !hasValue {
-			g.builder.RetVoid()
-		} else {
-			g.builder.Ret(v)
-		}
-		g.term = true
-		return nil
-	case *hir.LetStmt:
-		llvmType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, s.Local.Type)
-		if err != nil {
-			return err
-		}
-		v, hasValue, err := g.expr(s.Init)
-		if err != nil {
-			return err
-		}
-		if g.term {
-			return nil
-		}
-		if !hasValue {
-			return fmt.Errorf("local %s initializer has no value", s.Local.Name)
-		}
-		slot := g.builder.Alloca(llvmType, s.Local.Name)
-		g.slots[s.Local] = slot
-		g.builder.Store(v, slot)
-		if err := g.ensureLocalDrop(s.Local, slot); err != nil {
-			return err
-		}
-		g.initLocalDrop(s.Local)
-		return nil
-	case *hir.ExprStmt:
-		v, hasValue, err := g.expr(s.Value)
-		if err != nil {
-			return err
-		}
-		if g.term || !hasValue {
-			return nil
-		}
-		return g.discardValue(v, s.Type)
-	case *hir.DiscardStmt:
-		v, hasValue, err := g.expr(s.Value)
-		if err != nil {
-			return err
-		}
-		if g.term || !hasValue {
-			return nil
-		}
-		return g.discardValue(v, s.Type)
-	case *hir.DropStmt:
-		return g.dropLocal(s.Local)
-	default:
-		return fmt.Errorf("unsupported statement %T", stmt)
-	}
+	lenVal := g.ctx.ConstInt(i64, uint64(len(s)))
+	st := g.ctx.ConstStruct(false, ptr.Dyn(), lenVal.Dyn())
+	return st.Dyn(), true, nil
 }

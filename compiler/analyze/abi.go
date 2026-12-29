@@ -175,3 +175,24 @@ func (a *Analyzer) validateABIFunctionPointerArg(fn *hir.Function, paramType typ
 		return
 	}
 }
+
+// checkFunctionValueABI 检查将函数作为 Sim 函数值使用是否合法。
+// 带函数指针参数的 C ABI 函数不能生成适配 Sim 函数值的 thunk，只能直接用于 ABI 调用实参。
+func (a *Analyzer) checkFunctionValueABI(fn *hir.Function, pos reader.Position) bool {
+	if fn == nil || a.allowABIFunctionValue > 0 || !isABIFunction(fn) {
+		return true
+	}
+	for _, param := range fn.Params {
+		if param != nil && param.Local != nil {
+			if _, ok := param.Local.Type.(*types.Function); ok {
+				a.reporter.Report(report.NewError(
+					pos, report.InvalidABIType,
+					"cannot take address of ABI function `%s` with function pointer parameter as a Sim function value",
+					fn.Name,
+				).WithHelp("pass it directly as an ABI function pointer argument, or wrap it in a Sim function"))
+				return false
+			}
+		}
+	}
+	return true
+}

@@ -198,6 +198,20 @@ type Self struct{}
 func (Self) typeNode()      {}
 func (Self) String() string { return "Self" }
 
+// Ptr 是 LIR 与后端使用的内部指针类型；Elem 为 nil 时表示无类型原始指针。
+// 它不暴露给语言语法，也不参与用户类型检查。
+type Ptr struct {
+	Elem Type
+}
+
+func (*Ptr) typeNode() {}
+func (p *Ptr) String() string {
+	if p == nil || p.Elem == nil {
+		return "ptr"
+	}
+	return "*" + p.Elem.String()
+}
+
 // Ref 表示单层借用类型 &T / &mut T。Elem 不能是另一个 Ref。
 type Ref struct {
 	Elem    Type
@@ -313,6 +327,11 @@ func formatType(t Type, visiting map[Type]bool) string {
 			return "&mut " + formatType(t.Elem, visiting)
 		}
 		return "&" + formatType(t.Elem, visiting)
+	case *Ptr:
+		if t.Elem == nil {
+			return "ptr"
+		}
+		return "*" + formatType(t.Elem, visiting)
 	case *Function:
 		result := "("
 		for i, param := range t.Params {
@@ -466,6 +485,13 @@ func equalTypes(a, b Type, seen map[[2]Type]bool) bool {
 	if ra, ok := a.(*Ref); ok {
 		rb, ok := b.(*Ref)
 		return ok && ra.Mutable == rb.Mutable && equalTypes(ra.Elem, rb.Elem, seen)
+	}
+	if pa, ok := a.(*Ptr); ok {
+		pb, ok := b.(*Ptr)
+		if !ok || (pa.Elem == nil) != (pb.Elem == nil) {
+			return false
+		}
+		return pa.Elem == nil || equalTypes(pa.Elem, pb.Elem, seen)
 	}
 	if fa, ok := a.(*Function); ok {
 		fb, ok := b.(*Function)

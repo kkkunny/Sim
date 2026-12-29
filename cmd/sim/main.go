@@ -15,6 +15,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/dump"
 	"github.com/kkkunny/Sim/compiler/lex"
+	"github.com/kkkunny/Sim/compiler/lower"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -191,9 +192,13 @@ func codegenSource(path string, format errorFormat) {
 	}
 	defer backend.Close()
 
+	lirProgram, err := lower.Lower(program)
+	if err != nil {
+		fatalf("lowering failed: %v", err)
+	}
 	ctx := llvm.NewContext()
 	defer ctx.Close()
-	module, err := backend.Generate(ctx, program)
+	module, err := backend.Generate(ctx, lirProgram)
 	if err != nil {
 		fatalf("LLVM code generation failed: %v", err)
 	}

@@ -48,8 +48,8 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
 
 ## Architecture
 
-`reader` → `lex`/`token` → `parse`/`ast` → `analyze`/`hir` → `codegen` →
-`compile`, orchestrated by `driver` and invoked from `cmd/sim`.
+`reader` → `lex`/`token` → `parse`/`ast` → `analyze`/`hir` → `lower`/`lir` →
+`codegen` → `compile`, orchestrated by `driver` and invoked from `cmd/sim`.
 
 - `compiler/reader` owns source bytes, UTF-8 offsets, and line/column lookup.
 - `compiler/report` collects source-spanned diagnostics with severity, G1–G15
@@ -84,9 +84,23 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
   `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`).
 - `compiler/consteval` evaluates compile-time constant expressions from HIR
   (checked arithmetic, comparisons, logical short-circuit, bitwise ops).
-- `compiler/hir` separates `Program` (packages + `Main`) from `Package`
-  (path + declarations). `compiler/types` defines HIR types without
-  depending on LLVM.
+- `compiler/hir` is the checked language IR: `Program` (packages + `Main` +
+  `TypeContext` + `SymbolTable`) and `Package` (path + declarations). It keeps
+  language constructs, resolved stable symbol keys (`compiler/symbol`) and
+  semantic annotations; execution planning such as `DropStmt`/cleanup lists,
+  closure environment layout, pattern/control-flow desugaring does not belong
+  here. `compiler/types` defines types and `TypeContext` (interning, nominal
+  key identity, derived properties) without depending on LLVM.
+- `compiler/lir` is the target-independent execution IR: concrete functions,
+  typed locals, basic blocks with explicit terminators, place-based operands,
+  explicit calls, heap/env operations and explicit drop/glue calls. It must
+  not import `hir`.
+- `compiler/lower` is the only layer that imports both `hir` and `lir`. It
+  performs compile-time lowering: control-flow CFG construction, pattern
+  desugaring, closure conversion, explicit drop insertion/glue generation and
+  environment allocation/drop. It emits no user diagnostics (all user-visible
+  errors must already be reported by analysis) and verifies the LIR before
+  handing it to codegen.
 - `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages.
 - `compiler/load` discovers packages under the project root, detects dependency
   cycles, merges per-directory `.sim` files, and returns parsed package inputs
@@ -94,11 +108,14 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
 - `compiler/driver` owns a `Session` (options + reporter) and is the single
   pipeline used by `cmd/sim` and tests: `ParseSource`, `AnalyzeSource` (single
   in-memory file), `LoadProgram` (project), and `Compile`.
-- `compiler/mangle` maps HIR functions to internal LLVM symbol names.
-- `compiler/codegen` lowers `hir.Program` into a caller-owned go-llvm
-  context/module and verifies the module. Files are split by domain
-  (`types.go`, `function.go`, `expr.go`, `operators.go`, `controlflow.go`,
-  `arithmetic.go`). Sim functions receive internal hex-encoded symbols
+- `compiler/mangle` maps LIR symbol keys to internal LLVM symbol names.
+- `compiler/codegen` consumes only `lir.Program` (never imports `hir`), lowers
+  basic blocks/instructions into a caller-owned go-llvm context/module and
+  verifies the module. Files are split by domain (`types.go`, `function.go`,
+  `expr.go`, `operators.go`, `abi.go`, `arithmetic.go`). Target-specific
+  concerns (C ABI classification, sret/byval attributes, function-value
+  adapters/thunks, LLVM types/intrinsics) live here; language-semantic lowering
+  must stay in `lower`. Sim functions receive internal hex-encoded symbols
   (`compiler/mangle`); a native `main(i32, ptr, ptr) -> i32` wrapper returns 0.
   Scalars use LLVM iN (bool is i1); locals are stack slots with loads/stores.
   Checked integer arithmetic branches to an `llvm.trap` block on overflow or

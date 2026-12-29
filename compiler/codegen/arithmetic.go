@@ -3,7 +3,7 @@ package codegen
 import (
 	"fmt"
 
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
@@ -50,32 +50,30 @@ func (g *functionGenerator) mulWithOverflow(t types.Int, a, b llvm.Value[llvm.In
 	return result, overflow, nil
 }
 
-func (g *functionGenerator) divRem(expr *hir.BinaryExpr, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+func (g *functionGenerator) divRem(op lir.BinaryOp, t types.Int, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
 	zero := g.intConst(t, 0)
 	rightZero := g.builder.ICmp(llvm.IntEQ, right, zero, "")
 	if !t.Signed {
 		if err := g.branchOnTrap(rightZero); err != nil {
 			return valueInt{}, err
 		}
-		if expr.Op == hir.Div {
+		if op == lir.Div {
 			return g.builder.UDiv(left, right, ""), nil
 		}
 		return g.builder.URem(left, right, ""), nil
 	}
-
 	minValue := g.intConst(t, uint64(1)<<(t.Bits-1))
 	negOne := g.intConst(t, ^uint64(0))
 	leftMin := g.builder.ICmp(llvm.IntEQ, left, minValue, "")
 	rightNegOne := g.builder.ICmp(llvm.IntEQ, right, negOne, "")
 	overflowPair := g.builder.And(leftMin, rightNegOne, "")
-	if expr.Op == hir.Div {
+	if op == lir.Div {
 		cond := g.builder.Or(rightZero, overflowPair, "")
 		if err := g.branchOnTrap(cond); err != nil {
 			return valueInt{}, err
 		}
 		return g.builder.SDiv(left, right, ""), nil
 	}
-
 	if err := g.branchOnTrap(rightZero); err != nil {
 		return valueInt{}, err
 	}
@@ -84,41 +82,18 @@ func (g *functionGenerator) divRem(expr *hir.BinaryExpr, t types.Int, left, righ
 	return g.builder.Select(overflowPair, zero, rem, ""), nil
 }
 
-func (g *functionGenerator) shift(t types.Int, op hir.BinaryOp, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
+func (g *functionGenerator) shift(t types.Int, op lir.BinaryOp, left, right llvm.Value[llvm.IntT]) (llvm.Value[llvm.IntT], error) {
 	tooLarge := g.builder.ICmp(llvm.IntUGE, right, g.intConst(t, uint64(t.Bits)), "")
 	if err := g.branchOnTrap(tooLarge); err != nil {
 		return valueInt{}, err
 	}
-	if op == hir.Shl {
+	if op == lir.Shl {
 		return g.builder.Shl(left, right, ""), nil
 	}
 	if t.Signed {
 		return g.builder.AShr(left, right, ""), nil
 	}
 	return g.builder.LShr(left, right, ""), nil
-}
-
-func (g *functionGenerator) branchOnTrap(cond llvm.ValueRef[llvm.IntT]) error {
-	var trapFn ir.Function
-	first := !g.hasTrapBlock
-	if first {
-		fn, ok := g.trapIntrinsic.Declaration(g.module, nil)
-		if !ok {
-			return fmt.Errorf("declare llvm.trap intrinsic")
-		}
-		trapFn = fn
-		g.trapBlock = g.fn.NewBlock("trap")
-		g.hasTrapBlock = true
-	}
-	cont := g.fn.NewBlock("cont")
-	g.builder.CondBr(cond, g.trapBlock, cont)
-	if first {
-		g.builder.MoveToEnd(g.trapBlock)
-		g.builder.Call[llvm.VoidT](trapFn, nil, "")
-		g.builder.Unreachable()
-	}
-	g.builder.MoveToEnd(cont)
-	return nil
 }
 
 func (g *functionGenerator) intConst(t types.Int, v uint64) llvm.Value[llvm.IntT] {

@@ -175,12 +175,18 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			break
 		}
 		if fn, ok := a.functions[e.Name.Text]; ok {
+			if !a.checkFunctionValueABI(fn, e.Position()) {
+				return nil, nil
+			}
 			ft := a.functionTypeOf(fn)
 			result = &hir.FunctionValueExpr{Pos: e.Position(), Target: fn.Key(), Type: ft}
 			actual = ft
 			break
 		}
 		if fn, ok := a.globFunctions[e.Name.Text]; ok {
+			if !a.checkFunctionValueABI(fn, e.Position()) {
+				return nil, nil
+			}
 			ft := a.functionTypeOf(fn)
 			result = &hir.FunctionValueExpr{Pos: e.Position(), Target: fn.Key(), Type: ft}
 			actual = ft
@@ -526,7 +532,17 @@ func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displ
 				code:   report.ArgumentTypeMismatch,
 			}
 		}
+		allowRawABIFn := false
+		if i < len(fn.Params) && isABIFunction(fn) {
+			if _, ok := fn.Params[i].Local.Type.(*types.Function); ok {
+				allowRawABIFn = true
+				a.allowABIFunctionValue++
+			}
+		}
 		value, valueType := a.analyzeExprWith(argExpr, arg)
+		if allowRawABIFn {
+			a.allowABIFunctionValue--
+		}
 		if i < len(fn.Params) {
 			a.validateABIFunctionPointerArg(fn, fn.Params[i].Local.Type, value, valueType, argExpr.Position())
 			value, _ = a.adaptCallRefArg(expr.Position(), value, valueType, fn.Params[i].Local.Type)

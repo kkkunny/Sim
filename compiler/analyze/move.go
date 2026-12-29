@@ -398,8 +398,8 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 			}
 		}
 		if e.Target != nil {
-			if local := c.assignTarget(e.Target, state); local != nil && len(state.uninit[local]) == 0 {
-				e.Restored = local
+			if local := c.assignTarget(e.Target, state); local != nil {
+				_ = local
 			}
 		}
 	case *hir.BinaryExpr:

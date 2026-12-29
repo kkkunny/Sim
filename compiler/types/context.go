@@ -385,6 +385,14 @@ func typeKey(t Type, visiting map[Type]bool) string {
 		visiting[t] = true
 		defer delete(visiting, t)
 		return fmt.Sprintf("&%t:%s", t.Mutable, typeKey(t.Elem, visiting))
+	case *Ptr:
+		if t == nil {
+			return "ptr:nil"
+		}
+		if t.Elem == nil {
+			return "ptr"
+		}
+		return "p:" + typeKey(t.Elem, visiting)
 	case *Projection:
 		if t == nil {
 			return "projection:nil"

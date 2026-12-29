@@ -9,6 +9,7 @@ import (
 	"github.com/kkkunny/go-llvm"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lower"
 )
 
 // Compile 将程序编译为原生可执行文件 output
@@ -22,7 +23,11 @@ func Compile(program *hir.Program, output string) error {
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 
-	module, err := backend.Generate(ctx, program)
+	lirProgram, err := lower.Lower(program)
+	if err != nil {
+		return err
+	}
+	module, err := backend.Generate(ctx, lirProgram)
 	if err != nil {
 		return err
 	}

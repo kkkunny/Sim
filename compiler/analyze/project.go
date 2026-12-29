@@ -159,6 +159,9 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 			).WithHelp("mark the function with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
+		if !a.checkFunctionValueABI(fn, pos) {
+			return nil, nil
+		}
 		ft := a.functionTypeOf(fn)
 		return &hir.FunctionValueExpr{Pos: pos, Target: fn.Key(), Type: ft}, ft
 	}

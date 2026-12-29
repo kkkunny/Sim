@@ -63,6 +63,7 @@ type Analyzer struct {
 	captures                map[*hir.Function]map[*hir.Local]*hir.Capture
 	restrictedLocals        map[*hir.Local]bool
 	indirectDepth           int
+	allowABIFunctionValue   int
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -437,7 +438,6 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.analyzeClosures(pkg)
 	a.checkMoves(pkg)
 	a.checkBorrows(pkg)
-	a.insertDrops(pkg)
 	a.symbols.RegisterPackage(pkg)
 	return pkg
 }

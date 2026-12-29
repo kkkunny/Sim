@@ -72,7 +72,6 @@ func (ls *lexicalScopes) stmt(stmt hir.Stmt, scope int) {
 	case *hir.BreakStmt:
 		ls.expr(s.Value, scope)
 	case *hir.ContinueStmt:
-	case *hir.DropStmt:
 	}
 }
 

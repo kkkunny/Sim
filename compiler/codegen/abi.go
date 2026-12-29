@@ -3,13 +3,13 @@ package codegen
 import (
 	"fmt"
 
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 )
 
-func isABIFunction(fn *hir.Function) bool {
+func isABIFunction(fn *lir.Function) bool {
 	return fn != nil && (fn.External || fn.ExportSymbol != "")
 }
 
@@ -307,22 +307,25 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 }
 
 func (s *sharedCodegen) planABI(params []types.Type, result types.Type) (*abiCallPlan, error) {
-	return abiPlanForTypes(s.ctx, s.layout, s.typeCtx, params, result)
+	return abiPlanForTypes(s.ctx, s.layout, s.tctx, params, result)
 }
 
-func (s *sharedCodegen) planABIForFunction(fn *hir.Function) (*abiCallPlan, error) {
-	if plan, ok := s.abiPlans[fn]; ok {
+func (s *sharedCodegen) planABIForFunction(fn *lir.Function) (*abiCallPlan, error) {
+	if fn == nil {
+		return nil, fmt.Errorf("missing ABI function")
+	}
+	if plan, ok := s.abiPlans[fn.Symbol]; ok {
 		return plan, nil
 	}
 	params := make([]types.Type, len(fn.Params))
-	for i, param := range fn.Params {
-		params[i] = param.Local.Type
+	for i, paramID := range fn.Params {
+		params[i] = fn.LocalType(paramID)
 	}
 	plan, err := s.planABI(params, functionResult(fn))
 	if err != nil {
 		return nil, err
 	}
-	s.abiPlans[fn] = plan
+	s.abiPlans[fn.Symbol] = plan
 	return plan, nil
 }
 
@@ -512,7 +515,7 @@ func (g *functionGenerator) loadABIParameter(plan abiParamPlan) (value, error) {
 	case abiValueStr:
 		ptrPart := g.fn.Param(uint(plan.start)).Dyn()
 		lenPart := g.fn.Param(uint(plan.start + 1)).Dyn()
-		strType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, types.StrType)
+		strType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, types.StrType)
 		if err != nil {
 			return value{}, err
 		}
@@ -548,17 +551,17 @@ type abiWrapperJob struct {
 
 type abiThunkJob struct {
 	fn     ir.Function
-	target *hir.Function
+	target *lir.Function
 	plan   *abiCallPlan
 }
 
-func (s *sharedCodegen) ensureABIThunk(target *hir.Function) (ir.Function, error) {
-	if fn, ok := s.abiThunks[target]; ok {
+func (s *sharedCodegen) ensureABIThunk(target *lir.Function) (ir.Function, error) {
+	if fn, ok := s.abiThunks[target.Symbol]; ok {
 		return fn, nil
 	}
 	params := make([]types.Type, len(target.Params))
-	for i, param := range target.Params {
-		params[i] = param.Local.Type
+	for i, paramID := range target.Params {
+		params[i] = target.LocalType(paramID)
 	}
 	plan, err := s.planABI(params, functionResult(target))
 	if err != nil {
@@ -569,7 +572,7 @@ func (s *sharedCodegen) ensureABIThunk(target *hir.Function) (ir.Function, error
 	fn := s.module.NewFunction(name, s.ctx.Fn(plan.result.llvmType, plan.paramTypes, false))
 	fn.SetLinkage(llvm.LinkageInternal)
 	applyABIFunctionAttrs(s.ctx, fn, plan)
-	s.abiThunks[target] = fn
+	s.abiThunks[target.Symbol] = fn
 	s.pendingABIThunks = append(s.pendingABIThunks, abiThunkJob{fn: fn, target: target, plan: plan})
 	return fn, nil
 }
@@ -577,13 +580,12 @@ func (s *sharedCodegen) ensureABIThunk(target *hir.Function) (ir.Function, error
 func (s *sharedCodegen) emitABIThunk(job abiThunkJob) error {
 	s.builder.MoveToEnd(job.fn.NewBlock("entry"))
 	gen := &functionGenerator{
-		ctx:       s.ctx,
-		builder:   s.builder,
-		module:    s.module,
-		fn:        job.fn,
-		shared:    s,
-		functions: s.functions,
-		layout:    s.layout,
+		ctx:     s.ctx,
+		builder: s.builder,
+		module:  s.module,
+		fn:      job.fn,
+		shared:  s,
+		layout:  s.layout,
 	}
 	args := make([]llvm.AnyValue, len(job.plan.params))
 	for i, param := range job.plan.params {
@@ -593,7 +595,7 @@ func (s *sharedCodegen) emitABIThunk(job abiThunkJob) error {
 		}
 		args[i] = v
 	}
-	callee, ok := s.functions[job.target.Key()]
+	callee, ok := s.functions[job.target.Symbol]
 	if !ok {
 		return fmt.Errorf("ABI thunk target %s has no declaration", job.target.Name)
 	}
@@ -652,13 +654,13 @@ func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, erro
 	paramTypes := make([]llvm.AnyType, 0, len(sig.Params)+1)
 	paramTypes = append(paramTypes, s.ctx.Ptr(0))
 	for i, param := range sig.Params {
-		t, err := llvmTypeOf(s.ctx, s.layout, s.typeCtx, param)
+		t, err := llvmTypeOf(s.ctx, s.layout, s.tctx, param)
 		if err != nil {
 			return ir.Function{}, fmt.Errorf("callback parameter %d: %w", i, err)
 		}
 		paramTypes = append(paramTypes, t)
 	}
-	retType, err := llvmTypeOf(s.ctx, s.layout, s.typeCtx, sig.Result)
+	retType, err := llvmTypeOf(s.ctx, s.layout, s.tctx, sig.Result)
 	if err != nil {
 		return ir.Function{}, fmt.Errorf("callback return type: %w", err)
 	}
@@ -674,12 +676,11 @@ func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, erro
 func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 	s.builder.MoveToEnd(job.fn.NewBlock("entry"))
 	gen := &functionGenerator{
-		ctx:       s.ctx,
-		builder:   s.builder,
-		module:    s.module,
-		shared:    s,
-		functions: s.functions,
-		layout:    s.layout,
+		ctx:     s.ctx,
+		builder: s.builder,
+		module:  s.module,
+		shared:  s,
+		layout:  s.layout,
 	}
 	argVals := make([]value, len(job.sig.Params))
 	for i := range job.sig.Params {
@@ -747,7 +748,7 @@ func (g *functionGenerator) abiRawFunctionPointerToValue(raw value, sig *types.F
 		return value{}, err
 	}
 	g.builder.Store(rawPtr.Dyn(), rawField)
-	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, sig)
+	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, sig)
 	if err != nil {
 		return value{}, err
 	}
@@ -758,17 +759,16 @@ func (g *functionGenerator) abiRawFunctionPointerToValue(raw value, sig *types.F
 }
 
 // abiFunctionPointerArgument 把命名函数还原为原始 C 函数指针，用于 ABI 函数调用实参。
-func (g *functionGenerator) abiFunctionPointerArgument(expr hir.Expr) (llvm.AnyValue, error) {
-	fv, ok := expr.(*hir.FunctionValueExpr)
-	if !ok || fv.Target.IsZero() {
+func (g *functionGenerator) abiFunctionPointerArgument(expr lir.Operand) (llvm.AnyValue, error) {
+	if expr.Kind != lir.OperandFunction || expr.Function.IsZero() {
 		return nil, fmt.Errorf("ABI function pointer argument is not a named function")
 	}
-	targetFn, ok := g.shared.symbols.Function(fv.Target)
-	if !ok || targetFn == nil {
-		return nil, fmt.Errorf("function %s has no declaration", fv.Target)
+	target, ok := g.shared.lirFunctions[expr.Function]
+	if !ok || target == nil {
+		return nil, fmt.Errorf("function %s has no declaration", expr.Function)
 	}
-	if !isABIFunction(targetFn) {
-		thunk, err := g.shared.ensureABIThunk(targetFn)
+	if !isABIFunction(target) {
+		thunk, err := g.shared.ensureABIThunk(target)
 		if err != nil {
 			return nil, err
 		}
@@ -778,11 +778,11 @@ func (g *functionGenerator) abiFunctionPointerArgument(expr hir.Expr) (llvm.AnyV
 		}
 		return ptr.Dyn(), nil
 	}
-	target, ok := g.functions[fv.Target]
+	targetLLVM, ok := g.shared.functions[expr.Function]
 	if !ok {
-		return nil, fmt.Errorf("function %s has no declaration", fv.Target)
+		return nil, fmt.Errorf("function %s has no declaration", expr.Function)
 	}
-	ptr, err := functionPointer(target)
+	ptr, err := functionPointer(targetLLVM)
 	if err != nil {
 		return nil, err
 	}

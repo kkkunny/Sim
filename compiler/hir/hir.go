@@ -298,26 +298,23 @@ func (*DiscardStmt) stmtNode()                   {}
 func (s *DiscardStmt) Position() reader.Position { return s.Pos }
 
 type BreakStmt struct {
-	Value   Expr
-	Cleanup []*DropStmt
-	Pos     reader.Position
+	Value Expr
+	Pos   reader.Position
 }
 
 func (*BreakStmt) stmtNode()                   {}
 func (s *BreakStmt) Position() reader.Position { return s.Pos }
 
 type ContinueStmt struct {
-	Cleanup []*DropStmt
-	Pos     reader.Position
+	Pos reader.Position
 }
 
 func (*ContinueStmt) stmtNode()                   {}
 func (s *ContinueStmt) Position() reader.Position { return s.Pos }
 
 type ReturnStmt struct {
-	Value   Expr
-	Cleanup []*DropStmt
-	Pos     reader.Position
+	Value Expr
+	Pos   reader.Position
 }
 
 func (*ReturnStmt) stmtNode()                   {}
@@ -331,15 +328,6 @@ type ExprStmt struct {
 
 func (*ExprStmt) stmtNode()                   {}
 func (s *ExprStmt) Position() reader.Position { return s.Pos }
-
-// DropStmt 在作用域退出或提前跳转时释放一个局部变量当前仍初始化的部分。
-type DropStmt struct {
-	Local *Local
-	Pos   reader.Position
-}
-
-func (*DropStmt) stmtNode()                   {}
-func (s *DropStmt) Position() reader.Position { return s.Pos }
 
 type Expr interface {
 	exprNode()
@@ -456,7 +444,6 @@ type AssignExpr struct {
 	Target     Expr
 	Value      Expr
 	TargetType types.Type
-	Restored   *Local // 赋值后该局部重新整体初始化（用于恢复 Drop 状态）
 }
 
 func (*AssignExpr) exprNode()                   {}
@@ -548,14 +535,12 @@ func (e *ForExpr) Position() reader.Position { return e.Pos }
 type MatchArm struct {
 	Pattern Pattern
 	Value   Expr
-	Cleanup []*DropStmt
 }
 
 type MatchExpr struct {
 	Pos           reader.Position
 	Scrutinee     Expr
 	ScrutineeType types.Type
-	ScrutineeTemp *Local // 拥有型临时 scrutinee 的隐藏局部（由 Drop 分析建立）
 	Arms          []*MatchArm
 	Type          types.Type
 }

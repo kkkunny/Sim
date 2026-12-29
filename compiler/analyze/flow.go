@@ -50,8 +50,6 @@ func stmtFlow(stmt hir.Stmt) flowInfo {
 		return exprFlow(s.Value)
 	case *hir.ExprStmt:
 		return exprFlow(s.Value)
-	case *hir.DropStmt:
-		return flowInfo{canFallthrough: true}
 	default:
 		return flowInfo{canFallthrough: true}
 	}

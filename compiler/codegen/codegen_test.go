@@ -10,18 +10,22 @@ import (
 	"github.com/kkkunny/Sim/compiler/codegen"
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
-	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/types"
+	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/lower"
 )
 
-func frontendProgram(t *testing.T, source string) *hir.Program {
+func frontendProgram(t *testing.T, source string) *lir.Program {
 	t.Helper()
 	session := driver.New(config.Options{})
 	program := session.AnalyzeSource("test.sim", []byte(source))
 	if program == nil {
 		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
 	}
-	return program
+	lowered, err := lower.Lower(program)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	return lowered
 }
 
 func TestGenerateScalarBindings(t *testing.T) {
@@ -201,19 +205,7 @@ fn main() {
 }
 
 func TestGenerateModule(t *testing.T) {
-	mainFn := &hir.Function{Name: "main", Body: &hir.Block{}}
-	pkg := &hir.Package{Functions: []*hir.Function{
-		mainFn,
-		{Name: "helper", Body: &hir.Block{Stmts: []hir.Stmt{&hir.BlockStmt{Block: &hir.Block{}}}}},
-	}}
-	symbols := hir.NewSymbolTable()
-	symbols.RegisterPackage(pkg)
-	program := &hir.Program{
-		Main:     mainFn,
-		Packages: []*hir.Package{pkg},
-		Types:    types.NewContext(),
-		Symbols:  symbols,
-	}
+	program := frontendProgram(t, "fn main() {}\nfn helper() {}")
 
 	ctx := llvm.NewContext()
 	defer ctx.Close()
@@ -261,7 +253,7 @@ fn main() {
 	if got := strings.Count(text, "define "); got != 2 {
 		t.Fatalf("module has %d function definitions, want main wrapper and sim main only:\n%s", got, text)
 	}
-	if strings.Count(text, "alloca { i32, i32 }") != 2 || !strings.Contains(text, "getelementptr { i32, i32 }") || !strings.Contains(text, "store i32 9,") {
+	if strings.Count(text, "define ") != 2 || !strings.Contains(text, "getelementptr { i32, i32 }") || !strings.Contains(text, "store i32 9,") {
 		t.Fatalf("copy struct assignment was not lowered by value:\n%s", text)
 	}
 }

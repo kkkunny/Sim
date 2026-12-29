@@ -1,0 +1,298 @@
+// Package lower 将检查后的 HIR 降低为目标无关的 LIR：
+// 完成单态化预备、闭包转换、模式脱糖、控制流 CFG 化以及显式 drop/glue 生成。
+// 所有用户可见错误都应已在分析阶段报告；这里返回的错误只表示编译器内部不变量被破坏。
+package lower
+
+import (
+	"fmt"
+
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/symbol"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+type lowerError struct {
+	msg string
+}
+
+func fail(format string, args ...any) {
+	panic(lowerError{msg: fmt.Sprintf(format, args...)})
+}
+
+type dropMethod struct {
+	self types.Type
+	fn   symbol.Key
+}
+
+type dropGlueEntry struct {
+	typ types.Type
+	sym symbol.Key
+}
+
+type closureLayout struct {
+	fn            *hir.Function
+	envStruct     *types.Struct
+	envPtrType    types.Type
+	dropSymbol    symbol.Key
+	captureFields map[*hir.Capture]uint64
+	moveFlags     map[*hir.Capture]uint64
+	moveCaptures  []*hir.Capture
+}
+
+type lowerer struct {
+	program     *hir.Program
+	out         *lir.Program
+	tctx        *types.Context
+	packages    map[string]*lir.Package
+	hirFuncs    map[symbol.Key]*hir.Function
+	lirFuncs    map[symbol.Key]*lir.Function
+	hirOrder    []*hir.Function
+	dropMethods []dropMethod
+
+	glueEntries      []dropGlueEntry
+	glueProcessed    int
+	envDrops         []*closureLayout
+	envDropProcessed int
+
+	closureLayouts map[*hir.Function]*closureLayout
+	headerStruct   *types.Struct
+	rawPtrType     types.Type
+	genCounter     int
+}
+
+// Lower 将完整 HIR 程序降低为 LIR。
+func Lower(program *hir.Program) (out *lir.Program, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if e, ok := r.(lowerError); ok {
+				out = nil
+				err = fmt.Errorf("lowering failed: %s", e.msg)
+				return
+			}
+			panic(r)
+		}
+	}()
+	if program == nil || program.Types == nil {
+		return nil, fmt.Errorf("lowering failed: missing program or type context")
+	}
+	l := &lowerer{
+		program:        program,
+		tctx:           program.Types,
+		packages:       make(map[string]*lir.Package),
+		hirFuncs:       make(map[symbol.Key]*hir.Function),
+		lirFuncs:       make(map[symbol.Key]*lir.Function),
+		closureLayouts: make(map[*hir.Function]*closureLayout),
+		rawPtrType:     &types.Ptr{},
+	}
+	l.out = &lir.Program{Types: l.tctx}
+	l.headerStruct = l.tctx.NewStruct("", []types.StructField{
+		{Name: "$drop", Type: l.rawPtrType},
+		{Name: "$consumed", Type: types.BoolType},
+	})
+	l.setup(program)
+	l.lowerAll()
+	l.processGenerated()
+	if program.Main != nil {
+		mainFn, ok := l.lirFuncs[program.Main.Key()]
+		if !ok {
+			fail("missing main function %s", program.Main.Key())
+		}
+		l.out.Main = mainFn
+	}
+	if err := lir.Verify(l.out); err != nil {
+		return nil, fmt.Errorf("invalid LIR: %w", err)
+	}
+	return l.out, nil
+}
+
+func (l *lowerer) packageFor(path string) *lir.Package {
+	if pkg, ok := l.packages[path]; ok {
+		return pkg
+	}
+	pkg := &lir.Package{Path: path}
+	l.packages[path] = pkg
+	l.out.Packages = append(l.out.Packages, pkg)
+	return pkg
+}
+
+func (l *lowerer) setup(program *hir.Program) {
+	for _, pkg := range program.Packages {
+		lp := l.packageFor(pkg.Path)
+		for _, g := range pkg.Globals {
+			lp.Globals = append(lp.Globals, &lir.Global{
+				Symbol:       g.Key(),
+				Name:         g.Name,
+				Type:         g.Type,
+				Mutable:      g.Mutable,
+				External:     g.External,
+				ImportSymbol: g.ImportSymbol,
+				HasInit:      g.HasInit,
+				Init:         convertConstValue(g.Init),
+				Pos:          g.Pos,
+			})
+		}
+		for _, impl := range pkg.Impls {
+			if impl == nil || !impl.Trait.Builtin || impl.Trait.Name != "Drop" {
+				continue
+			}
+			method := impl.Methods["drop"]
+			if method != nil && method.Fn != nil {
+				l.dropMethods = append(l.dropMethods, dropMethod{self: impl.SelfType, fn: method.Fn.Key()})
+			}
+		}
+		for _, fn := range pkg.Functions {
+			l.registerHIRFunction(lp, fn)
+		}
+		for _, fn := range pkg.HiddenFunctions {
+			l.registerHIRFunction(lp, fn)
+		}
+	}
+}
+
+func (l *lowerer) registerHIRFunction(lp *lir.Package, fn *hir.Function) {
+	if fn == nil {
+		return
+	}
+	key := fn.Key()
+	if _, exists := l.hirFuncs[key]; exists {
+		fail("duplicate HIR function %s", key)
+	}
+	lf := &lir.Function{
+		Symbol:       key,
+		Name:         fn.Name,
+		DisplayName:  fn.DisplayName,
+		Pos:          fn.Pos,
+		HasEnv:       fn.HiddenEnv,
+		External:     fn.External,
+		ImportSymbol: fn.ImportSymbol,
+		ExportSymbol: fn.ExportSymbol,
+		Result:       fn.Result,
+	}
+	if lf.Result == nil {
+		lf.Result = types.UnitType
+	}
+	l.hirFuncs[key] = fn
+	l.lirFuncs[key] = lf
+	l.hirOrder = append(l.hirOrder, fn)
+	lp.Functions = append(lp.Functions, lf)
+}
+
+func (l *lowerer) lowerAll() {
+	for _, fn := range l.hirOrder {
+		l.lowerHIRFunction(fn, l.lirFuncs[fn.Key()])
+	}
+}
+
+func (l *lowerer) processGenerated() {
+	for l.envDropProcessed < len(l.envDrops) || l.glueProcessed < len(l.glueEntries) {
+		for l.envDropProcessed < len(l.envDrops) {
+			layout := l.envDrops[l.envDropProcessed]
+			l.envDropProcessed++
+			l.emitEnvDrop(layout)
+		}
+		for l.glueProcessed < len(l.glueEntries) {
+			entry := l.glueEntries[l.glueProcessed]
+			l.glueProcessed++
+			l.emitDropGlue(entry.typ, entry.sym)
+		}
+	}
+}
+
+// dropMethodFor 返回类型自身显式 Drop 实现的方法符号。
+func (l *lowerer) dropMethodFor(t types.Type) (symbol.Key, bool) {
+	if t == nil {
+		return symbol.Key{}, false
+	}
+	for _, m := range l.dropMethods {
+		if types.Equal(m.self, t) {
+			return m.fn, true
+		}
+	}
+	return symbol.Key{}, false
+}
+
+func (l *lowerer) needsDrop(t types.Type) bool {
+	return l.needsDropVisiting(t, make(map[types.Type]bool))
+}
+
+func (l *lowerer) needsDropVisiting(t types.Type, visiting map[types.Type]bool) bool {
+	if t == nil || visiting[t] {
+		return false
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	if _, ok := l.dropMethodFor(t); ok {
+		return true
+	}
+	switch t := t.(type) {
+	case *types.Nominal:
+		if t.Underlying == nil {
+			return false
+		}
+		return l.needsDropVisiting(t.Underlying, visiting)
+	case *types.Struct:
+		for _, field := range t.Fields {
+			if l.needsDropVisiting(field.Type, visiting) {
+				return true
+			}
+		}
+		return false
+	case *types.Enum:
+		for _, variant := range t.Variants {
+			if variant.Type != nil && l.needsDropVisiting(variant.Type, visiting) {
+				return true
+			}
+		}
+		return false
+	case *types.Tuple:
+		for _, elem := range t.Elems {
+			if l.needsDropVisiting(elem, visiting) {
+				return true
+			}
+		}
+		return false
+	case *types.Array:
+		return t.Length > 0 && l.needsDropVisiting(t.Elem, visiting)
+	case *types.Function:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *lowerer) ensureDropGlue(t types.Type) (symbol.Key, bool) {
+	if !l.needsDrop(t) {
+		return symbol.Key{}, false
+	}
+	for _, entry := range l.glueEntries {
+		if types.Equal(entry.typ, t) {
+			return entry.sym, true
+		}
+	}
+	l.genCounter++
+	sym := symbol.Key{Name: fmt.Sprintf("$lir$drop$%d", l.genCounter)}
+	entry := dropGlueEntry{typ: t, sym: sym}
+	l.glueEntries = append(l.glueEntries, entry)
+	return sym, true
+}
+
+func (l *lowerer) newGeneratedSymbol(prefix string) symbol.Key {
+	l.genCounter++
+	return symbol.Key{Name: fmt.Sprintf("$lir$%s$%d", prefix, l.genCounter)}
+}
+
+func convertConstValue(v hir.ConstValue) lir.ConstValue {
+	switch v.Kind {
+	case hir.ConstInt:
+		return lir.ConstValue{Kind: lir.ConstInt, Int: v.Int}
+	case hir.ConstBool:
+		return lir.ConstValue{Kind: lir.ConstBool, Bool: v.Bool}
+	case hir.ConstFloat:
+		return lir.ConstValue{Kind: lir.ConstFloat, Float: v.Float}
+	case hir.ConstStr:
+		return lir.ConstValue{Kind: lir.ConstStr, Str: v.Str}
+	default:
+		return lir.ConstValue{}
+	}
+}
