@@ -1,0 +1,33 @@
+// 测试内容：边界：mut 字段不改变 Copy、struct 字面量构造与 @repr(c)，整体赋值可重写全部字段
+// 期望：编译并运行成功
+//@ run
+type Pair struct {
+    mut x: i32,
+    y: i32,
+}
+
+impl Copy for Pair {}
+
+@repr(c)
+type Record struct {
+    pub mut a: i32,
+    pub b: i64,
+}
+
+fn main() {
+    let p = Pair { x: 1, y: 2 }
+    let mut q = p
+    q.x = 5
+    let mut r = Record { a: 1, b: 2 }
+    r = Record { a: 3, b: 4 }
+    let fast = Record { a: 5, b: 6 }
+    let ok: bool = p.x == 1 && p.y == 2 && q.x == 5 && q.y == 2 &&
+        r.a == 3 && r.b == 4 && fast.a == 5 && fast.b == 6
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

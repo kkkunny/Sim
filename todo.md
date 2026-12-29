@@ -217,6 +217,12 @@
 - [x] 57. 字段访问 `.` 与字段赋值
   - 引入成员访问 `.`；引用接收者自动解引用在引用特性接入
   - struct 字段赋值要求可变 place
+- [x] 143. struct 字段 `mut` 修饰
+  - 字段语法 `pub mut name: T` / `mut name: T`，`mut` 只能位于 `pub` 之后、字段名之前
+  - 字段默认不可变；`mut` 字段只有在可变 place（`let mut`/`mut` 参数/`&mut` place）中可赋值或取 `&mut`
+  - 不可变绑定与共享借用不能修改任何字段（含 `mut` 字段）；非 `mut` 字段的赋值/复合赋值/可变借用报错
+  - 字段 `mut` 不改变 struct 字面量构造、Copy/Move、零值、布局与 `@repr(c)` ABI
+  - HIR、LLVM codegen、正向/负向/边界测试
 
 ### 4.2 枚举
 - [x] 58. `type Name enum { ... }` 声明

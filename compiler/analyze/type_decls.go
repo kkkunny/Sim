@@ -363,10 +363,11 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 			continue
 		}
 		fields = append(fields, types.StructField{
-			Name: name,
-			Type: fieldType,
-			Pub:  field.Pub,
-			Pos:  field.Name.Pos,
+			Name:    name,
+			Type:    fieldType,
+			Pub:     field.Pub,
+			Mutable: field.Mut,
+			Pos:     field.Name.Pos,
 		})
 	}
 	if !ok {

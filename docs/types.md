@@ -91,7 +91,7 @@ type Names = [3]str      // 透明别名
 
 ```sim
 type Point struct {
-    pub x: i32,
+    pub mut x: i32,
     pub y: i32,
 }
 ```
@@ -99,11 +99,17 @@ type Point struct {
 - 字段必须显式写类型；字段之间用 `,` 分隔（允许尾随逗号）。
 - 字段可见性：`pub` 字段可从定义包外访问/构造；非 `pub` 字段仅定义包内可见。跨包
   构造要求所有字段均为 `pub`。
-- **字段没有 `mut` 修饰**：可变性属于绑定与借用，不属于字段。`let mut p: Point` 可以修改
-  `p.x`；`r: &mut Point` 可以通过 `r.x` 修改；不可变绑定 `let p` 与 `&Point` 不能修改字段。
+- **字段可变性**：字段默认不可变；`mut` 字段声明写作 `pub mut name: T` 或
+  `mut name: T`（`mut` 必须位于 `pub` 之后、字段名之前）。字段赋值、复合赋值或取 `&mut`
+  同时要求字段声明为 `mut` 且所在 place 可变：`let mut p: Point` 只能修改 `mut` 字段；
+  `r: &mut Point` 可以修改 `mut` 字段；不可变绑定 `let p` 与 `&Point` 不能修改任何字段
+  （包括 `mut` 字段）。整体重赋值 `p = Point { ... }` 只要求 `p` 是可变 place，可重写
+  全部字段。
 - 字面量初始化：`Point { x: 1, y: 2 }`，必须列出且仅列出所有字段各一次（不提供部分
-  初始化、默认值或构造省略）；空 struct 写作 `Empty {}`。
+  初始化、默认值或构造省略）；空 struct 写作 `Empty {}`。构造 struct 字面量不受字段
+  `mut` 限制。
 - 字段访问 `p.x` 对引用类型的接收者自动解引用（D16）；`&mut` 绑定的字段赋值保持独占规则。
+- 字段 `mut` 不改变 Copy/Move、零值、声明顺序与布局。
 - 结构体布局：普通 `type Name struct` 的字段布局由实现决定（不得依赖）；
   `@repr(c) type Name struct` 采用 C ABI 布局（见 [abi-backend.md](./abi-backend.md)）。
 

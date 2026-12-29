@@ -1,0 +1,23 @@
+// 测试内容：边界：不能通过非 mut 字段调用 &mut self 方法
+// 期望：编译错误 invalid-receiver，位置覆盖方法调用表达式
+//@ error invalid-receiver
+type Counter struct {
+    mut value: i32,
+}
+
+impl Counter {
+    fn inc(self: &mut Self) {
+        self.value = self.value + 1
+    }
+}
+
+type Holder struct {
+    counter: Counter,
+}
+
+fn main() {
+    let mut h = Holder { counter: Counter { value: 1 } }
+    ⟦h.counter.inc()⟧;
+    h;
+    {}
+}

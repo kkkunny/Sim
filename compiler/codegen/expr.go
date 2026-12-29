@@ -94,19 +94,15 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if e.Target == nil {
 			return value{}, false, fmt.Errorf("assignment has no target")
 		}
-		root, err := placeRoot(e.Target)
+		ptr, err := g.addressOf(e.Target)
 		if err != nil {
 			return value{}, false, err
 		}
-		slot, ok := g.slots[root]
-		if !ok {
-			return value{}, false, fmt.Errorf("local %s has no stack slot", root.Name)
-		}
-		updated, err := g.assignedPlaceValue(e.Target, v)
+		ptrVal, err := ptr.As[llvm.PtrT]()
 		if err != nil {
 			return value{}, false, err
 		}
-		g.builder.Store(updated, slot)
+		g.builder.Store(v, ptrVal)
 		return value{}, false, nil
 	case *hir.LogicalExpr:
 		return g.logical(e)
@@ -420,38 +416,5 @@ func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 		return fieldPtr.Dyn(), nil
 	default:
 		return value{}, fmt.Errorf("unsupported borrow place %T", place)
-	}
-}
-
-func placeRoot(place hir.Expr) (*hir.Local, error) {
-	switch p := place.(type) {
-	case *hir.LocalRef:
-		return p.Local, nil
-	case *hir.FieldExpr:
-		return placeRoot(p.Base)
-	default:
-		return nil, fmt.Errorf("unsupported assignment target %T", place)
-	}
-}
-
-func (g *functionGenerator) assignedPlaceValue(place hir.Expr, val value) (value, error) {
-	switch p := place.(type) {
-	case *hir.LocalRef:
-		return val, nil
-	case *hir.FieldExpr:
-		base, hasBase, err := g.expr(p.Base)
-		if err != nil {
-			return value{}, err
-		}
-		if g.term {
-			return value{}, nil
-		}
-		if !hasBase {
-			return value{}, fmt.Errorf("field assignment base has no value")
-		}
-		updated := g.builder.InsertValue[llvm.DynT](base, val, []uint32{uint32(p.FieldIndex)}, "")
-		return g.assignedPlaceValue(p.Base, updated)
-	default:
-		return value{}, fmt.Errorf("unsupported assignment target %T", place)
 	}
 }

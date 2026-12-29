@@ -277,17 +277,53 @@ func (a *Analyzer) analyzeAssignTarget(expr ast.Expr) (hir.Expr, types.Type) {
 		}
 		return nil, nil
 	}
-	if root != nil && !root.Mutable {
+	_ = root
+	a.checkAssignmentMutability(expr, target)
+	return target, typ
+}
+
+func (a *Analyzer) checkAssignmentMutability(targetExpr ast.Expr, target hir.Expr) {
+	if target == nil {
+		return
+	}
+	info := a.placeMutability(target)
+	if info.mutable {
+		return
+	}
+	pos := targetExpr.Position()
+	switch {
+	case info.rootImmutable && info.root != nil:
 		diag := report.NewError(
-			expr.Position(), report.ImmutableAssignment,
-			"cannot assign to immutable variable `%s`", root.Name,
+			pos, report.ImmutableAssignment,
+			"cannot assign to immutable variable `%s`", info.root.Name,
 		)
-		if root.Pos.Source != nil {
-			diag.WithLabel(root.Pos, "`%s` is declared immutable here", root.Name)
-			insertPos := reader.Position{Source: root.Pos.Source, Begin: root.Pos.Begin, End: root.Pos.Begin}
-			diag.WithFix(insertPos, "mut ", "declare `%s` as mutable with `mut`", root.Name)
+		if info.root.Pos.Source != nil {
+			diag.WithLabel(info.root.Pos, "`%s` is declared immutable here", info.root.Name)
+			insertPos := reader.Position{Source: info.root.Pos.Source, Begin: info.root.Pos.Begin, End: info.root.Pos.Begin}
+			diag.WithFix(insertPos, "mut ", "declare `%s` as mutable with `mut`", info.root.Name)
 		}
 		a.reporter.Report(diag)
+	case info.immutableField != nil:
+		field := info.immutableField
+		diag := report.NewError(
+			pos, report.ImmutableFieldAssignment,
+			"cannot assign to immutable field `%s`", field.Name,
+		)
+		if field.Pos.Source != nil {
+			diag.WithLabel(field.Pos, "field `%s` is declared immutable here", field.Name)
+			insertPos := reader.Position{Source: field.Pos.Source, Begin: field.Pos.Begin, End: field.Pos.Begin}
+			diag.WithFix(insertPos, "mut ", "declare field `%s` as mutable with `mut`", field.Name)
+		}
+		a.reporter.Report(diag)
+	case info.sharedRef:
+		a.reporter.Report(report.NewError(
+			pos, report.ImmutableFieldAssignment,
+			"cannot assign through a shared reference",
+		).WithHelp("use a `&mut` reference or a mutable binding"))
+	default:
+		a.reporter.Report(report.NewError(
+			pos, report.ImmutableAssignment,
+			"cannot assign to this place",
+		).WithHelp("assign to a mutable binding or a mutable field"))
 	}
-	return target, typ
 }

@@ -1,0 +1,13 @@
+// 测试内容：字段未声明 mut 时即使绑定是 mut 也不能赋值
+// 期望：编译错误 immutable-field-assignment，位置覆盖字段赋值目标
+//@ error immutable-field-assignment
+type Point struct {
+    x: i32,
+}
+
+fn main() {
+    let mut p = Point { x: 1 }
+    ⟦p.x⟧ = 2
+    p;
+    {}
+}

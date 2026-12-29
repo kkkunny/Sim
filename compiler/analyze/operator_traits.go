@@ -27,7 +27,7 @@ func (a *Analyzer) adaptParam(pos ast.Expr, value hir.Expr, valueType types.Type
 			))
 			return nil, false
 		}
-		if ref.Mutable && !a.isMutablePlace(pos) {
+		if ref.Mutable && !a.isMutableHIRPlace(value) {
 			a.reporter.Report(report.NewError(
 				pos.Position(), report.InvalidReceiver,
 				"cannot mutably borrow an immutable place",

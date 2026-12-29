@@ -1,6 +1,6 @@
 type Local struct {
     pub x: i32,
-    secret: i32,
+    mut secret: i32,
 }
 
 type LocalAlias = Local

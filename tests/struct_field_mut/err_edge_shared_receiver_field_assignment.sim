@@ -1,0 +1,14 @@
+// 测试内容：边界：&Self 共享接收者不能修改 mut 字段
+// 期望：编译错误 immutable-field-assignment，位置覆盖字段赋值目标
+//@ error immutable-field-assignment
+type Counter struct {
+    mut value: i32,
+}
+
+impl Counter {
+    fn bad(self: &Self) {
+        ⟦self.value⟧ = 1
+    }
+}
+
+fn main() {}

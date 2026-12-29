@@ -129,6 +129,7 @@ func (d *UseDecl) Position() reader.Position {
 
 type Field struct {
 	Pub   bool
+	Mut   bool
 	Name  token.Token
 	Colon token.Token
 	Type  TypeExpr

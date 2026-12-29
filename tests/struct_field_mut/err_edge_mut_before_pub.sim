@@ -1,0 +1,9 @@
+// 测试内容：边界：字段 mut 必须位于 pub 之后，mut pub 顺序非法
+// 期望：编译错误 expected-token 与随后的 unexpected-token
+//@ error expected-token
+//@ error unexpected-token
+type Point struct {
+    mut ⟦pub⟧ ⟦x⟧: i32,
+}
+
+fn main() {}

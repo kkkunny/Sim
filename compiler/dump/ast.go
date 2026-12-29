@@ -143,6 +143,9 @@ func AST(w io.Writer, file *ast.File) {
 					if field.Pub {
 						b.WriteString("pub ")
 					}
+					if field.Mut {
+						b.WriteString("mut ")
+					}
 					fmt.Fprintf(&b, "%s: %s", field.Name.Text, astTypeString(field.Type))
 				}
 				b.WriteString(" }")

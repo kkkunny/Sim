@@ -2,12 +2,12 @@
 // 期望：编译并运行成功
 //@ run
 type Inner struct {
-    text: str,
+    mut text: str,
     n: i32,
 }
 
 type Outer struct {
-    inner: Inner,
+    mut inner: Inner,
     flag: bool,
 }
 

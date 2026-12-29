@@ -2,12 +2,12 @@
 // 期望：编译并运行成功
 //@ run
 type Point struct {
-    pub x: i32,
-    pub y: bool,
+    pub mut x: i32,
+    pub mut y: bool,
 }
 
 type Holder struct {
-    pub p: Point,
+    pub mut p: Point,
     pub arr: [2]i32,
     pub s: str,
 }

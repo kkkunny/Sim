@@ -56,6 +56,7 @@ const (
 	UnusedLocal                Code = "unused-local"
 	InvalidAssignmentTarget    Code = "invalid-assignment-target"
 	ImmutableAssignment        Code = "immutable-assignment"
+	ImmutableFieldAssignment   Code = "immutable-field-assignment"
 	UnitNotStorable            Code = "unit-not-storable"
 	MissingLetTypeOrValue      Code = "missing-let-type-or-value"
 	MissingZeroValue           Code = "missing-zero-value"
@@ -156,7 +157,7 @@ func CategoryFor(code Code) Category {
 		return CategoryG3
 	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
 		return CategoryG6
-	case ImmutableAssignment, InvalidAssignmentTarget, UseAfterMove, InvalidMove:
+	case ImmutableAssignment, ImmutableFieldAssignment, InvalidAssignmentTarget, UseAfterMove, InvalidMove:
 		return CategoryG4
 	case ReturnTypeMismatch, MissingReturn, MissingMain,
 		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:

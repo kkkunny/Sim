@@ -1,0 +1,13 @@
+// 测试内容：mut 字段在不可变绑定上仍不能赋值
+// 期望：编译错误 immutable-assignment，位置覆盖字段赋值目标
+//@ error immutable-assignment
+type Point struct {
+    mut x: i32,
+}
+
+fn main() {
+    let p = Point { x: 1 }
+    ⟦p.x⟧ = 2
+    p;
+    {}
+}

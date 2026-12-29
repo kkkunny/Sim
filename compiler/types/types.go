@@ -171,10 +171,11 @@ func NewArray(length uint64, elem Type) *Array {
 }
 
 type StructField struct {
-	Name string
-	Type Type
-	Pub  bool
-	Pos  reader.Position
+	Name    string
+	Type    Type
+	Pub     bool
+	Mutable bool
+	Pos     reader.Position
 }
 
 type Struct struct {

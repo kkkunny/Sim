@@ -37,7 +37,7 @@ fn area(s: Shape) -> f64 {
 use std::io
 
 type Point struct {
-    pub x: i32,
+    pub mut x: i32,
     pub y: i32,
 }
 
@@ -58,7 +58,7 @@ fn describe_it(p: &Point) -> str {
 fn main() {
     let p = Point { x: 1, y: 2 }
     let mut q: Point          // 零值：x = 0, y = 0
-    q.x = 3                   // mut 绑定可修改字段
+    q.x = 3                   // mut 绑定可修改 mut 字段
     io::println(describe_it(&p))
     io::println(describe_it(&q))
 }

@@ -414,7 +414,7 @@ func (a *Analyzer) adaptReceiver(pos reader.Position, recvAST ast.Expr, recv hir
 			}
 			return recv, true
 		}
-		if !a.isMutablePlace(recvAST) {
+		if !a.isMutableHIRPlace(recv) {
 			a.reporter.Report(report.NewError(
 				pos, report.InvalidReceiver,
 				"cannot call a `&mut self` method on an immutable place",
@@ -437,24 +437,6 @@ func isPlaceExpr(expr ast.Expr) bool {
 		return isPlaceExpr(e.Base)
 	case *ast.GroupExpr:
 		return isPlaceExpr(e.Value)
-	default:
-		return false
-	}
-}
-
-func (a *Analyzer) isMutablePlace(expr ast.Expr) bool {
-	switch e := expr.(type) {
-	case *ast.IdentExpr:
-		if b, ok := a.scope.lookup(e.Name.Text); ok {
-			return b.local.Mutable
-		}
-		return false
-	case *ast.FieldExpr:
-		return a.isMutablePlace(e.Base)
-	case *ast.IndexExpr:
-		return a.isMutablePlace(e.Base)
-	case *ast.GroupExpr:
-		return a.isMutablePlace(e.Value)
 	default:
 		return false
 	}

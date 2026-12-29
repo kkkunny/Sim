@@ -25,7 +25,7 @@ TypeBody    = "=" TypeExpr
 TypeExpr    = Type | "const" Expr ;
 
 FieldList   = Field { "," Field } [ "," ] ;
-Field       = [ "pub" ] Ident ":" Type ;
+Field       = [ "pub" ] [ "mut" ] Ident ":" Type ;
 
 VariantList = Variant { "," Variant } [ "," ] ;
 Variant     = Ident [ ":" Type ] [ "=" Integer ] ;
@@ -77,7 +77,9 @@ Param       = [ "mut" ] ( Ident | "self" ) ":" Type ;
   `type` 定义必须有主体，唯一例外是 `@opaque type Name`（不透明外部类型，省略主体）；
   `@repr(c)` 要求主体是 `struct`。
 - struct 的字段与 enum 的变体用 `,` 分隔（允许尾随逗号）；不提供匿名 `struct { ... }`
-  类型。
+  类型。struct 字段可写 `mut` 修饰（`pub mut name: T` / `mut name: T`，`mut` 位于 `pub`
+  之后、字段名之前），字段默认不可变；字段赋值与可变借用要求字段为 `mut` 且所在 place
+  可变。
 - enum 变体与 struct 字段同形：单元变体写 `Name`，带负载变体写 `Name: Type`（恰有一个
   负载值，类型为 `Type`）；多值负载用元组类型 `(A, B)`，多字段语义用具名 struct 类型。
   `Name: ()` 不允许（无负载直接写单元变体 `Name`）。

@@ -1,8 +1,0 @@
-// 测试内容：struct 字段不允许写 mut 修饰
-// 期望：编译错误 expected-token，位置覆盖 mut
-//@ error expected-token
-type Point struct {
-    ⟦mut⟧ x: i32,
-}
-
-fn main() {}

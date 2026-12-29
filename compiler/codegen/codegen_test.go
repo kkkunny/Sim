@@ -233,7 +233,7 @@ func TestGenerateModule(t *testing.T) {
 }
 
 func TestGenerateCopyStructUsesValueSemanticsWithoutRuntimeTraitCode(t *testing.T) {
-	program := frontendProgram(t, `type Pair struct { x: i32, y: i32 }
+	program := frontendProgram(t, `type Pair struct { mut x: i32, y: i32 }
 impl Copy for Pair {}
 fn main() {
     let a = Pair { x: 1, y: 2 }
@@ -255,7 +255,7 @@ fn main() {
 	if got := strings.Count(text, "define "); got != 2 {
 		t.Fatalf("module has %d function definitions, want main wrapper and sim main only:\n%s", got, text)
 	}
-	if strings.Count(text, "alloca { i32, i32 }") != 2 || !strings.Contains(text, "insertvalue { i32, i32 }") {
+	if strings.Count(text, "alloca { i32, i32 }") != 2 || !strings.Contains(text, "getelementptr { i32, i32 }") || !strings.Contains(text, "store i32 9,") {
 		t.Fatalf("copy struct assignment was not lowered by value:\n%s", text)
 	}
 }

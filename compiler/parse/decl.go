@@ -446,6 +446,11 @@ func (p *Parser) parseStructBody() *ast.StructBody {
 			pub = true
 			p.advance()
 		}
+		mut := false
+		if p.current.Kind == token.Mut {
+			mut = true
+			p.advance()
+		}
 		name := p.expect(token.Ident, "field name")
 		if p.failed {
 			p.parenDepth--
@@ -461,7 +466,7 @@ func (p *Parser) parseStructBody() *ast.StructBody {
 			p.parenDepth--
 			return nil
 		}
-		fields = append(fields, &ast.Field{Pub: pub, Name: name, Colon: colon, Type: fieldType})
+		fields = append(fields, &ast.Field{Pub: pub, Mut: mut, Name: name, Colon: colon, Type: fieldType})
 		if p.current.Kind == token.Comma {
 			p.advance()
 			if p.current.Kind == token.RBrace {
