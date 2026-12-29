@@ -1,0 +1,18 @@
+// 测试内容：同一 trait 与类型只能有一份 impl，重叠实现必须报错
+// 期望：编译错误 trait-impl-conflict，位置覆盖第二份 impl 的目标类型
+//@ error trait-impl-conflict
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Point struct {}
+
+impl Show for Point {
+    fn show(self: &Self) -> i32 { return 1 }
+}
+
+impl Show for ⟦Point⟧ {
+    fn show(self: &Self) -> i32 { return 2 }
+}
+
+fn main() {}

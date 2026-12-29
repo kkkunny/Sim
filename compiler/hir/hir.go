@@ -59,6 +59,7 @@ type Method struct {
 // TraitImpl 是一份具体的 trait 实现见证，只包含具体类型（泛型 impl 由泛型章节扩展）。
 type TraitImpl struct {
 	Pos         reader.Position
+	TargetPos   reader.Position
 	PackagePath string
 	Trait       *Trait
 	SelfType    types.Type

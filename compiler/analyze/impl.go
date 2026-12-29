@@ -48,8 +48,25 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		).WithHelp("implement the trait for a value type"))
 		return
 	}
+	if trait.PackagePath != a.packagePath && !a.isLocalNominal(target) {
+		a.reporter.Report(report.NewError(
+			decl.Target.Position(), report.OrphanImpl,
+			"cannot implement foreign trait `%s` for foreign type `%s`", trait.Name, target,
+		).WithHelp("implement the trait for a type defined in this package, or define the trait here"))
+		return
+	}
+	for _, existing := range a.globalImpls {
+		if existing != nil && sameTrait(existing.Trait, trait) && types.Equal(existing.SelfType, target) {
+			a.reporter.Report(report.NewError(
+				decl.Target.Position(), report.TraitImplConflict,
+				"conflicting implementation of trait `%s` for type `%s`", trait.Name, target,
+			).WithHelp("a trait/type pair may have only one impl; remove the duplicate implementation"))
+			return
+		}
+	}
 	impl := &hir.TraitImpl{
 		Pos:         decl.Position(),
+		TargetPos:   decl.Target.Position(),
 		PackagePath: a.packagePath,
 		Trait:       trait,
 		SelfType:    target,
@@ -59,6 +76,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	}
 	pkg.Impls = append(pkg.Impls, impl)
 	a.globalImpls = append(a.globalImpls, impl)
+	a.pendingSupertraitChecks = append(a.pendingSupertraitChecks, impl)
 	a.currentImpl = impl
 	a.implSelf = target
 	a.currentTrait = trait
@@ -559,4 +577,27 @@ func (a *Analyzer) findInherentMethod(selfType types.Type, name string) *hir.Met
 		}
 	}
 	return nil
+}
+
+func sameTrait(a, b *hir.Trait) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.PackagePath == b.PackagePath && a.Name == b.Name
+}
+
+func (a *Analyzer) checkImplSupertraits() {
+	for _, impl := range a.pendingSupertraitChecks {
+		for _, parent := range impl.Trait.Supertraits {
+			if parent == nil {
+				continue
+			}
+			if a.findTraitImpl(parent, impl.SelfType) == nil {
+				a.reporter.Report(report.NewError(
+					impl.TargetPos, report.MissingSupertraitImpl,
+					"implementation of `%s` for `%s` requires parent trait `%s`", impl.Trait.Name, impl.SelfType, parent.Name,
+				).WithHelp("implement `%s` for `%s` first", parent.Name, impl.SelfType))
+			}
+		}
+	}
 }

@@ -1,0 +1,7 @@
+impl lib::Show for ⟦i32⟧ {
+    fn show(self: &Self) -> i32 {
+        return 0
+    }
+}
+
+fn main() {}

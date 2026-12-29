@@ -18,40 +18,41 @@ type loopInfo struct {
 }
 
 type Analyzer struct {
-	reporter            *report.Reporter
-	scope               *localScope
-	functions           map[string]*hir.Function
-	consts              map[string]*constSymbol
-	constsOrder         []*constSymbol
-	typeSymbols         map[string]*typeSymbol
-	typeOrder           []*typeSymbol
-	traitSymbols        map[string]*traitSymbol
-	traitOrder          []*traitSymbol
-	traitMethodDecls    map[*hir.TraitMethod]*ast.FnDecl
-	packagePath         string
-	projectPackages     map[string]*packageExports
-	imports             map[string]*packageExports
-	globConsts          map[string]*hir.Const
-	globTypes           map[string]types.Type
-	globTraits          map[string]*hir.Trait
-	globFunctions       map[string]*hir.Function
-	constMode           bool
-	currentFunction     *hir.Function
-	currentTrait        *hir.Trait
-	currentImpl         *hir.TraitImpl
-	implSelf            types.Type
-	pendingTraitMethods []pendingTraitMethod
-	pendingImpls        []*ast.ImplDecl
-	pendingImplMethods  []pendingImplMethod
-	globalImpls         []*hir.TraitImpl
-	globalMethods       []*hir.Method
-	loops               []*loopInfo
-	hiddenFunctions     []*hir.Function
-	zeroFunctions       map[types.Type]*hir.Function
-	hiddenCounter       int
-	closureParents      map[*hir.Function]*hir.Function
-	captures            map[*hir.Function]map[*hir.Local]*hir.Capture
-	indirectDepth       int
+	reporter                *report.Reporter
+	scope                   *localScope
+	functions               map[string]*hir.Function
+	consts                  map[string]*constSymbol
+	constsOrder             []*constSymbol
+	typeSymbols             map[string]*typeSymbol
+	typeOrder               []*typeSymbol
+	traitSymbols            map[string]*traitSymbol
+	traitOrder              []*traitSymbol
+	traitMethodDecls        map[*hir.TraitMethod]*ast.FnDecl
+	packagePath             string
+	projectPackages         map[string]*packageExports
+	imports                 map[string]*packageExports
+	globConsts              map[string]*hir.Const
+	globTypes               map[string]types.Type
+	globTraits              map[string]*hir.Trait
+	globFunctions           map[string]*hir.Function
+	constMode               bool
+	currentFunction         *hir.Function
+	currentTrait            *hir.Trait
+	currentImpl             *hir.TraitImpl
+	implSelf                types.Type
+	pendingTraitMethods     []pendingTraitMethod
+	pendingImpls            []*ast.ImplDecl
+	pendingImplMethods      []pendingImplMethod
+	globalImpls             []*hir.TraitImpl
+	globalMethods           []*hir.Method
+	pendingSupertraitChecks []*hir.TraitImpl
+	loops                   []*loopInfo
+	hiddenFunctions         []*hir.Function
+	zeroFunctions           map[types.Type]*hir.Function
+	hiddenCounter           int
+	closureParents          map[*hir.Function]*hir.Function
+	captures                map[*hir.Function]map[*hir.Local]*hir.Capture
+	indirectDepth           int
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -319,6 +320,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	for _, decl := range a.pendingImpls {
 		a.processImpl(decl, pkg)
 	}
+	a.checkImplSupertraits()
 
 	for _, sym := range a.constsOrder {
 		if sym.state == constUnvisited {

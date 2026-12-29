@@ -1,0 +1,11 @@
+// 测试内容：实现子 trait 前必须实现其父 trait
+// 期望：编译错误 missing-supertrait-impl，位置覆盖子 trait 实现的目标类型
+//@ error missing-supertrait-impl
+trait Parent {}
+trait Child: Parent {}
+
+type Point struct {}
+
+impl Child for ⟦Point⟧ {}
+
+fn main() {}

@@ -1,0 +1,4 @@
+// 测试内容：不能为外部 trait 与外部类型编写 impl（孤儿规则）
+// 期望：编译错误 orphan-impl，位置覆盖外部目标类型
+//@ project testdata/orphan
+//@ error orphan-impl

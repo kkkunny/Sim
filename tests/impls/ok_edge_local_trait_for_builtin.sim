@@ -1,0 +1,21 @@
+// 测试内容：本地 trait 可以为内建类型实现，标准库 trait 的内建实现才由标准库独占
+// 期望：编译并运行成功
+//@ run
+trait Double {
+    fn double(self: Self) -> i32
+}
+
+impl Double for i32 {
+    fn double(self: Self) -> i32 {
+        return self * 2
+    }
+}
+
+fn main() {
+    let x: i32 = 4
+    if x.double() != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
