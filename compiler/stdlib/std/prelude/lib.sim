@@ -167,3 +167,588 @@ impl<T: Clone, const N: usize> Clone for [N]T {
         return __sim_array_clone(self)
     }
 }
+
+
+pub trait Show {
+    fn show(self: &Self) -> str
+}
+
+pub trait Debug {
+    fn debug(self: &Self) -> str
+}
+
+impl Show for i8 {
+    fn show(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Show for i16 {
+    fn show(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Show for i32 {
+    fn show(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Show for i64 {
+    fn show(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Show for isize {
+    fn show(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Show for u8 {
+    fn show(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Show for u16 {
+    fn show(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Show for u32 {
+    fn show(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Show for u64 {
+    fn show(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Show for usize {
+    fn show(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Show for bool {
+    fn show(self: &Self) -> str {
+        if *self {
+            return "true"
+        }
+        return "false"
+    }
+}
+
+impl Show for f32 {
+    fn show(self: &Self) -> str {
+        let v: f64 = (*self) as f64
+        return __sim_f64_to_str(v)
+    }
+}
+
+impl Show for f64 {
+    fn show(self: &Self) -> str {
+        return __sim_f64_to_str(*self)
+    }
+}
+
+impl Show for str {
+    fn show(self: &Self) -> str {
+        return __sim_str_clone(self)
+    }
+}
+
+impl Show for () {
+    fn show(self: &Self) -> str {
+        return "()"
+    }
+}
+
+impl Debug for i8 {
+    fn debug(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Debug for i16 {
+    fn debug(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Debug for i32 {
+    fn debug(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Debug for i64 {
+    fn debug(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Debug for isize {
+    fn debug(self: &Self) -> str {
+        let v: i64 = (*self) as i64
+        return __sim_i64_to_str(v)
+    }
+}
+
+impl Debug for u8 {
+    fn debug(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Debug for u16 {
+    fn debug(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Debug for u32 {
+    fn debug(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Debug for u64 {
+    fn debug(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Debug for usize {
+    fn debug(self: &Self) -> str {
+        let v: u64 = (*self) as u64
+        return __sim_u64_to_str(v)
+    }
+}
+
+impl Debug for bool {
+    fn debug(self: &Self) -> str {
+        if *self {
+            return "true"
+        }
+        return "false"
+    }
+}
+
+impl Debug for f32 {
+    fn debug(self: &Self) -> str {
+        let v: f64 = (*self) as f64
+        return __sim_f64_to_str(v)
+    }
+}
+
+impl Debug for f64 {
+    fn debug(self: &Self) -> str {
+        return __sim_f64_to_str(*self)
+    }
+}
+
+impl Debug for str {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "\""
+        let n: usize = __sim_str_len(self)
+        let mut i: usize = 0
+        for i < n {
+            let b: u8 = __sim_str_byte(self, i)
+            let piece: str = if b == 34 {
+                "\\\""
+            } else if b == 92 {
+                "\\\\"
+            } else if b == 10 {
+                "\\n"
+            } else if b == 9 {
+                "\\t"
+            } else if b == 13 {
+                "\\r"
+            } else if b == 0 {
+                "\\0"
+            } else {
+                __sim_byte_to_str(b)
+            }
+            let next: str = __sim_str_concat(&out, &piece)
+            out = next
+            i = i + 1
+        }
+        let end_lit: str = "\""
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl Debug for () {
+    fn debug(self: &Self) -> str {
+        return "()"
+    }
+}
+
+impl<T: Show, const N: usize> Show for [N]T {
+    fn show(self: &Self) -> str {
+        let mut out: str = "["
+        let mut i: usize = 0
+        for i < N {
+            if i > 0 {
+                let sep_lit: str = ", "
+                let sep: str = __sim_str_concat(&out, &sep_lit)
+                out = sep
+            }
+            let part: str = (*self)[i].show()
+            let next: str = __sim_str_concat(&out, &part)
+            out = next
+            i = i + 1
+        }
+        let end_lit: str = "]"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<T: Debug, const N: usize> Debug for [N]T {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "["
+        let mut i: usize = 0
+        for i < N {
+            if i > 0 {
+                let sep_lit: str = ", "
+                let sep: str = __sim_str_concat(&out, &sep_lit)
+                out = sep
+            }
+            let part: str = (*self)[i].debug()
+            let next: str = __sim_str_concat(&out, &part)
+            out = next
+            i = i + 1
+        }
+        let end_lit: str = "]"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Show, B: Show> Show for (A, B) {
+    fn show(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].show()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].show()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Debug, B: Debug> Debug for (A, B) {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].debug()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].debug()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Show, B: Show, C: Show> Show for (A, B, C) {
+    fn show(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].show()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].show()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].show()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Debug, B: Debug, C: Debug> Debug for (A, B, C) {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].debug()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].debug()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].debug()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show> Show for (A, B, C, D) {
+    fn show(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].show()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].show()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].show()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p3: str = (*self)[3].show()
+        let n3: str = __sim_str_concat(&out, &p3)
+        out = n3
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Debug, B: Debug, C: Debug, D: Debug> Debug for (A, B, C, D) {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].debug()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].debug()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].debug()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p3: str = (*self)[3].debug()
+        let n3: str = __sim_str_concat(&out, &p3)
+        out = n3
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show> Show for (A, B, C, D, E) {
+    fn show(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].show()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].show()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].show()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p3: str = (*self)[3].show()
+        let n3: str = __sim_str_concat(&out, &p3)
+        out = n3
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p4: str = (*self)[4].show()
+        let n4: str = __sim_str_concat(&out, &p4)
+        out = n4
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Debug, B: Debug, C: Debug, D: Debug, E: Debug> Debug for (A, B, C, D, E) {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].debug()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].debug()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].debug()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p3: str = (*self)[3].debug()
+        let n3: str = __sim_str_concat(&out, &p3)
+        out = n3
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p4: str = (*self)[4].debug()
+        let n4: str = __sim_str_concat(&out, &p4)
+        out = n4
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Show, B: Show, C: Show, D: Show, E: Show, F: Show> Show for (A, B, C, D, E, F) {
+    fn show(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].show()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].show()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].show()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p3: str = (*self)[3].show()
+        let n3: str = __sim_str_concat(&out, &p3)
+        out = n3
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p4: str = (*self)[4].show()
+        let n4: str = __sim_str_concat(&out, &p4)
+        out = n4
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p5: str = (*self)[5].show()
+        let n5: str = __sim_str_concat(&out, &p5)
+        out = n5
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}
+
+impl<A: Debug, B: Debug, C: Debug, D: Debug, E: Debug, F: Debug> Debug for (A, B, C, D, E, F) {
+    fn debug(self: &Self) -> str {
+        let mut out: str = "("
+        let p0: str = (*self)[0].debug()
+        let n0: str = __sim_str_concat(&out, &p0)
+        out = n0
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p1: str = (*self)[1].debug()
+        let n1: str = __sim_str_concat(&out, &p1)
+        out = n1
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p2: str = (*self)[2].debug()
+        let n2: str = __sim_str_concat(&out, &p2)
+        out = n2
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p3: str = (*self)[3].debug()
+        let n3: str = __sim_str_concat(&out, &p3)
+        out = n3
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p4: str = (*self)[4].debug()
+        let n4: str = __sim_str_concat(&out, &p4)
+        out = n4
+        let sep_lit: str = ", "
+        let sep: str = __sim_str_concat(&out, &sep_lit)
+        out = sep
+        let p5: str = (*self)[5].debug()
+        let n5: str = __sim_str_concat(&out, &p5)
+        out = n5
+        let end_lit: str = ")"
+        let end: str = __sim_str_concat(&out, &end_lit)
+        return end
+    }
+}

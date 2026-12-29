@@ -673,7 +673,7 @@
   - `Clone` trait 声明（`fn clone(self: &Self) -> Self`）
   - `str` 等 Move 类型与基础类型实现 `Clone`
   - 声明、HIR、LLVM codegen 与正向/负向/边界测试
-- [ ] 138. `Show`/`Debug` trait 与基础类型实现
+- [x] 138. `Show`/`Debug` trait 与基础类型实现
   - `Show` trait 声明（`fn show(self: &Self) -> str`）
   - `Debug` trait 声明（`fn debug(self: &Self) -> str`）
   - 整数/浮点/`bool`/`str`/元组/数组/`()` 实现 `Show`/`Debug`

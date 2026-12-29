@@ -1,0 +1,15 @@
+// 测试内容：未实现 Show 的用户类型不能用于 Show 泛型约束
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+type Plain struct {
+    value: i32,
+}
+
+fn show_it<T: Show>(value: &T) -> str {
+    return value.show()
+}
+
+fn main() {
+    let p = Plain { value: 1 }
+    let _ = ⟦show_it(&p)⟧
+}

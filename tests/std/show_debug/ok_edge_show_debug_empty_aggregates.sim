@@ -1,0 +1,27 @@
+// 测试内容：边界：空字符串、空数组与嵌套聚合的 Show/Debug 表示
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let empty: str = ""
+    let empty_arr: [0]i32 = []
+    let nested: [2](i32, str) = [(1, "a"), (2, "b")]
+    let ok1: bool = match empty.debug() {
+        "\"\"" => true,
+        _ => false,
+    }
+    let ok2: bool = match empty_arr.show() {
+        "[]" => true,
+        _ => false,
+    }
+    let ok3: bool = match nested.show() {
+        "[(1, a), (2, b)]" => true,
+        _ => false,
+    }
+    if ok1 && ok2 && ok3 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

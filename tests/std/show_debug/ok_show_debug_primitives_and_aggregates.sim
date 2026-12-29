@@ -1,0 +1,56 @@
+// 测试内容：Show/Debug trait 为整数/浮点/bool/str/()/元组/数组提供文本表示
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let n: i32 = 7
+    let u: u64 = 18446744073709551615
+    let f: f64 = 1.5
+    let b: bool = true
+    let s: str = "abc"
+    let t: (i32, bool) = (1, true)
+    let arr: [3]i32 = [1, 2, 3]
+    let u0: () = ()
+    let ok1: bool = match Show::show(&n) {
+        "7" => true,
+        _ => false,
+    }
+    let ok2: bool = match u.show() {
+        "18446744073709551615" => true,
+        _ => false,
+    }
+    let ok3: bool = match f.show() {
+        "1.5" => true,
+        _ => false,
+    }
+    let ok4: bool = match b.debug() {
+        "true" => true,
+        _ => false,
+    }
+    let ok5: bool = match s.show() {
+        "abc" => true,
+        _ => false,
+    }
+    let ok6: bool = match s.debug() {
+        "\"abc\"" => true,
+        _ => false,
+    }
+    let ok7: bool = match t.show() {
+        "(1, true)" => true,
+        _ => false,
+    }
+    let ok8: bool = match arr.debug() {
+        "[1, 2, 3]" => true,
+        _ => false,
+    }
+    let ok9: bool = match u0.show() {
+        "()" => true,
+        _ => false,
+    }
+    if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 {
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}
