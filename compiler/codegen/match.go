@@ -33,8 +33,8 @@ func (s *matchSource) clearedCopy() *matchSource {
 	return &copied
 }
 
-func patternMovesValue(pattern hir.Pattern, typ types.Type) bool {
-	if pattern == nil || typ == nil || types.IsCopy(typ) {
+func (g *functionGenerator) patternMovesValue(pattern hir.Pattern, typ types.Type) bool {
+	if pattern == nil || typ == nil || g.shared.typeCtx.IsCopy(typ) {
 		return false
 	}
 	switch p := pattern.(type) {
@@ -46,7 +46,7 @@ func patternMovesValue(pattern hir.Pattern, typ types.Type) bool {
 			return false
 		}
 		for i, elem := range p.Elems {
-			if i < len(tuple.Elems) && patternMovesValue(elem, tuple.Elems[i]) {
+			if i < len(tuple.Elems) && g.patternMovesValue(elem, tuple.Elems[i]) {
 				return true
 			}
 		}
@@ -63,7 +63,7 @@ func patternMovesValue(pattern hir.Pattern, typ types.Type) bool {
 		if variant.Type == nil {
 			return false
 		}
-		return patternMovesValue(p.Payload, variant.Type)
+		return g.patternMovesValue(p.Payload, variant.Type)
 	default:
 		return false
 	}
@@ -93,7 +93,7 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 
 	var source *matchSource
 	if expr.ScrutineeTemp != nil {
-		scrutineeType, err := llvmTypeOf(g.ctx, g.layout, expr.ScrutineeTemp.Type)
+		scrutineeType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, expr.ScrutineeTemp.Type)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -115,7 +115,7 @@ func (g *functionGenerator) matchExpr(expr *hir.MatchExpr) (value, bool, error) 
 	var resultSlot ir.Alloca
 	var resultLLVMType llvm.AnyType
 	if needValue {
-		resultLLVMType, err = llvmTypeOf(g.ctx, g.layout, expr.Type)
+		resultLLVMType, err = llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, expr.Type)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -185,7 +185,7 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 		g.builder.Br(success)
 		return nil
 	case *hir.BindingPattern:
-		slotType, err := llvmTypeOf(g.ctx, g.layout, p.Local.Type)
+		slotType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, p.Local.Type)
 		if err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 			return err
 		}
 		g.initLocalDrop(p.Local)
-		if !types.IsCopy(p.Local.Type) {
+		if !g.shared.typeCtx.IsCopy(p.Local.Type) {
 			g.clearMatchSource(source)
 		}
 		g.builder.Br(success)
@@ -258,13 +258,13 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 				return fmt.Errorf("variant pattern %s is missing payload", variant.Name)
 			}
 			childSource := source
-			if patternMovesValue(p.Payload, variant.Type) {
+			if g.patternMovesValue(p.Payload, variant.Type) {
 				g.clearMatchSource(source)
 				childSource = source.clearedCopy()
 			}
 			return g.matchPattern(p.Payload, val, variant.Type, fail, success, childSource)
 		}
-		info, err := enumLLVMInfoOf(g.ctx, g.layout, en)
+		info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.typeCtx, en)
 		if err != nil {
 			return err
 		}
@@ -287,7 +287,7 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 				return err
 			}
 			childSource := source
-			if patternMovesValue(p.Payload, variant.Type) {
+			if g.patternMovesValue(p.Payload, variant.Type) {
 				g.clearMatchSource(source)
 				childSource = source.clearedCopy()
 			}
@@ -301,7 +301,7 @@ func (g *functionGenerator) matchPattern(pattern hir.Pattern, val value, valType
 }
 
 func (g *functionGenerator) enumPayloadValue(enumVal value, info enumLLVMInfo, variant types.EnumVariant) (value, error) {
-	payloadType, err := llvmTypeOf(g.ctx, g.layout, variant.Type)
+	payloadType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, variant.Type)
 	if err != nil {
 		return value{}, err
 	}

@@ -7,13 +7,15 @@ import (
 )
 
 // checkCopyImpls 验证 `impl Copy for T {}` 的结构条件，并把通过检查的名义类型标记为
-// types.Nominal.Copy。检查按不动点迭代：嵌套类型的 Copy 实现可以后出现，但一个不合法
-// 的 Copy 实现不会让引用它的外层类型被误判为 Copy。
+// Copy。检查按不动点迭代：嵌套类型的 Copy 实现可以后出现，但一个不合法的 Copy
+// 实现不会让引用它的外层类型被误判为 Copy。
 func (a *Analyzer) checkCopyImpls() {
 	// 本包声明的名义类型先恢复为非 Copy；从依赖包导入的类型已在各自分析阶段完成验证。
 	for _, sym := range a.typeOrder {
 		if sym != nil && sym.nominal != nil {
-			sym.nominal.Copy = false
+			info := a.typeCtx.NominalInfo(sym.nominal)
+			info.Copy = false
+			a.typeCtx.SetNominalInfo(sym.nominal, info)
 		}
 	}
 
@@ -35,10 +37,12 @@ func (a *Analyzer) checkCopyImpls() {
 	for changed {
 		changed = false
 		for _, n := range candidates {
-			if n.Copy || !copyNominalComplete(n) {
+			info := a.typeCtx.NominalInfo(n)
+			if info.Copy || !copyNominalComplete(a.typeCtx, n) {
 				continue
 			}
-			n.Copy = true
+			info.Copy = true
+			a.typeCtx.SetNominalInfo(n, info)
 			changed = true
 		}
 	}
@@ -56,7 +60,7 @@ func (a *Analyzer) checkCopyImpls() {
 			).WithHelp("implement Copy for a type declared in this package"))
 			continue
 		}
-		if a.typeIsDrop(n) || n.Copy {
+		if a.typeIsDrop(n) || a.typeCtx.IsCopy(n) {
 			// Copy+Drop 直接冲突由 checkCopyDropConflicts 报告；合法 Copy 无需再报错。
 			continue
 		}
@@ -67,27 +71,27 @@ func (a *Analyzer) checkCopyImpls() {
 // copyNominalComplete 检查一个名义类型的直接声明的全部字段/变体负载/底层类型是否
 // 都是 Copy。对 struct/enum 必须检查直接字段；对新类型必须要求其底层类型本身是 Copy，
 // 不能穿过新类型继续展开（新类型不继承底层的 trait 实现）。
-func copyNominalComplete(n *types.Nominal) bool {
+func copyNominalComplete(ctx *types.Context, n *types.Nominal) bool {
 	if n == nil || n.Underlying == nil {
 		return false
 	}
 	switch u := n.Underlying.(type) {
 	case *types.Struct:
 		for _, field := range u.Fields {
-			if !types.IsCopy(field.Type) {
+			if !ctx.IsCopy(field.Type) {
 				return false
 			}
 		}
 		return true
 	case *types.Enum:
 		for _, variant := range u.Variants {
-			if variant.Type != nil && !types.IsCopy(variant.Type) {
+			if variant.Type != nil && !ctx.IsCopy(variant.Type) {
 				return false
 			}
 		}
 		return true
 	default:
-		return types.IsCopy(u)
+		return ctx.IsCopy(u)
 	}
 }
 
@@ -95,7 +99,7 @@ func (a *Analyzer) reportCopyViolations(impl *hir.TraitImpl, n *types.Nominal) {
 	switch u := n.Underlying.(type) {
 	case *types.Struct:
 		for _, field := range u.Fields {
-			if !types.IsCopy(field.Type) {
+			if !a.typeCtx.IsCopy(field.Type) {
 				a.reporter.Report(report.NewError(
 					impl.TargetPos, report.NotCopy,
 					"type `%s` cannot implement Copy: field `%s` has non-Copy type `%s`",
@@ -105,7 +109,7 @@ func (a *Analyzer) reportCopyViolations(impl *hir.TraitImpl, n *types.Nominal) {
 		}
 	case *types.Enum:
 		for _, variant := range u.Variants {
-			if variant.Type == nil || types.IsCopy(variant.Type) {
+			if variant.Type == nil || a.typeCtx.IsCopy(variant.Type) {
 				continue
 			}
 			a.reporter.Report(report.NewError(
@@ -121,7 +125,7 @@ func (a *Analyzer) reportCopyViolations(impl *hir.TraitImpl, n *types.Nominal) {
 			impl.SelfType,
 		).WithHelp("implement Copy only for concrete nominal types"))
 	default:
-		if !types.IsCopy(u) {
+		if !a.typeCtx.IsCopy(u) {
 			a.reporter.Report(report.NewError(
 				impl.TargetPos, report.NotCopy,
 				"type `%s` cannot implement Copy: underlying type `%s` is not Copy",
@@ -133,7 +137,7 @@ func (a *Analyzer) reportCopyViolations(impl *hir.TraitImpl, n *types.Nominal) {
 
 // typeIsCopy 返回当前程序语义下类型是否具有 Copy 语义（含结构条件检查结果）。
 func (a *Analyzer) typeIsCopy(t types.Type) bool {
-	return types.IsCopy(t)
+	return a.typeCtx.IsCopy(t)
 }
 
 func (a *Analyzer) typeIsDrop(t types.Type) bool {

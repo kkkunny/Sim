@@ -22,7 +22,7 @@ func collectDropImpls(program *hir.Program) []dropImpl {
 	}
 	for _, pkg := range program.Packages {
 		for _, impl := range pkg.Impls {
-			if impl == nil || impl.Trait == nil || !impl.Trait.Builtin || impl.Trait.Name != "Drop" {
+			if impl == nil || !impl.Trait.Builtin || impl.Trait.Name != "Drop" {
 				continue
 			}
 			method := impl.Methods["drop"]
@@ -386,7 +386,7 @@ func (g *functionGenerator) dropChildPtr(ptr llvm.Value[llvm.PtrT], parent types
 	if child.transparent {
 		return ptr, nil
 	}
-	container, err := llvmTypeOf(g.ctx, g.layout, parent)
+	container, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, parent)
 	if err != nil {
 		return llvm.Value[llvm.PtrT]{}, err
 	}
@@ -399,7 +399,7 @@ func (g *functionGenerator) callDropMethod(method *hir.Method, ptr llvm.Value[ll
 	if method == nil || method.Fn == nil {
 		return nil
 	}
-	callee, ok := g.functions[method.Fn]
+	callee, ok := g.functions[method.Fn.Key()]
 	if !ok {
 		return fmt.Errorf("drop method %s has no declaration", method.Fn.Name)
 	}
@@ -478,7 +478,7 @@ func (g *functionGenerator) dropFunctionValue(ptr llvm.Value[llvm.PtrT]) error {
 }
 
 func (g *functionGenerator) dropStructFields(ptr llvm.Value[llvm.PtrT], parent types.Type, st *types.Struct) error {
-	container, err := llvmTypeOf(g.ctx, g.layout, parent)
+	container, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, parent)
 	if err != nil {
 		return err
 	}
@@ -497,7 +497,7 @@ func (g *functionGenerator) dropStructFields(ptr llvm.Value[llvm.PtrT], parent t
 }
 
 func (g *functionGenerator) dropTuple(ptr llvm.Value[llvm.PtrT], tuple *types.Tuple) error {
-	container, err := llvmTypeOf(g.ctx, g.layout, tuple)
+	container, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, tuple)
 	if err != nil {
 		return err
 	}
@@ -519,7 +519,7 @@ func (g *functionGenerator) dropArray(ptr llvm.Value[llvm.PtrT], arr *types.Arra
 	if arr.Length == 0 || !g.shared.needsDrop(arr.Elem) {
 		return nil
 	}
-	container, err := llvmTypeOf(g.ctx, g.layout, arr)
+	container, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arr)
 	if err != nil {
 		return err
 	}
@@ -569,7 +569,7 @@ func (g *functionGenerator) dropEnumPayload(ptr llvm.Value[llvm.PtrT], en *types
 		}
 		return g.dropValueAt(ptr, variant.Type)
 	}
-	info, err := enumLLVMInfoOf(g.ctx, g.layout, en)
+	info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.typeCtx, en)
 	if err != nil {
 		return err
 	}
@@ -599,7 +599,7 @@ func (g *functionGenerator) dropEnumPayload(ptr llvm.Value[llvm.PtrT], en *types
 			one := g.ctx.ConstInt(g.ctx.Int(32), 1).Value
 			payloadPtr = g.builder.GEP(info.llvmType, ptr, []llvm.ValueRef[llvm.IntT]{zero, one}, "")
 		} else {
-			payloadType, err := llvmTypeOf(g.ctx, g.layout, variant.Type)
+			payloadType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, variant.Type)
 			if err != nil {
 				return err
 			}

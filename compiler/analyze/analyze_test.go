@@ -12,15 +12,23 @@ import (
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-func analyzeSource(source string) (*hir.Package, []report.Diagnostic) {
+func analyzeProgram(source string) (*hir.Program, []report.Diagnostic) {
 	src := reader.New("test.sim", []byte(source))
 	reporter := report.NewReporter()
 	file := parse.New(lex.New(src, reporter), reporter).Parse()
 	if reporter.HasErrors() {
 		return nil, reporter.Diagnostics()
 	}
-	pkg := analyze.New(reporter).Analyze(file)
-	return pkg, reporter.Diagnostics()
+	program := analyze.AnalyzePackages([]analyze.PackageInput{{Path: "", File: file}}, reporter)
+	return program, reporter.Diagnostics()
+}
+
+func analyzeSource(source string) (*hir.Package, []report.Diagnostic) {
+	program, diags := analyzeProgram(source)
+	if program == nil || len(program.Packages) == 0 {
+		return nil, diags
+	}
+	return program.Packages[0], diags
 }
 
 func expectDiagnostic(t *testing.T, source string, code report.Code) {

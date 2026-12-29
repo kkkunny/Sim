@@ -15,6 +15,15 @@ type value = llvm.Value[llvm.DynT]
 // Generate 将 HIR 降低到 module 中，并验证生成的 LLVM 模块。
 // 调用方拥有 ctx 和 module，并负责在生成前把目标布局应用到 module。
 func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error {
+	if program == nil {
+		return fmt.Errorf("missing program")
+	}
+	if program.Types == nil {
+		return fmt.Errorf("program has no type context")
+	}
+	if program.Symbols == nil {
+		return fmt.Errorf("program has no symbol table")
+	}
 	layout := module.DataLayout()
 	defer layout.Close()
 	functionsHir := programFunctions(program)
@@ -42,23 +51,25 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			_ = builder.Close()
 		}
 	}()
-	functions := make(map[*hir.Function]ir.Function, len(functionsHir))
+	functions := make(map[hir.SymbolKey]ir.Function, len(functionsHir))
 	shared := &sharedCodegen{
 		ctx:          ctx,
 		module:       module,
 		builder:      builder,
 		layout:       layout,
+		typeCtx:      program.Types,
+		symbols:      program.Symbols,
 		functions:    functions,
 		adapters:     make(map[*hir.Function]ir.Function),
 		dropImpls:    collectDropImpls(program),
 		closureDrops: make(map[*hir.Function]ir.Function),
-		globals:      make(map[*hir.Global]llvm.Value[llvm.PtrT]),
+		globals:      make(map[hir.SymbolKey]llvm.Value[llvm.PtrT]),
 		abiWrappers:  make(map[string]ir.Function),
 		abiPlans:     make(map[*hir.Function]*abiCallPlan),
 		abiThunks:    make(map[*hir.Function]ir.Function),
 	}
 
-	if err := declareGlobals(ctx, module, layout, program, shared.globals); err != nil {
+	if err := declareGlobals(ctx, module, layout, program.Types, program, shared.globals); err != nil {
 		return err
 	}
 
@@ -82,14 +93,14 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 				paramTypes = append(paramTypes, ctx.Ptr(0))
 			}
 			for i, param := range fn.Params {
-				t, err := llvmTypeOf(ctx, layout, param.Local.Type)
+				t, err := llvmTypeOf(ctx, layout, program.Types, param.Local.Type)
 				if err != nil {
 					return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 				}
 				paramTypes = append(paramTypes, t)
 			}
 			var err error
-			retType, err = llvmTypeOf(ctx, layout, functionResult(fn))
+			retType, err = llvmTypeOf(ctx, layout, program.Types, functionResult(fn))
 			if err != nil {
 				return fmt.Errorf("function %s return type: %w", fn.Name, err)
 			}
@@ -102,7 +113,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		} else {
 			llvmFn.SetLinkage(llvm.LinkageInternal)
 		}
-		functions[fn] = llvmFn
+		functions[fn.Key()] = llvmFn
 	}
 
 	stringCounter := 0
@@ -110,7 +121,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		if fn.External {
 			continue
 		}
-		llvmFn := functions[fn]
+		llvmFn := functions[fn.Key()]
 		builder.MoveToEnd(llvmFn.NewBlock("entry"))
 
 		gen := &functionGenerator{
@@ -142,7 +153,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 			}
 		}
 		for i, param := range fn.Params {
-			t, err := llvmTypeOf(ctx, layout, param.Local.Type)
+			t, err := llvmTypeOf(ctx, layout, program.Types, param.Local.Type)
 			if err != nil {
 				return fmt.Errorf("function %s parameter %d: %w", fn.Name, i, err)
 			}
@@ -208,7 +219,7 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 		builder.RetVoid()
 	}
 
-	mainFn, ok := functions[mainHir]
+	mainFn, ok := functions[mainHir.Key()]
 	if !ok {
 		return fmt.Errorf("main function has no declaration")
 	}
@@ -230,10 +241,10 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *hir.Program) error 
 // valueInt 是 llvm.Value[llvm.IntT] 的零值简写，用于错误返回。
 type valueInt = llvm.Value[llvm.IntT]
 
-func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayout, program *hir.Program, out map[*hir.Global]llvm.Value[llvm.PtrT]) error {
+func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayout, typeCtx *types.Context, program *hir.Program, out map[hir.SymbolKey]llvm.Value[llvm.PtrT]) error {
 	for _, pkg := range program.Packages {
 		for _, global := range pkg.Globals {
-			globalType, err := llvmTypeOf(ctx, layout, global.Type)
+			globalType, err := llvmTypeOf(ctx, layout, typeCtx, global.Type)
 			if err != nil {
 				return fmt.Errorf("global %s type: %w", global.Name, err)
 			}
@@ -263,7 +274,7 @@ func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayou
 				}
 				gv.SetConstant(!global.Mutable)
 			}
-			out[global] = gv.Value
+			out[global.Key()] = gv.Value
 		}
 	}
 	return nil
@@ -305,9 +316,11 @@ type sharedCodegen struct {
 	module              *ir.Module
 	builder             *ir.Builder
 	layout              *llvm.DataLayout
-	functions           map[*hir.Function]ir.Function
+	typeCtx             *types.Context
+	symbols             *hir.SymbolTable
+	functions           map[hir.SymbolKey]ir.Function
 	adapters            map[*hir.Function]ir.Function
-	globals             map[*hir.Global]llvm.Value[llvm.PtrT]
+	globals             map[hir.SymbolKey]llvm.Value[llvm.PtrT]
 	abiWrappers         map[string]ir.Function
 	abiPlans            map[*hir.Function]*abiCallPlan
 	abiThunks           map[*hir.Function]ir.Function
@@ -349,13 +362,13 @@ func (s *sharedCodegen) ensureAdapter(target *hir.Function) (ir.Function, error)
 	paramTypes := make([]llvm.AnyType, 0, len(target.Params)+1)
 	paramTypes = append(paramTypes, s.ctx.Ptr(0))
 	for i, param := range target.Params {
-		t, err := llvmTypeOf(s.ctx, s.layout, param.Local.Type)
+		t, err := llvmTypeOf(s.ctx, s.layout, s.typeCtx, param.Local.Type)
 		if err != nil {
 			return ir.Function{}, fmt.Errorf("parameter %d: %w", i, err)
 		}
 		paramTypes = append(paramTypes, t)
 	}
-	retType, err := llvmTypeOf(s.ctx, s.layout, functionResult(target))
+	retType, err := llvmTypeOf(s.ctx, s.layout, s.typeCtx, functionResult(target))
 	if err != nil {
 		return ir.Function{}, fmt.Errorf("return type: %w", err)
 	}
@@ -366,7 +379,7 @@ func (s *sharedCodegen) ensureAdapter(target *hir.Function) (ir.Function, error)
 	s.adapters[target] = fn
 	s.pendingAdapters = append(s.pendingAdapters, adapterJob{
 		adapter: fn,
-		target:  s.functions[target],
+		target:  s.functions[target.Key()],
 		hir:     target,
 	})
 	return fn, nil

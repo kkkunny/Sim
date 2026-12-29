@@ -96,10 +96,11 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 		if init == nil {
 			continue
 		}
+		fieldPos := a.fieldPos(st, i)
 		mark := a.reporter.Mark()
 		value, valueType := a.analyzeExprWith(init.Value, expectation{
 			typ:    field.Type,
-			pos:    field.Pos,
+			pos:    fieldPos,
 			reason: fmt.Sprintf("field `%s` is declared with type `%s` here", field.Name, field.Type),
 		})
 		if value == nil || valueType == nil {
@@ -113,8 +114,8 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 					"expected field `%s` to have type `%s`, found `%s`",
 					field.Name, field.Type, valueType,
 				)
-				if field.Pos.Source != nil {
-					diag.WithLabel(field.Pos, "field `%s` is declared with type `%s` here", field.Name, field.Type)
+				if fieldPos.Source != nil {
+					diag.WithLabel(fieldPos, "field `%s` is declared with type `%s` here", field.Name, field.Type)
 				}
 				if help := typeMismatchHelp(field.Type, valueType); help != "" {
 					diag.WithHelp("%s", help)
@@ -233,12 +234,12 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 					return nil, nil, nil, false
 				}
 				if g.hir.Type == nil {
-					return &hir.GlobalRef{Pos: e.Position(), Global: g.hir}, nil, nil, true
+					return &hir.GlobalRef{Pos: e.Position(), Target: g.hir.Key(), Type: g.hir.Type}, nil, nil, true
 				}
-				return &hir.GlobalRef{Pos: e.Position(), Global: g.hir}, g.hir.Type, nil, true
+				return &hir.GlobalRef{Pos: e.Position(), Target: g.hir.Key(), Type: g.hir.Type}, g.hir.Type, nil, true
 			}
 			if g, exists := a.globGlobals[e.Name.Text]; exists {
-				return &hir.GlobalRef{Pos: e.Position(), Global: g}, g.Type, nil, true
+				return &hir.GlobalRef{Pos: e.Position(), Target: g.Key(), Type: g.Type}, g.Type, nil, true
 			}
 			diag := report.NewError(
 				e.Name.Pos, report.UnknownIdentifier,
@@ -333,7 +334,7 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 			).WithHelp("mark the global variable with `pub` or use it inside its declaring package"))
 			return nil, nil, nil, false
 		}
-		return &hir.GlobalRef{Pos: e.Position(), Global: g}, g.Type, nil, true
+		return &hir.GlobalRef{Pos: e.Position(), Target: g.Key(), Type: g.Type}, g.Type, nil, true
 	default:
 		return nil, nil, nil, false
 	}

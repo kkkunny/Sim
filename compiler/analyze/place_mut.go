@@ -2,15 +2,21 @@ package analyze
 
 import (
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/types"
 )
+
+type immutableFieldInfo struct {
+	name string
+	pos  reader.Position
+}
 
 type placeMutResult struct {
 	mutable        bool
 	root           *hir.Local
 	rootGlobal     *hir.Global
 	rootImmutable  bool
-	immutableField *types.StructField
+	immutableField *immutableFieldInfo
 	sharedRef      bool
 }
 
@@ -36,13 +42,14 @@ func (a *Analyzer) placeMutability(expr hir.Expr) placeMutResult {
 		}
 		return placeMutResult{mutable: false, root: e.Local, rootImmutable: true}
 	case *hir.GlobalRef:
-		if e.Global == nil {
+		global, ok := a.symbols.Global(e.Target)
+		if !ok || global == nil {
 			return placeMutResult{}
 		}
-		if e.Global.Mutable {
-			return placeMutResult{mutable: true, rootGlobal: e.Global}
+		if global.Mutable {
+			return placeMutResult{mutable: true, rootGlobal: global}
 		}
-		return placeMutResult{mutable: false, rootGlobal: e.Global, rootImmutable: true}
+		return placeMutResult{mutable: false, rootGlobal: global, rootImmutable: true}
 	case *hir.FieldExpr:
 		base := placeMutResult{}
 		if ref, ok := e.BaseType.(*types.Ref); ok && e.AutoDeref {
@@ -88,9 +95,12 @@ func (a *Analyzer) placeMutability(expr hir.Expr) placeMutResult {
 		field := st.Fields[e.FieldIndex]
 		if !field.Mutable {
 			return placeMutResult{
-				mutable:        false,
-				root:           base.root,
-				immutableField: &field,
+				mutable: false,
+				root:    base.root,
+				immutableField: &immutableFieldInfo{
+					name: field.Name,
+					pos:  a.fieldPosOf(baseType, e.FieldIndex),
+				},
 			}
 		}
 		base.mutable = true

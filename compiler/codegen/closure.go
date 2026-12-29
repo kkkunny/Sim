@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 )
@@ -16,7 +17,7 @@ type closureLayout struct {
 	moveFlags     map[*hir.Capture]uint32
 }
 
-func closureLayoutOf(ctx *llvm.Context, layout *llvm.DataLayout, fn *hir.Function) (*closureLayout, error) {
+func closureLayoutOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, fn *hir.Function) (*closureLayout, error) {
 	if fn == nil || len(fn.Captures) == 0 {
 		return nil, nil
 	}
@@ -32,7 +33,7 @@ func closureLayoutOf(ctx *llvm.Context, layout *llvm.DataLayout, fn *hir.Functio
 		case hir.CaptureShared, hir.CaptureMut:
 			fieldType = ctx.Ptr(0)
 		default:
-			fieldType, err = llvmTypeOf(ctx, layout, capture.Type)
+			fieldType, err = llvmTypeOf(ctx, layout, tctx, capture.Type)
 			if err != nil {
 				return nil, fmt.Errorf("capture %s: %w", capture.Name, err)
 			}
@@ -81,7 +82,7 @@ func (s *sharedCodegen) emitClosureDrop(hirFn *hir.Function) error {
 	if !ok {
 		return fmt.Errorf("missing closure drop function for %s", hirFn.Name)
 	}
-	layoutInfo, err := closureLayoutOf(s.ctx, s.layout, hirFn)
+	layoutInfo, err := closureLayoutOf(s.ctx, s.layout, s.typeCtx, hirFn)
 	if err != nil {
 		return err
 	}
@@ -143,7 +144,7 @@ func (g *functionGenerator) closureLayout() (*closureLayout, error) {
 	if g.fnHir == nil {
 		return nil, nil
 	}
-	return closureLayoutOf(g.ctx, g.layout, g.fnHir)
+	return closureLayoutOf(g.ctx, g.layout, g.shared.typeCtx, g.fnHir)
 }
 
 func captureRootOfHIR(expr hir.Expr) *hir.Capture {
@@ -212,14 +213,14 @@ func (g *functionGenerator) loadEnvCaptureValue(capture *hir.Capture, layoutInfo
 		if err != nil {
 			return value{}, err
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, capture.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, capture.Type)
 		if err != nil {
 			return value{}, err
 		}
 		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), capture.Name)
 		return loaded.Value, nil
 	}
-	t, err := llvmTypeOf(g.ctx, g.layout, capture.Type)
+	t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, capture.Type)
 	if err != nil {
 		return value{}, err
 	}
@@ -233,7 +234,7 @@ func (g *functionGenerator) loadCaptureSourceValue(capture *hir.Capture) (value,
 		if !ok {
 			return value{}, fmt.Errorf("captured local %s has no stack slot", capture.SourceLocal.Name)
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, capture.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, capture.Type)
 		if err != nil {
 			return value{}, err
 		}
@@ -260,7 +261,7 @@ func (g *functionGenerator) loadCaptureSourceValue(capture *hir.Capture) (value,
 		if err != nil {
 			return value{}, err
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, capture.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, capture.Type)
 		if err != nil {
 			return value{}, err
 		}
@@ -270,7 +271,7 @@ func (g *functionGenerator) loadCaptureSourceValue(capture *hir.Capture) (value,
 	zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
 	fieldIdx := layoutInfo.captureFields[parent]
 	fieldPtr := g.builder.GEP(layoutInfo.llvmType, g.env, []llvm.ValueRef[llvm.IntT]{zero, g.ctx.ConstInt(g.ctx.Int(32), uint64(fieldIdx)).Value}, "capture.source")
-	t, err := llvmTypeOf(g.ctx, g.layout, capture.Type)
+	t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, capture.Type)
 	if err != nil {
 		return value{}, err
 	}
@@ -311,7 +312,7 @@ func (g *functionGenerator) fnExpr(e *hir.FnExpr) (value, bool, error) {
 	if e.Function == nil || e.Type == nil {
 		return value{}, false, fmt.Errorf("closure expression is incomplete")
 	}
-	target, ok := g.functions[e.Function]
+	target, ok := g.functions[e.Function.Key()]
 	if !ok {
 		return value{}, false, fmt.Errorf("closure %s has no declaration", e.Function.Name)
 	}
@@ -323,7 +324,7 @@ func (g *functionGenerator) fnExpr(e *hir.FnExpr) (value, bool, error) {
 	if len(e.Function.Captures) == 0 {
 		envPtr = g.ctx.ConstNull(g.ctx.Ptr(0))
 	} else {
-		layoutInfo, err := closureLayoutOf(g.ctx, g.layout, e.Function)
+		layoutInfo, err := closureLayoutOf(g.ctx, g.layout, g.shared.typeCtx, e.Function)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -377,7 +378,7 @@ func (g *functionGenerator) fnExpr(e *hir.FnExpr) (value, bool, error) {
 			}
 		}
 	}
-	pairType, err := llvmTypeOf(g.ctx, g.layout, e.Type)
+	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
 	if err != nil {
 		return value{}, false, err
 	}

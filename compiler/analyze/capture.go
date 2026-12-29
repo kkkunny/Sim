@@ -544,7 +544,7 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 				cap.Mode = hir.CaptureMove
 			case r.mut:
 				cap.Mode = hir.CaptureMut
-			case types.IsCopy(cap.Type):
+			case a.typeCtx.IsCopy(cap.Type):
 				cap.Mode = hir.CaptureCopy
 			case fn.Escapes:
 				cap.Mode = hir.CaptureMove
@@ -588,7 +588,7 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 		if typ == nil {
 			typ = cap.Type
 		}
-		if types.IsCopy(typ) {
+		if a.typeCtx.IsCopy(typ) {
 			r.read = true
 		} else {
 			r.moved = true

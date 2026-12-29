@@ -123,6 +123,7 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 		})
 	}
 	a.hiddenFunctions = append(a.hiddenFunctions, closure)
+	a.symbols.AddFunction(closure)
 
 	scope := newLocalScope(a.scope)
 	for _, param := range closure.Params {
@@ -160,6 +161,6 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 	for i, param := range closure.Params {
 		params[i] = param.Local.Type
 	}
-	ft := &types.Function{Params: params, Result: resultType}
+	ft := a.typeCtx.Function(params, resultType)
 	return &hir.FnExpr{Pos: expr.Position(), Function: closure, Type: ft}, ft
 }

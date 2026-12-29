@@ -6,6 +6,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -104,7 +105,7 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 			).WithHelp("use a value type for array elements"))
 			return nil
 		}
-		return types.NewArray(length, elem)
+		return a.typeCtx.Array(length, elem)
 	case *ast.TupleType:
 		elems := make([]types.Type, len(t.Elems))
 		for i, elemExpr := range t.Elems {
@@ -121,7 +122,7 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 			}
 			elems[i] = elemType
 		}
-		return types.NewTuple(elems)
+		return a.typeCtx.Tuple(elems)
 	case *ast.FunctionType:
 		return a.resolveFunctionType(t)
 	case *ast.RefType:
@@ -147,7 +148,7 @@ func (a *Analyzer) resolveTypeExprAt(expr ast.TypeExpr, pos typePosition) types.
 			).WithHelp("use a value type behind the reference"))
 			return nil
 		}
-		return &types.Ref{Elem: elem, Mutable: t.Mutable}
+		return a.typeCtx.Ref(elem, t.Mutable)
 	default:
 		return nil
 	}
@@ -168,14 +169,14 @@ func (a *Analyzer) resolveSelfAssociatedType(t *ast.TypePath) types.Type {
 		}
 		a.reporter.Report(report.NewError(
 			t.Position(), report.UnknownAssociatedItem,
-			"trait `%s` has no associated type `%s`", a.currentImpl.Trait.Name, name,
+			"trait `%s` has no associated type `%s`", a.currentTrait.Name, name,
 		).WithHelp("declare `type %s = ...` in the impl", name))
 		return nil
 	}
 	if a.currentTrait != nil {
 		for _, assoc := range a.currentTrait.AssocTypes {
 			if assoc.Name == name {
-				return &types.Projection{Trait: a.currentTrait.PackagePath + "::" + a.currentTrait.Name, Name: name}
+				return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
 			}
 		}
 		a.reporter.Report(report.NewError(
@@ -216,7 +217,7 @@ func (a *Analyzer) resolveFunctionType(t *ast.FunctionType) types.Type {
 	if result == nil {
 		return nil
 	}
-	return &types.Function{Params: params, Result: result}
+	return a.typeCtx.Function(params, result)
 }
 
 func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) types.Type {
@@ -241,8 +242,8 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 		return types.SelfType
 	}
 	if len(argExprs) == 0 {
-		if types.IsPreludeGenericName(name.Text) && !a.hasNamedType(name.Text) {
-			arity, _ := types.PreludeGenericArity(name.Text)
+		if prelude.IsGenericName(name.Text) && !a.hasNamedType(name.Text) {
+			arity, _ := prelude.GenericArity(name.Text)
 			a.reporter.Report(report.NewError(
 				name.Pos, report.InvalidTypeArguments,
 				"generic type `%s` requires %d type argument(s)", name.Text, arity,
@@ -266,11 +267,11 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 		}
 		args[i] = argType
 	}
-	if types.IsPreludeGenericName(name.Text) && !a.hasNamedType(name.Text) {
-		if instance, ok := types.InstantiatePreludeGeneric(name.Text, args); ok {
+	if prelude.IsGenericName(name.Text) && !a.hasNamedType(name.Text) {
+		if instance, ok := prelude.Instantiate(a.typeCtx, name.Text, args); ok {
 			return instance
 		}
-		arity, _ := types.PreludeGenericArity(name.Text)
+		arity, _ := prelude.GenericArity(name.Text)
 		a.reporter.Report(report.NewError(
 			name.Pos, report.InvalidTypeArguments,
 			"generic type `%s` expects %d type argument(s), found %d", name.Text, arity, len(args),
@@ -334,8 +335,8 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 	}
 	sym, ok := a.typeSymbols[name.Text]
 	if !ok {
-		if name.Text == "Ordering" {
-			return types.PreludeOrdering()
+		if prelude.IsBuiltinTypeName(name.Text) {
+			return prelude.Ordering(a.typeCtx)
 		}
 		diag := report.NewError(name.Pos, report.UnknownType, "unknown type `%s`", name.Text)
 		a.addDidYouMean(diag, name.Text, a.typeCandidates())
@@ -349,6 +350,7 @@ func (a *Analyzer) resolveType(name token.Token) types.Type {
 func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool) {
 	seen := make(map[string]reader.Position, len(decl.Struct.Fields))
 	fields := make([]types.StructField, 0, len(decl.Struct.Fields))
+	positions := make([]reader.Position, 0, len(decl.Struct.Fields))
 	ok := true
 	for _, field := range decl.Struct.Fields {
 		name := field.Name.Text
@@ -383,13 +385,15 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 			Type:    fieldType,
 			Pub:     field.Pub,
 			Mutable: field.Mut,
-			Pos:     field.Name.Pos,
 		})
+		positions = append(positions, field.Name.Pos)
 	}
 	if !ok {
 		return nil, false
 	}
-	return &types.Struct{PackagePath: a.packagePath, Fields: fields}, true
+	st := a.typeCtx.NewStruct(a.packagePath, fields)
+	a.structFieldPos[st] = positions
+	return st, true
 }
 
 func discriminantFits(value uint64, bits uint32) bool {
@@ -410,6 +414,7 @@ func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
 	seenExplicit := make(map[uint64]reader.Position)
 	explicitValues := make(map[uint64]bool)
 	variants := make([]types.EnumVariant, 0, count)
+	variantPositions := make([]reader.Position, 0, count)
 	explicit := make([]bool, 0, count)
 	ok := true
 	for _, variant := range decl.Enum.Variants {
@@ -492,8 +497,8 @@ func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
 			Name:         name,
 			Type:         payload,
 			Discriminant: disc,
-			Pos:          variant.Name.Pos,
 		})
+		variantPositions = append(variantPositions, variant.Name.Pos)
 		explicit = append(explicit, hasExplicit)
 	}
 	if !ok {
@@ -510,11 +515,9 @@ func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
 		variants[i].Discriminant = next
 		next++
 	}
-	return &types.Enum{
-		PackagePath: a.packagePath,
-		Variants:    variants,
-		TagBits:     tagBits,
-	}, true
+	en := a.typeCtx.NewEnum(a.packagePath, variants, tagBits)
+	a.enumVariantPos[en] = variantPositions
+	return en, true
 }
 
 func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) types.Type {
@@ -546,7 +549,7 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 	sym.state = typeResolving
 	if sym.decl.Assign.Kind == token.Assign {
 		if fnExpr, ok := sym.decl.Underlying.(*ast.FunctionType); ok {
-			placeholder := &types.Function{}
+			placeholder := a.typeCtx.NewFunctionPlaceholder()
 			sym.resolved = placeholder
 			sym.hir.Type = placeholder
 			sym.hir.Aliased = true
@@ -592,13 +595,15 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		}
 		// @opaque 外部类型：保持无底层类型，不参与构造。
 		if sym.nominal == nil {
-			sym.nominal = &types.Nominal{Name: sym.hir.Name}
+			sym.nominal = a.typeCtx.Nominal(types.NominalKey{PackagePath: a.packagePath, Name: sym.hir.Name})
 		}
-		sym.nominal.MustUse = sym.attrs.mustUse
+		info := a.typeCtx.NominalInfo(sym.nominal)
+		info.MustUse = sym.attrs.mustUse
 		if sym.attrs.opaqueValid {
-			sym.nominal.Opaque = true
+			info.Opaque = true
 			sym.hir.Opaque = true
 		}
+		a.typeCtx.SetNominalInfo(sym.nominal, info)
 		sym.resolved = sym.nominal
 		sym.hir.Type = sym.nominal
 		sym.hir.Aliased = false
@@ -620,15 +625,17 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 		return underlying
 	}
 	if sym.nominal == nil {
-		sym.nominal = &types.Nominal{Name: sym.hir.Name}
+		sym.nominal = a.typeCtx.Nominal(types.NominalKey{PackagePath: a.packagePath, Name: sym.hir.Name})
 	}
-	sym.nominal.Underlying = underlying
-	sym.nominal.MustUse = sym.attrs.mustUse
+	a.typeCtx.SetNominalUnderlying(sym.nominal, underlying)
+	info := a.typeCtx.NominalInfo(sym.nominal)
+	info.MustUse = sym.attrs.mustUse
 	if sym.attrs.reprC {
-		sym.nominal.ReprC = true
+		info.ReprC = true
 		sym.hir.ReprC = true
 		a.validateReprCStructFields(sym, sym.decl, underlying)
 	}
+	a.typeCtx.SetNominalInfo(sym.nominal, info)
 	sym.resolved = sym.nominal
 	sym.hir.Type = sym.nominal
 	sym.hir.Aliased = false

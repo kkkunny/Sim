@@ -9,6 +9,8 @@ import (
 type Program struct {
 	Packages []*Package
 	Main     *Function
+	Types    *types.Context
+	Symbols  *SymbolTable
 }
 
 type Package struct {
@@ -24,15 +26,20 @@ type Package struct {
 }
 
 type TypeDecl struct {
-	Name       string
-	NamePos    reader.Position
-	Pos        reader.Position
-	Pub        bool
-	Aliased    bool
-	ReprC      bool
-	Opaque     bool
-	Type       types.Type
-	Underlying types.Type
+	Name        string
+	PackagePath string
+	NamePos     reader.Position
+	Pos         reader.Position
+	Pub         bool
+	Aliased     bool
+	ReprC       bool
+	Opaque      bool
+	Type        types.Type
+	Underlying  types.Type
+}
+
+func (d *TypeDecl) Key() SymbolKey {
+	return SymbolKey{PackagePath: d.PackagePath, Name: d.Name}
 }
 
 type Trait struct {
@@ -44,10 +51,14 @@ type Trait struct {
 	// Builtin 标记由编译器内建声明的标准库 trait（Copy/Drop/运算符等），
 	// 用于区分用户在同一包中声明的同名 trait。
 	Builtin     bool
-	Supertraits []*Trait
+	Supertraits []TraitKey
 	Methods     []*TraitMethod
 	AssocTypes  []*TraitAssocType
 	AssocConsts []*TraitConst
+}
+
+func (t *Trait) Key() TraitKey {
+	return TraitKey{PackagePath: t.PackagePath, Name: t.Name, Builtin: t.Builtin}
 }
 
 // Method 是一个可被静态解析调用的方法或关联函数：既包括固有项，也包括 trait impl 的具体项。
@@ -56,7 +67,7 @@ type Method struct {
 	Name        string
 	NamePos     reader.Position
 	SelfType    types.Type
-	Trait       *Trait // nil 表示固有方法/关联函数
+	Trait       TraitKey // 零值表示固有方法/关联函数
 	Receiver    ReceiverKind
 	Inherent    bool
 	PackagePath string
@@ -67,7 +78,7 @@ type TraitImpl struct {
 	Pos         reader.Position
 	TargetPos   reader.Position
 	PackagePath string
-	Trait       *Trait
+	Trait       TraitKey
 	SelfType    types.Type
 	Methods     map[string]*Method
 	AssocTypes  map[string]types.Type
@@ -93,7 +104,7 @@ type TraitAssocType struct {
 	Name    string
 	NamePos reader.Position
 	Pos     reader.Position
-	Bounds  []*Trait
+	Bounds  []TraitKey
 }
 
 type TraitConst struct {
@@ -123,12 +134,17 @@ type ConstValue struct {
 }
 
 type Const struct {
-	Name    string
-	NamePos reader.Position
-	Pos     reader.Position
-	Pub     bool
-	Type    types.Type
-	Value   ConstValue
+	Name        string
+	PackagePath string
+	NamePos     reader.Position
+	Pos         reader.Position
+	Pub         bool
+	Type        types.Type
+	Value       ConstValue
+}
+
+func (c *Const) Key() SymbolKey {
+	return SymbolKey{PackagePath: c.PackagePath, Name: c.Name}
 }
 
 type Global struct {
@@ -143,6 +159,10 @@ type Global struct {
 	Type         types.Type
 	HasInit      bool
 	Init         ConstValue
+}
+
+func (g *Global) Key() SymbolKey {
+	return SymbolKey{PackagePath: g.PackagePath, Name: g.Name}
 }
 
 type Function struct {
@@ -164,6 +184,10 @@ type Function struct {
 	Escapes        bool // 闭包值逃逸出当前函数（返回/存入聚合/作为实参）
 	Once           bool // 闭包体会移出 Move 捕获，只能成功调用一次
 	Captures       []*Capture
+}
+
+func (f *Function) Key() SymbolKey {
+	return SymbolKey{PackagePath: f.PackagePath, Name: f.Name}
 }
 
 type CaptureMode uint8
@@ -378,8 +402,10 @@ func (*StrLit) exprNode()                   {}
 func (e *StrLit) Position() reader.Position { return e.Pos }
 
 type ConstRef struct {
-	Pos   reader.Position
-	Const *Const
+	Pos    reader.Position
+	Target SymbolKey
+	Type   types.Type
+	Value  ConstValue
 }
 
 func (*ConstRef) exprNode()                   {}
@@ -387,7 +413,8 @@ func (e *ConstRef) Position() reader.Position { return e.Pos }
 
 type GlobalRef struct {
 	Pos    reader.Position
-	Global *Global
+	Target SymbolKey
+	Type   types.Type
 }
 
 func (*GlobalRef) exprNode()                   {}
@@ -404,9 +431,9 @@ func (*LocalRef) exprNode()                   {}
 func (e *LocalRef) Position() reader.Position { return e.Pos }
 
 type FunctionValueExpr struct {
-	Pos      reader.Position
-	Function *Function
-	Type     types.Type
+	Pos    reader.Position
+	Target SymbolKey
+	Type   types.Type
 }
 
 func (*FunctionValueExpr) exprNode()                   {}
@@ -414,7 +441,7 @@ func (e *FunctionValueExpr) Position() reader.Position { return e.Pos }
 
 type CallExpr struct {
 	Pos         reader.Position
-	Callee      *Function
+	Callee      SymbolKey
 	CalleeValue Expr
 	CalleeType  *types.Function
 	Args        []Expr

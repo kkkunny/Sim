@@ -3,6 +3,7 @@ package analyze
 import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -48,7 +49,7 @@ func (a *Analyzer) isNonPlaceValueName(name string) bool {
 	if _, ok := a.globTypes[name]; ok {
 		return true
 	}
-	return name == "Ordering"
+	return prelude.IsBuiltinTypeName(name)
 }
 
 // placeRootsGlobal 报告 place 是否以全局变量为根（含字段/元素访问）。
@@ -73,8 +74,10 @@ func (a *Analyzer) rejectGlobalBorrow(pos reader.Position, value hir.Expr) bool 
 		pos, report.InvalidBorrowPlace,
 		"global variables cannot be borrowed",
 	).WithHelp("copy the global value into a local variable or access it directly")
-	if ref, ok := value.(*hir.GlobalRef); ok && ref.Global != nil && ref.Global.NamePos.Source != nil {
-		diag.WithLabel(ref.Global.NamePos, "global variable `%s` is declared here", ref.Global.Name)
+	if ref, ok := value.(*hir.GlobalRef); ok {
+		if global, found := a.symbols.Global(ref.Target); found && global != nil && global.NamePos.Source != nil {
+			diag.WithLabel(global.NamePos, "global variable `%s` is declared here", global.Name)
+		}
 	}
 	a.reporter.Report(diag)
 	return true
@@ -131,7 +134,7 @@ func (a *Analyzer) analyzeBorrow(expr *ast.BorrowExpr) (hir.Expr, types.Type) {
 		}
 		elem := ref.Elem
 		deref := &hir.DerefExpr{Pos: target.Position(), Value: target, Type: elem, Mutable: ref.Mutable}
-		resultType := &types.Ref{Elem: elem, Mutable: expr.Mutable}
+		resultType := a.typeCtx.Ref(elem, expr.Mutable)
 		return &hir.BorrowExpr{Pos: expr.Position(), Value: deref, Type: resultType}, resultType
 	}
 
@@ -142,7 +145,7 @@ func (a *Analyzer) analyzeBorrow(expr *ast.BorrowExpr) (hir.Expr, types.Type) {
 			return nil, nil
 		}
 	}
-	resultType := &types.Ref{Elem: targetType, Mutable: expr.Mutable}
+	resultType := a.typeCtx.Ref(targetType, expr.Mutable)
 	return &hir.BorrowExpr{Pos: expr.Position(), Value: target, Type: resultType}, resultType
 }
 
@@ -163,12 +166,12 @@ func (a *Analyzer) reportImmutableBorrow(pos reader.Position, targetType types.T
 		field := info.immutableField
 		diag := report.NewError(
 			pos, report.ImmutableBorrow,
-			"cannot mutably borrow immutable field `%s`", field.Name,
+			"cannot mutably borrow immutable field `%s`", field.name,
 		)
-		if field.Pos.Source != nil {
-			diag.WithLabel(field.Pos, "field `%s` is declared immutable here", field.Name)
-			insertPos := reader.Position{Source: field.Pos.Source, Begin: field.Pos.Begin, End: field.Pos.Begin}
-			diag.WithFix(insertPos, "mut ", "declare field `%s` as mutable with `mut`", field.Name)
+		if field.pos.Source != nil {
+			diag.WithLabel(field.pos, "field `%s` is declared immutable here", field.name)
+			insertPos := reader.Position{Source: field.pos.Source, Begin: field.pos.Begin, End: field.pos.Begin}
+			diag.WithFix(insertPos, "mut ", "declare field `%s` as mutable with `mut`", field.name)
 		}
 		a.reporter.Report(diag)
 	case info.sharedRef:

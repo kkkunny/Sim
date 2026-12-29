@@ -235,6 +235,7 @@ func (a *Analyzer) zeroFunctionExpr(t *types.Function, pos reader.Position) hir.
 		}
 		a.zeroFunctions[t] = placeholder
 		a.hiddenFunctions = append(a.hiddenFunctions, placeholder)
+		a.symbols.AddFunction(placeholder)
 		if unitResult {
 			placeholder.Body = &hir.Block{Pos: pos, Type: types.UnitType, Stmts: []hir.Stmt{}}
 		} else {
@@ -247,7 +248,7 @@ func (a *Analyzer) zeroFunctionExpr(t *types.Function, pos reader.Position) hir.
 			}
 		}
 	}
-	return &hir.FunctionValueExpr{Pos: pos, Function: placeholder, Type: t}
+	return &hir.FunctionValueExpr{Pos: pos, Target: placeholder.Key(), Type: t}
 }
 
 func (a *Analyzer) enumZeroExpr(t types.Type, en *types.Enum, pos reader.Position) hir.Expr {
@@ -322,12 +323,12 @@ func (a *Analyzer) checkAssignmentMutability(targetExpr ast.Expr, target hir.Exp
 		field := info.immutableField
 		diag := report.NewError(
 			pos, report.ImmutableFieldAssignment,
-			"cannot assign to immutable field `%s`", field.Name,
+			"cannot assign to immutable field `%s`", field.name,
 		)
-		if field.Pos.Source != nil {
-			diag.WithLabel(field.Pos, "field `%s` is declared immutable here", field.Name)
-			insertPos := reader.Position{Source: field.Pos.Source, Begin: field.Pos.Begin, End: field.Pos.Begin}
-			diag.WithFix(insertPos, "mut ", "declare field `%s` as mutable with `mut`", field.Name)
+		if field.pos.Source != nil {
+			diag.WithLabel(field.pos, "field `%s` is declared immutable here", field.name)
+			insertPos := reader.Position{Source: field.pos.Source, Begin: field.pos.Begin, End: field.pos.Begin}
+			diag.WithFix(insertPos, "mut ", "declare field `%s` as mutable with `mut`", field.name)
 		}
 		a.reporter.Report(diag)
 	case info.sharedRef:

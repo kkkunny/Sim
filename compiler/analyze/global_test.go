@@ -52,7 +52,7 @@ fn main() {
 		t.Fatalf("ZERO = %+v", zero)
 	}
 	arr := pkg.Globals[4]
-	if !arr.Mutable || arr.HasInit || !types.Equal(arr.Type, types.NewArray(2, types.I32)) {
+	if !arr.Mutable || arr.HasInit || !types.Equal(arr.Type, &types.Array{Length: 2, Elem: types.I32}) {
 		t.Fatalf("ARR = %+v", arr)
 	}
 	ext := pkg.Globals[5]

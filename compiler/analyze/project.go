@@ -67,25 +67,26 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 // AnalyzePackages 按依赖优先顺序分析多个包并合并为可供后端的程序
 func AnalyzePackages(inputs []PackageInput, reporter *report.Reporter) *hir.Program {
 	exports := make(map[string]*packageExports)
-	program := &hir.Program{}
+	typeCtx := types.NewContext()
+	symbols := hir.NewSymbolTable()
+	program := &hir.Program{Types: typeCtx, Symbols: symbols}
 	var globalImpls []*hir.TraitImpl
 	var globalMethods []*hir.Method
 	for _, input := range inputs {
-		a := New(reporter)
+		a := newAnalyzer(reporter, typeCtx, symbols)
 		a.packagePath = input.Path
 		a.projectPackages = exports
 		a.globalImpls = append(a.globalImpls, globalImpls...)
 		a.globalMethods = append(a.globalMethods, globalMethods...)
 		pkg := a.Analyze(input.File)
 		pkg.Path = input.Path
-		for _, fn := range pkg.Functions {
-			fn.PackagePath = input.Path
-			if input.Path == "" && fn.Name == "main" {
-				program.Main = fn
+		if input.Path == "" {
+			for _, fn := range pkg.Functions {
+				if fn.Name == "main" {
+					program.Main = fn
+					break
+				}
 			}
-		}
-		for _, global := range pkg.Globals {
-			global.PackagePath = input.Path
 		}
 		globalImpls = append(globalImpls, pkg.Impls...)
 		globalMethods = append(globalMethods, pkg.Methods...)
@@ -138,7 +139,7 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 			).WithHelp("mark the constant with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
-		return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+		return &hir.ConstRef{Pos: pos, Target: c.Key(), Type: c.Type, Value: c.Value}, c.Type
 	}
 	if g, ok := exp.Globals[nameTok.Text]; ok {
 		if !g.Pub {
@@ -148,7 +149,7 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 			).WithHelp("mark the global variable with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
-		return &hir.GlobalRef{Pos: pos, Global: g}, g.Type
+		return &hir.GlobalRef{Pos: pos, Target: g.Key(), Type: g.Type}, g.Type
 	}
 	if fn, ok := exp.Functions[nameTok.Text]; ok {
 		if !fn.Pub {
@@ -158,8 +159,8 @@ func (a *Analyzer) analyzeExternalValue(segments []token.Token, pos reader.Posit
 			).WithHelp("mark the function with `pub` or use it inside its declaring package"))
 			return nil, nil
 		}
-		ft := functionTypeOf(fn)
-		return &hir.FunctionValueExpr{Pos: pos, Function: fn, Type: ft}, ft
+		ft := a.functionTypeOf(fn)
+		return &hir.FunctionValueExpr{Pos: pos, Target: fn.Key(), Type: ft}, ft
 	}
 	diag := report.NewError(
 		pathPosition(segments), report.UnknownPath,

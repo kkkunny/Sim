@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -56,11 +57,11 @@ func typeMismatchHelp(expected, actual types.Type) string {
 	return ""
 }
 
-var builtinTypeNames = []string{
+var builtinTypeNames = append([]string{
 	"bool", "i8", "i16", "i32", "i64",
 	"u8", "u16", "u32", "u64", "usize", "isize",
-	"f32", "f64", "str", "unit", "Ordering", "Option", "Result",
-}
+	"f32", "f64", "str", "unit",
+}, prelude.BuiltinTypeNames()...)
 
 func (a *Analyzer) addDidYouMean(d *report.Diagnostic, name string, candidates []string) {
 	if suggestion, ok := closestName(name, candidates); ok {

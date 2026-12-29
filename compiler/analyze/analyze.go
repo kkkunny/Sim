@@ -19,6 +19,10 @@ type loopInfo struct {
 
 type Analyzer struct {
 	reporter                *report.Reporter
+	typeCtx                 *types.Context
+	symbols                 *hir.SymbolTable
+	structFieldPos          map[*types.Struct][]reader.Position
+	enumVariantPos          map[*types.Enum][]reader.Position
 	scope                   *localScope
 	functions               map[string]*hir.Function
 	consts                  map[string]*constSymbol
@@ -62,8 +66,16 @@ type Analyzer struct {
 }
 
 func New(reporter *report.Reporter) *Analyzer {
+	return newAnalyzer(reporter, types.NewContext(), hir.NewSymbolTable())
+}
+
+func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir.SymbolTable) *Analyzer {
 	return &Analyzer{
 		reporter:         reporter,
+		typeCtx:          typeCtx,
+		symbols:          symbols,
+		structFieldPos:   make(map[*types.Struct][]reader.Position),
+		enumVariantPos:   make(map[*types.Enum][]reader.Position),
 		functions:        make(map[string]*hir.Function),
 		consts:           make(map[string]*constSymbol),
 		typeSymbols:      make(map[string]*typeSymbol),
@@ -148,6 +160,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			}
 			pkg.Functions = append(pkg.Functions, fn)
 			a.functions[name] = fn
+			a.symbols.AddFunction(fn)
 			pendingFns = append(pendingFns, pendingFn{decl: decl, fn: fn, attrs: attrs})
 		case *ast.ConstDecl:
 			attrs := a.validateAttrs(decl.Attrs, decl)
@@ -166,15 +179,17 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
 			hirConst := &hir.Const{
-				Name:    name,
-				NamePos: decl.Name.Pos,
-				Pos:     decl.Position(),
-				Pub:     decl.Pub,
+				Name:        name,
+				PackagePath: a.packagePath,
+				NamePos:     decl.Name.Pos,
+				Pos:         decl.Position(),
+				Pub:         decl.Pub,
 			}
 			sym := &constSymbol{decl: decl, hir: hirConst, attrs: attrs}
 			a.consts[name] = sym
 			a.constsOrder = append(a.constsOrder, sym)
 			pkg.Consts = append(pkg.Consts, hirConst)
+			a.symbols.AddConst(hirConst)
 		case *ast.LetDecl:
 			attrs := a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
@@ -203,6 +218,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.globals[name] = sym
 			a.globalsOrder = append(a.globalsOrder, sym)
 			pkg.Globals = append(pkg.Globals, hirGlobal)
+			a.symbols.AddGlobal(hirGlobal)
 		case *ast.TypeDecl:
 			attrs := a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
@@ -220,21 +236,24 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
 			hirDecl := &hir.TypeDecl{
-				Name:    name,
-				NamePos: decl.Name.Pos,
-				Pos:     decl.Position(),
-				Pub:     decl.Pub,
-				Aliased: decl.Assign.Kind == token.Assign,
+				Name:        name,
+				PackagePath: a.packagePath,
+				NamePos:     decl.Name.Pos,
+				Pos:         decl.Position(),
+				Pub:         decl.Pub,
+				Aliased:     decl.Assign.Kind == token.Assign,
 			}
 			sym := &typeSymbol{decl: decl, hir: hirDecl, attrs: attrs}
 			if !hirDecl.Aliased {
-				sym.nominal = &types.Nominal{Name: name, MustUse: attrs.mustUse}
+				sym.nominal = a.typeCtx.Nominal(types.NominalKey{PackagePath: a.packagePath, Name: name})
+				a.typeCtx.SetNominalInfo(sym.nominal, types.NominalInfo{MustUse: attrs.mustUse})
 				sym.resolved = sym.nominal
 				hirDecl.Type = sym.nominal
 			}
 			a.typeSymbols[name] = sym
 			a.typeOrder = append(a.typeOrder, sym)
 			pkg.Types = append(pkg.Types, hirDecl)
+			a.symbols.AddType(hirDecl)
 		case *ast.TraitDecl:
 			a.validateAttrs(decl.Attrs, decl)
 			name := decl.Name.Text
@@ -261,6 +280,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			a.traitSymbols[name] = &traitSymbol{decl: decl, hir: hirTrait}
 			a.traitOrder = append(a.traitOrder, a.traitSymbols[name])
 			pkg.Traits = append(pkg.Traits, hirTrait)
+			a.symbols.AddTrait(hirTrait)
 		case *ast.ImplDecl:
 			a.validateAttrs(decl.Attrs, decl)
 			a.pendingImpls = append(a.pendingImpls, decl)
@@ -418,6 +438,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.checkMoves(pkg)
 	a.checkBorrows(pkg)
 	a.insertDrops(pkg)
+	a.symbols.RegisterPackage(pkg)
 	return pkg
 }
 
@@ -526,7 +547,7 @@ func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected ex
 			if value != nil {
 				result.Stmts = append(result.Stmts, &hir.ExprStmt{Value: value, Type: typ, Pos: s.Position()})
 			}
-			if types.IsMustUse(typ) && (!isTail || !tailUsed) {
+			if a.typeCtx.IsMustUse(typ) && (!isTail || !tailUsed) {
 				diag := report.NewError(
 					s.Position(), report.UnusedMustUse,
 					"value of `@must_use` type `%s` is discarded", typ,

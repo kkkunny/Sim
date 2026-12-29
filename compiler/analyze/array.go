@@ -203,7 +203,7 @@ func (a *Analyzer) analyzeArrayLit(expr *ast.ArrayLit, expected expectation) (hi
 	if expectedArray != nil {
 		return &hir.ArrayLit{Pos: expr.Position(), Elems: values, Type: expectedArray}, expectedArray
 	}
-	arrType := types.NewArray(uint64(len(values)), elemType)
+	arrType := a.typeCtx.Array(uint64(len(values)), elemType)
 	return &hir.ArrayLit{Pos: expr.Position(), Elems: values, Type: arrType}, arrType
 }
 
@@ -337,7 +337,7 @@ func (a *Analyzer) analyzeTuple(expr *ast.TupleLit, expected expectation) (hir.E
 			return nil, nil
 		}
 	}
-	tupleType := types.NewTuple(elemTypes)
+	tupleType := a.typeCtx.Tuple(elemTypes)
 	return &hir.TupleLit{Pos: expr.Position(), Elems: elems, Type: tupleType}, tupleType
 }
 
@@ -380,7 +380,7 @@ func (a *Analyzer) analyzeIndexTrait(expr *ast.IndexExpr, base hir.Expr, baseTyp
 		return nil, nil
 	}
 	call := &hir.CallExpr{
-		Pos: expr.Position(), Callee: method.Fn, CalleeType: functionTypeOf(method.Fn),
+		Pos: expr.Position(), Callee: method.Fn.Key(), CalleeType: a.functionTypeOf(method.Fn),
 		Args: []hir.Expr{recvArg, index}, Type: method.Fn.Result,
 	}
 	return call, method.Fn.Result

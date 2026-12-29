@@ -63,7 +63,7 @@ func (a *Analyzer) resolveGlobal(sym *globalSymbol) bool {
 			sym.failed = true
 			return false
 		}
-		if !isABICompatibleGlobalType(declared) {
+		if !isABICompatibleGlobalType(a.typeCtx, declared) {
 			a.reporter.Report(report.NewError(
 				decl.Type.Position(), report.InvalidGlobalType,
 				"external global variable `%s` has ABI-incompatible type `%s`", sym.hir.Name, declared,
@@ -169,7 +169,7 @@ func (a *Analyzer) resolveGlobal(sym *globalSymbol) bool {
 }
 
 func (a *Analyzer) checkGlobalType(global *hir.Global, typ types.Type, pos reader.Position) bool {
-	if !types.IsCopy(typ) {
+	if !a.typeCtx.IsCopy(typ) {
 		a.reporter.Report(report.NewError(
 			pos, report.InvalidGlobalType,
 			"global variable `%s` has non-Copy type `%s`", global.Name, typ,
@@ -179,6 +179,6 @@ func (a *Analyzer) checkGlobalType(global *hir.Global, typ types.Type, pos reade
 	return true
 }
 
-func isABICompatibleGlobalType(t types.Type) bool {
-	return isABIValueType(t)
+func isABICompatibleGlobalType(ctx *types.Context, t types.Type) bool {
+	return isABIValueType(ctx, t)
 }

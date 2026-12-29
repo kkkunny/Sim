@@ -212,15 +212,16 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr) (
 		}
 	}
 	var candidates []*hir.Method
-	seenTraits := make(map[*hir.Trait]bool)
+	seenTraits := make(map[hir.TraitKey]bool)
 	for _, m := range a.globalMethods {
-		if m.Inherent || m.Trait == nil || m.Receiver == hir.ReceiverNone {
+		if m.Inherent || m.Trait.IsZero() || m.Receiver == hir.ReceiverNone {
 			continue
 		}
 		if m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
 			continue
 		}
-		if !a.traitInScope(m.Trait) || seenTraits[m.Trait] {
+		trait := a.traitByKey(m.Trait)
+		if trait == nil || !a.traitInScope(trait) || seenTraits[m.Trait] {
 			continue
 		}
 		seenTraits[m.Trait] = true
@@ -274,11 +275,11 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 	if trait.PackagePath == "std" {
 		return true
 	}
-	if tr, ok := a.globTraits[trait.Name]; ok && tr == trait {
+	if tr, ok := a.globTraits[trait.Name]; ok && sameTrait(tr.Key(), trait) {
 		return true
 	}
 	for cur := a.currentTrait; cur != nil; {
-		if cur == trait || a.traitHasSupertrait(cur, trait) {
+		if sameTrait(cur.Key(), trait) || a.traitHasSupertrait(cur, trait) {
 			return true
 		}
 		break
@@ -287,15 +288,19 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 }
 
 func (a *Analyzer) traitHasSupertrait(trait, target *hir.Trait) bool {
-	seen := make(map[*hir.Trait]bool)
+	seen := make(map[hir.TraitKey]bool)
 	var visit func(*hir.Trait) bool
 	visit = func(t *hir.Trait) bool {
-		if t == nil || seen[t] {
+		if t == nil || seen[t.Key()] {
 			return false
 		}
-		seen[t] = true
-		for _, p := range t.Supertraits {
-			if p == target || visit(p) {
+		seen[t.Key()] = true
+		for _, parentKey := range t.Supertraits {
+			p := a.traitByKey(parentKey)
+			if p == nil {
+				continue
+			}
+			if sameTrait(p.Key(), target) || visit(p) {
 				return true
 			}
 		}
@@ -321,8 +326,8 @@ func (a *Analyzer) visibleTraits() []*hir.Trait {
 	}
 	for cur := a.currentTrait; cur != nil; cur = nil {
 		add(cur)
-		for _, p := range cur.Supertraits {
-			add(p)
+		for _, parentKey := range cur.Supertraits {
+			add(a.traitByKey(parentKey))
 		}
 	}
 	return result
@@ -337,7 +342,7 @@ func (a *Analyzer) buildMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, rec
 }
 
 func (a *Analyzer) buildTraitSlotCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, trait *hir.Trait, tm *hir.TraitMethod) (hir.Expr, types.Type) {
-	method := &hir.Method{Fn: tm.Fn, Name: tm.Fn.Name, SelfType: types.SelfType, Trait: trait, Receiver: tm.Receiver}
+	method := &hir.Method{Fn: tm.Fn, Name: tm.Fn.Name, SelfType: types.SelfType, Trait: trait.Key(), Receiver: tm.Receiver}
 	recvArg, ok := a.adaptReceiver(expr.Position(), field.Base, recv, recvType, method)
 	if !ok {
 		return nil, nil
@@ -370,8 +375,8 @@ func (a *Analyzer) finishMethodCall(expr *ast.CallExpr, method *hir.Method, recv
 	}
 	return &hir.CallExpr{
 		Pos:        expr.Position(),
-		Callee:     fn,
-		CalleeType: functionTypeOf(fn),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
 		Args:       args,
 		Type:       fn.Result,
 	}, fn.Result
@@ -516,13 +521,13 @@ func (a *Analyzer) analyzeSelfAssociatedValue(path []token.Token, pos reader.Pos
 	name := path[1].Text
 	if a.currentImpl != nil && a.currentTrait != nil {
 		if c := a.currentImpl.AssocConsts[name]; c != nil {
-			return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+			return &hir.ConstRef{Pos: pos, Target: c.Key(), Type: c.Type, Value: c.Value}, c.Type
 		}
 		for _, tc := range a.currentTrait.AssocConsts {
 			if tc.Name == name {
 				if tc.HasDefault {
-					c := &hir.Const{Name: a.currentTrait.Name + "::" + tc.Name, NamePos: tc.NamePos, Pos: tc.Pos, Type: tc.Type, Value: tc.Value}
-					return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+					c := &hir.Const{Name: a.currentTrait.Name + "::" + tc.Name, PackagePath: a.packagePath, NamePos: tc.NamePos, Pos: tc.Pos, Type: tc.Type, Value: tc.Value}
+					return &hir.ConstRef{Pos: pos, Target: c.Key(), Type: c.Type, Value: c.Value}, c.Type
 				}
 				break
 			}
@@ -536,8 +541,8 @@ func (a *Analyzer) analyzeSelfAssociatedValue(path []token.Token, pos reader.Pos
 	if a.currentTrait != nil {
 		for _, tc := range a.currentTrait.AssocConsts {
 			if tc.Name == name {
-				c := &hir.Const{Name: a.currentTrait.Name + "::" + tc.Name, NamePos: tc.NamePos, Pos: tc.Pos, Type: tc.Type, Value: tc.Value}
-				return &hir.ConstRef{Pos: pos, Const: c}, c.Type
+				c := &hir.Const{Name: a.currentTrait.Name + "::" + tc.Name, PackagePath: a.packagePath, NamePos: tc.NamePos, Pos: tc.Pos, Type: tc.Type, Value: tc.Value}
+				return &hir.ConstRef{Pos: pos, Target: c.Key(), Type: c.Type, Value: c.Value}, c.Type
 			}
 		}
 		a.reporter.Report(report.NewError(

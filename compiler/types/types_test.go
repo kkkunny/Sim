@@ -90,8 +90,11 @@ func TestReferenceTypeStringEqualityAndZero(t *testing.T) {
 }
 
 func TestNominalTypeEqualityAndZero(t *testing.T) {
-	a := &types.Nominal{Name: "A", Underlying: types.I32}
-	b := &types.Nominal{Name: "B", Underlying: types.I32}
+	ctx := types.NewContext()
+	a := ctx.Nominal(types.NominalKey{PackagePath: "pkg", Name: "A"})
+	ctx.SetNominalUnderlying(a, types.I32)
+	b := ctx.Nominal(types.NominalKey{PackagePath: "pkg", Name: "B"})
+	ctx.SetNominalUnderlying(b, types.I32)
 	aliasOfA := a
 	if !types.Equal(a, a) || !types.Equal(a, aliasOfA) {
 		t.Fatal("same nominal declaration must be equal")

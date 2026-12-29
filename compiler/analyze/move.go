@@ -234,6 +234,7 @@ type moveLoop struct {
 
 type moveChecker struct {
 	reporter *report.Reporter
+	typeCtx  *types.Context
 	loops    []*moveLoop
 }
 
@@ -366,7 +367,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 		}
 		c.applyAccess(access, expr.Position(), state, mode)
 		if mode == useValue && access.kind == accessPlace &&
-			access.typ != nil && !types.IsCopy(access.typ) {
+			access.typ != nil && !c.typeCtx.IsCopy(access.typ) {
 			markHIRMove(expr)
 		}
 	case *hir.BorrowExpr:
@@ -503,7 +504,7 @@ func (c *moveChecker) evalCaptureRef(e *hir.CaptureRef, state *moveState, mode u
 	}
 	switch e.Capture.Mode {
 	case hir.CaptureCopy:
-		if mode == useValue && e.Type != nil && !types.IsCopy(e.Type) {
+		if mode == useValue && e.Type != nil && !c.typeCtx.IsCopy(e.Type) {
 			c.reporter.Report(report.NewError(
 				e.Position(), report.InvalidMove,
 				"cannot move out of copied capture of type `%s`", e.Type,
@@ -519,7 +520,7 @@ func (c *moveChecker) evalCaptureRef(e *hir.CaptureRef, state *moveState, mode u
 			typ:   e.Type,
 		}
 		c.applyAccess(access, e.Position(), state, mode)
-		if mode == useValue && e.Type != nil && !types.IsCopy(e.Type) {
+		if mode == useValue && e.Type != nil && !c.typeCtx.IsCopy(e.Type) {
 			e.Move = true
 		}
 	case hir.CaptureShared, hir.CaptureMut:
@@ -651,7 +652,7 @@ func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
 					typ:   e.Type,
 				}
 			}
-			if e.Type != nil && types.IsCopy(e.Type) {
+			if e.Type != nil && c.typeCtx.IsCopy(e.Type) {
 				c.requirePlaceInitialized(base.place, e.Base.Position(), state)
 				return exprAccess{kind: accessRvalue, typ: e.Type}
 			}
@@ -703,13 +704,9 @@ func exprType(expr hir.Expr) types.Type {
 	case *hir.StrLit:
 		return e.Type
 	case *hir.ConstRef:
-		if e.Const != nil {
-			return e.Const.Type
-		}
+		return e.Type
 	case *hir.GlobalRef:
-		if e.Global != nil {
-			return e.Global.Type
-		}
+		return e.Type
 	case *hir.LocalRef:
 		if e.Local != nil {
 			return e.Local.Type
@@ -764,13 +761,13 @@ func (c *moveChecker) applyAccess(access exprAccess, pos reader.Position, state 
 	}
 	switch access.kind {
 	case accessPlace:
-		if mode == useValue && access.typ != nil && !types.IsCopy(access.typ) {
+		if mode == useValue && access.typ != nil && !c.typeCtx.IsCopy(access.typ) {
 			c.movePlace(access.place, pos, state)
 		} else {
 			c.requirePlaceInitialized(access.place, pos, state)
 		}
 	case accessBorrowed:
-		if mode == useValue && access.typ != nil && !types.IsCopy(access.typ) {
+		if mode == useValue && access.typ != nil && !c.typeCtx.IsCopy(access.typ) {
 			c.reporter.Report(report.NewError(
 				pos, report.InvalidMove,
 				"cannot move out of borrowed content of type `%s`", access.typ,
@@ -1062,7 +1059,7 @@ func (c *moveChecker) evalMatch(expr *hir.MatchExpr, state *moveState) {
 			).WithHelp("clone the value or use a value owned by the current scope"))
 		}
 		if moved && source == nil && access.kind == accessRuntimeIndex &&
-			expr.ScrutineeType != nil && !types.IsCopy(expr.ScrutineeType) {
+			expr.ScrutineeType != nil && !c.typeCtx.IsCopy(expr.ScrutineeType) {
 			c.reporter.Report(report.NewError(
 				expr.Scrutinee.Position(), report.InvalidMove,
 				"cannot move out of array element with a runtime index",
@@ -1091,7 +1088,7 @@ func (c *moveChecker) applyPattern(pattern hir.Pattern, typ types.Type, source *
 		if p.Local != nil {
 			c.initLocal(p.Local, state)
 		}
-		if typ != nil && !types.IsCopy(typ) {
+		if typ != nil && !c.typeCtx.IsCopy(typ) {
 			if source != nil {
 				c.movePlace(*source, p.Pos, state)
 			}
@@ -1208,6 +1205,6 @@ func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
 }
 
 func (a *Analyzer) checkMoves(pkg *hir.Package) {
-	checker := &moveChecker{reporter: a.reporter}
+	checker := &moveChecker{reporter: a.reporter, typeCtx: a.typeCtx}
 	checker.checkPackage(pkg)
 }

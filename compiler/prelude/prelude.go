@@ -1,0 +1,216 @@
+// Package prelude 集中定义编译器预导入的标准库声明。当前尚未实现用户泛型，
+// 因此 Option/Result 与内建 trait 由这里显式构造；它们是唯一依赖编译器内建语义的
+// 标准库边界，后续泛型落地后可替换为嵌入式标准库源码。
+package prelude
+
+import (
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+const PackagePath = "std"
+
+// IsGenericName 报告名字是否是预导入的泛型枚举。
+func IsGenericName(name string) bool {
+	return name == "Option" || name == "Result"
+}
+
+// GenericArity 返回预导入泛型枚举的类型参数个数。
+func GenericArity(name string) (int, bool) {
+	switch name {
+	case "Option":
+		return 1, true
+	case "Result":
+		return 2, true
+	default:
+		return 0, false
+	}
+}
+
+func VariantNames(name string) []string {
+	switch name {
+	case "Option":
+		return []string{"None", "Some"}
+	case "Result":
+		return []string{"Ok", "Err"}
+	default:
+		return nil
+	}
+}
+
+func VariantTemplate(name, variant string) (int, bool) {
+	switch name {
+	case "Option":
+		if variant == "None" {
+			return 0, true
+		}
+		if variant == "Some" {
+			return 1, true
+		}
+	case "Result":
+		if variant == "Ok" {
+			return 0, true
+		}
+		if variant == "Err" {
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
+// GenericInstance 报告类型是否是某个预导入泛型枚举的实例。
+func GenericInstance(t types.Type, want string) (*types.Nominal, *types.Enum, bool) {
+	n, ok := t.(*types.Nominal)
+	if !ok || n.PackagePath != PackagePath || n.Name != want || len(n.TypeArgs) == 0 {
+		return nil, nil, false
+	}
+	en, ok := n.Underlying.(*types.Enum)
+	if !ok {
+		return nil, nil, false
+	}
+	return n, en, true
+}
+
+// Instantiate 返回预导入泛型枚举的规范实例。
+func Instantiate(ctx *types.Context, name string, args []types.Type) (*types.Nominal, bool) {
+	arity, ok := GenericArity(name)
+	if !ok || len(args) != arity {
+		return nil, false
+	}
+	n := ctx.GenericNominal(types.NominalKey{PackagePath: PackagePath, Name: name}, args)
+	if n.Underlying != nil {
+		return n, true
+	}
+	var variants []types.EnumVariant
+	switch name {
+	case "Option":
+		variants = []types.EnumVariant{
+			{Name: "None", Discriminant: 0},
+			{Name: "Some", Type: args[0], Discriminant: 1},
+		}
+	case "Result":
+		variants = []types.EnumVariant{
+			{Name: "Ok", Type: args[0], Discriminant: 0},
+			{Name: "Err", Type: args[1], Discriminant: 1},
+		}
+	}
+	ctx.SetNominalUnderlying(n, ctx.NewEnum(PackagePath, variants, types.TagBitsForVariantCount(len(variants))))
+	ctx.SetNominalInfo(n, types.NominalInfo{MustUse: true, CopyIfArgs: true})
+	return n, true
+}
+
+// Ordering 返回标准库预导入的 Ordering 枚举类型。
+func Ordering(ctx *types.Context) *types.Nominal {
+	n := ctx.Nominal(types.NominalKey{PackagePath: PackagePath, Name: "Ordering"})
+	if n.Underlying == nil {
+		variants := []types.EnumVariant{
+			{Name: "Less", Discriminant: 0},
+			{Name: "Equal", Discriminant: 1},
+			{Name: "Greater", Discriminant: 2},
+		}
+		ctx.SetNominalUnderlying(n, ctx.NewEnum(PackagePath, variants, types.TagBitsForVariantCount(len(variants))))
+		ctx.SetNominalInfo(n, types.NominalInfo{Copy: true})
+	}
+	return n
+}
+
+// BuiltinTypeNames 返回编译器向诊断候选列表公开的预导入类型名。
+func BuiltinTypeNames() []string {
+	return []string{"Ordering", "Option", "Result"}
+}
+
+// IsBuiltinTypeName 报告名字是否是预导入的非泛型类型名。
+func IsBuiltinTypeName(name string) bool {
+	return name == "Ordering"
+}
+
+// BuiltinTrait 返回编译器内建声明的标准库 trait（Copy/Drop/运算符等）。
+func BuiltinTrait(ctx *types.Context, name string) *hir.Trait {
+	switch name {
+	case "Copy", "Drop", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "Not", "PartialEq", "Eq", "PartialOrd", "Ord", "Index":
+	default:
+		return nil
+	}
+	trait := &hir.Trait{Name: name, PackagePath: PackagePath, Builtin: true}
+	switch name {
+	case "Drop":
+		fn := &hir.Function{
+			Name:        "drop",
+			Result:      types.UnitType,
+			DisplayName: "Drop::drop",
+			Params: []*hir.Param{{
+				Local: &hir.Local{Name: "self", Type: ctx.Ref(types.SelfType, true)},
+			}},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverMutable}}
+	case "PartialEq":
+		fn := &hir.Function{
+			Name: "eq", Result: types.BoolType, DisplayName: "PartialEq::eq",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: ctx.Ref(types.SelfType, false)}},
+				{Local: &hir.Local{Name: "rhs", Type: ctx.Ref(types.SelfType, false)}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Eq":
+		trait.Supertraits = []hir.TraitKey{BuiltinTrait(ctx, "PartialEq").Key()}
+	case "PartialOrd":
+		optionOrdering, _ := Instantiate(ctx, "Option", []types.Type{Ordering(ctx)})
+		fn := &hir.Function{
+			Name: "partial_cmp", Result: optionOrdering, DisplayName: "PartialOrd::partial_cmp",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: ctx.Ref(types.SelfType, false)}},
+				{Local: &hir.Local{Name: "rhs", Type: ctx.Ref(types.SelfType, false)}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Index":
+		trait.AssocTypes = []*hir.TraitAssocType{{Name: "Output"}}
+		fn := &hir.Function{
+			Name: "index", Result: ctx.Projection(PackagePath+"::Index", "Output"), DisplayName: "Index::index",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: ctx.Ref(types.SelfType, false)}},
+				{Local: &hir.Local{Name: "i", Type: types.Usize}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Ord":
+		trait.Supertraits = []hir.TraitKey{BuiltinTrait(ctx, "PartialOrd").Key(), BuiltinTrait(ctx, "Eq").Key()}
+		fn := &hir.Function{
+			Name: "cmp", Result: Ordering(ctx), DisplayName: "Ord::cmp",
+			Params: []*hir.Param{
+				{Local: &hir.Local{Name: "self", Type: ctx.Ref(types.SelfType, false)}},
+				{Local: &hir.Local{Name: "rhs", Type: ctx.Ref(types.SelfType, false)}},
+			},
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
+	case "Neg", "Not":
+		methodName := "neg"
+		if name == "Not" {
+			methodName = "not"
+		}
+		trait.Methods = []*hir.TraitMethod{{Fn: &hir.Function{
+			Name: methodName, Result: types.SelfType, DisplayName: name + "::" + methodName,
+			Params: []*hir.Param{{Local: &hir.Local{Name: "self", Type: types.SelfType}}},
+		}, Receiver: hir.ReceiverValue}}
+	case "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr":
+		methodName := map[string]string{
+			"Add": "add", "Sub": "sub", "Mul": "mul", "Div": "div", "Rem": "rem",
+			"BitAnd": "bitand", "BitOr": "bitor", "BitXor": "bitxor", "Shl": "shl", "Shr": "shr",
+		}[name]
+		trait.Methods = []*hir.TraitMethod{{Fn: builtinBinaryFn(methodName, types.SelfType), Receiver: hir.ReceiverValue}}
+	}
+	return trait
+}
+
+func builtinBinaryFn(name string, operand types.Type) *hir.Function {
+	return &hir.Function{
+		Name:        name,
+		Result:      types.SelfType,
+		DisplayName: name,
+		Params: []*hir.Param{
+			{Local: &hir.Local{Name: "self", Type: operand}},
+			{Local: &hir.Local{Name: "rhs", Type: operand}},
+		},
+	}
+}

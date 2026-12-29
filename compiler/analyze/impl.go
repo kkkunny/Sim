@@ -68,7 +68,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		Pos:         decl.Position(),
 		TargetPos:   decl.Target.Position(),
 		PackagePath: a.packagePath,
-		Trait:       trait,
+		Trait:       trait.Key(),
 		SelfType:    target,
 		Methods:     make(map[string]*hir.Method),
 		AssocTypes:  make(map[string]types.Type),
@@ -77,7 +77,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	pkg.Impls = append(pkg.Impls, impl)
 	a.globalImpls = append(a.globalImpls, impl)
 	a.pendingSupertraitChecks = append(a.pendingSupertraitChecks, impl)
-	if isCopyTrait(trait) {
+	if isCopyTrait(trait.Key()) {
 		a.pendingCopyChecks = append(a.pendingCopyChecks, impl)
 	}
 	a.currentImpl = impl
@@ -182,7 +182,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				Name:        nameTok.Text,
 				NamePos:     nameTok.Pos,
 				SelfType:    target,
-				Trait:       trait,
+				Trait:       trait.Key(),
 				Receiver:    receiver,
 				PackagePath: a.packagePath,
 			}
@@ -273,7 +273,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			Name:        tm.Fn.Name,
 			NamePos:     tm.Fn.NamePos,
 			SelfType:    target,
-			Trait:       trait,
+			Trait:       trait.Key(),
 			Receiver:    receiver,
 			PackagePath: a.packagePath,
 		}
@@ -301,6 +301,7 @@ func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDe
 		Pos:            decl.Position(),
 		DisplayName:    displayOwner + "::" + decl.Name.Text + " for " + selfType.String(),
 	}
+	a.symbols.AddFunction(fn)
 	a.hiddenCounter++
 	if decl.Result != nil {
 		result := a.resolveTypeExprAt(decl.Result, typePosForbidden)
@@ -364,11 +365,11 @@ func (a *Analyzer) analyzeImplFnSignature(trait *hir.Trait, implDecl *ast.ImplDe
 
 func (a *Analyzer) implSignatureMatches(trait *hir.Trait, tm *hir.TraitMethod, fn *hir.Function, selfType types.Type, impl *hir.TraitImpl) bool {
 	expectedParams := len(tm.Fn.Params)
-	if len(fn.Params) != expectedParams || !types.Equal(fn.Result, substituteTraitType(tm.Fn.Result, selfType, impl)) {
+	if len(fn.Params) != expectedParams || !types.Equal(fn.Result, a.substituteTraitType(tm.Fn.Result, selfType, impl)) {
 		return false
 	}
 	for i := 0; i < expectedParams; i++ {
-		want := substituteTraitType(tm.Fn.Params[i].Local.Type, selfType, impl)
+		want := a.substituteTraitType(tm.Fn.Params[i].Local.Type, selfType, impl)
 		if !types.Equal(fn.Params[i].Local.Type, want) {
 			return false
 		}
@@ -376,7 +377,7 @@ func (a *Analyzer) implSignatureMatches(trait *hir.Trait, tm *hir.TraitMethod, f
 	return true
 }
 
-func substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl) types.Type {
+func (a *Analyzer) substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl) types.Type {
 	if types.Equal(t, types.SelfType) {
 		return selfType
 	}
@@ -389,21 +390,21 @@ func substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl)
 		}
 		return t
 	case *types.Ref:
-		return &types.Ref{Elem: substituteTraitType(t.Elem, selfType, impl), Mutable: t.Mutable}
+		return a.typeCtx.Ref(a.substituteTraitType(t.Elem, selfType, impl), t.Mutable)
 	case *types.Tuple:
 		elems := make([]types.Type, len(t.Elems))
 		for i, e := range t.Elems {
-			elems[i] = substituteTraitType(e, selfType, impl)
+			elems[i] = a.substituteTraitType(e, selfType, impl)
 		}
-		return types.NewTuple(elems)
+		return a.typeCtx.Tuple(elems)
 	case *types.Array:
-		return types.NewArray(t.Length, substituteTraitType(t.Elem, selfType, impl))
+		return a.typeCtx.Array(t.Length, a.substituteTraitType(t.Elem, selfType, impl))
 	case *types.Function:
 		params := make([]types.Type, len(t.Params))
 		for i, p := range t.Params {
-			params[i] = substituteTraitType(p, selfType, impl)
+			params[i] = a.substituteTraitType(p, selfType, impl)
 		}
-		return &types.Function{Params: params, Result: substituteTraitType(t.Result, selfType, impl)}
+		return a.typeCtx.Function(params, a.substituteTraitType(t.Result, selfType, impl))
 	default:
 		return t
 	}
@@ -414,7 +415,7 @@ func (a *Analyzer) analyzeImplConst(trait *hir.Trait, tc *hir.TraitConst, decl *
 	if declared == nil {
 		return nil
 	}
-	want := substituteTraitType(tc.Type, selfType, a.currentImpl)
+	want := a.substituteTraitType(tc.Type, selfType, a.currentImpl)
 	if !types.Equal(declared, want) {
 		a.reporter.Report(report.NewError(
 			decl.Type.Position(), report.TraitSignatureMismatch,
@@ -582,23 +583,25 @@ func (a *Analyzer) findInherentMethod(selfType types.Type, name string) *hir.Met
 	return nil
 }
 
-func sameTrait(a, b *hir.Trait) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.PackagePath == b.PackagePath && a.Name == b.Name && a.Builtin == b.Builtin
+func sameTrait(key hir.TraitKey, trait *hir.Trait) bool {
+	return trait != nil && key == trait.Key()
 }
 
 func (a *Analyzer) checkImplSupertraits() {
 	for _, impl := range a.pendingSupertraitChecks {
-		for _, parent := range impl.Trait.Supertraits {
+		trait := a.traitByKey(impl.Trait)
+		if trait == nil {
+			continue
+		}
+		for _, parentKey := range trait.Supertraits {
+			parent := a.traitByKey(parentKey)
 			if parent == nil {
 				continue
 			}
 			if a.findTraitImpl(parent, impl.SelfType) == nil {
 				a.reporter.Report(report.NewError(
 					impl.TargetPos, report.MissingSupertraitImpl,
-					"implementation of `%s` for `%s` requires parent trait `%s`", impl.Trait.Name, impl.SelfType, parent.Name,
+					"implementation of `%s` for `%s` requires parent trait `%s`", trait.Name, impl.SelfType, parent.Name,
 				).WithHelp("implement `%s` for `%s` first", parent.Name, impl.SelfType))
 			}
 		}

@@ -3,6 +3,7 @@ package analyze
 import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -72,8 +73,8 @@ func (a *Analyzer) buildTraitOperatorCall(expr *ast.BinaryExpr, traitName, metho
 	}
 	call := &hir.CallExpr{
 		Pos:        expr.Position(),
-		Callee:     method.Fn,
-		CalleeType: functionTypeOf(method.Fn),
+		Callee:     method.Fn.Key(),
+		CalleeType: a.functionTypeOf(method.Fn),
 		Args:       []hir.Expr{recvArg, rhsArg},
 		Type:       method.Fn.Result,
 	}
@@ -100,8 +101,8 @@ func (a *Analyzer) buildTraitUnaryCall(expr *ast.UnaryExpr, traitName, methodNam
 	}
 	call := &hir.CallExpr{
 		Pos:        expr.Position(),
-		Callee:     method.Fn,
-		CalleeType: functionTypeOf(method.Fn),
+		Callee:     method.Fn.Key(),
+		CalleeType: a.functionTypeOf(method.Fn),
 		Args:       []hir.Expr{recvArg},
 		Type:       method.Fn.Result,
 	}
@@ -125,7 +126,7 @@ func (a *Analyzer) buildOrderingTraitCall(expr *ast.BinaryExpr, left, right hir.
 		return nil, nil
 	}
 	optionType := call.(*hir.CallExpr).Type
-	orderingType := types.PreludeOrdering()
+	orderingType := prelude.Ordering(a.typeCtx)
 	pos := expr.Position()
 	orderLocal := &hir.Local{Name: "$ordering", Type: orderingType}
 	orderRef := &hir.LocalRef{Pos: pos, Local: orderLocal}

@@ -222,19 +222,19 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 			b.WriteString("false")
 		}
 	case *hir.ConstRef:
-		b.WriteString(e.Const.Name)
+		b.WriteString(e.Target.Name)
 	case *hir.GlobalRef:
-		b.WriteString(e.Global.Name)
+		b.WriteString(e.Target.Name)
 	case *hir.LocalRef:
 		b.WriteString(e.Local.Name)
 	case *hir.FunctionValueExpr:
-		b.WriteString(e.Function.Name)
+		b.WriteString(e.Target.Name)
 	case *hir.FnExpr:
 		b.WriteString(e.Function.Name)
 	case *hir.CaptureRef:
 		b.WriteString(e.Capture.Name)
 	case *hir.CallExpr:
-		if e.Callee != nil {
+		if !e.Callee.IsZero() {
 			b.WriteString(e.Callee.Name)
 		} else {
 			printHIRExpr(b, e.CalleeValue)

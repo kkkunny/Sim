@@ -11,6 +11,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/types"
 )
 
 func frontendProgram(t *testing.T, source string) *hir.Program {
@@ -201,12 +202,17 @@ fn main() {
 
 func TestGenerateModule(t *testing.T) {
 	mainFn := &hir.Function{Name: "main", Body: &hir.Block{}}
+	pkg := &hir.Package{Functions: []*hir.Function{
+		mainFn,
+		{Name: "helper", Body: &hir.Block{Stmts: []hir.Stmt{&hir.BlockStmt{Block: &hir.Block{}}}}},
+	}}
+	symbols := hir.NewSymbolTable()
+	symbols.RegisterPackage(pkg)
 	program := &hir.Program{
-		Main: mainFn,
-		Packages: []*hir.Package{{Functions: []*hir.Function{
-			mainFn,
-			{Name: "helper", Body: &hir.Block{Stmts: []hir.Stmt{&hir.BlockStmt{Block: &hir.Block{}}}}},
-		}}},
+		Main:     mainFn,
+		Packages: []*hir.Package{pkg},
+		Types:    types.NewContext(),
+		Symbols:  symbols,
 	}
 
 	ctx := llvm.NewContext()

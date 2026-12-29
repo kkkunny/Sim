@@ -5,6 +5,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -142,15 +143,15 @@ func (a *Analyzer) analyzeTraitConst(trait *hir.Trait, decl *ast.TraitConst) *hi
 	return assoc
 }
 
-func (a *Analyzer) resolveTraitRefs(refs []*ast.TraitRef) []*hir.Trait {
-	var result []*hir.Trait
+func (a *Analyzer) resolveTraitRefs(refs []*ast.TraitRef) []hir.TraitKey {
+	var result []hir.TraitKey
 	for _, ref := range refs {
 		if ref == nil {
 			continue
 		}
 		trait := a.resolveTraitRef(ref)
 		if trait != nil {
-			result = append(result, trait)
+			result = append(result, trait.Key())
 		}
 	}
 	return result
@@ -304,11 +305,12 @@ func (a *Analyzer) checkTraitCycles() {
 		visiting
 		visited
 	)
-	state := make(map[*hir.Trait]int)
+	state := make(map[hir.TraitKey]int)
 	reported := false
 	var visit func(*hir.Trait)
 	visit = func(trait *hir.Trait) {
-		switch state[trait] {
+		key := trait.Key()
+		switch state[key] {
 		case visiting:
 			if !reported {
 				a.reporter.Report(report.NewError(
@@ -321,13 +323,13 @@ func (a *Analyzer) checkTraitCycles() {
 		case visited:
 			return
 		}
-		state[trait] = visiting
-		for _, parent := range trait.Supertraits {
-			if parent != nil {
+		state[key] = visiting
+		for _, parentKey := range trait.Supertraits {
+			if parent := a.traitByKey(parentKey); parent != nil {
 				visit(parent)
 			}
 		}
-		state[trait] = visited
+		state[key] = visited
 	}
 	for _, sym := range a.traitOrder {
 		visit(sym.hir)
@@ -335,103 +337,44 @@ func (a *Analyzer) checkTraitCycles() {
 }
 
 func (a *Analyzer) builtinTrait(name string) *hir.Trait {
-	switch name {
-	case "Copy", "Drop", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "Not", "PartialEq", "Eq", "PartialOrd", "Ord", "Index":
-	default:
-		return nil
-	}
 	if trait := a.builtinTraits[name]; trait != nil {
 		return trait
 	}
-	trait := &hir.Trait{Name: name, PackagePath: "std", Builtin: true}
-	switch name {
-	case "Drop":
-		fn := &hir.Function{
-			Name:        "drop",
-			Result:      types.UnitType,
-			DisplayName: "Drop::drop",
-			Params: []*hir.Param{{
-				Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType, Mutable: true}},
-			}},
-		}
-		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverMutable}}
-	case "PartialEq":
-		fn := &hir.Function{
-			Name: "eq", Result: types.BoolType, DisplayName: "PartialEq::eq",
-			Params: []*hir.Param{
-				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
-				{Local: &hir.Local{Name: "rhs", Type: &types.Ref{Elem: types.SelfType}}},
-			},
-		}
-		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
-	case "Eq":
-		trait.Supertraits = []*hir.Trait{a.builtinTrait("PartialEq")}
-	case "PartialOrd":
-		optionOrdering, _ := types.InstantiatePreludeGeneric("Option", []types.Type{types.PreludeOrdering()})
-		fn := &hir.Function{
-			Name: "partial_cmp", Result: optionOrdering, DisplayName: "PartialOrd::partial_cmp",
-			Params: []*hir.Param{
-				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
-				{Local: &hir.Local{Name: "rhs", Type: &types.Ref{Elem: types.SelfType}}},
-			},
-		}
-		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
-	case "Index":
-		trait.AssocTypes = []*hir.TraitAssocType{{Name: "Output"}}
-		fn := &hir.Function{
-			Name: "index", Result: &types.Projection{Trait: "std::Index", Name: "Output"}, DisplayName: "Index::index",
-			Params: []*hir.Param{
-				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
-				{Local: &hir.Local{Name: "i", Type: types.Usize}},
-			},
-		}
-		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
-	case "Ord":
-		trait.Supertraits = []*hir.Trait{a.builtinTrait("PartialOrd"), a.builtinTrait("Eq")}
-		fn := &hir.Function{
-			Name: "cmp", Result: types.PreludeOrdering(), DisplayName: "Ord::cmp",
-			Params: []*hir.Param{
-				{Local: &hir.Local{Name: "self", Type: &types.Ref{Elem: types.SelfType}}},
-				{Local: &hir.Local{Name: "rhs", Type: &types.Ref{Elem: types.SelfType}}},
-			},
-		}
-		trait.Methods = []*hir.TraitMethod{{Fn: fn, Receiver: hir.ReceiverShared}}
-	case "Neg", "Not":
-		methodName := "neg"
-		if name == "Not" {
-			methodName = "not"
-		}
-		trait.Methods = []*hir.TraitMethod{{Fn: &hir.Function{
-			Name: methodName, Result: types.SelfType, DisplayName: name + "::" + methodName,
-			Params: []*hir.Param{{Local: &hir.Local{Name: "self", Type: types.SelfType}}},
-		}, Receiver: hir.ReceiverValue}}
-	case "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr":
-		methodName := map[string]string{
-			"Add": "add", "Sub": "sub", "Mul": "mul", "Div": "div", "Rem": "rem",
-			"BitAnd": "bitand", "BitOr": "bitor", "BitXor": "bitxor", "Shl": "shl", "Shr": "shr",
-		}[name]
-		trait.Methods = []*hir.TraitMethod{{Fn: builtinBinaryFn(methodName, types.SelfType), Receiver: hir.ReceiverValue}}
+	key := hir.TraitKey{PackagePath: prelude.PackagePath, Name: name, Builtin: true}
+	if existing, ok := a.symbols.Trait(key); ok {
+		a.builtinTraits[name] = existing
+		return existing
 	}
-	a.builtinTraits[name] = trait
+	trait := prelude.BuiltinTrait(a.typeCtx, name)
+	if trait != nil {
+		a.symbols.AddTrait(trait)
+		a.builtinTraits[name] = trait
+	}
 	return trait
 }
 
-func builtinBinaryFn(name string, operand types.Type) *hir.Function {
-	return &hir.Function{
-		Name:        name,
-		Result:      types.SelfType,
-		DisplayName: name,
-		Params: []*hir.Param{
-			{Local: &hir.Local{Name: "self", Type: operand}},
-			{Local: &hir.Local{Name: "rhs", Type: operand}},
-		},
+func (a *Analyzer) traitByKey(key hir.TraitKey) *hir.Trait {
+	if key.IsZero() {
+		return nil
 	}
+	if key.Builtin {
+		return a.builtinTrait(key.Name)
+	}
+	if trait, ok := a.symbols.Trait(key); ok {
+		return trait
+	}
+	for _, trait := range a.globTraits {
+		if trait.Key() == key {
+			return trait
+		}
+	}
+	return nil
 }
 
-func isCopyTrait(trait *hir.Trait) bool {
-	return trait != nil && trait.Builtin && trait.Name == "Copy"
+func isCopyTrait(key hir.TraitKey) bool {
+	return key.Builtin && key.Name == "Copy"
 }
 
-func isDropTrait(trait *hir.Trait) bool {
-	return trait != nil && trait.Builtin && trait.Name == "Drop"
+func isDropTrait(key hir.TraitKey) bool {
+	return key.Builtin && key.Name == "Drop"
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -17,6 +18,7 @@ type enumVariantRef struct {
 	enum    *types.Enum
 	index   int
 	variant types.EnumVariant
+	pos     reader.Position
 }
 
 func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
@@ -26,8 +28,8 @@ func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
 	if t, ok := a.globTypes[name]; ok {
 		return t, true
 	}
-	if name == "Ordering" {
-		return types.PreludeOrdering(), true
+	if prelude.IsBuiltinTypeName(name) {
+		return prelude.Ordering(a.typeCtx), true
 	}
 	return nil, false
 }
@@ -43,8 +45,8 @@ func (a *Analyzer) hasNamedType(name string) bool {
 func (a *Analyzer) isEnumPath(path []token.Token) bool {
 	switch len(path) {
 	case 2:
-		return a.hasNamedType(path[0].Text) || path[0].Text == "Ordering" ||
-			(types.IsPreludeGenericName(path[0].Text) && !a.hasNamedType(path[0].Text))
+		return a.hasNamedType(path[0].Text) || prelude.IsBuiltinTypeName(path[0].Text) ||
+			(prelude.IsGenericName(path[0].Text) && !a.hasNamedType(path[0].Text))
 	case 3:
 		_, ok := a.imports[path[0].Text]
 		return ok
@@ -54,50 +56,7 @@ func (a *Analyzer) isEnumPath(path []token.Token) bool {
 }
 
 func (a *Analyzer) isPreludeEnumPath(path []token.Token) bool {
-	return len(path) == 2 && types.IsPreludeGenericName(path[0].Text) && !a.hasNamedType(path[0].Text)
-}
-
-func preludeVariantNames(name string) []string {
-	switch name {
-	case "Option":
-		return []string{"None", "Some"}
-	case "Result":
-		return []string{"Ok", "Err"}
-	default:
-		return nil
-	}
-}
-
-func preludeVariantTemplate(name, variant string) (int, bool) {
-	switch name {
-	case "Option":
-		if variant == "None" {
-			return 0, true
-		}
-		if variant == "Some" {
-			return 1, true
-		}
-	case "Result":
-		if variant == "Ok" {
-			return 0, true
-		}
-		if variant == "Err" {
-			return 1, true
-		}
-	}
-	return 0, false
-}
-
-func preludeInstanceOf(t types.Type, want string) (*types.Nominal, *types.Enum, bool) {
-	n, ok := t.(*types.Nominal)
-	if !ok || n.GenericKey == "" || n.Name != want || len(n.TypeArgs) == 0 {
-		return nil, nil, false
-	}
-	en, ok := n.Underlying.(*types.Enum)
-	if !ok {
-		return nil, nil, false
-	}
-	return n, en, true
+	return len(path) == 2 && prelude.IsGenericName(path[0].Text) && !a.hasNamedType(path[0].Text)
 }
 
 func (a *Analyzer) reportUnknownPreludeVariant(base string, variantTok token.Token) {
@@ -105,7 +64,7 @@ func (a *Analyzer) reportUnknownPreludeVariant(base string, variantTok token.Tok
 		variantTok.Pos, report.UnknownVariant,
 		"enum `%s` has no variant `%s`", base, variantTok.Text,
 	)
-	candidates := preludeVariantNames(base)
+	candidates := prelude.VariantNames(base)
 	a.addDidYouMean(diag, variantTok.Text, candidates)
 	addAvailableNames(diag, "variants of this enum", candidates)
 	a.reporter.Report(diag)
@@ -114,15 +73,15 @@ func (a *Analyzer) reportUnknownPreludeVariant(base string, variantTok token.Tok
 func (a *Analyzer) analyzePreludeVariantValue(expr *ast.PathExpr, expected types.Type) (hir.Expr, types.Type) {
 	base := expr.Path[0].Text
 	variantTok := expr.Path[1]
-	idx, ok := preludeVariantTemplate(base, variantTok.Text)
+	idx, ok := prelude.VariantTemplate(base, variantTok.Text)
 	if !ok {
 		a.reportUnknownPreludeVariant(base, variantTok)
 		return nil, nil
 	}
 	display := strings.Join(tokenTexts(expr.Path), "::")
-	n, en, matched := preludeInstanceOf(expected, base)
+	n, en, matched := prelude.GenericInstance(expected, base)
 	if !matched {
-		arity, _ := types.PreludeGenericArity(base)
+		arity, _ := prelude.GenericArity(base)
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.TypeArgumentInference,
 			"cannot infer all %d type argument(s) of `%s`", arity, display,
@@ -146,14 +105,14 @@ func (a *Analyzer) analyzePreludeVariantValue(expr *ast.PathExpr, expected types
 func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type) {
 	base := path[0].Text
 	variantTok := path[1]
-	templateIdx, ok := preludeVariantTemplate(base, variantTok.Text)
+	templateIdx, ok := prelude.VariantTemplate(base, variantTok.Text)
 	if !ok {
 		a.reportUnknownPreludeVariant(base, variantTok)
 		return nil, nil
 	}
 	display := strings.Join(tokenTexts(path), "::")
 
-	if n, en, matched := preludeInstanceOf(expected, base); matched {
+	if n, en, matched := prelude.GenericInstance(expected, base); matched {
 		variant := en.Variants[templateIdx]
 		if variant.Type == nil {
 			a.reporter.Report(report.NewError(
@@ -172,7 +131,7 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 		mark := a.reporter.Mark()
 		payload, payloadType := a.analyzeExprWith(expr.Args[0], expectation{
 			typ:    variant.Type,
-			pos:    variant.Pos,
+			pos:    a.variantPos(en, templateIdx),
 			reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, variant.Type),
 			code:   report.ArgumentTypeMismatch,
 		})
@@ -182,7 +141,7 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 		if !types.Equal(payloadType, variant.Type) {
 			a.reportTypeMismatch(expr.Args[0].Position(), expectation{
 				typ:    variant.Type,
-				pos:    variant.Pos,
+				pos:    a.variantPos(en, templateIdx),
 				reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, variant.Type),
 				code:   report.ArgumentTypeMismatch,
 			}, payloadType)
@@ -232,7 +191,7 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 			a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
 			return nil, nil
 		}
-		instance, _ := types.InstantiatePreludeGeneric("Option", []types.Type{payloadType})
+		instance, _ := prelude.Instantiate(a.typeCtx, "Option", []types.Type{payloadType})
 		return &hir.EnumLit{
 			Pos:          expr.Position(),
 			Type:         instance,
@@ -328,6 +287,7 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 		enum:    en,
 		index:   idx,
 		variant: en.Variants[idx],
+		pos:     a.variantPos(en, idx),
 	}, true
 }
 
@@ -380,7 +340,7 @@ func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Toke
 	mark := a.reporter.Mark()
 	payload, payloadType := a.analyzeExprWith(expr.Args[0], expectation{
 		typ:    ref.variant.Type,
-		pos:    ref.variant.Pos,
+		pos:    ref.pos,
 		reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, ref.variant.Type),
 		code:   report.ArgumentTypeMismatch,
 	})
@@ -390,7 +350,7 @@ func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Toke
 	if !types.Equal(payloadType, ref.variant.Type) {
 		a.reportTypeMismatch(expr.Args[0].Position(), expectation{
 			typ:    ref.variant.Type,
-			pos:    ref.variant.Pos,
+			pos:    ref.pos,
 			reason: fmt.Sprintf("payload of variant `%s` has type `%s` here", display, ref.variant.Type),
 			code:   report.ArgumentTypeMismatch,
 		}, payloadType)

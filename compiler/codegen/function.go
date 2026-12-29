@@ -8,12 +8,13 @@ import (
 	"github.com/kkkunny/go-llvm"
 )
 
-func (g *functionGenerator) constValue(c *hir.Const) (value, bool, error) {
+func (g *functionGenerator) constValue(c *hir.ConstRef) (value, bool, error) {
+	name := c.Target.Name
 	switch c.Value.Kind {
 	case hir.ConstInt:
 		t, ok := types.Underlying(c.Type).(types.Int)
 		if !ok {
-			return value{}, false, fmt.Errorf("integer constant %s has non-integer type %s", c.Name, c.Type)
+			return value{}, false, fmt.Errorf("integer constant %s has non-integer type %s", name, c.Type)
 		}
 		return g.ctx.ConstInt(g.ctx.Int(t.Bits), c.Value.Int).Dyn(), true, nil
 	case hir.ConstBool:
@@ -25,13 +26,13 @@ func (g *functionGenerator) constValue(c *hir.Const) (value, bool, error) {
 	case hir.ConstFloat:
 		t, ok := types.Underlying(c.Type).(types.Float)
 		if !ok {
-			return value{}, false, fmt.Errorf("float constant %s has non-float type %s", c.Name, c.Type)
+			return value{}, false, fmt.Errorf("float constant %s has non-float type %s", name, c.Type)
 		}
 		return g.ctx.ConstFloat(floatLLVMType(g.ctx, t), c.Value.Float).Dyn(), true, nil
 	case hir.ConstStr:
 		return g.strLiteral(c.Value.Str)
 	default:
-		return value{}, false, fmt.Errorf("constant %s has unsupported value", c.Name)
+		return value{}, false, fmt.Errorf("constant %s has unsupported value", name)
 	}
 }
 
@@ -164,7 +165,7 @@ func (g *functionGenerator) discardValue(v value, typ types.Type) error {
 	if typ == nil || !g.shared.needsDrop(typ) {
 		return nil
 	}
-	llvmType, err := llvmTypeOf(g.ctx, g.layout, typ)
+	llvmType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, typ)
 	if err != nil {
 		return err
 	}
@@ -276,7 +277,7 @@ func (g *functionGenerator) stmt(stmt hir.Stmt) error {
 		g.term = true
 		return nil
 	case *hir.LetStmt:
-		llvmType, err := llvmTypeOf(g.ctx, g.layout, s.Local.Type)
+		llvmType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, s.Local.Type)
 		if err != nil {
 			return err
 		}

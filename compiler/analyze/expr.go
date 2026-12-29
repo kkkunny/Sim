@@ -138,12 +138,12 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			if !a.resolveConst(sym) {
 				return nil, nil
 			}
-			result = &hir.ConstRef{Pos: e.Position(), Const: sym.hir}
+			result = &hir.ConstRef{Pos: e.Position(), Target: sym.hir.Key(), Type: sym.hir.Type, Value: sym.hir.Value}
 			actual = sym.hir.Type
 			break
 		}
 		if c, ok := a.globConsts[e.Name.Text]; ok {
-			result = &hir.ConstRef{Pos: e.Position(), Const: c}
+			result = &hir.ConstRef{Pos: e.Position(), Target: c.Key(), Type: c.Type, Value: c.Value}
 			actual = c.Type
 			break
 		}
@@ -158,7 +158,7 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			if !a.resolveGlobal(g) || g.hir.Type == nil {
 				return nil, nil
 			}
-			result = &hir.GlobalRef{Pos: e.Position(), Global: g.hir}
+			result = &hir.GlobalRef{Pos: e.Position(), Target: g.hir.Key(), Type: g.hir.Type}
 			actual = g.hir.Type
 			break
 		}
@@ -170,19 +170,19 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 				).WithHelp("use a `const` declaration for compile-time values"))
 				return nil, nil
 			}
-			result = &hir.GlobalRef{Pos: e.Position(), Global: g}
+			result = &hir.GlobalRef{Pos: e.Position(), Target: g.Key(), Type: g.Type}
 			actual = g.Type
 			break
 		}
 		if fn, ok := a.functions[e.Name.Text]; ok {
-			ft := functionTypeOf(fn)
-			result = &hir.FunctionValueExpr{Pos: e.Position(), Function: fn, Type: ft}
+			ft := a.functionTypeOf(fn)
+			result = &hir.FunctionValueExpr{Pos: e.Position(), Target: fn.Key(), Type: ft}
 			actual = ft
 			break
 		}
 		if fn, ok := a.globFunctions[e.Name.Text]; ok {
-			ft := functionTypeOf(fn)
-			result = &hir.FunctionValueExpr{Pos: e.Position(), Function: fn, Type: ft}
+			ft := a.functionTypeOf(fn)
+			result = &hir.FunctionValueExpr{Pos: e.Position(), Target: fn.Key(), Type: ft}
 			actual = ft
 			break
 		}
@@ -538,14 +538,14 @@ func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displ
 	}
 	return &hir.CallExpr{
 		Pos:        expr.Position(),
-		Callee:     fn,
-		CalleeType: functionTypeOf(fn),
+		Callee:     fn.Key(),
+		CalleeType: a.functionTypeOf(fn),
 		Args:       args,
 		Type:       fn.Result,
 	}, fn.Result
 }
 
-func functionTypeOf(fn *hir.Function) *types.Function {
+func (a *Analyzer) functionTypeOf(fn *hir.Function) *types.Function {
 	params := make([]types.Type, len(fn.Params))
 	for i, param := range fn.Params {
 		params[i] = param.Local.Type
@@ -554,5 +554,5 @@ func functionTypeOf(fn *hir.Function) *types.Function {
 	if result == nil {
 		result = types.UnitType
 	}
-	return &types.Function{Params: params, Result: result}
+	return a.typeCtx.Function(params, result)
 }

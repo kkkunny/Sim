@@ -160,7 +160,7 @@ func Eval(expr hir.Expr) (hir.ConstValue, error) {
 	case *hir.StrLit:
 		return hir.ConstValue{Kind: hir.ConstStr, Str: e.Value}, nil
 	case *hir.ConstRef:
-		return e.Const.Value, nil
+		return e.Value, nil
 	case *hir.UnaryExpr:
 		v, err := Eval(e.Operand)
 		if err != nil {

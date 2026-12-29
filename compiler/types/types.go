@@ -3,8 +3,6 @@ package types
 import (
 	"fmt"
 	"math/bits"
-
-	"github.com/kkkunny/Sim/compiler/reader"
 )
 
 type Type interface {
@@ -39,106 +37,17 @@ func (t Int) String() string {
 }
 
 // Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
-// Nominal 表示名义新类型 type Name T：与底层类型不同、按声明身份判定等价。
-// GenericKey/TypeArgs 非空时表示标准库预导入泛型类型的实例（如 Option<i32>）。
+// Nominal 表示名义新类型 type Name T 或 struct/enum 声明：与底层类型不同，按包路径与
+// 名字（以及泛型实参）判定等价。属性由 types.Context 持有与查询。
 type Nominal struct {
-	Name       string
-	Underlying Type
-	GenericKey string
-	TypeArgs   []Type
-	MustUse    bool
-	// Copy 表示该名义类型通过语义分析的结构条件检查并显式实现了 Copy。
-	// 用户声明的名义类型即使底层/字段全是 Copy，也必须显式 impl Copy。
-	Copy bool
-	// ReprC 表示该 nominal 是 @repr(c) struct，采用 C ABI 字段布局并可用于 ABI 边界。
-	ReprC bool
-	// Opaque 表示该 nominal 是 @opaque 外部不透明句柄（指针宽度，Copy 且无零值）。
-	Opaque bool
+	PackagePath string
+	Name        string
+	TypeArgs    []Type
+	Underlying  Type
 }
 
 func (*Nominal) typeNode()        {}
 func (n *Nominal) String() string { return formatType(n, make(map[Type]bool)) }
-
-// IsMustUse 报告类型是否在类型声明上标注了 @must_use。
-func IsMustUse(t Type) bool {
-	n, ok := t.(*Nominal)
-	return ok && n.MustUse
-}
-
-// IsPreludeGenericName 报告名字是否是预导入的泛型枚举。
-func IsPreludeGenericName(name string) bool {
-	return name == "Option" || name == "Result"
-}
-
-// PreludeGenericArity 返回预导入泛型枚举的类型参数个数。
-func PreludeGenericArity(name string) (int, bool) {
-	switch name {
-	case "Option":
-		return 1, true
-	case "Result":
-		return 2, true
-	default:
-		return 0, false
-	}
-}
-
-func preludeGenericKey(name string) string {
-	return "std::prelude::" + name
-}
-
-// InstantiatePreludeGeneric 用具体类型实参构造预导入泛型枚举实例。
-func InstantiatePreludeGeneric(name string, args []Type) (*Nominal, bool) {
-	arity, ok := PreludeGenericArity(name)
-	if !ok || len(args) != arity {
-		return nil, false
-	}
-	var variants []EnumVariant
-	switch name {
-	case "Option":
-		variants = []EnumVariant{
-			{Name: "None", Discriminant: 0},
-			{Name: "Some", Type: args[0], Discriminant: 1},
-		}
-	case "Result":
-		variants = []EnumVariant{
-			{Name: "Ok", Type: args[0], Discriminant: 0},
-			{Name: "Err", Type: args[1], Discriminant: 1},
-		}
-	default:
-		return nil, false
-	}
-	en := &Enum{
-		PackagePath: "std",
-		Variants:    variants,
-		TagBits:     TagBitsForVariantCount(len(variants)),
-	}
-	nominal := &Nominal{
-		Name:       name,
-		Underlying: en,
-		GenericKey: preludeGenericKey(name),
-		TypeArgs:   append([]Type(nil), args...),
-		MustUse:    true,
-	}
-	return nominal, true
-}
-
-var preludeOrdering = &Nominal{
-	Name: "Ordering",
-	Underlying: &Enum{
-		PackagePath: "std",
-		Variants: []EnumVariant{
-			{Name: "Less", Discriminant: 0},
-			{Name: "Equal", Discriminant: 1},
-			{Name: "Greater", Discriminant: 2},
-		},
-		TagBits: TagBitsForVariantCount(3),
-	},
-}
-
-// PreludeOrdering 返回标准库预导入的 Ordering 枚举类型。
-func PreludeOrdering() Type {
-	return preludeOrdering
-}
 
 // Underlying 递归剥去名义包装，返回最底层类型。
 func Underlying(t Type) Type {
@@ -158,10 +67,6 @@ type Tuple struct {
 func (*Tuple) typeNode()        {}
 func (t *Tuple) String() string { return formatType(t, make(map[Type]bool)) }
 
-func NewTuple(elems []Type) *Tuple {
-	return &Tuple{Elems: elems}
-}
-
 type Array struct {
 	Length uint64
 	Elem   Type
@@ -170,16 +75,11 @@ type Array struct {
 func (*Array) typeNode()        {}
 func (a *Array) String() string { return formatType(a, make(map[Type]bool)) }
 
-func NewArray(length uint64, elem Type) *Array {
-	return &Array{Length: length, Elem: elem}
-}
-
 type StructField struct {
 	Name    string
 	Type    Type
 	Pub     bool
 	Mutable bool
-	Pos     reader.Position
 }
 
 type Struct struct {
@@ -220,7 +120,6 @@ type EnumVariant struct {
 	Name         string
 	Type         Type // nil 表示单元变体
 	Discriminant uint64
-	Pos          reader.Position
 }
 
 type Enum struct {
@@ -353,7 +252,7 @@ func formatType(t Type, visiting map[Type]bool) string {
 	case Never:
 		return "never"
 	case *Nominal:
-		if t.GenericKey != "" || len(t.TypeArgs) > 0 {
+		if len(t.TypeArgs) > 0 {
 			result := t.Name + "<"
 			for i, arg := range t.TypeArgs {
 				if i > 0 {
@@ -502,27 +401,51 @@ func Equal(a, b Type) bool {
 	if a == b {
 		return true
 	}
+	if isScalarType(a) || isScalarType(b) {
+		return false
+	}
+	return equalTypes(a, b, make(map[[2]Type]bool))
+}
+
+func isScalarType(t Type) bool {
+	switch t.(type) {
+	case Bool, Int, Float, Str, Unit, Never, Self:
+		return true
+	default:
+		return false
+	}
+}
+
+func equalTypes(a, b Type, seen map[[2]Type]bool) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	if a == b {
+		return true
+	}
+	pair := [2]Type{a, b}
+	if seen[pair] {
+		return true
+	}
+	seen[pair] = true
 	if na, ok := a.(*Nominal); ok {
 		nb, ok := b.(*Nominal)
 		if !ok {
 			return false
 		}
-		if na.GenericKey != "" || nb.GenericKey != "" {
-			if na.GenericKey == "" || na.GenericKey != nb.GenericKey || len(na.TypeArgs) != len(nb.TypeArgs) {
+		if na.PackagePath != nb.PackagePath || na.Name != nb.Name || len(na.TypeArgs) != len(nb.TypeArgs) {
+			return false
+		}
+		for i := range na.TypeArgs {
+			if !equalTypes(na.TypeArgs[i], nb.TypeArgs[i], seen) {
 				return false
 			}
-			for i := range na.TypeArgs {
-				if !Equal(na.TypeArgs[i], nb.TypeArgs[i]) {
-					return false
-				}
-			}
-			return true
 		}
-		return na == nb
+		return true
 	}
 	if aa, ok := a.(*Array); ok {
 		ab, ok := b.(*Array)
-		return ok && aa.Length == ab.Length && Equal(aa.Elem, ab.Elem)
+		return ok && aa.Length == ab.Length && equalTypes(aa.Elem, ab.Elem, seen)
 	}
 	if ta, ok := a.(*Tuple); ok {
 		tb, ok := b.(*Tuple)
@@ -530,7 +453,7 @@ func Equal(a, b Type) bool {
 			return false
 		}
 		for i := range ta.Elems {
-			if !Equal(ta.Elems[i], tb.Elems[i]) {
+			if !equalTypes(ta.Elems[i], tb.Elems[i], seen) {
 				return false
 			}
 		}
@@ -542,15 +465,15 @@ func Equal(a, b Type) bool {
 	}
 	if ra, ok := a.(*Ref); ok {
 		rb, ok := b.(*Ref)
-		return ok && ra.Mutable == rb.Mutable && Equal(ra.Elem, rb.Elem)
+		return ok && ra.Mutable == rb.Mutable && equalTypes(ra.Elem, rb.Elem, seen)
 	}
 	if fa, ok := a.(*Function); ok {
 		fb, ok := b.(*Function)
-		if !ok || len(fa.Params) != len(fb.Params) || !Equal(fa.Result, fb.Result) {
+		if !ok || len(fa.Params) != len(fb.Params) || !equalTypes(fa.Result, fb.Result, seen) {
 			return false
 		}
 		for i := range fa.Params {
-			if !Equal(fa.Params[i], fb.Params[i]) {
+			if !equalTypes(fa.Params[i], fb.Params[i], seen) {
 				return false
 			}
 		}

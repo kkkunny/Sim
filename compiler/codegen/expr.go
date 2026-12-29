@@ -25,24 +25,24 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 	case *hir.StrLit:
 		return g.strLiteral(e.Value)
 	case *hir.ConstRef:
-		return g.constValue(e.Const)
+		return g.constValue(e)
 	case *hir.GlobalRef:
-		ptr, ok := g.shared.globals[e.Global]
+		ptr, ok := g.shared.globals[e.Target]
 		if !ok {
-			return value{}, false, fmt.Errorf("global %s has no declaration", e.Global.Name)
+			return value{}, false, fmt.Errorf("global %s has no declaration", e.Target)
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, e.Global.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
 		if err != nil {
 			return value{}, false, err
 		}
-		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), e.Global.Name)
+		loaded := g.builder.Load[llvm.DynT](ptr, t.DynType(), e.Target.Name)
 		return loaded.Value, true, nil
 	case *hir.LocalRef:
 		slot, ok := g.slots[e.Local]
 		if !ok {
 			return value{}, false, fmt.Errorf("local %s has no stack slot", e.Local.Name)
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, e.Local.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Local.Type)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -64,21 +64,25 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if e.CalleeValue != nil {
 			return g.callValue(e)
 		}
-		if e.Callee == nil {
+		if e.Callee.IsZero() {
 			return value{}, false, fmt.Errorf("call has no callee")
 		}
 		if e.Type == nil {
-			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee.Name)
+			return value{}, false, fmt.Errorf("call to %s has no result type", e.Callee)
+		}
+		target, ok := g.shared.symbols.Function(e.Callee)
+		if !ok || target == nil {
+			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee)
 		}
 		callee, ok := g.functions[e.Callee]
 		if !ok {
-			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee.Name)
+			return value{}, false, fmt.Errorf("function %s has no declaration", e.Callee)
 		}
-		if isABIFunction(e.Callee) {
-			plan, ok := g.shared.abiPlans[e.Callee]
+		if isABIFunction(target) {
+			plan, ok := g.shared.abiPlans[target]
 			if !ok || plan == nil {
 				var err error
-				plan, err = g.shared.planABIForFunction(e.Callee)
+				plan, err = g.shared.planABIForFunction(target)
 				if err != nil {
 					return value{}, false, err
 				}
@@ -174,7 +178,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if !ok {
 			return value{}, false, fmt.Errorf("array literal has non-array type %s", e.Type)
 		}
-		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, arrType.Elem)
+		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arrType.Elem)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -239,7 +243,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if err := g.branchOnTrap(outOfBounds); err != nil {
 			return value{}, false, err
 		}
-		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, arrayType.Elem)
+		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arrayType.Elem)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -258,7 +262,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if !ok {
 			return value{}, false, fmt.Errorf("tuple literal has non-tuple type %s", e.Type)
 		}
-		elemTypes, err := llvmTypes(g.ctx, g.layout, tt.Elems)
+		elemTypes, err := llvmTypes(g.ctx, g.layout, g.shared.typeCtx, tt.Elems)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -290,7 +294,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			return value{}, false, fmt.Errorf("struct literal %s has %d field value(s), want %d",
 				e.Type, len(e.Fields), len(st.Fields))
 		}
-		fieldTypes, err := llvmTypes(g.ctx, g.layout, structFieldTypes(st))
+		fieldTypes, err := llvmTypes(g.ctx, g.layout, g.shared.typeCtx, structFieldTypes(st))
 		if err != nil {
 			return value{}, false, err
 		}
@@ -331,7 +335,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 			if !ok {
 				return value{}, false, fmt.Errorf("auto-deref field base is not a reference")
 			}
-			structLLVM, err := llvmTypeOf(g.ctx, g.layout, ref.Elem)
+			structLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, ref.Elem)
 			if err != nil {
 				return value{}, false, err
 			}
@@ -342,7 +346,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 				return value{}, false, err
 			}
 			fieldPtr := g.builder.GEP(structLLVM, basePtr, []llvm.ValueRef[llvm.IntT]{zero, idx}, "")
-			fieldLLVM, err := llvmTypeOf(g.ctx, g.layout, e.Type)
+			fieldLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
 			if err != nil {
 				return value{}, false, err
 			}
@@ -370,7 +374,7 @@ func (g *functionGenerator) expr(expr hir.Expr) (value, bool, error) {
 		if err != nil {
 			return value{}, false, err
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, e.Type)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -450,9 +454,9 @@ func structFieldTypes(st *types.Struct) []types.Type {
 func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 	switch p := place.(type) {
 	case *hir.GlobalRef:
-		ptr, ok := g.shared.globals[p.Global]
+		ptr, ok := g.shared.globals[p.Target]
 		if !ok {
-			return value{}, fmt.Errorf("global %s has no declaration", p.Global.Name)
+			return value{}, fmt.Errorf("global %s has no declaration", p.Target)
 		}
 		return ptr.Dyn(), nil
 	case *hir.LocalRef:
@@ -490,7 +494,7 @@ func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 		if ref, ok := baseType.(*types.Ref); ok && p.AutoDeref {
 			baseType = ref.Elem
 		}
-		structLLVM, err := llvmTypeOf(g.ctx, g.layout, baseType)
+		structLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, baseType)
 		if err != nil {
 			return value{}, err
 		}
@@ -512,7 +516,7 @@ func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 			return value{}, err
 		}
 		if p.IsTuple {
-			tupleLLVM, err := llvmTypeOf(g.ctx, g.layout, p.BaseType)
+			tupleLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, p.BaseType)
 			if err != nil {
 				return value{}, err
 			}
@@ -545,7 +549,7 @@ func (g *functionGenerator) addressOf(place hir.Expr) (value, error) {
 		if err := g.branchOnTrap(outOfBounds); err != nil {
 			return value{}, err
 		}
-		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, arrayType.Elem)
+		elemLLVM, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, arrayType.Elem)
 		if err != nil {
 			return value{}, err
 		}

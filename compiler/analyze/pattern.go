@@ -5,6 +5,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -277,13 +278,13 @@ func (a *Analyzer) analyzeVariantPattern(pattern *ast.VariantPattern, expected t
 func (a *Analyzer) analyzePreludeVariantPattern(pattern *ast.VariantPattern, expected types.Type, scope *localScope) (hir.Pattern, bool) {
 	base := pattern.Path[0].Text
 	variantTok := pattern.Path[1]
-	idx, ok := preludeVariantTemplate(base, variantTok.Text)
+	idx, ok := prelude.VariantTemplate(base, variantTok.Text)
 	if !ok {
 		a.reportUnknownPreludeVariant(base, variantTok)
 		return nil, false
 	}
 	display := strings.Join(tokenTexts(pattern.Path), "::")
-	n, en, matched := preludeInstanceOf(expected, base)
+	n, en, matched := prelude.GenericInstance(expected, base)
 	if !matched {
 		diag := report.NewError(
 			pattern.Position(), report.PatternTypeMismatch,

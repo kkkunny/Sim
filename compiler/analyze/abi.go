@@ -21,22 +21,20 @@ func isABIScalarType(t types.Type) bool {
 	}
 }
 
-func isABIReprCStruct(t types.Type) bool {
-	n, ok := t.(*types.Nominal)
-	return ok && n != nil && n.ReprC
+func isABIReprCStruct(ctx *types.Context, t types.Type) bool {
+	return ctx.IsReprC(t)
 }
 
-func isABIOpaqueType(t types.Type) bool {
-	n, ok := t.(*types.Nominal)
-	return ok && n != nil && n.Opaque
+func isABIOpaqueType(ctx *types.Context, t types.Type) bool {
+	return ctx.IsOpaque(t)
 }
 
-func isABIValueType(t types.Type) bool {
-	return isABIScalarType(t) || isABIReprCStruct(t) || isABIOpaqueType(t)
+func isABIValueType(ctx *types.Context, t types.Type) bool {
+	return isABIScalarType(t) || isABIReprCStruct(ctx, t) || isABIOpaqueType(ctx, t)
 }
 
-func isABIFieldType(t types.Type) bool {
-	return isABIValueType(t)
+func isABIFieldType(ctx *types.Context, t types.Type) bool {
+	return isABIValueType(ctx, t)
 }
 
 func isABIRefParamType(t types.Type) bool {
@@ -44,8 +42,8 @@ func isABIRefParamType(t types.Type) bool {
 	return ok
 }
 
-func isABIFunctionPointerParamType(t types.Type) bool {
-	if isABIValueType(t) {
+func isABIFunctionPointerParamType(ctx *types.Context, t types.Type) bool {
+	if isABIValueType(ctx, t) {
 		return true
 	}
 	if _, ok := t.(types.Str); ok {
@@ -54,20 +52,20 @@ func isABIFunctionPointerParamType(t types.Type) bool {
 	return isABIRefParamType(t)
 }
 
-func isABIFunctionPointerType(ft *types.Function) bool {
+func isABIFunctionPointerType(ctx *types.Context, ft *types.Function) bool {
 	if ft == nil {
 		return false
 	}
 	for _, param := range ft.Params {
-		if !isABIFunctionPointerParamType(param) {
+		if !isABIFunctionPointerParamType(ctx, param) {
 			return false
 		}
 	}
-	return isABIValueType(ft.Result) || types.Equal(ft.Result, types.UnitType)
+	return isABIValueType(ctx, ft.Result) || types.Equal(ft.Result, types.UnitType)
 }
 
-func isABIParamType(t types.Type) bool {
-	if isABIValueType(t) {
+func isABIParamType(ctx *types.Context, t types.Type) bool {
+	if isABIValueType(ctx, t) {
 		return true
 	}
 	if _, ok := t.(types.Str); ok {
@@ -77,13 +75,13 @@ func isABIParamType(t types.Type) bool {
 		return true
 	}
 	if ft, ok := t.(*types.Function); ok {
-		return isABIFunctionPointerType(ft)
+		return isABIFunctionPointerType(ctx, ft)
 	}
 	return false
 }
 
-func isABIReturnType(t types.Type) bool {
-	return isABIValueType(t) || types.Equal(t, types.UnitType)
+func isABIReturnType(ctx *types.Context, t types.Type) bool {
+	return isABIValueType(ctx, t) || types.Equal(t, types.UnitType)
 }
 
 func (a *Analyzer) validateReprCStructFields(sym *typeSymbol, decl *ast.TypeDecl, underlying types.Type) {
@@ -96,7 +94,7 @@ func (a *Analyzer) validateReprCStructFields(sym *typeSymbol, decl *ast.TypeDecl
 			continue
 		}
 		fieldType := st.Fields[i].Type
-		if isABIFieldType(fieldType) {
+		if isABIFieldType(a.typeCtx, fieldType) {
 			continue
 		}
 		a.reporter.Report(report.NewError(
@@ -115,7 +113,7 @@ func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
 		if param == nil || param.Local == nil || param.Local.Type == nil {
 			continue
 		}
-		if isABIParamType(param.Local.Type) {
+		if isABIParamType(a.typeCtx, param.Local.Type) {
 			continue
 		}
 		pos := param.Pos
@@ -134,7 +132,7 @@ func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
 			"%s function parameter `%s` has ABI-incompatible type `%s`", kind, param.Local.Name, param.Local.Type,
 		).WithHelp("%s", abiTypeHelp(param.Local.Type)))
 	}
-	if decl.Result != nil && fn.Result != nil && !isABIReturnType(fn.Result) {
+	if decl.Result != nil && fn.Result != nil && !isABIReturnType(a.typeCtx, fn.Result) {
 		a.reporter.Report(report.NewError(
 			decl.Result.Position(), report.InvalidABIType,
 			"%s function has ABI-incompatible return type `%s`", kind, fn.Result,
@@ -161,7 +159,15 @@ func (a *Analyzer) validateABIFunctionPointerArg(fn *hir.Function, paramType typ
 		return
 	}
 	fv, ok := value.(*hir.FunctionValueExpr)
-	if !ok || fv.Function == nil || fv.Function.HiddenEnv {
+	if !ok {
+		a.reporter.Report(report.NewError(
+			pos, report.InvalidABIType,
+			"ABI function pointer argument must be a named function without a captured environment",
+		).WithHelp("pass a top-level function name directly; closures and indirect function values cannot cross the C ABI boundary"))
+		return
+	}
+	target, found := a.symbols.Function(fv.Target)
+	if !found || target == nil || target.HiddenEnv {
 		a.reporter.Report(report.NewError(
 			pos, report.InvalidABIType,
 			"ABI function pointer argument must be a named function without a captured environment",

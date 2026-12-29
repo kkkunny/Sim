@@ -17,7 +17,7 @@ func (g *functionGenerator) enumLit(e *hir.EnumLit) (value, bool, error) {
 		return value{}, false, fmt.Errorf("enum literal %s has invalid variant index %d", e.Type, e.VariantIndex)
 	}
 	variant := en.Variants[e.VariantIndex]
-	info, err := enumLLVMInfoOf(g.ctx, g.layout, en)
+	info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.typeCtx, en)
 	if err != nil {
 		return value{}, false, err
 	}

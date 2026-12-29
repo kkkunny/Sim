@@ -9,18 +9,22 @@ import (
 )
 
 func (g *functionGenerator) functionValueExpr(e *hir.FunctionValueExpr) (value, bool, error) {
-	if e.Function == nil {
+	if e.Target.IsZero() {
 		return value{}, false, fmt.Errorf("function value has no target")
 	}
 	if e.Type == nil {
 		return value{}, false, fmt.Errorf("function value has no type")
 	}
-	target, ok := g.functions[e.Function]
-	if !ok {
-		return value{}, false, fmt.Errorf("function %s has no declaration", e.Function.Name)
+	targetFn, ok := g.shared.symbols.Function(e.Target)
+	if !ok || targetFn == nil {
+		return value{}, false, fmt.Errorf("function %s has no declaration", e.Target)
 	}
-	if !e.Function.HiddenEnv {
-		adapter, err := g.shared.ensureAdapter(e.Function)
+	target, ok := g.functions[e.Target]
+	if !ok {
+		return value{}, false, fmt.Errorf("function %s has no declaration", e.Target)
+	}
+	if !targetFn.HiddenEnv {
+		adapter, err := g.shared.ensureAdapter(targetFn)
 		if err != nil {
 			return value{}, false, err
 		}
@@ -30,7 +34,7 @@ func (g *functionGenerator) functionValueExpr(e *hir.FunctionValueExpr) (value, 
 	if err != nil {
 		return value{}, false, err
 	}
-	pairType, err := llvmTypeOf(g.ctx, g.layout, e.Type)
+	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.Type)
 	if err != nil {
 		return value{}, false, err
 	}
@@ -61,7 +65,7 @@ func (g *functionGenerator) callValue(e *hir.CallExpr) (value, bool, error) {
 	paramTypes := make([]llvm.AnyType, 0, len(e.CalleeType.Params)+1)
 	paramTypes = append(paramTypes, g.ctx.Ptr(0))
 	for i, param := range e.CalleeType.Params {
-		t, err := llvmTypeOf(g.ctx, g.layout, param)
+		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, param)
 		if err != nil {
 			return value{}, false, fmt.Errorf("parameter %d: %w", i, err)
 		}
@@ -87,7 +91,7 @@ func (g *functionGenerator) callValue(e *hir.CallExpr) (value, bool, error) {
 	if unitResult {
 		retType = g.ctx.Void()
 	} else {
-		retType, err = llvmTypeOf(g.ctx, g.layout, e.CalleeType.Result)
+		retType, err = llvmTypeOf(g.ctx, g.layout, g.shared.typeCtx, e.CalleeType.Result)
 		if err != nil {
 			return value{}, false, fmt.Errorf("return type: %w", err)
 		}

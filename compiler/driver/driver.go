@@ -39,11 +39,11 @@ func (s *Session) AnalyzeSource(path string, data []byte) *hir.Program {
 	if s.reporter.HasErrors() {
 		return nil
 	}
-	pkg := analyze.New(s.reporter).Analyze(file)
+	program := analyze.AnalyzePackages([]analyze.PackageInput{{Path: "", File: file}}, s.reporter)
 	if s.reporter.HasErrors() {
 		return nil
 	}
-	return &hir.Program{Packages: []*hir.Package{pkg}, Main: packageMain(pkg)}
+	return program
 }
 
 // LoadProgram 加载并分析会话 ProjectRoot 下的主包及其依赖包
@@ -66,13 +66,4 @@ func (s *Session) LoadProgram() *hir.Program {
 // Compile 将程序编译为原生可执行文件 output
 func (s *Session) Compile(program *hir.Program, output string) error {
 	return compiler.Compile(program, output)
-}
-
-func packageMain(pkg *hir.Package) *hir.Function {
-	for _, fn := range pkg.Functions {
-		if fn.Name == "main" {
-			return fn
-		}
-	}
-	return nil
 }

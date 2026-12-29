@@ -105,7 +105,7 @@ func dropMethodSymbol(t *testing.T, program *hir.Program, typeName string) strin
 	t.Helper()
 	for _, pkg := range program.Packages {
 		for _, impl := range pkg.Impls {
-			if impl == nil || impl.Trait == nil || impl.Trait.Name != "Drop" || !impl.Trait.Builtin {
+			if impl == nil || impl.Trait.Name != "Drop" || !impl.Trait.Builtin {
 				continue
 			}
 			if impl.SelfType.String() != typeName {
