@@ -31,6 +31,17 @@ func (a *Analyzer) isRestrictedExpr(expr hir.Expr) bool {
 			}
 		}
 		return false
+	case *hir.ForExpr:
+		if !e.Infinite {
+			return false
+		}
+		restricted := false
+		forEachLoopBreakValue(e.Body, func(value hir.Expr) {
+			if !restricted && a.isRestrictedExpr(value) {
+				restricted = true
+			}
+		})
+		return restricted
 	default:
 		return false
 	}

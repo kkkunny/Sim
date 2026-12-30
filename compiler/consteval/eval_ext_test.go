@@ -129,3 +129,33 @@ func TestEvaluatorLoopStepLimit(t *testing.T) {
 		t.Fatalf("Eval error = %v, want step limit", err)
 	}
 }
+
+func TestEvaluatorCompoundAssignment(t *testing.T) {
+	local := &hir.Local{Name: "x", Type: types.I8}
+	expr := &hir.BlockExpr{
+		Type: types.I8,
+		Block: &hir.Block{
+			Type: types.I8,
+			Stmts: []hir.Stmt{
+				&hir.LetStmt{Local: local, Init: intLit(5, types.I8)},
+				&hir.ExprStmt{
+					Type: types.UnitType,
+					Value: &hir.AssignExpr{
+						Target:     &hir.LocalRef{Local: local},
+						Value:      intLit(3, types.I8),
+						TargetType: types.I8,
+						Compound:   &hir.CompoundAssign{Kind: hir.CompoundAssignBinary, Op: hir.Add},
+					},
+				},
+				&hir.ExprStmt{Type: types.I8, Value: &hir.LocalRef{Local: local}},
+			},
+		},
+	}
+	value, err := consteval.Eval(expr)
+	if err != nil {
+		t.Fatalf("Eval compound assignment: %v", err)
+	}
+	if value.Kind != hir.ConstInt || value.Int != 8 {
+		t.Fatalf("compound assignment result = %+v, want 8", value)
+	}
+}

@@ -219,12 +219,15 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			}
 		}
 		value, rhsType := a.analyzeExprWith(e.Value, rhs)
+		var compound *hir.CompoundAssign
 		if e.Op.Kind != token.Assign {
-			if value != nil && targetType != nil && rhsType != nil {
-				value = a.buildCompoundAssignValue(e, target, targetType, value, rhsType)
+			if value != nil && target != nil && targetType != nil && rhsType != nil {
+				compound, value = a.buildCompoundAssign(e, target, targetType, value, rhsType)
 			}
 		}
-		result = &hir.AssignExpr{Pos: e.Position(), Target: target, Value: value, TargetType: targetType}
+		result = &hir.AssignExpr{
+			Pos: e.Position(), Target: target, Value: value, TargetType: targetType, Compound: compound,
+		}
 		actual = types.UnitType
 	case *ast.BinaryExpr:
 		if e.Op.Kind == token.AndAnd || e.Op.Kind == token.OrOr {

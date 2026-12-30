@@ -2,6 +2,8 @@
 // move/borrow 等分析共享循环收敛与分支合并逻辑，后续 ?/arena 等 CFG 分析可直接复用。
 package dataflow
 
+import "sort"
+
 // Lattice 描述一个有限高度数据流格上的基本操作。
 // Join 必须接受空切片并返回格的底元素（表示不可达/未初始化状态）。
 type Lattice[S any] struct {
@@ -40,17 +42,32 @@ func (l Lattice[S]) alive(state S) bool {
 	return l.Alive(state)
 }
 
+// LoopResult 是循环不动点求解结果。
+// Converged 为 false 表示达到迭代上限仍未收敛。
+type LoopResult[S any] struct {
+	Exits      S
+	Header     S
+	Iterations int
+	Converged  bool
+}
+
 // SolveLoop 在结构化循环上迭代不动点：
 // 每轮用当前 header 状态执行 step，返回循环退出状态 exits 与回边状态 backs；
 // 有限循环的下一轮 header 由入口状态与所有回边合并得到，无限循环只由回边合并得到。
-// 返回值是所有退出路径合并后的状态。
-func SolveLoop[S any](lat Lattice[S], entry S, infinite bool, maxIterations int, step func(header S) (exits []S, backs []S)) S {
+// 返回值包含所有退出路径合并后的状态、最后一次转移使用的 header 状态
+// （收敛时即不动点状态），以及是否收敛。
+func SolveLoop[S any](lat Lattice[S], entry S, infinite bool, maxIterations int, step func(header S) (exits []S, backs []S)) LoopResult[S] {
 	if maxIterations <= 0 {
-		maxIterations = 64
+		maxIterations = 4096
 	}
 	header := lat.clone(entry)
+	lastInput := lat.clone(entry)
 	var finalExits []S
-	for iter := 0; iter < maxIterations; iter++ {
+	iterations := 0
+	converged := false
+	for iterations < maxIterations {
+		iterations++
+		lastInput = header
 		exits, backs := step(lat.clone(header))
 		var next S
 		if !infinite {
@@ -64,14 +81,22 @@ func SolveLoop[S any](lat Lattice[S], entry S, infinite bool, maxIterations int,
 		finalExits = exits
 		if lat.equal(next, header) {
 			header = next
+			lastInput = next
+			converged = true
 			break
 		}
 		header = next
 		if !lat.alive(header) {
+			converged = true
 			break
 		}
 	}
-	return lat.join(finalExits)
+	return LoopResult[S]{
+		Exits:      lat.join(finalExits),
+		Header:     lastInput,
+		Iterations: iterations,
+		Converged:  converged,
+	}
 }
 
 // Block 描述一个 CFG 基本块及其后继。
@@ -87,27 +112,62 @@ type CFG struct {
 // Transfer 根据基本块入口状态计算出口状态。
 type Transfer[S any] func(block int, in S) S
 
-// SolveCFG 用确定性工作队列求解前向数据流不动点，返回每个基本块的入口状态。
+// SolveCFG 用确定性工作队列求解前向数据流不动点，返回每个基本块的入口状态
+// 以及是否在步数预算内收敛。每条 CFG 边只保留最新的出口状态，不累积历史状态。
 // 不可达块得到 Join(nil)（底元素）。此函数不产生诊断，调用方应在收敛后统一检查状态。
-func SolveCFG[S any](lat Lattice[S], cfg CFG, transfer Transfer[S], entryIn S) []S {
+func SolveCFG[S any](lat Lattice[S], cfg CFG, transfer Transfer[S], entryIn S) ([]S, bool) {
 	n := len(cfg.Blocks)
 	if n == 0 {
-		return nil
+		return nil, true
 	}
 	if cfg.Entry < 0 || cfg.Entry >= n {
 		panic("dataflow: invalid CFG entry")
 	}
-	incoming := make([][]S, n)
-	incoming[cfg.Entry] = append(incoming[cfg.Entry], lat.clone(entryIn))
+	// edges[block][pred] 保存前驱 pred 最近一次 transfer 的出口状态。
+	edges := make([]map[int]S, n)
 	inState := make([]S, n)
 	hasIn := make([]bool, n)
-	inState[cfg.Entry] = lat.join(incoming[cfg.Entry])
-	hasIn[cfg.Entry] = true
+	bottom := lat.join(nil)
 
+	joinInputs := func(block int) S {
+		inputs := make([]S, 0, len(edges[block])+1)
+		if block == cfg.Entry {
+			inputs = append(inputs, lat.clone(entryIn))
+		}
+		preds := make([]int, 0, len(edges[block]))
+		for pred := range edges[block] {
+			preds = append(preds, pred)
+		}
+		sort.Ints(preds)
+		for _, pred := range preds {
+			inputs = append(inputs, lat.clone(edges[block][pred]))
+		}
+		if len(inputs) == 0 {
+			return lat.clone(bottom)
+		}
+		return lat.join(inputs)
+	}
+
+	inState[cfg.Entry] = joinInputs(cfg.Entry)
+	hasIn[cfg.Entry] = true
 	queue := []int{cfg.Entry}
 	queued := make([]bool, n)
 	queued[cfg.Entry] = true
+	maxSteps := 4096 * (n + 1)
+	steps := 0
 	for len(queue) > 0 {
+		if steps >= maxSteps {
+			result := make([]S, n)
+			for i := range result {
+				if hasIn[i] {
+					result[i] = inState[i]
+				} else {
+					result[i] = lat.clone(bottom)
+				}
+			}
+			return result, false
+		}
+		steps++
 		block := queue[0]
 		queue = queue[1:]
 		queued[block] = false
@@ -116,8 +176,11 @@ func SolveCFG[S any](lat Lattice[S], cfg CFG, transfer Transfer[S], entryIn S) [
 			if succ < 0 || succ >= n {
 				panic("dataflow: invalid CFG successor")
 			}
-			incoming[succ] = append(incoming[succ], lat.clone(out))
-			nextIn := lat.join(incoming[succ])
+			if edges[succ] == nil {
+				edges[succ] = make(map[int]S)
+			}
+			edges[succ][block] = lat.clone(out)
+			nextIn := joinInputs(succ)
 			changed := !hasIn[succ] || !lat.equal(nextIn, inState[succ])
 			inState[succ] = nextIn
 			hasIn[succ] = true
@@ -127,7 +190,6 @@ func SolveCFG[S any](lat Lattice[S], cfg CFG, transfer Transfer[S], entryIn S) [
 			}
 		}
 	}
-	bottom := lat.join(nil)
 	result := make([]S, n)
 	for i := range result {
 		if hasIn[i] {
@@ -136,5 +198,5 @@ func SolveCFG[S any](lat Lattice[S], cfg CFG, transfer Transfer[S], entryIn S) [
 			result[i] = lat.clone(bottom)
 		}
 	}
-	return result
+	return result, true
 }

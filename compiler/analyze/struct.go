@@ -91,12 +91,15 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 	}
 
 	values := make([]hir.Expr, len(st.Fields))
-	for i, field := range st.Fields {
-		init := provided[i]
-		if init == nil {
+	evalOrder := make([]int, 0, len(expr.Fields))
+	// 按源码书写顺序分析字段表达式，布局值仍按下标写入声明顺序数组。
+	for _, init := range expr.Fields {
+		idx := st.FieldIndex(init.Name.Text)
+		if idx < 0 || provided[idx] != init {
 			continue
 		}
-		fieldPos := a.fieldPos(st, i)
+		field := st.Fields[idx]
+		fieldPos := a.fieldPos(st, idx)
 		mark := a.reporter.Mark()
 		var value hir.Expr
 		var valueType types.Type
@@ -142,7 +145,8 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 			okFields = false
 			continue
 		}
-		values[i] = value
+		values[idx] = value
+		evalOrder = append(evalOrder, idx)
 	}
 	if okFields {
 		for i, field := range st.Fields {
@@ -161,9 +165,10 @@ func (a *Analyzer) analyzeStructLit(expr *ast.StructLit, expected types.Type) (h
 		return nil, nil
 	}
 	return &hir.StructLit{
-		Pos:    expr.Position(),
-		Fields: values,
-		Type:   structType,
+		Pos:       expr.Position(),
+		Fields:    values,
+		EvalOrder: evalOrder,
+		Type:      structType,
 	}, structType
 }
 

@@ -450,4 +450,7 @@ fn main() {
 	if x.Value != 1 || y.Value != 2 {
 		t.Fatalf("struct literal fields = [%d, %d], want declaration order [1, 2]", x.Value, y.Value)
 	}
+	if len(lit.EvalOrder) != 2 || lit.EvalOrder[0] != 1 || lit.EvalOrder[1] != 0 {
+		t.Fatalf("struct literal eval order = %v, want [1 0] (source order)", lit.EvalOrder)
+	}
 }

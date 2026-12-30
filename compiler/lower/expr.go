@@ -94,8 +94,8 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateTuple, Type: e.Type, Elems: elems}, e.Type, pos, "tuple"), true
 	case *hir.StructLit:
 		elems := make([]lir.Operand, len(e.Fields))
-		for i, field := range e.Fields {
-			op, has := f.lowerExpr(field)
+		for _, i := range structLitEvalOrder(e) {
+			op, has := f.lowerExpr(e.Fields[i])
 			if f.terminated {
 				return lir.Operand{}, false
 			}
@@ -403,6 +403,20 @@ func (f *funcLowerer) lowerArgs(exprs []hir.Expr) ([]lir.Operand, bool) {
 	return args, true
 }
 
+func structLitEvalOrder(e *hir.StructLit) []int {
+	if e == nil {
+		return nil
+	}
+	if len(e.EvalOrder) == len(e.Fields) {
+		return e.EvalOrder
+	}
+	order := make([]int, len(e.Fields))
+	for i := range order {
+		order[i] = i
+	}
+	return order
+}
+
 func (f *funcLowerer) lowerAssign(e *hir.AssignExpr) (lir.Operand, bool) {
 	pos := e.Position()
 	value, hasValue := f.lowerExpr(e.Value)
@@ -412,7 +426,7 @@ func (f *funcLowerer) lowerAssign(e *hir.AssignExpr) (lir.Operand, bool) {
 	if !hasValue {
 		f.fail("assignment value has no value")
 	}
-	// 语言求值顺序：右值先于目标 place 求值。
+	// 语言求值顺序：右值先于目标 place 求值；复合赋值目标 place 只求值一次。
 	target, targetType, ok := f.lowerPlace(e.Target)
 	if !ok {
 		f.fail("assignment target is not a place")
@@ -420,11 +434,96 @@ func (f *funcLowerer) lowerAssign(e *hir.AssignExpr) (lir.Operand, bool) {
 	if f.terminated {
 		return lir.Operand{}, false
 	}
-	f.dropPlaceOld(target, targetType, pos)
+	if e.Compound == nil {
+		f.dropPlaceOld(target, targetType, pos)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		f.assign(target, &lir.Use{Pos: pos, Value: value}, pos)
+		f.initPlaceDrop(target)
+		return lir.Operand{}, false
+	}
+	switch e.Compound.Kind {
+	case hir.CompoundAssignBinary:
+		old := f.loadSnapshot(target, targetType, pos, "compound.old")
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		rv := &lir.Binary{
+			Pos: pos, Op: lowerBinaryOp(e.Compound.Op), Left: old, Right: value,
+			Type: e.TargetType, OperandType: targetType,
+		}
+		result := f.materialize(rv, e.TargetType, pos, "compound")
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		f.dropPlaceOld(target, targetType, pos)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+		f.assign(target, &lir.Use{Pos: pos, Value: result}, pos)
+		f.initPlaceDrop(target)
+		return lir.Operand{}, false
+	case hir.CompoundAssignTrait:
+		return f.lowerCompoundTraitAssign(e, target, targetType, value, pos)
+	default:
+		f.fail("unknown compound assignment kind %d", e.Compound.Kind)
+		return lir.Operand{}, false
+	}
+}
+
+func (f *funcLowerer) lowerCompoundTraitAssign(e *hir.AssignExpr, target lir.Place, targetType types.Type, rhs lir.Operand, pos reader.Position) (lir.Operand, bool) {
+	compound := e.Compound
+	if compound.Callee.IsZero() || compound.CalleeType == nil {
+		f.fail("compound trait assignment has no resolved callee")
+	}
+	resultType := compound.CalleeType.Result
+	if resultType == nil {
+		resultType = types.UnitType
+	}
+	var recv lir.Operand
+	movedOld := false
+	switch compound.Receiver {
+	case hir.ReceiverValue:
+		recv = f.loadSnapshot(target, targetType, pos, "compound.old")
+		if !f.l.tctx.IsCopy(targetType) {
+			// 旧值按移动进入运算符方法，目标位置由结果重新初始化。
+			movedOld = true
+			f.clearPlaceDrop(target)
+		}
+	case hir.ReceiverShared, hir.ReceiverMutable:
+		if len(compound.CalleeType.Params) == 0 {
+			f.fail("compound operator receiver has no parameter type")
+		}
+		recvType := compound.CalleeType.Params[0]
+		recv = f.materialize(&lir.Borrow{Pos: pos, Place: target, Type: recvType}, recvType, pos, "compound.recv")
+	default:
+		f.fail("compound operator has invalid receiver kind %d", compound.Receiver)
+	}
 	if f.terminated {
 		return lir.Operand{}, false
 	}
-	f.assign(target, &lir.Use{Pos: pos, Value: value}, pos)
+	if isUnitOrNever(resultType) {
+		f.emit(&lir.Call{Pos: pos, Callee: compound.Callee, Args: []lir.Operand{recv, rhs}, Result: types.UnitType})
+		if !f.terminated {
+			f.initPlaceDrop(target)
+		}
+		return lir.Operand{}, false
+	}
+	destLocal := f.newTemp(resultType, "compound")
+	dest := lir.LocalPlace(destLocal)
+	f.emit(&lir.Call{Pos: pos, Callee: compound.Callee, Args: []lir.Operand{recv, rhs}, Dest: &dest, Result: resultType})
+	if f.terminated {
+		return lir.Operand{}, false
+	}
+	result := lir.PlaceOperand(dest, resultType)
+	if !movedOld {
+		f.dropPlaceOld(target, targetType, pos)
+		if f.terminated {
+			return lir.Operand{}, false
+		}
+	}
+	f.assign(target, &lir.Use{Pos: pos, Value: result}, pos)
 	f.initPlaceDrop(target)
 	return lir.Operand{}, false
 }

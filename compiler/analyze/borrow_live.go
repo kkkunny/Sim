@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"github.com/kkkunny/Sim/compiler/dataflow"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/types"
 )
@@ -259,8 +260,9 @@ func (lc *liveChecker) expr(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet
 		return out
 	case *hir.StructLit:
 		out := cloneLive(liveOut)
-		for i := len(e.Fields) - 1; i >= 0; i-- {
-			out = lc.expr(e.Fields[i], out, ctx)
+		order := structEvalOrder(e)
+		for i := len(order) - 1; i >= 0; i-- {
+			out = lc.expr(e.Fields[order[i]], out, ctx)
 		}
 		return out
 	case *hir.EnumLit:
@@ -370,40 +372,101 @@ func (lc *liveChecker) place(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSe
 	}
 }
 
+type liveLoopState struct {
+	cond liveSet
+	body liveSet
+}
+
+func cloneLiveLoopState(s liveLoopState) liveLoopState {
+	return liveLoopState{cond: cloneLive(s.cond), body: cloneLive(s.body)}
+}
+
+func equalLiveLoopState(a, b liveLoopState) bool {
+	return liveEqual(a.cond, b.cond) && liveEqual(a.body, b.body)
+}
+
+func joinLiveLoopStates(states []liveLoopState) liveLoopState {
+	var out liveLoopState
+	conds := make([]liveSet, 0, len(states))
+	bodies := make([]liveSet, 0, len(states))
+	for _, s := range states {
+		conds = append(conds, s.cond)
+		bodies = append(bodies, s.body)
+	}
+	out.cond = newLiveSet()
+	out.body = newLiveSet()
+	for _, c := range conds {
+		out.cond = liveUnion(out.cond, c)
+	}
+	for _, b := range bodies {
+		out.body = liveUnion(out.body, b)
+	}
+	return out
+}
+
+var liveLoopLattice = dataflow.Lattice[liveLoopState]{
+	Clone: cloneLiveLoopState,
+	Equal: equalLiveLoopState,
+	Join:  joinLiveLoopStates,
+}
+
+var liveLattice = dataflow.Lattice[liveSet]{
+	Clone: cloneLive,
+	Equal: liveEqual,
+	Join: func(states []liveSet) liveSet {
+		out := newLiveSet()
+		for _, s := range states {
+			out = liveUnion(out, s)
+		}
+		return out
+	},
+}
+
+func (lc *liveChecker) allSeenLive() liveSet {
+	out := newLiveSet()
+	for _, s := range lc.exprLiveOut {
+		out = liveUnion(out, s)
+	}
+	for _, s := range lc.stmtLiveOut {
+		out = liveUnion(out, s)
+	}
+	return out
+}
+
 func (lc *liveChecker) forExpr(e *hir.ForExpr, liveOut liveSet, ctx liveCtx) liveSet {
 	after := cloneLive(liveOut)
 	if !e.Infinite {
-		bodyIn := cloneLive(after)
-		condIn := cloneLive(after)
-		prevCond := liveSet(nil)
-		for iter := 0; iter < 64; iter++ {
-			condOut := liveUnion(bodyIn, after)
-			condIn = lc.expr(e.Cond, condOut, ctx)
+		step := func(header liveLoopState) (exits []liveLoopState, backs []liveLoopState) {
+			condOut := liveUnion(header.body, after)
+			condIn := lc.expr(e.Cond, condOut, ctx)
 			bodyCtx := liveCtx{breakLive: after, continueLive: condIn}
-			newBodyIn := lc.block(e.Body, condIn, bodyCtx)
-			converged := liveEqual(newBodyIn, bodyIn) && prevCond != nil && liveEqual(condIn, prevCond)
-			prevCond = cloneLive(condIn)
-			bodyIn = newBodyIn
-			if converged {
-				break
-			}
+			bodyIn := lc.block(e.Body, condIn, bodyCtx)
+			next := liveLoopState{cond: condIn, body: bodyIn}
+			return nil, []liveLoopState{next}
 		}
-		condOut := liveUnion(bodyIn, after)
-		condIn = lc.expr(e.Cond, condOut, ctx)
+		entry := liveLoopState{cond: cloneLive(after), body: cloneLive(after)}
+		result := dataflow.SolveLoop(liveLoopLattice, entry, true, maxAnalysisLoopIterations, step)
+		if !result.Converged {
+			// 保守回退：无法收敛时把所有已观测局部视为活跃，避免漏报借用冲突。
+			return lc.allSeenLive()
+		}
+		header := result.Header
+		condOut := liveUnion(header.body, after)
+		condIn := lc.expr(e.Cond, condOut, ctx)
 		bodyCtx := liveCtx{breakLive: after, continueLive: condIn}
 		_ = lc.block(e.Body, condIn, bodyCtx)
 		return condIn
 	}
-	bodyIn := cloneLive(after)
-	for iter := 0; iter < 64; iter++ {
-		bodyCtx := liveCtx{breakLive: after, continueLive: bodyIn}
-		newBodyIn := lc.block(e.Body, bodyIn, bodyCtx)
-		if liveEqual(newBodyIn, bodyIn) {
-			bodyIn = newBodyIn
-			break
-		}
-		bodyIn = newBodyIn
+	step := func(header liveSet) (exits []liveSet, backs []liveSet) {
+		bodyCtx := liveCtx{breakLive: after, continueLive: header}
+		bodyIn := lc.block(e.Body, header, bodyCtx)
+		return nil, []liveSet{bodyIn}
 	}
+	result := dataflow.SolveLoop(liveLattice, after, true, maxAnalysisLoopIterations, step)
+	if !result.Converged {
+		return lc.allSeenLive()
+	}
+	bodyIn := result.Header
 	bodyCtx := liveCtx{breakLive: after, continueLive: bodyIn}
 	_ = lc.block(e.Body, bodyIn, bodyCtx)
 	return bodyIn

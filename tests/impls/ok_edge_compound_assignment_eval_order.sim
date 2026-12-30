@@ -1,0 +1,27 @@
+// 测试内容：边界：复合赋值先求值右值，再次求值目标 place 一次并写回
+// 期望：编译并运行成功
+//@ run
+let mut order: i32 = 0
+
+fn target_index() -> usize {
+    order = order * 10 + 1
+    return 0
+}
+
+fn rhs_value() -> i32 {
+    order = order * 10 + 2
+    return 1
+}
+
+fn main() {
+    let mut arr: [2]i32 = [10, 20]
+    arr[target_index()] += rhs_value()
+    let ok: bool = order == 21 && arr[0] == 11 && arr[1] == 20
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

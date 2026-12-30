@@ -1,0 +1,17 @@
+// 测试内容：边界：运行期下标写入不能清除其它已移动数组元素的未初始化状态
+// 期望：编译错误 use-after-move，位置覆盖仍然使用已移动元素的位置
+//@ error use-after-move
+type Box struct {
+    s: str,
+}
+
+fn main() {
+    let mut arr: [2]Box = [Box { s: "a" }, Box { s: "b" }]
+    let moved: str = arr[0].s
+    let _ = moved
+    let i: usize = 1
+    arr[i] = Box { s: "c" }
+    let bad: str = ⟦arr[0].s⟧
+    let _ = bad
+    {}
+}

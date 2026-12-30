@@ -120,6 +120,10 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 				for _, arm := range e.Arms {
 					collect(arm.Value)
 				}
+			case *hir.ForExpr:
+				if e.Infinite {
+					forEachLoopBreakValue(e.Body, collect)
+				}
 			}
 		}
 		collect(expr)
@@ -209,7 +213,13 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 					walkBlock(e.Body)
 				case *hir.MatchExpr:
 					walkExpr(e.Scrutinee)
+					scrutineeClosures := globalClosures(e.Scrutinee, localClosures)
 					for _, arm := range e.Arms {
+						forEachPatternBindingLocal(arm.Pattern, func(local *hir.Local) {
+							if len(scrutineeClosures) > 0 {
+								mergeInto(local, scrutineeClosures)
+							}
+						})
 						walkExpr(arm.Value)
 					}
 				case *hir.CallExpr:
@@ -267,11 +277,10 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 			break
 		}
 	}
-	// 标记逃逸位置。
-	markExpr := func(expr hir.Expr, escaping bool) {}
-	var markBlock func(*hir.Block, bool)
-	var markStmt func(hir.Stmt)
-	var markExprImpl func(hir.Expr, bool)
+	// 标记逃逸位置：按上下文传播值是否逃逸，局部赋值/循环 break 只在结果真正逃逸时标记。
+	var markBlock func(*hir.Block, bool, bool)
+	var markStmt func(hir.Stmt, bool)
+	var markExprImpl func(hir.Expr, bool, bool)
 	markClosures := func(set map[*hir.Function]bool) {
 		for fn := range set {
 			if closureSet[fn] {
@@ -279,8 +288,7 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 			}
 		}
 	}
-	markExpr = func(expr hir.Expr, escaping bool) { markExprImpl(expr, escaping) }
-	markBlock = func(block *hir.Block, escaping bool) {
+	markBlock = func(block *hir.Block, escaping, breakEscaping bool) {
 		if block == nil {
 			return
 		}
@@ -288,33 +296,33 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 			if i == len(block.Stmts)-1 {
 				switch s := stmt.(type) {
 				case *hir.ExprStmt:
-					markExpr(s.Value, escaping)
+					markExprImpl(s.Value, escaping, breakEscaping)
 					continue
 				case *hir.BlockStmt:
-					markBlock(s.Block, escaping)
+					markBlock(s.Block, escaping, breakEscaping)
 					continue
 				}
 			}
-			markStmt(stmt)
+			markStmt(stmt, breakEscaping)
 		}
 	}
-	markStmt = func(stmt hir.Stmt) {
+	markStmt = func(stmt hir.Stmt, breakEscaping bool) {
 		switch s := stmt.(type) {
 		case *hir.BlockStmt:
-			markBlock(s.Block, false)
+			markBlock(s.Block, false, breakEscaping)
 		case *hir.LetStmt:
-			markExpr(s.Init, false)
+			markExprImpl(s.Init, false, breakEscaping)
 		case *hir.DiscardStmt:
-			markExpr(s.Value, false)
+			markExprImpl(s.Value, false, breakEscaping)
 		case *hir.ExprStmt:
-			markExpr(s.Value, false)
+			markExprImpl(s.Value, false, breakEscaping)
 		case *hir.ReturnStmt:
-			markExpr(s.Value, true)
+			markExprImpl(s.Value, true, false)
 		case *hir.BreakStmt:
-			markExpr(s.Value, true)
+			markExprImpl(s.Value, breakEscaping, breakEscaping)
 		}
 	}
-	markExprImpl = func(expr hir.Expr, escaping bool) {
+	markExprImpl = func(expr hir.Expr, escaping, breakEscaping bool) {
 		if expr == nil {
 			return
 		}
@@ -337,72 +345,71 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 				}
 			}
 		case *hir.CastExpr:
-			markExprImpl(e.Value, escaping)
+			markExprImpl(e.Value, escaping, breakEscaping)
 		case *hir.BlockExpr:
-			markBlock(e.Block, escaping)
+			markBlock(e.Block, escaping, breakEscaping)
 		case *hir.IfExpr:
-			markExprImpl(e.Cond, false)
-			markBlock(e.Then, escaping)
-			markExprImpl(e.Else, escaping)
+			markExprImpl(e.Cond, false, breakEscaping)
+			markBlock(e.Then, escaping, breakEscaping)
+			markExprImpl(e.Else, escaping, breakEscaping)
 		case *hir.MatchExpr:
-			markExprImpl(e.Scrutinee, false)
+			markExprImpl(e.Scrutinee, false, breakEscaping)
 			for _, arm := range e.Arms {
-				markExprImpl(arm.Value, escaping)
+				markExprImpl(arm.Value, escaping, breakEscaping)
 			}
 		case *hir.ForExpr:
-			markExprImpl(e.Cond, false)
-			markBlock(e.Body, false)
+			markExprImpl(e.Cond, false, breakEscaping)
+			loopBreakEscaping := escaping && e.Infinite
+			markBlock(e.Body, false, loopBreakEscaping)
 		case *hir.CallExpr:
-			markExprImpl(e.CalleeValue, false)
+			markExprImpl(e.CalleeValue, false, breakEscaping)
 			for _, arg := range e.Args {
-				markExprImpl(arg, true)
+				markExprImpl(arg, true, breakEscaping)
 			}
 		case *hir.AssignExpr:
-			markExprImpl(e.Value, true)
 			if lr, ok := e.Target.(*hir.LocalRef); ok && lr.Local != nil {
-				markExprImpl(e.Value, false)
-				markClosures(localClosures[lr.Local])
-				if escaping {
-					markClosures(globalClosures(e.Value, localClosures))
-				}
+				// 存入局部变量的闭包不会立即逃逸；后续使用该局部变量时再按其上下文标记。
+				markExprImpl(e.Value, false, breakEscaping)
+				markExprImpl(e.Target, false, breakEscaping)
 				return
 			}
-			markExprImpl(e.Target, false)
+			markExprImpl(e.Value, true, breakEscaping)
+			markExprImpl(e.Target, false, breakEscaping)
 		case *hir.BinaryExpr:
-			markExprImpl(e.Left, escaping)
-			markExprImpl(e.Right, escaping)
+			markExprImpl(e.Left, escaping, breakEscaping)
+			markExprImpl(e.Right, escaping, breakEscaping)
 		case *hir.LogicalExpr:
-			markExprImpl(e.Left, false)
-			markExprImpl(e.Right, false)
+			markExprImpl(e.Left, false, breakEscaping)
+			markExprImpl(e.Right, false, breakEscaping)
 		case *hir.UnaryExpr:
-			markExprImpl(e.Operand, escaping)
+			markExprImpl(e.Operand, escaping, breakEscaping)
 		case *hir.TupleLit:
 			for _, x := range e.Elems {
-				markExprImpl(x, true)
+				markExprImpl(x, true, breakEscaping)
 			}
 		case *hir.ArrayLit:
 			for _, x := range e.Elems {
-				markExprImpl(x, true)
+				markExprImpl(x, true, breakEscaping)
 			}
 		case *hir.StructLit:
-			for _, x := range e.Fields {
-				markExprImpl(x, true)
+			for _, idx := range structEvalOrder(e) {
+				markExprImpl(e.Fields[idx], true, breakEscaping)
 			}
 		case *hir.EnumLit:
-			markExprImpl(e.Payload, true)
+			markExprImpl(e.Payload, true, breakEscaping)
 		case *hir.FieldExpr:
-			markExprImpl(e.Base, false)
+			markExprImpl(e.Base, false, breakEscaping)
 		case *hir.BorrowExpr:
-			markExprImpl(e.Value, false)
+			markExprImpl(e.Value, false, breakEscaping)
 		case *hir.DerefExpr:
-			markExprImpl(e.Value, false)
+			markExprImpl(e.Value, false, breakEscaping)
 		case *hir.IndexExpr:
-			markExprImpl(e.Base, false)
-			markExprImpl(e.Index, false)
+			markExprImpl(e.Base, false, breakEscaping)
+			markExprImpl(e.Index, false, breakEscaping)
 		}
 	}
 	for _, fn := range functions {
-		markBlock(fn.Body, false)
+		markBlock(fn.Body, false, false)
 	}
 }
 
@@ -596,19 +603,11 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 }
 
 func capturePlaceRoot(expr hir.Expr) (*hir.Capture, bool) {
-	switch e := expr.(type) {
-	case *hir.CaptureRef:
-		return e.Capture, true
-	case *hir.FieldExpr:
-		if e.AutoDeref {
-			return nil, false
-		}
-		return capturePlaceRoot(e.Base)
-	case *hir.IndexExpr:
-		return capturePlaceRoot(e.Base)
-	default:
+	root, ok := unwrapPlaceRoot(expr).(*hir.CaptureRef)
+	if !ok {
 		return nil, false
 	}
+	return root.Capture, true
 }
 
 func (a *Analyzer) scanCaptureUsesBlock(block *hir.Block, reqMap map[*hir.Capture]*capRequirement) {
@@ -788,8 +787,17 @@ func (a *Analyzer) finalizeRestrictedValues(pkg *hir.Package, closures []*hir.Fu
 					visitExpr(e.Cond)
 					markBlock(e.Body)
 				case *hir.MatchExpr:
+					restrictedScrutinee := a.isRestrictedExpr(e.Scrutinee)
 					visitExpr(e.Scrutinee)
 					for _, arm := range e.Arms {
+						if restrictedScrutinee {
+							forEachPatternBindingLocal(arm.Pattern, func(local *hir.Local) {
+								if !localRestricted[local] {
+									localRestricted[local] = true
+									changed = true
+								}
+							})
+						}
 						visitExpr(arm.Value)
 					}
 				case *hir.CallExpr:

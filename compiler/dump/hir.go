@@ -248,7 +248,18 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 		} else {
 			b.WriteString("<invalid>")
 		}
-		b.WriteString(" = ")
+		if e.Compound != nil {
+			b.WriteByte(' ')
+			b.WriteString(e.Compound.Op.String())
+			if e.Compound.Kind == hir.CompoundAssignTrait && !e.Compound.Callee.IsZero() {
+				b.WriteString(" [")
+				b.WriteString(e.Compound.Callee.Name)
+				b.WriteByte(']')
+			}
+			b.WriteString("= ")
+		} else {
+			b.WriteString(" = ")
+		}
 		printHIRExpr(b, e.Value)
 	case *hir.BinaryExpr:
 		b.WriteByte('(')
@@ -311,6 +322,16 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 			printHIRExpr(b, field)
 		}
 		b.WriteString(" }")
+		if len(e.EvalOrder) > 0 {
+			b.WriteString(" @eval[")
+			for i, idx := range e.EvalOrder {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				fmt.Fprintf(b, "%d", idx)
+			}
+			b.WriteByte(']')
+		}
 	case *hir.EnumLit:
 		b.WriteString(e.Type.String())
 		b.WriteString("::")

@@ -54,7 +54,8 @@ func newMoveState() *moveState {
 
 func (s *moveState) clone() *moveState {
 	if s == nil {
-		return newMoveState()
+		// 与 joinMoveStates(nil) 的底元素保持一致：nil 表示不可达状态。
+		return &moveState{reachable: false, uninit: make(map[*hir.Local]uninitSet)}
 	}
 	out := &moveState{reachable: s.reachable, uninit: make(map[*hir.Local]uninitSet, len(s.uninit))}
 	for local, set := range s.uninit {
@@ -85,8 +86,9 @@ func (s *moveState) equal(other *moveState) bool {
 		if len(set) != len(otherSet) {
 			return false
 		}
-		for key := range set {
-			if _, ok := otherSet[key]; !ok {
+		for key, entry := range set {
+			otherEntry, ok := otherSet[key]
+			if !ok || entry.pos != otherEntry.pos {
 				return false
 			}
 		}
@@ -244,6 +246,12 @@ type moveChecker struct {
 	reporter *report.Reporter
 	typeCtx  *types.Context
 	loops    []*moveLoop
+	constIdx map[*hir.IndexExpr]constantIndexResult
+}
+
+type constantIndexResult struct {
+	index uint64
+	ok    bool
 }
 
 type useMode uint8
@@ -398,17 +406,45 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 			}
 		}
 	case *hir.AssignExpr:
-		// 求值顺序：先右值，再目标 place。
+		// 求值顺序：先右值，再目标 place；复合赋值目标 place 只求值一次。
 		if e.Value != nil {
 			c.evalExpr(e.Value, state, useValue)
 			if !state.reachable {
 				return
 			}
 		}
-		if e.Target != nil {
-			if local := c.assignTarget(e.Target, state); local != nil {
-				_ = local
-			}
+		if e.Target == nil {
+			return
+		}
+		if e.Compound == nil {
+			c.assignTarget(e.Target, state)
+			return
+		}
+		access := c.accessExpr(e.Target, state)
+		if !state.reachable {
+			return
+		}
+		targetType := access.typ
+		if targetType == nil {
+			targetType = e.TargetType
+		}
+		moveOld := e.Compound.Kind == hir.CompoundAssignTrait &&
+			e.Compound.Receiver == hir.ReceiverValue &&
+			targetType != nil && !c.typeCtx.IsCopy(targetType)
+		mode := useBorrow
+		if moveOld {
+			mode = useValue
+		}
+		c.applyAccess(access, e.Target.Position(), state, mode)
+		if !state.reachable {
+			return
+		}
+		switch access.kind {
+		case accessPlace:
+			// 运算结果写回同一 place：旧值读取后该 place 重新处于已初始化状态。
+			c.initializePlace(access.place, state)
+		case accessRuntimeIndex:
+			// 运行期下标写入无法确定覆盖了哪个元素，保守保留已有未初始化标记。
 		}
 	case *hir.BinaryExpr:
 		c.evalExpr(e.Left, state, useValue)
@@ -444,8 +480,8 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 			}
 		}
 	case *hir.StructLit:
-		for _, field := range e.Fields {
-			c.evalExpr(field, state, useValue)
+		for _, idx := range structEvalOrder(e) {
+			c.evalExpr(e.Fields[idx], state, useValue)
 			if !state.reachable {
 				return
 			}
@@ -552,11 +588,9 @@ func (c *moveChecker) assignTarget(target hir.Expr, state *moveState) *hir.Local
 		c.initializePlace(access.place, state)
 		return access.place.local
 	case accessRuntimeIndex:
-		// 当前赋值目标只允许局部变量与字段；运行期数组下标赋值不在此特性范围。
-		if access.base != nil {
-			c.initializePlace(*access.base, state)
-			return access.base.local
-		}
+		// 运行期下标只写入未知的一个元素：不能清除其它元素/整体的未初始化标记。
+		// 若数组此前完全初始化，写入后仍完全初始化；保持状态不变即可。
+		return nil
 	case accessBorrowed, accessRvalue:
 		// 通过引用字段赋值或其它非所有权 place：不改变当前函数的本地初始化状态。
 	}
@@ -650,7 +684,7 @@ func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
 					typ:   e.Type,
 				}
 			}
-			if index, ok := constantArrayIndex(e.Index); ok {
+			if index, ok := c.constantArrayIndex(e); ok {
 				steps := appendMoveSteps(base.place.steps, moveStep{
 					kind: moveArrayStep, index: index,
 				})
@@ -675,6 +709,22 @@ func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
 		c.evalExpr(expr, state, useValue)
 		return exprAccess{kind: accessRvalue, typ: exprType(expr)}
 	}
+}
+
+func (c *moveChecker) constantArrayIndex(e *hir.IndexExpr) (uint64, bool) {
+	if e == nil {
+		return 0, false
+	}
+	if c.constIdx != nil {
+		if cached, ok := c.constIdx[e]; ok {
+			return cached.index, cached.ok
+		}
+	}
+	index, ok := constantArrayIndex(e.Index)
+	if c.constIdx != nil {
+		c.constIdx[e] = constantIndexResult{index: index, ok: ok}
+	}
+	return index, ok
 }
 
 func constantArrayIndex(expr hir.Expr) (uint64, bool) {
@@ -918,8 +968,25 @@ func (c *moveChecker) initializePlace(place movePlace, state *moveState) {
 			delete(state.uninit, place.local)
 		}
 		typ := moveTypeAt(place.local.Type, ancestor.steps)
+		expanded := false
 		if typ != nil {
-			c.expandUninitForInit(state, place.local, ancestor.steps, typ, ancestor.pos, place.steps)
+			expanded = c.expandUninitForInit(state, place.local, ancestor.steps, typ, ancestor.pos, place.steps)
+		}
+		if !expanded {
+			// 无法枚举子元素的容器（超大数组或未知类型）不能假装其它元素已初始化；
+			// 恢复祖先未初始化标记做保守建模。
+			set = state.uninit[place.local]
+			if set == nil {
+				set = make(uninitSet)
+				state.uninit[place.local] = set
+			}
+			for key, entry := range set {
+				if len(entry.steps) > len(ancestor.steps) && moveStepsPrefix(ancestor.steps, entry.steps) {
+					delete(set, key)
+				}
+			}
+			set[moveStepsKey(ancestor.steps)] = *ancestor
+			return
 		}
 		set = state.uninit[place.local]
 		for key, entry := range set {
@@ -947,14 +1014,22 @@ type moveChild struct {
 	typ  types.Type
 }
 
-func (c *moveChecker) expandUninitForInit(state *moveState, local *hir.Local, baseSteps []moveStep, baseType types.Type, pos reader.Position, target []moveStep) {
-	for _, child := range moveChildren(baseType) {
+// expandUninitForInit 将祖先未初始化标记展开到所有其它子元素，并返回是否能完整枚举。
+// 返回 false 时调用方必须保留保守的祖先标记，避免丢失未初始化元素信息。
+func (c *moveChecker) expandUninitForInit(state *moveState, local *hir.Local, baseSteps []moveStep, baseType types.Type, pos reader.Position, target []moveStep) bool {
+	children := moveChildren(baseType)
+	if children == nil {
+		return false
+	}
+	for _, child := range children {
 		full := appendMoveSteps(baseSteps, child.step)
 		if len(full) <= len(target) && moveStepsPrefix(full, target) {
 			if len(full) == len(target) {
 				continue
 			}
-			c.expandUninitForInit(state, local, full, child.typ, pos, target)
+			if !c.expandUninitForInit(state, local, full, child.typ, pos, target) {
+				return false
+			}
 			continue
 		}
 		set := state.uninit[local]
@@ -964,6 +1039,7 @@ func (c *moveChecker) expandUninitForInit(state *moveState, local *hir.Local, ba
 		}
 		set[moveStepsKey(full)] = uninitEntry{steps: full, pos: pos}
 	}
+	return true
 }
 
 func moveChildren(t types.Type) []moveChild {
@@ -1149,7 +1225,7 @@ func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
 	if !state.reachable {
 		return
 	}
-	exits := dataflow.SolveLoop(moveLattice, state, expr.Infinite, 64, func(header *moveState) ([]*moveState, []*moveState) {
+	step := func(header *moveState) ([]*moveState, []*moveState) {
 		var exits []*moveState
 		var backs []*moveState
 
@@ -1177,11 +1253,30 @@ func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
 			exits = append(exits, loop.breakStates...)
 		}
 		return exits, backs
-	})
-	*state = *exits
+	}
+	// 迭代阶段不输出诊断，避免未收敛中间状态的陈旧标签进入诊断收集器。
+	prevReporter := c.reporter
+	c.reporter = report.NewReporter()
+	result := dataflow.SolveLoop(moveLattice, state, expr.Infinite, maxAnalysisLoopIterations, step)
+	c.reporter = prevReporter
+	if !result.Converged {
+		c.reporter.Report(report.NewError(
+			expr.Position(), report.UseAfterMove,
+			"internal error: move analysis did not converge for loop",
+		))
+		*state = *result.Exits
+		return
+	}
+	// 在收敛后的 header 上执行一次带真实诊断收集器的转移，得到最终退出状态与稳定标签。
+	finalExits, _ := step(result.Header)
+	*state = *joinMoveStates(finalExits)
 }
 
 func (a *Analyzer) checkMoves(pkg *hir.Package) {
-	checker := &moveChecker{reporter: a.reporter, typeCtx: a.typeCtx}
+	checker := &moveChecker{
+		reporter: a.reporter,
+		typeCtx:  a.typeCtx,
+		constIdx: make(map[*hir.IndexExpr]constantIndexResult),
+	}
 	checker.checkPackage(pkg)
 }

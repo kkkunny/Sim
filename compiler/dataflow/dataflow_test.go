@@ -46,16 +46,43 @@ var setLattice = dataflow.Lattice[setState]{
 	Join:  joinSets,
 }
 
-func TestSolveLoopReachesFixpoint(t *testing.T) {
-	state := dataflow.SolveLoop(setLattice, setState{0: true}, false, 64, func(header setState) ([]setState, []setState) {
+func TestSolveLoopReportsNonConvergence(t *testing.T) {
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, false, 16, func(header setState) ([]setState, []setState) {
 		backs := []setState{cloneSet(header)}
 		backs[0][len(header)] = true
 		return []setState{cloneSet(header)}, backs
 	})
-	// 有限循环：入口 {0} 与回边持续加入新元素直到最大迭代次数上限。
-	// 这里只验证入口保留且收敛不会 panic；固定状态空间需有限集合，见 TestSolveLoopFiniteLattice。
-	if !state[0] {
-		t.Fatalf("loop exit state = %v, want entry retained", state)
+	if result.Converged {
+		t.Fatal("unbounded growing loop should not report convergence")
+	}
+	if result.Iterations != 16 {
+		t.Fatalf("iterations = %d, want 16", result.Iterations)
+	}
+	if !result.Exits[0] {
+		t.Fatalf("loop exit state = %v, want entry retained", result.Exits)
+	}
+}
+
+func TestSolveLoopConvergesBeyond64Iterations(t *testing.T) {
+	// 状态逐步加入 1..90；验证 >64 轮循环仍可在显式上限内收敛。
+	step := func(header setState) ([]setState, []setState) {
+		body := cloneSet(header)
+		for i := 1; i <= 90; i++ {
+			if !body[i] {
+				body[i] = true
+				break
+			}
+		}
+		return []setState{cloneSet(header)}, []setState{body}
+	}
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, false, 256, step)
+	if !result.Converged || result.Iterations <= 64 {
+		t.Fatalf("result = converged=%v iterations=%d, want convergence after 64 iterations", result.Converged, result.Iterations)
+	}
+	for i := 0; i <= 90; i++ {
+		if !result.Exits[i] {
+			t.Fatalf("exit state missing %d: %v", i, result.Exits)
+		}
 	}
 }
 
@@ -70,7 +97,11 @@ func TestSolveLoopFiniteLatticeConverges(t *testing.T) {
 		}
 		return []setState{cloneSet(header)}, []setState{body}
 	}
-	got := dataflow.SolveLoop(setLattice, setState{0: true}, false, 10, step)
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, false, 10, step)
+	if !result.Converged {
+		t.Fatal("finite loop should converge")
+	}
+	got := result.Exits
 	if len(got) != 3 || !got[0] || !got[1] || !got[2] {
 		t.Fatalf("loop exit state = %v, want {0,1,2}", got)
 	}
@@ -86,7 +117,7 @@ func TestSolveCFGDiamondJoin(t *testing.T) {
 			{},
 		},
 	}
-	got := dataflow.SolveCFG(setLattice, cfg, func(block int, in setState) setState {
+	got, converged := dataflow.SolveCFG(setLattice, cfg, func(block int, in setState) setState {
 		out := cloneSet(in)
 		switch block {
 		case 1:
@@ -98,6 +129,9 @@ func TestSolveCFGDiamondJoin(t *testing.T) {
 		}
 		return out
 	}, setState{0: true})
+	if !converged {
+		t.Fatal("diamond CFG should converge")
+	}
 	if !got[0][0] || len(got[3]) != 3 || !got[3][0] || !got[3][10] || !got[3][20] {
 		t.Fatalf("CFG in-states = %v, want join of branch states at merge block", got)
 	}
@@ -113,7 +147,7 @@ func TestSolveCFGWorklistConvergesOnLoop(t *testing.T) {
 		},
 	}
 	steps := 0
-	got := dataflow.SolveCFG(setLattice, cfg, func(block int, in setState) setState {
+	got, converged := dataflow.SolveCFG(setLattice, cfg, func(block int, in setState) setState {
 		steps++
 		out := cloneSet(in)
 		if block == 1 && !out[1] {
@@ -124,6 +158,9 @@ func TestSolveCFGWorklistConvergesOnLoop(t *testing.T) {
 		}
 		return out
 	}, setState{0: true})
+	if !converged {
+		t.Fatal("loop CFG should converge")
+	}
 	keys := make([]int, 0, len(got[2]))
 	for k := range got[2] {
 		keys = append(keys, k)

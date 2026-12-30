@@ -1,0 +1,10 @@
+// 测试内容：边界：通过无限循环 break 值返回捕获引用的闭包仍违反 E3
+// 期望：编译错误 reference-escape，位置覆盖返回的循环表达式
+//@ error reference-escape
+fn make(r: &i32) -> () -> i32 {
+    return ⟦for {
+        break fn() -> i32 { return *r }
+    }⟧
+}
+
+fn main() {}

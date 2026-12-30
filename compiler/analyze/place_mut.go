@@ -57,10 +57,12 @@ func (a *Analyzer) placeMutability(expr hir.Expr) placeMutResult {
 				return placeMutResult{mutable: false, sharedRef: true}
 			}
 			// &mut T 自身携带可变访问权限，不要求引用绑定是 mut；
+			// 局部引用与闭包捕获的可变引用都直接提供该权限。
 			// 但若引用来自字段/元素，仍需该字段/元素所在的 place 可访问。
-			if _, ok := e.Base.(*hir.LocalRef); ok {
+			switch e.Base.(type) {
+			case *hir.LocalRef, *hir.CaptureRef:
 				base = placeMutResult{mutable: true}
-			} else {
+			default:
 				base = a.placeMutability(e.Base)
 				if !base.mutable {
 					return placeMutResult{

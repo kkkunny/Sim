@@ -290,8 +290,8 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		return hir.ConstValue{Kind: hir.ConstTuple, Elems: elems}, nil
 	case *hir.StructLit:
 		elems := make([]hir.ConstValue, len(e.Fields))
-		for i, field := range e.Fields {
-			value, err := ev.evalExpr(field)
+		for _, i := range structEvalOrder(e) {
+			value, err := ev.evalExpr(e.Fields[i])
 			if err != nil || ev.abrupt() {
 				return hir.ConstValue{}, err
 			}
@@ -346,14 +346,7 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	case *hir.CallExpr:
 		return ev.evalCall(e)
 	case *hir.AssignExpr:
-		value, err := ev.evalExpr(e.Value)
-		if err != nil || ev.abrupt() {
-			return hir.ConstValue{}, err
-		}
-		if err := ev.assignTarget(e.Target, value); err != nil {
-			return hir.ConstValue{}, err
-		}
-		return hir.ConstValue{Kind: hir.ConstUnit}, nil
+		return ev.evalAssign(e)
 	case *hir.FunctionValueExpr, *hir.FnExpr, *hir.CaptureRef, *hir.BorrowExpr, *hir.DerefExpr:
 		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "expression %T is not supported in compile-time evaluation", expr)
 	default:
@@ -528,6 +521,177 @@ func (ev *Evaluator) matchPatternInto(pattern hir.Pattern, value hir.ConstValue,
 	}
 }
 
+func structEvalOrder(e *hir.StructLit) []int {
+	if e == nil {
+		return nil
+	}
+	if len(e.EvalOrder) == len(e.Fields) {
+		return e.EvalOrder
+	}
+	order := make([]int, len(e.Fields))
+	for i := range order {
+		order[i] = i
+	}
+	return order
+}
+
+type constPlaceStep struct {
+	kind  uint8
+	index int
+}
+
+const (
+	constPlaceField uint8 = iota + 1
+	constPlaceArray
+	constPlaceTuple
+)
+
+func (ev *Evaluator) evalAssign(e *hir.AssignExpr) (hir.ConstValue, error) {
+	value, err := ev.evalExpr(e.Value)
+	if err != nil || ev.abrupt() {
+		return hir.ConstValue{}, err
+	}
+	// 赋值先求值右值，再求值目标 place；复合赋值只对目标 place 求值一次。
+	rootLocal, steps, err := ev.resolveConstPlace(e.Target)
+	if err != nil {
+		return hir.ConstValue{}, err
+	}
+	if e.Compound == nil {
+		if err := ev.writeConstPlace(rootLocal, steps, value, e.Target.Position()); err != nil {
+			return hir.ConstValue{}, err
+		}
+		return hir.ConstValue{Kind: hir.ConstUnit}, nil
+	}
+	old, err := ev.readConstPlace(rootLocal, steps, e.Target.Position())
+	if err != nil {
+		return hir.ConstValue{}, err
+	}
+	var result hir.ConstValue
+	switch e.Compound.Kind {
+	case hir.CompoundAssignBinary:
+		bin := &hir.BinaryExpr{Pos: e.Position(), Op: e.Compound.Op, Type: e.TargetType, OperandType: e.TargetType}
+		result, err = ev.evalBinary(bin, old, value)
+		if err != nil {
+			return hir.ConstValue{}, err
+		}
+	case hir.CompoundAssignTrait:
+		if e.Compound.Receiver != hir.ReceiverValue {
+			return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "borrowed receiver is not supported in compound constant assignment")
+		}
+		call := &hir.CallExpr{
+			Pos:        e.Position(),
+			Callee:     e.Compound.Callee,
+			CalleeType: e.Compound.CalleeType,
+			Args:       []hir.Expr{e.Target, e.Value},
+		}
+		if e.Compound.CalleeType != nil {
+			call.Type = e.Compound.CalleeType.Result
+		}
+		result, err = ev.invokeCallValues(call, []hir.ConstValue{old, value})
+		if err != nil {
+			return hir.ConstValue{}, err
+		}
+	default:
+		return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "unsupported compound assignment kind %d", e.Compound.Kind)
+	}
+	if err := ev.writeConstPlace(rootLocal, steps, result, e.Target.Position()); err != nil {
+		return hir.ConstValue{}, err
+	}
+	return hir.ConstValue{Kind: hir.ConstUnit}, nil
+}
+
+func (ev *Evaluator) resolveConstPlace(target hir.Expr) (*hir.Local, []constPlaceStep, error) {
+	switch t := target.(type) {
+	case *hir.LocalRef:
+		if t.Local == nil {
+			return nil, nil, ev.fail(t.Position(), ErrorNotConstant, "assignment target is not a compile-time local")
+		}
+		return t.Local, nil, nil
+	case *hir.FieldExpr:
+		root, steps, err := ev.resolveConstPlace(t.Base)
+		if err != nil {
+			return nil, nil, err
+		}
+		return root, append(steps, constPlaceStep{kind: constPlaceField, index: t.FieldIndex}), nil
+	case *hir.IndexExpr:
+		root, steps, err := ev.resolveConstPlace(t.Base)
+		if err != nil {
+			return nil, nil, err
+		}
+		if t.IsTuple {
+			return root, append(steps, constPlaceStep{kind: constPlaceTuple, index: t.TupleIndex}), nil
+		}
+		indexValue, err := ev.evalExpr(t.Index)
+		if err != nil {
+			return nil, nil, err
+		}
+		if indexValue.Kind != hir.ConstInt || uint64(int(indexValue.Int)) != indexValue.Int {
+			return nil, nil, ev.fail(t.Position(), ErrorType, "array index must be an integer in range")
+		}
+		return root, append(steps, constPlaceStep{kind: constPlaceArray, index: int(indexValue.Int)}), nil
+	default:
+		return nil, nil, ev.fail(target.Position(), ErrorUnsupported, "assignment target %T is not supported in compile-time evaluation", target)
+	}
+}
+
+func constPlaceValueContainer(value *hir.ConstValue, step constPlaceStep, pos reader.Position) (*[]hir.ConstValue, error) {
+	switch step.kind {
+	case constPlaceField:
+		if value.Kind != hir.ConstStruct {
+			return nil, &Error{Pos: pos, Kind: ErrorType, Msg: "field assignment requires a struct value"}
+		}
+	case constPlaceArray:
+		if value.Kind != hir.ConstArray {
+			return nil, &Error{Pos: pos, Kind: ErrorType, Msg: "array index assignment requires an array value"}
+		}
+	case constPlaceTuple:
+		if value.Kind != hir.ConstTuple {
+			return nil, &Error{Pos: pos, Kind: ErrorType, Msg: "tuple index assignment requires a tuple value"}
+		}
+	}
+	if step.index < 0 || step.index >= len(value.Elems) {
+		return nil, &Error{Pos: pos, Kind: ErrorOverflow, Msg: fmt.Sprintf("index %d is out of range", step.index)}
+	}
+	return &value.Elems, nil
+}
+
+func (ev *Evaluator) readConstPlace(local *hir.Local, steps []constPlaceStep, pos reader.Position) (hir.ConstValue, error) {
+	value, ok := ev.lookupLocal(local)
+	if !ok {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
+	}
+	for _, step := range steps {
+		elems, err := constPlaceValueContainer(&value, step, pos)
+		if err != nil {
+			return hir.ConstValue{}, err
+		}
+		value = cloneConstValue((*elems)[step.index])
+	}
+	return value, nil
+}
+
+func (ev *Evaluator) writeConstPlace(local *hir.Local, steps []constPlaceStep, value hir.ConstValue, pos reader.Position) error {
+	root, ok := ev.lookupLocal(local)
+	if !ok {
+		return ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
+	}
+	if len(steps) == 0 {
+		ev.setLocal(local, value)
+		return nil
+	}
+	cur := &root
+	for _, step := range steps {
+		elems, err := constPlaceValueContainer(cur, step, pos)
+		if err != nil {
+			return err
+		}
+		cur = &(*elems)[step.index]
+	}
+	*cur = cloneConstValue(value)
+	ev.setLocal(local, root)
+	return nil
+}
+
 func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
 	pos := e.Position()
 	if e.CalleeValue != nil {
@@ -542,15 +706,6 @@ func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
 	fn, ok := ev.resolveFunc(e.Callee)
 	if !ok || fn == nil {
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` cannot be resolved at compile time", e.Callee.Name)
-	}
-	if fn.External {
-		return hir.ConstValue{}, ev.fail(pos, ErrorExternal, "external function `%s` cannot be called at compile time", e.Callee.Name)
-	}
-	if fn.Body == nil {
-		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` has no body available for compile-time evaluation", e.Callee.Name)
-	}
-	if ev.activeCalls[e.Callee] {
-		return hir.ConstValue{}, ev.fail(pos, ErrorRecursion, "recursive compile-time call to `%s` is not allowed", e.Callee.Name)
 	}
 	if len(e.Args) != len(fn.Params) {
 		return hir.ConstValue{}, ev.fail(pos, ErrorType, "function `%s` expects %d argument(s), found %d", e.Callee.Name, len(fn.Params), len(e.Args))
@@ -568,6 +723,41 @@ func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
 			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "abrupt control flow in call argument")
 		}
 		args[i] = value
+	}
+	return ev.invokeResolvedCall(e, fn, args)
+}
+
+func (ev *Evaluator) invokeCallValues(e *hir.CallExpr, args []hir.ConstValue) (hir.ConstValue, error) {
+	pos := e.Position()
+	if e.CalleeValue != nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "calling function values is not supported in compile-time evaluation")
+	}
+	if e.Callee.IsZero() {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "call has no resolved function")
+	}
+	if ev.resolveFunc == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` cannot be called at compile time", e.Callee.Name)
+	}
+	fn, ok := ev.resolveFunc(e.Callee)
+	if !ok || fn == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` cannot be resolved at compile time", e.Callee.Name)
+	}
+	if len(args) != len(fn.Params) {
+		return hir.ConstValue{}, ev.fail(pos, ErrorType, "function `%s` expects %d argument(s), found %d", e.Callee.Name, len(fn.Params), len(args))
+	}
+	return ev.invokeResolvedCall(e, fn, args)
+}
+
+func (ev *Evaluator) invokeResolvedCall(e *hir.CallExpr, fn *hir.Function, args []hir.ConstValue) (hir.ConstValue, error) {
+	pos := e.Position()
+	if fn.External {
+		return hir.ConstValue{}, ev.fail(pos, ErrorExternal, "external function `%s` cannot be called at compile time", e.Callee.Name)
+	}
+	if fn.Body == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "function `%s` has no body available for compile-time evaluation", e.Callee.Name)
+	}
+	if ev.activeCalls[e.Callee] {
+		return hir.ConstValue{}, ev.fail(pos, ErrorRecursion, "recursive compile-time call to `%s` is not allowed", e.Callee.Name)
 	}
 
 	savedReturning, savedReturnValue := ev.returning, ev.returnValue
@@ -602,52 +792,6 @@ func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
 		return hir.ConstValue{}, err
 	}
 	return result, nil
-}
-
-func (ev *Evaluator) assignTarget(target hir.Expr, value hir.ConstValue) error {
-	switch t := target.(type) {
-	case *hir.LocalRef:
-		if t.Local == nil || !ev.setLocal(t.Local, value) {
-			return ev.fail(t.Position(), ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(t.Local))
-		}
-		return nil
-	case *hir.FieldExpr:
-		base, err := ev.evalExpr(t.Base)
-		if err != nil {
-			return err
-		}
-		if base.Kind != hir.ConstStruct {
-			return ev.fail(t.Position(), ErrorType, "field assignment requires a struct value")
-		}
-		if t.FieldIndex < 0 || t.FieldIndex >= len(base.Elems) {
-			return ev.fail(t.Position(), ErrorType, "field index %d is out of range", t.FieldIndex)
-		}
-		base.Elems[t.FieldIndex] = cloneConstValue(value)
-		return ev.assignTarget(t.Base, base)
-	case *hir.IndexExpr:
-		base, err := ev.evalExpr(t.Base)
-		if err != nil {
-			return err
-		}
-		idx := t.TupleIndex
-		if !t.IsTuple {
-			indexValue, err := ev.evalExpr(t.Index)
-			if err != nil {
-				return err
-			}
-			if indexValue.Kind != hir.ConstInt || uint64(int(indexValue.Int)) != indexValue.Int {
-				return ev.fail(t.Position(), ErrorType, "array index must be an integer in range")
-			}
-			idx = int(indexValue.Int)
-		}
-		if idx < 0 || idx >= len(base.Elems) {
-			return ev.fail(t.Position(), ErrorOverflow, "index %d is out of range", idx)
-		}
-		base.Elems[idx] = cloneConstValue(value)
-		return ev.assignTarget(t.Base, base)
-	default:
-		return ev.fail(target.Position(), ErrorUnsupported, "assignment target %T is not supported in compile-time evaluation", target)
-	}
 }
 
 func localName(local *hir.Local) string {
@@ -859,7 +1003,12 @@ func evalIntOp(op hir.BinaryOp, t types.Int, left, right uint64) (uint64, error)
 		if right >= uint64(t.Bits) {
 			return 0, errShiftRange
 		}
-		res = new(big.Int).Lsh(a, uint(right))
+		// 左移按操作数位宽截断（与运行期补码语义一致），不按有符号范围报溢出。
+		mask := ^uint64(0)
+		if t.Bits < 64 {
+			mask = (uint64(1) << uint(t.Bits)) - 1
+		}
+		return ((left & mask) << uint(right)) & mask, nil
 	case hir.Shr:
 		if right >= uint64(t.Bits) {
 			return 0, errShiftRange
@@ -1080,22 +1229,16 @@ func (ev *Evaluator) evalCast(pos reader.Position, source, target types.Type, va
 			if src.Bits == 32 {
 				d = float64(float32(d))
 			}
-			lower := -math.Ldexp(1, int(dst.Bits-1))
-			if dst.Signed && dst.Bits == 64 {
-				lower = -math.Ldexp(1, 63)
-			} else if dst.Signed {
-				lower = -math.Ldexp(1, int(dst.Bits-1)) - 1
-			}
-			upper := math.Ldexp(1, int(dst.Bits)-1)
-			if !dst.Signed {
-				lower = -1
-				upper = math.Ldexp(1, int(dst.Bits))
-			}
-			if !(d > lower && d < upper) {
+			if math.IsNaN(d) || math.IsInf(d, 0) {
 				return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "float value out of range for %s", target)
 			}
 			truncated := math.Trunc(d)
 			if dst.Signed {
+				lower := -math.Ldexp(1, int(dst.Bits-1))
+				upper := math.Ldexp(1, int(dst.Bits-1))
+				if truncated < lower || truncated >= upper {
+					return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "float value out of range for %s", target)
+				}
 				v := new(big.Int)
 				if truncated < 0 {
 					v.SetInt64(int64(truncated))
@@ -1107,6 +1250,10 @@ func (ev *Evaluator) evalCast(pos reader.Position, source, target types.Type, va
 					return hir.ConstValue{}, ev.fail(pos, classify(err), "%v", err)
 				}
 				return hir.ConstValue{Kind: hir.ConstInt, Int: raw}, nil
+			}
+			upper := math.Ldexp(1, int(dst.Bits))
+			if truncated < 0 || truncated >= upper {
+				return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "float value out of range for %s", target)
 			}
 			return hir.ConstValue{Kind: hir.ConstInt, Int: uint64(truncated)}, nil
 		}

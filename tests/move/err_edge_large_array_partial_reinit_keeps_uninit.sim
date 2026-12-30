@@ -1,0 +1,12 @@
+// 测试内容：边界：超大数组只重新初始化单个元素不能丢弃整体未初始化追踪
+// 期望：编译错误 use-after-move，位置覆盖仍被视作未初始化的元素读取
+//@ error use-after-move
+fn main() {
+    let mut arr: [4097]str
+    let whole = arr
+    let _ = whole
+    arr[0] = "x"
+    let bad: str = ⟦arr[1]⟧
+    let _ = bad
+    {}
+}

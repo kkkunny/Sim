@@ -455,11 +455,32 @@ type CallExpr struct {
 func (*CallExpr) exprNode()                   {}
 func (e *CallExpr) Position() reader.Position { return e.Pos }
 
+// CompoundAssignKind 区分复合赋值的内建数值运算与 trait 运算符调用。
+type CompoundAssignKind uint8
+
+const (
+	CompoundAssignBinary CompoundAssignKind = iota + 1
+	CompoundAssignTrait
+)
+
+// CompoundAssign 描述复合赋值 a op= b 的运算符解析结果。
+// 目标 place 只保存在 AssignExpr.Target 中，不会在 Value 中重复出现；
+// 低下阶段对目标 place 只求值一次，并按 Receiver 适配旧值接收者。
+type CompoundAssign struct {
+	Kind       CompoundAssignKind
+	Op         BinaryOp
+	Callee     SymbolKey
+	CalleeType *types.Function
+	Receiver   ReceiverKind
+}
+
 type AssignExpr struct {
 	Pos        reader.Position
 	Target     Expr
 	Value      Expr
 	TargetType types.Type
+	// Compound 非 nil 表示复合赋值；Value 已按运算符右参数完成适配。
+	Compound *CompoundAssign
 }
 
 func (*AssignExpr) exprNode()                   {}
@@ -687,9 +708,13 @@ func (*TupleLit) exprNode()                   {}
 func (e *TupleLit) Position() reader.Position { return e.Pos }
 
 type StructLit struct {
-	Pos    reader.Position
+	Pos reader.Position
+	// Fields 按类型声明的字段顺序排列（布局顺序）。
 	Fields []Expr
-	Type   types.Type
+	// EvalOrder 给出 Fields 中下标按源码书写顺序求值的次序；
+	// 为空表示按声明顺序 0..len(Fields)-1 求值。
+	EvalOrder []int
+	Type      types.Type
 }
 
 func (*StructLit) exprNode()                   {}

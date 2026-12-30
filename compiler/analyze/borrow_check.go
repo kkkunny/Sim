@@ -2,8 +2,8 @@ package analyze
 
 import (
 	"fmt"
-	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/kkkunny/Sim/compiler/dataflow"
 	"github.com/kkkunny/Sim/compiler/hir"
@@ -46,7 +46,9 @@ func newBorrowState() *borrowState {
 
 func (s *borrowState) clone() *borrowState {
 	if s == nil {
-		return newBorrowState()
+		out := newBorrowState()
+		out.reachable = false
+		return out
 	}
 	out := &borrowState{
 		reachable:  s.reachable,
@@ -128,12 +130,50 @@ func borrowStatesEqual(a, b *borrowState) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.reachable == b.reachable &&
-		reflect.DeepEqual(a.refs, b.refs) &&
-		reflect.DeepEqual(a.active, b.active) &&
-		reflect.DeepEqual(a.holders, b.holders) &&
-		reflect.DeepEqual(a.tempScope, b.tempScope) &&
-		reflect.DeepEqual(a.tempScopes, b.tempScopes)
+	if a.reachable != b.reachable || len(a.refs) != len(b.refs) ||
+		len(a.active) != len(b.active) || len(a.holders) != len(b.holders) ||
+		len(a.tempScope) != len(b.tempScope) || len(a.tempScopes) != len(b.tempScopes) {
+		return false
+	}
+	for local, loans := range a.refs {
+		other := b.refs[local]
+		if len(loans) != len(other) {
+			return false
+		}
+		for id := range loans {
+			if !other[id] {
+				return false
+			}
+		}
+	}
+	for id := range a.active {
+		if !b.active[id] {
+			return false
+		}
+	}
+	for id, holders := range a.holders {
+		other := b.holders[id]
+		if len(holders) != len(other) {
+			return false
+		}
+		for local := range holders {
+			if !other[local] {
+				return false
+			}
+		}
+	}
+	for id, scope := range a.tempScope {
+		other, ok := b.tempScope[id]
+		if !ok || other != scope {
+			return false
+		}
+	}
+	for i, scope := range a.tempScopes {
+		if b.tempScopes[i] != scope {
+			return false
+		}
+	}
+	return true
 }
 
 var borrowLattice = dataflow.Lattice[*borrowState]{
@@ -150,8 +190,9 @@ type borrowLoop struct {
 
 type borrowChecker struct {
 	reporter        *report.Reporter
+	typeCtx         *types.Context
 	live            *liveChecker
-	siteLoan        map[*hir.BorrowExpr]int
+	siteLoan        map[*hir.BorrowExpr]map[string]int
 	infos           map[int]*loanInfo
 	nextLoanID      int
 	nextTempScope   int
@@ -159,8 +200,9 @@ type borrowChecker struct {
 	captureLoan     map[*hir.Capture]int
 	captureLocal    map[*hir.Capture]*hir.Local
 	modeCaptureLoan map[*hir.Capture]int
-	captureSiteLoan map[*hir.Capture]int
+	captureSiteLoan map[*hir.Capture]map[string]int
 	scopes          *lexicalScopes
+	constIdx        map[*hir.IndexExpr]constantIndexResult
 }
 
 type borrowRefValue struct {
@@ -202,13 +244,15 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 		lc.computeFunction(fn)
 		bc := &borrowChecker{
 			reporter:        a.reporter,
+			typeCtx:         a.typeCtx,
 			live:            lc,
-			siteLoan:        make(map[*hir.BorrowExpr]int),
+			siteLoan:        make(map[*hir.BorrowExpr]map[string]int),
 			infos:           make(map[int]*loanInfo),
 			captureLoan:     make(map[*hir.Capture]int),
 			captureLocal:    make(map[*hir.Capture]*hir.Local),
 			modeCaptureLoan: make(map[*hir.Capture]int),
-			captureSiteLoan: make(map[*hir.Capture]int),
+			captureSiteLoan: make(map[*hir.Capture]map[string]int),
+			constIdx:        make(map[*hir.IndexExpr]constantIndexResult),
 		}
 		bc.checkFunction(fn)
 	}
@@ -260,16 +304,49 @@ func (c *borrowChecker) checkFunction(fn *hir.Function) {
 }
 
 func (c *borrowChecker) newLoanInfo(place borrowPlace, mutable bool, parents []int, pos reader.Position) int {
+	return c.newLoanInfoPlaces([]borrowPlace{place}, mutable, parents, pos)
+}
+
+func (c *borrowChecker) newLoanInfoPlaces(places []borrowPlace, mutable bool, parents []int, pos reader.Position) int {
 	c.nextLoanID++
 	id := c.nextLoanID
 	c.infos[id] = &loanInfo{
 		id:      id,
-		places:  []borrowPlace{place},
+		places:  append([]borrowPlace(nil), places...),
 		mutable: mutable,
 		parents: append([]int(nil), parents...),
 		pos:     pos,
 	}
 	return id
+}
+
+func loanSiteSignature(places []borrowPlace, mutable bool, parents map[int]bool) string {
+	parts := make([]string, len(places))
+	for i, p := range places {
+		parts[i] = fmt.Sprintf("%p:%s", p.local, moveStepsKey(p.steps))
+	}
+	sort.Strings(parts)
+	pids := make([]int, 0, len(parents))
+	for id := range parents {
+		pids = append(pids, id)
+	}
+	sort.Ints(pids)
+	var b strings.Builder
+	if mutable {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('|')
+	b.WriteString(strings.Join(parts, ","))
+	b.WriteByte('|')
+	for i, id := range pids {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, "%d", id)
+	}
+	return b.String()
 }
 
 func (c *borrowChecker) pushTempScope(s *borrowState) {
@@ -841,7 +918,7 @@ func (c *borrowChecker) resolvePlace(expr hir.Expr, s *borrowState) borrowPlaceR
 		if e.IsTuple {
 			st := moveStep{kind: moveTupleStep, index: uint64(e.TupleIndex)}
 			step = &st
-		} else if idx, ok := constantArrayIndex(e.Index); ok {
+		} else if idx, ok := c.constantArrayIndex(e); ok {
 			st := moveStep{kind: moveArrayStep, index: idx}
 			step = &st
 		} else {
@@ -908,6 +985,22 @@ func (c *borrowChecker) resolvePlace(expr hir.Expr, s *borrowState) borrowPlaceR
 	default:
 		return borrowPlaceResult{}
 	}
+}
+
+func (c *borrowChecker) constantArrayIndex(e *hir.IndexExpr) (uint64, bool) {
+	if e == nil {
+		return 0, false
+	}
+	if c.constIdx != nil {
+		if cached, ok := c.constIdx[e]; ok {
+			return cached.index, cached.ok
+		}
+	}
+	index, ok := constantArrayIndex(e.Index)
+	if c.constIdx != nil {
+		c.constIdx[e] = constantIndexResult{index: index, ok: ok}
+	}
+	return index, ok
 }
 
 func (c *borrowChecker) expandPlaces(s *borrowState, loans map[int]bool, step moveStep) []borrowPlace {
@@ -1101,7 +1194,12 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			if live, ok := c.live.exprLiveOut[e.Value]; ok && !c.exprIsRef(e.Value) {
 				c.releaseDeadRefs(s, live)
 			}
-			c.checkAssignTarget(e, s, rhs)
+			if e.Compound != nil {
+				// 复合赋值在右值之后求值一次目标 place，读取旧值并写回结果。
+				_ = c.checkPlaceAccess(e.Target, s, accessWrite)
+			} else {
+				c.checkAssignTarget(e, s, rhs)
+			}
 		}
 	case *hir.CallExpr:
 		if e.CalleeValue != nil {
@@ -1138,8 +1236,8 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			_ = c.evalExpr(elem, s)
 		}
 	case *hir.StructLit:
-		for _, field := range e.Fields {
-			_ = c.evalExpr(field, s)
+		for _, idx := range structEvalOrder(e) {
+			_ = c.evalExpr(e.Fields[idx], s)
 		}
 	case *hir.EnumLit:
 		if e.Payload != nil {
@@ -1163,10 +1261,15 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			result.merge(elseVal)
 		}
 	case *hir.MatchExpr:
-		_ = c.evalExpr(e.Scrutinee, s)
+		scrutVal := c.evalExpr(e.Scrutinee, s)
+		var sourceLocal *hir.Local
+		if lr, ok := e.Scrutinee.(*hir.LocalRef); ok {
+			sourceLocal = lr.Local
+		}
 		var armStates []*borrowState
 		for _, arm := range e.Arms {
 			armState := s.clone()
+			c.applyBorrowPattern(arm.Pattern, e.ScrutineeType, scrutVal, sourceLocal, armState)
 			val := borrowRefValue{}
 			if arm.Value != nil {
 				val = c.evalExpr(arm.Value, armState)
@@ -1192,51 +1295,75 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 	return result
 }
 
-func (c *borrowChecker) loanForSite(expr *hir.BorrowExpr, places []borrowPlace, mutable bool, parents map[int]bool) int {
-	if id, ok := c.siteLoan[expr]; ok {
-		info := c.infos[id]
-		if info != nil {
-			for _, p := range places {
-				duplicate := false
-				for _, existing := range info.places {
-					if existing.local == p.local && moveStepsEqual(existing.steps, p.steps) {
-						duplicate = true
-						break
-					}
+// applyBorrowPattern 是 move 模式应用的借用对应物：把匹配到的引用/闭包 loan 绑定到模式局部，
+// 非 Copy 绑定移动时同时从源局部转移其 loan。
+func (c *borrowChecker) applyBorrowPattern(pattern hir.Pattern, typ types.Type, val borrowRefValue, sourceLocal *hir.Local, state *borrowState) bool {
+	if pattern == nil || state == nil {
+		return false
+	}
+	switch p := pattern.(type) {
+	case *hir.WildcardPattern, *hir.LiteralPattern:
+		return false
+	case *hir.BindingPattern:
+		moved := typ != nil && !c.typeCtx.IsCopy(typ)
+		if p.Local != nil {
+			if len(val.loans) > 0 || isRefLocal(p.Local) {
+				if moved && sourceLocal != nil && len(val.loans) > 0 {
+					c.moveOutRefLocal(state, sourceLocal, val.loans)
 				}
-				if !duplicate {
-					info.places = append(info.places, p)
-				}
-			}
-			for pid := range parents {
-				found := false
-				for _, existing := range info.parents {
-					if existing == pid {
-						found = true
-						break
-					}
-				}
-				if !found {
-					info.parents = append(info.parents, pid)
-				}
+				c.transferToLocal(state, p.Local, val.loans, nil)
+			} else if moved {
+				delete(state.refs, p.Local)
 			}
 		}
+		return moved
+	case *hir.TuplePattern:
+		var elemTypes []types.Type
+		if tuple, ok := typ.(*types.Tuple); ok {
+			elemTypes = tuple.Elems
+		}
+		moved := false
+		for i, elem := range p.Elems {
+			var elemType types.Type
+			if i < len(elemTypes) {
+				elemType = elemTypes[i]
+			}
+			if c.applyBorrowPattern(elem, elemType, borrowRefValue{}, nil, state) {
+				moved = true
+			}
+		}
+		return moved
+	case *hir.VariantPattern:
+		if p.Payload == nil {
+			return false
+		}
+		var payloadType types.Type
+		if _, en, ok := types.AsEnum(p.EnumType); ok &&
+			p.VariantIndex >= 0 && p.VariantIndex < len(en.Variants) {
+			payloadType = en.Variants[p.VariantIndex].Type
+		}
+		return c.applyBorrowPattern(p.Payload, payloadType, borrowRefValue{}, nil, state)
+	}
+	return false
+}
+
+func (c *borrowChecker) loanForSite(expr *hir.BorrowExpr, places []borrowPlace, mutable bool, parents map[int]bool) int {
+	key := loanSiteSignature(places, mutable, parents)
+	byKey := c.siteLoan[expr]
+	if byKey == nil {
+		byKey = make(map[string]int)
+		c.siteLoan[expr] = byKey
+	}
+	if id, ok := byKey[key]; ok {
 		return id
 	}
-	id := c.nextLoanID + 1
-	c.nextLoanID = id
-	info := &loanInfo{
-		id:      id,
-		places:  append([]borrowPlace(nil), places...),
-		mutable: mutable,
-		pos:     expr.Position(),
-	}
+	pids := make([]int, 0, len(parents))
 	for pid := range parents {
-		info.parents = append(info.parents, pid)
+		pids = append(pids, pid)
 	}
-	sort.Ints(info.parents)
-	c.infos[id] = info
-	c.siteLoan[expr] = id
+	sort.Ints(pids)
+	id := c.newLoanInfoPlaces(places, mutable, pids, expr.Position())
+	byKey[key] = id
 	return id
 }
 
@@ -1378,46 +1505,21 @@ func (c *borrowChecker) siteLoanForCapture(s *borrowState, cap *hir.Capture, pla
 	if cap == nil || len(places) == 0 {
 		return 0, false
 	}
-	id, exists := c.captureSiteLoan[cap]
-	if !exists {
-		id = c.newLoanInfo(places[0], mutable, nil, pos)
-		c.captureSiteLoan[cap] = id
-		if info := c.infos[id]; info != nil {
-			info.places = append([]borrowPlace(nil), places...)
-			for pid := range parents {
-				info.parents = append(info.parents, pid)
-			}
-			sort.Ints(info.parents)
-		}
-	} else if info := c.infos[id]; info != nil {
-		for _, p := range places {
-			dup := false
-			for _, existing := range info.places {
-				if existing.local == p.local && moveStepsEqual(existing.steps, p.steps) {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				info.places = append(info.places, p)
-			}
-		}
-		for pid := range parents {
-			found := false
-			for _, existing := range info.parents {
-				if existing == pid {
-					found = true
-					break
-				}
-			}
-			if !found {
-				info.parents = append(info.parents, pid)
-			}
-		}
+	key := loanSiteSignature(places, mutable, parents)
+	byKey := c.captureSiteLoan[cap]
+	if byKey == nil {
+		byKey = make(map[string]int)
+		c.captureSiteLoan[cap] = byKey
 	}
-	info := c.infos[id]
-	if info == nil {
-		return id, true
+	id, exists := byKey[key]
+	if !exists {
+		pids := make([]int, 0, len(parents))
+		for pid := range parents {
+			pids = append(pids, pid)
+		}
+		sort.Ints(pids)
+		id = c.newLoanInfoPlaces(places, mutable, pids, pos)
+		byKey[key] = id
 	}
 	lineage := c.loanLineage(parents)
 	lineage[id] = true
@@ -1593,7 +1695,7 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 	if expr == nil || s == nil || !s.reachable {
 		return
 	}
-	exits := dataflow.SolveLoop(borrowLattice, s, expr.Infinite, 64, func(header *borrowState) ([]*borrowState, []*borrowState) {
+	step := func(header *borrowState) ([]*borrowState, []*borrowState) {
 		var exits []*borrowState
 		var backs []*borrowState
 		condState := header.clone()
@@ -1619,6 +1721,19 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 			exits = append(exits, loop.breakStates...)
 		}
 		return exits, backs
-	})
-	*s = *exits
+	}
+	prevReporter := c.reporter
+	c.reporter = report.NewReporter()
+	result := dataflow.SolveLoop(borrowLattice, s, expr.Infinite, maxAnalysisLoopIterations, step)
+	c.reporter = prevReporter
+	if !result.Converged {
+		c.reporter.Report(report.NewError(
+			expr.Position(), report.BorrowConflict,
+			"internal error: borrow analysis did not converge for loop",
+		))
+		*s = *result.Exits
+		return
+	}
+	finalExits, _ := step(result.Header)
+	*s = *joinBorrowStates(finalExits)
 }

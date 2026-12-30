@@ -54,16 +54,8 @@ func (a *Analyzer) isNonPlaceValueName(name string) bool {
 
 // placeRootsGlobal 报告 place 是否以全局变量为根（含字段/元素访问）。
 func placeRootsGlobal(expr hir.Expr) bool {
-	switch e := expr.(type) {
-	case *hir.GlobalRef:
-		return true
-	case *hir.FieldExpr:
-		return !e.AutoDeref && placeRootsGlobal(e.Base)
-	case *hir.IndexExpr:
-		return placeRootsGlobal(e.Base)
-	default:
-		return false
-	}
+	_, ok := unwrapPlaceRoot(expr).(*hir.GlobalRef)
+	return ok
 }
 
 func (a *Analyzer) rejectGlobalBorrow(pos reader.Position, value hir.Expr) bool {

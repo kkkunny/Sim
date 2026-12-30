@@ -178,29 +178,83 @@ func compoundOpInfo(kind token.Kind) (hir.BinaryOp, token.Kind, string, string, 
 	}
 }
 
-func (a *Analyzer) buildCompoundAssignValue(e *ast.AssignExpr, target hir.Expr, targetType types.Type, rhs hir.Expr, rhsType types.Type) hir.Expr {
+// buildCompoundAssign 解析复合赋值的运算符并完成右侧参数适配。
+// 目标 place 只由调用方分析一次；这里只记录运算符与接收者适配信息，不将目标表达式嵌入值中。
+func (a *Analyzer) buildCompoundAssign(e *ast.AssignExpr, target hir.Expr, targetType types.Type, rhs hir.Expr, rhsType types.Type) (*hir.CompoundAssign, hir.Expr) {
 	op, baseKind, traitName, methodName, ok := compoundOpInfo(e.Op.Kind)
 	if !ok {
-		return nil
+		return nil, rhs
 	}
 	if !types.Equal(targetType, rhsType) {
 		a.reportBinaryTypeMismatch(&ast.BinaryExpr{Left: e.Target, Op: e.Op, Right: e.Value}, targetType, rhsType,
 			"operator `%s` requires operands of the same type, found `%s` and `%s`", e.Op.Text, targetType, rhsType)
-		return nil
+		return nil, rhs
 	}
 	switch targetType.(type) {
 	case types.Int:
-		return &hir.BinaryExpr{Pos: e.Position(), Op: op, Left: target, Right: rhs, Type: targetType, OperandType: targetType}
+		return &hir.CompoundAssign{Kind: hir.CompoundAssignBinary, Op: op}, rhs
 	case types.Float:
 		if op == hir.BitAnd || op == hir.BitOr || op == hir.BitXor || op == hir.Shl || op == hir.Shr {
 			a.reportBinaryTypeMismatch(&ast.BinaryExpr{Left: e.Target, Op: e.Op, Right: e.Value}, targetType, rhsType,
 				"operator `%s` requires integer operands, found `%s` and `%s`", e.Op.Text, targetType, rhsType)
-			return nil
+			return nil, rhs
 		}
-		return &hir.BinaryExpr{Pos: e.Position(), Op: op, Left: target, Right: rhs, Type: targetType, OperandType: targetType}
+		return &hir.CompoundAssign{Kind: hir.CompoundAssignBinary, Op: op}, rhs
 	default:
 		bin := &ast.BinaryExpr{Left: e.Target, Op: token.Token{Kind: baseKind, Text: e.Op.Text, Pos: e.Op.Pos}, Right: e.Value}
-		call, _ := a.buildTraitOperatorCall(bin, traitName, methodName, target, rhs, targetType, rhsType)
-		return call
+		trait := a.builtinTrait(traitName)
+		impl := a.findTraitImpl(trait, targetType)
+		if impl == nil {
+			a.reportBinaryTypeMismatch(bin, targetType, rhsType,
+				"operator `%s` requires type `%s` to implement trait `%s`", e.Op.Text, targetType, traitName)
+			return nil, rhs
+		}
+		method := impl.Methods[methodName]
+		if method == nil {
+			a.reportBinaryTypeMismatch(bin, targetType, rhsType,
+				"trait `%s` has no concrete `%s` method for `%s`", traitName, methodName, targetType)
+			return nil, rhs
+		}
+		if len(method.Fn.Params) < 2 {
+			a.reportBinaryTypeMismatch(bin, targetType, rhsType,
+				"trait `%s` operator method `%s` requires two parameters", traitName, methodName)
+			return nil, rhs
+		}
+		switch method.Receiver {
+		case hir.ReceiverValue:
+			if _, isRef := targetType.(*types.Ref); isRef {
+				a.reporter.Report(report.NewError(
+					e.Position(), report.InvalidReceiver,
+					"cannot move receiver of type `%s` out of a reference", targetType,
+				).WithHelp("use a method with a `&Self` or `&mut Self` receiver"))
+				return nil, rhs
+			}
+		case hir.ReceiverShared:
+			if a.rejectGlobalBorrow(e.Target.Position(), target) {
+				return nil, rhs
+			}
+		case hir.ReceiverMutable:
+			if !a.isMutableHIRPlace(target) {
+				a.reporter.Report(report.NewError(
+					e.Position(), report.InvalidReceiver,
+					"cannot call a `&mut self` method on an immutable place",
+				).WithHelp("declare the receiver binding with `let mut` or pass a `&mut` reference"))
+				return nil, rhs
+			}
+			if a.rejectGlobalBorrow(e.Target.Position(), target) {
+				return nil, rhs
+			}
+		}
+		rhsArg, ok := a.adaptParam(e.Value, rhs, rhsType, method.Fn.Params[1].Local.Type)
+		if !ok {
+			return nil, rhs
+		}
+		return &hir.CompoundAssign{
+			Kind:       hir.CompoundAssignTrait,
+			Op:         op,
+			Callee:     method.Fn.Key(),
+			CalleeType: a.functionTypeOf(method.Fn),
+			Receiver:   method.Receiver,
+		}, rhsArg
 	}
 }

@@ -1,0 +1,32 @@
+// 测试内容：边界：非 Copy Drop 类型的复合赋值把旧值移动进运算符而不是重复析构
+// 期望：编译并运行成功
+//@ run
+let mut drops: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        drops = drops + 1
+    }
+}
+
+impl Add for Guard {
+    fn add(self: Self, rhs: Self) -> Self {
+        return Guard { id: self.id + rhs.id }
+    }
+}
+
+fn main() {
+    let mut g = Guard { id: 1 }
+    g += Guard { id: 2 }
+    let ok: bool = g.id == 3 && drops == 2
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}
