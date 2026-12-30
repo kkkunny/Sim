@@ -56,12 +56,19 @@ func (a *Analyzer) hasNamedType(name string) bool {
 }
 
 func (a *Analyzer) isEnumPath(path []token.Token) bool {
-	switch len(path) {
-	case 2:
+	switch {
+	case len(path) == 2:
 		return a.hasNamedType(path[0].Text) || prelude.IsBuiltinTypeName(path[0].Text) ||
 			(prelude.IsGenericName(path[0].Text) && !a.hasNamedType(path[0].Text))
-	case 3:
-		_, ok := a.imports[path[0].Text]
+	case len(path) >= 3:
+		exp, typeTok, _, ok := a.resolveExternalEnumPath(path)
+		if !ok || exp == nil {
+			return false
+		}
+		if _, ok := exp.Types[typeTok.Text]; ok {
+			return true
+		}
+		_, ok = exp.GenericTypes[typeTok.Text]
 		return ok
 	default:
 		return false
@@ -241,38 +248,47 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 			return enumVariantRef{}, false
 		}
 		variantTok = path[1]
-	case 3:
-		exp, ok := a.imports[path[0].Text]
+	default:
+		exp, typeTok, variant, ok := a.resolveExternalEnumPath(path)
 		if !ok {
 			a.reporter.Report(report.NewError(
-				pos, report.UnknownPath,
-				"unknown package alias `%s`", path[0].Text,
+				pathPosition(path), report.UnknownPath,
+				"unknown package path `%s`", joinTokenText(path[:len(path)-2], "::"),
 			))
 			return enumVariantRef{}, false
 		}
-		decl, ok := exp.Types[path[1].Text]
+		if tmpl, ok := exp.GenericTypes[typeTok.Text]; ok && tmpl != nil {
+			if tmpl.decl != nil && !tmpl.decl.Pub {
+				a.reporter.Report(report.NewError(
+					pathPosition(path[:len(path)-1]), report.PrivateItem,
+					"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+				).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+				return enumVariantRef{}, false
+			}
+			// 泛型枚举路径由 genericEnumTemplateForPath 处理；到此处说明它不是枚举模板。
+			return enumVariantRef{}, false
+		}
+		decl, ok := exp.Types[typeTok.Text]
 		if !ok {
 			diag := report.NewError(
-				pathPosition(path[:2]), report.UnknownPath,
-				"package `%s` has no type `%s`", exp.Path, path[1].Text,
+				pathPosition(path[:len(path)-1]), report.UnknownPath,
+				"package `%s` has no type `%s`", exp.Path, typeTok.Text,
 			)
 			names := mapKeys(exp.Types)
-			a.addDidYouMean(diag, path[1].Text, names)
+			a.addDidYouMean(diag, typeTok.Text, names)
 			addAvailableNames(diag, "types in this package", names)
 			a.reporter.Report(diag)
 			return enumVariantRef{}, false
 		}
 		if !decl.Pub {
 			a.reporter.Report(report.NewError(
-				pathPosition(path[:2]), report.PrivateItem,
-				"type `%s` in package `%s` is private", path[1].Text, exp.Path,
+				pathPosition(path[:len(path)-1]), report.PrivateItem,
+				"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
 			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
 			return enumVariantRef{}, false
 		}
 		enumType = decl.Type
-		variantTok = path[2]
-	default:
-		return enumVariantRef{}, false
+		variantTok = variant
 	}
 
 	_, en, ok := types.AsEnum(enumType)
@@ -304,23 +320,10 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 	}, true
 }
 
-// findExternalEnumPath 将 `pkg::...::Type::Variant` 拆为外部包导出表与类型/变体 token。
+// findExternalEnumPath 将 `pkg::...::Type::Variant`（含单段包路径与 import 别名）
+// 拆为外部包导出表与类型/变体 token。
 func (a *Analyzer) findExternalEnumPath(path []token.Token) (*packageExports, token.Token, token.Token, bool) {
-	if len(path) < 4 {
-		return nil, token.Token{}, token.Token{}, false
-	}
-	for p := len(path) - 2; p >= 1; p-- {
-		pkgPath := strings.Join(tokenTexts(path[:p]), "/")
-		exp, exists := a.projectPackages[pkgPath]
-		if !exists {
-			continue
-		}
-		if len(path)-p != 2 {
-			return nil, token.Token{}, token.Token{}, false
-		}
-		return exp, path[p], path[p+1], true
-	}
-	return nil, token.Token{}, token.Token{}, false
+	return a.resolveExternalEnumPath(path)
 }
 
 func (a *Analyzer) resolveExternalEnumVariantRef(exp *packageExports, typeTok, variantTok token.Token, pos reader.Position) (enumVariantRef, bool) {
@@ -406,7 +409,10 @@ func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr, expected types.Ty
 	if a.isPreludeEnumPath(expr.Path) {
 		return a.analyzePreludeVariantValue(expr, expected)
 	}
-	if tmpl := a.genericEnumTemplateForPath(expr.Path); tmpl != nil {
+	if tmpl, matched := a.genericEnumTemplateForPath(expr.Path); matched {
+		if tmpl == nil {
+			return nil, nil
+		}
 		return a.analyzeGenericEnumVariantValue(expr, tmpl, expected)
 	}
 	ref, ok := a.resolveEnumVariantPath(expr.Path, expr.Position())
@@ -432,7 +438,10 @@ func (a *Analyzer) analyzeEnumConstruction(expr *ast.CallExpr, path []token.Toke
 	if a.isPreludeEnumPath(path) {
 		return a.analyzePreludeConstruction(expr, path, expected)
 	}
-	if tmpl := a.genericEnumTemplateForPath(path); tmpl != nil {
+	if tmpl, matched := a.genericEnumTemplateForPath(path); matched {
+		if tmpl == nil {
+			return nil, nil
+		}
 		return a.analyzeGenericEnumConstruction(expr, path, tmpl, typeArgs, expected)
 	}
 	ref, ok := a.resolveEnumVariantPath(path, expr.Position())

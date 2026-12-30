@@ -1,7 +1,8 @@
 // 测试内容：@opaque 属性不接受参数
-// 期望：编译错误 invalid-attribute-argument，位置覆盖参数
+// 期望：编译错误 invalid-attribute-argument 与 missing-type-body，分别覆盖参数与类型名
 //@ error invalid-attribute-argument
+//@ error missing-type-body
 @opaque(⟦x⟧)
-type Handle
+type ⟦Handle⟧
 
 fn main() {}

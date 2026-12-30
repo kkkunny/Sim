@@ -55,12 +55,18 @@ func syntheticPreludeGenericTrait(a *Analyzer, name string) *genericTrait {
 	for i := range params {
 		params[i] = &ast.TypeParam{Name: builtinToken("T")}
 	}
+	decl := &ast.TraitDecl{
+		Pub:        true,
+		Name:       builtinToken(name),
+		TypeParams: params,
+	}
 	return &genericTrait{
 		owner:       a,
 		name:        name,
 		params:      params,
 		packagePath: prelude.PackagePath,
 		builtin:     true,
+		decl:        decl,
 	}
 }
 

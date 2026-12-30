@@ -1,0 +1,6 @@
+use lib::api
+
+fn main() {
+    let x = ⟦lib::api::Secret⟧::<i32>::B(3)
+    let _ = x
+}

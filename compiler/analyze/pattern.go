@@ -224,13 +224,11 @@ func (a *Analyzer) analyzeVariantPattern(pattern *ast.VariantPattern, expected t
 	}
 	var ref enumVariantRef
 	var ok bool
-	if tmpl := a.genericEnumTemplateForPath(pattern.Path); tmpl != nil {
-		ref, ok = a.resolveGenericEnumVariantPath(tmpl, pattern.Path, expected, pattern.Position())
-	} else if exp, typeTok, variantTok, found := a.findExternalEnumPath(pattern.Path); found {
-		ref, ok = a.resolveExternalEnumVariantRef(exp, typeTok, variantTok, pattern.Position())
-		if ok && ref.genericTemplate != nil {
-			ref, ok = a.resolveGenericEnumVariantPath(ref.genericTemplate, pattern.Path, expected, pattern.Position())
+	if tmpl, matched := a.genericEnumTemplateForPath(pattern.Path); matched {
+		if tmpl == nil {
+			return nil, false
 		}
+		ref, ok = a.resolveGenericEnumVariantPath(tmpl, pattern.Path, expected, pattern.Position())
 	} else {
 		ref, ok = a.resolveEnumVariantPath(pattern.Path, pattern.Position())
 	}

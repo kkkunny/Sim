@@ -211,6 +211,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 		rawKey := Key(v)
 		if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
 			visiting[t] = existing
+			c.mergeNominalUnderlying(existing, v, visiting)
 			return existing
 		}
 		n := &Nominal{PackagePath: v.PackagePath, Name: v.Name}
@@ -219,11 +220,60 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 		key := Key(n)
 		if existing, ok := c.nominals[key]; ok && Key(existing) == key {
 			visiting[t] = existing
+			c.mergeNominalUnderlying(existing, v, visiting)
 			return existing
 		}
 		c.nominals[key] = n
 		c.mark(n)
+		c.mergeNominalUnderlying(n, v, visiting)
 		return n
+	case *Struct:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		ns := &Struct{PackagePath: v.PackagePath, Fields: make([]StructField, len(v.Fields))}
+		visiting[t] = ns
+		changed := false
+		for i, field := range v.Fields {
+			ns.Fields[i] = field
+			fieldType := c.internalize(field.Type, visiting)
+			ns.Fields[i].Type = fieldType
+			if fieldType != field.Type {
+				changed = true
+			}
+		}
+		if !changed {
+			return v
+		}
+		return ns
+	case *Enum:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		ne := &Enum{PackagePath: v.PackagePath, Variants: make([]EnumVariant, len(v.Variants)), TagBits: v.TagBits}
+		visiting[t] = ne
+		changed := false
+		for i, variant := range v.Variants {
+			ne.Variants[i] = variant
+			if variant.Type == nil {
+				continue
+			}
+			variantType := c.internalize(variant.Type, visiting)
+			ne.Variants[i].Type = variantType
+			if variantType != variant.Type {
+				changed = true
+			}
+		}
+		if !changed {
+			return v
+		}
+		return ne
 	case *Tuple:
 		if v == nil {
 			return t
@@ -362,9 +412,36 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 		c.projections[key] = p
 		c.mark(p)
 		return p
+	case *ConstArg:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		if v.ValueType == nil {
+			return v
+		}
+		canonicalType := c.internalize(v.ValueType, visiting)
+		if canonicalType == v.ValueType {
+			return v
+		}
+		out := &ConstArg{Value: v.Value, ValueType: canonicalType}
+		visiting[t] = out
+		return out
 	default:
 		return t
 	}
+}
+
+// mergeNominalUnderlying 在规范化外部/手工副本时保留名义类型的底层定义元数据：
+// 新建规范实例会复制输入的 Underlying；命中已有实例时仅在其缺少 Underlying 时补齐，
+// 不覆盖已有定义。Underlying 内部引用通过 visiting 映射到规范实例，避免丢失递归环。
+func (c *Context) mergeNominalUnderlying(dst, src *Nominal, visiting map[Type]Type) {
+	if dst == nil || src == nil || src.Underlying == nil || dst.Underlying != nil {
+		return
+	}
+	dst.Underlying = c.internalize(src.Underlying, visiting)
 }
 
 // Canonical 返回类型在当前上下文中的规范驻留形式；nil、标量与非驻留聚合类型原样返回，

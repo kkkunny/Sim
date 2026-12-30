@@ -1,0 +1,804 @@
+package analyze
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+// buildTypePatternQuiet 在模板校验阶段推测性地构造模式类型，避免与已完成的
+// 结构校验重复报告诊断。
+func (a *Analyzer) buildTypePatternQuiet(gi *genericImpl, expr ast.TypeExpr) types.Type {
+	if a == nil || gi == nil || expr == nil {
+		return nil
+	}
+	saved := a.reporter
+	a.reporter = report.NewReporter()
+	defer func() { a.reporter = saved }()
+	return a.buildTypePattern(expr, gi.subst, constParamsMap(gi.params))
+}
+
+func (a *Analyzer) validationTraitImpl(gi *genericImpl) *hir.TraitImpl {
+	if gi == nil {
+		return nil
+	}
+	impl := &hir.TraitImpl{
+		SelfType:   gi.target,
+		AssocTypes: make(map[string]types.Type),
+	}
+	for _, item := range gi.decl.Items {
+		it, ok := item.(*ast.ImplAssocType)
+		if !ok || it.Value == nil {
+			continue
+		}
+		if value := a.buildTypePatternQuiet(gi, it.Value); value != nil {
+			impl.AssocTypes[it.Name.Text] = value
+		}
+	}
+	return impl
+}
+
+func (a *Analyzer) validationTraitContext(gi *genericImpl) *hir.Trait {
+	if gi == nil {
+		return nil
+	}
+	if gi.trait != nil {
+		return gi.trait
+	}
+	if gi.traitTmpl != nil {
+		return &hir.Trait{
+			Name:        gi.traitTmpl.name,
+			PackagePath: gi.traitTmpl.packagePath,
+			Pub:         gi.traitTmpl.builtin || (gi.traitTmpl.decl != nil && gi.traitTmpl.decl.Pub),
+			GenericArgs: append([]types.Type(nil), gi.traitArgs...),
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) substituteTraitFunction(fn *hir.Function, selfType types.Type, impl *hir.TraitImpl) *hir.Function {
+	if fn == nil {
+		return nil
+	}
+	out := &hir.Function{
+		Name:           fn.Name,
+		NamePos:        fn.NamePos,
+		PackagePath:    fn.PackagePath,
+		ExplicitResult: fn.ExplicitResult,
+		Result:         a.substituteTraitType(fn.Result, selfType, impl),
+		Pos:            fn.Pos,
+		DisplayName:    fn.DisplayName,
+	}
+	out.Params = make([]*hir.Param, len(fn.Params))
+	for i, param := range fn.Params {
+		if param == nil {
+			continue
+		}
+		local := &hir.Local{Name: param.Local.Name, Pos: param.Local.Pos, Mutable: param.Local.Mutable}
+		local.Type = a.substituteTraitType(param.Local.Type, selfType, impl)
+		out.Params[i] = &hir.Param{Local: local, Pos: param.Pos}
+	}
+	return out
+}
+
+// expectedGenericImplTraitMethod 返回 trait 声明中方法在模板上下文下的期望签名。
+// found 表示 trait 是否有该方法；ok 表示签名解析成功（含泛型方法参数个数匹配）。
+func (a *Analyzer) expectedGenericImplTraitMethod(gi *genericImpl, name string, dummies []types.Type, tempTrait *hir.Trait, tempImpl *hir.TraitImpl) (*hir.Function, hir.ReceiverKind, bool, bool) {
+	if gi == nil {
+		return nil, hir.ReceiverNone, false, true
+	}
+	if gi.traitTmpl != nil {
+		tmpl := gi.traitTmpl
+		if tmpl.builtin {
+			args := append([]types.Type(nil), gi.traitArgs...)
+			if len(args) != len(tmpl.params) {
+				args = make([]types.Type, len(tmpl.params))
+				for i := range args {
+					args[i] = types.SelfType
+				}
+			}
+			inst := prelude.BuiltinGenericTrait(tmpl.name, args)
+			if inst == nil {
+				return nil, hir.ReceiverNone, false, true
+			}
+			for _, tm := range inst.Methods {
+				if tm == nil || tm.Fn == nil || tm.Fn.Name != name {
+					continue
+				}
+				if len(dummies) != 0 {
+					return nil, hir.ReceiverNone, true, false
+				}
+				return a.substituteTraitFunction(tm.Fn, gi.target, tempImpl), tm.Receiver, true, true
+			}
+			return nil, hir.ReceiverNone, false, true
+		}
+		if tmpl.decl == nil {
+			return nil, hir.ReceiverNone, false, true
+		}
+		var methodDecl *ast.FnDecl
+		for _, item := range tmpl.decl.Items {
+			tm, ok := item.(*ast.TraitMethod)
+			if ok && tm.Decl != nil && tm.Decl.Name.Text == name {
+				methodDecl = tm.Decl
+				break
+			}
+		}
+		if methodDecl == nil {
+			return nil, hir.ReceiverNone, false, true
+		}
+		if len(methodDecl.TypeParams) != len(dummies) {
+			return nil, hir.ReceiverNone, true, false
+		}
+		subst := make(map[string]types.Type, len(tmpl.params)+len(methodDecl.TypeParams))
+		for i, p := range tmpl.params {
+			if i < len(gi.traitArgs) {
+				subst[p.Name.Text] = gi.traitArgs[i]
+			}
+		}
+		for i, p := range methodDecl.TypeParams {
+			subst[p.Name.Text] = dummies[i]
+		}
+		fn, recv, ok := a.resolveGenericMethodSignature(tmpl.owner, methodDecl, tempTrait, tempImpl, gi.target, subst)
+		return fn, recv, true, ok
+	}
+	if gi.trait != nil {
+		if sym, ok := a.traitSymbols[gi.trait.Name]; ok && sym != nil && sym.hir == gi.trait && sym.decl != nil {
+			for _, item := range sym.decl.Items {
+				tm, ok := item.(*ast.TraitMethod)
+				if !ok || tm.Decl == nil || tm.Decl.Name.Text != name {
+					continue
+				}
+				if len(tm.Decl.TypeParams) != len(dummies) {
+					return nil, hir.ReceiverNone, true, false
+				}
+				subst := make(map[string]types.Type, len(tm.Decl.TypeParams))
+				for i, p := range tm.Decl.TypeParams {
+					subst[p.Name.Text] = dummies[i]
+				}
+				fn, recv, ok := a.resolveGenericMethodSignature(a, tm.Decl, tempTrait, tempImpl, gi.target, subst)
+				return fn, recv, true, ok
+			}
+			return nil, hir.ReceiverNone, false, true
+		}
+		if gm := a.findTraitGenericTemplateForMethod(gi.trait, name); gm != nil {
+			if len(gm.decl.TypeParams) != len(dummies) {
+				return nil, hir.ReceiverNone, true, false
+			}
+			subst := copyTypeSubst(gm.baseSubst)
+			for i, p := range gm.decl.TypeParams {
+				subst[p.Name.Text] = dummies[i]
+			}
+			fn, recv, ok := a.resolveGenericMethodSignature(gm.owner, gm.decl, gi.trait, tempImpl, gi.target, subst)
+			return fn, recv, true, ok
+		}
+		for _, tm := range gi.trait.Methods {
+			if tm == nil || tm.Fn == nil || tm.Fn.Name != name {
+				continue
+			}
+			if len(dummies) != 0 {
+				return nil, hir.ReceiverNone, true, false
+			}
+			return a.substituteTraitFunction(tm.Fn, gi.target, tempImpl), tm.Receiver, true, true
+		}
+		return nil, hir.ReceiverNone, false, true
+	}
+	return nil, hir.ReceiverNone, false, true
+}
+
+func (a *Analyzer) resolveGenericImplFnSignature(gi *genericImpl, decl *ast.FnDecl, trait *hir.Trait, tempImpl *hir.TraitImpl, dummies []types.Type) (*hir.Function, hir.ReceiverKind, bool) {
+	if gi == nil || decl == nil {
+		return nil, hir.ReceiverNone, false
+	}
+	subst := copyTypeSubst(gi.subst)
+	for i, p := range decl.TypeParams {
+		if i < len(dummies) {
+			subst[p.Name.Text] = dummies[i]
+		}
+	}
+	return a.resolveGenericMethodSignature(gi.owner, decl, trait, tempImpl, gi.target, subst)
+}
+
+func genericImplFnSignatureEqual(expected, actual *hir.Function) bool {
+	if expected == nil || actual == nil {
+		return expected == actual
+	}
+	if len(expected.Params) != len(actual.Params) {
+		return false
+	}
+	if !types.Equal(expected.Result, actual.Result) {
+		return false
+	}
+	for i := range expected.Params {
+		if expected.Params[i] == nil || actual.Params[i] == nil {
+			if expected.Params[i] != actual.Params[i] {
+				return false
+			}
+			continue
+		}
+		if !types.Equal(expected.Params[i].Local.Type, actual.Params[i].Local.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Analyzer) validateGenericImplMethodSignature(gi *genericImpl, nameTok token.Token, decl *ast.FnDecl, tempTrait *hir.Trait, tempImpl *hir.TraitImpl) {
+	dummies := dummyMethodTypeArgs(a.typeCtx, len(decl.TypeParams))
+	mark := a.reporter.Mark()
+	expected, expectedRecv, found, ok := a.expectedGenericImplTraitMethod(gi, nameTok.Text, dummies, tempTrait, tempImpl)
+	if !found {
+		return
+	}
+	if !ok {
+		if !mark.Changed() {
+			a.reporter.Report(report.NewError(
+				nameTok.Pos, report.TraitSignatureMismatch,
+				"method `%s` signature does not match trait `%s`", nameTok.Text, gi.traitName(),
+			).WithHelp("match the parameter and return types declared in the trait"))
+		}
+		return
+	}
+	actual, actualRecv, actualOK := a.resolveGenericImplFnSignature(gi, decl, tempTrait, tempImpl, dummies)
+	if !actualOK {
+		return
+	}
+	if mark.Changed() {
+		return
+	}
+	if actualRecv != expectedRecv {
+		a.reporter.Report(report.NewError(
+			nameTok.Pos, report.TraitSignatureMismatch,
+			"method `%s` has receiver kind `%s`, but trait `%s` requires `%s`",
+			nameTok.Text, receiverKindName(actualRecv), gi.traitName(), receiverKindName(expectedRecv),
+		).WithHelp("match the receiver declared in the trait"))
+		return
+	}
+	if !genericImplFnSignatureEqual(expected, actual) {
+		a.reporter.Report(report.NewError(
+			nameTok.Pos, report.TraitSignatureMismatch,
+			"method `%s` signature does not match trait `%s`", nameTok.Text, gi.traitName(),
+		).WithHelp("match the parameter and return types declared in the trait"))
+	}
+}
+
+func (a *Analyzer) resolveTypeInImplContext(owner *Analyzer, expr ast.TypeExpr, subst map[string]types.Type, trait *hir.Trait, impl *hir.TraitImpl, self types.Type) types.Type {
+	if owner == nil || expr == nil {
+		return nil
+	}
+	savedSubst := owner.typeSubst
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	owner.typeSubst = subst
+	owner.currentTrait = trait
+	owner.currentImpl = impl
+	owner.implSelf = self
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+	}()
+	return owner.resolveTypeExprAt(expr, typePosForbidden)
+}
+
+func (a *Analyzer) expectedGenericImplTraitConstType(gi *genericImpl, name string, tempTrait *hir.Trait, tempImpl *hir.TraitImpl) (types.Type, bool) {
+	if gi == nil {
+		return nil, false
+	}
+	if gi.traitTmpl != nil {
+		tmpl := gi.traitTmpl
+		if tmpl.builtin || tmpl.decl == nil {
+			return nil, false
+		}
+		var constDecl *ast.TraitConst
+		for _, item := range tmpl.decl.Items {
+			tc, ok := item.(*ast.TraitConst)
+			if ok && tc.Name.Text == name {
+				constDecl = tc
+				break
+			}
+		}
+		if constDecl == nil {
+			return nil, false
+		}
+		subst := make(map[string]types.Type, len(tmpl.params))
+		for i, p := range tmpl.params {
+			if i < len(gi.traitArgs) {
+				subst[p.Name.Text] = gi.traitArgs[i]
+			}
+		}
+		return a.resolveTypeInImplContext(tmpl.owner, constDecl.Type, subst, tempTrait, tempImpl, gi.target), true
+	}
+	if gi.trait != nil {
+		if sym, ok := a.traitSymbols[gi.trait.Name]; ok && sym != nil && sym.hir == gi.trait && sym.decl != nil {
+			for _, item := range sym.decl.Items {
+				tc, ok := item.(*ast.TraitConst)
+				if !ok || tc.Name.Text != name {
+					continue
+				}
+				return a.resolveTypeInImplContext(a, tc.Type, nil, tempTrait, tempImpl, gi.target), true
+			}
+			return nil, false
+		}
+		for _, tc := range gi.trait.AssocConsts {
+			if tc != nil && tc.Name == name {
+				return a.substituteTraitType(tc.Type, gi.target, tempImpl), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (a *Analyzer) validateGenericImplConstSignature(gi *genericImpl, it *ast.ImplConst, tempTrait *hir.Trait, tempImpl *hir.TraitImpl) {
+	if it == nil || it.Type == nil {
+		return
+	}
+	expected, found := a.expectedGenericImplTraitConstType(gi, it.Name.Text, tempTrait, tempImpl)
+	if !found || expected == nil {
+		return
+	}
+	mark := a.reporter.Mark()
+	actual := a.resolveTypeInImplContext(gi.owner, it.Type, gi.subst, tempTrait, tempImpl, gi.target)
+	if actual == nil || mark.Changed() {
+		return
+	}
+	if !types.Equal(actual, expected) {
+		a.reporter.Report(report.NewError(
+			it.Type.Position(), report.TraitSignatureMismatch,
+			"associated constant `%s` has type `%s`, expected `%s`", it.Name.Text, actual, expected,
+		).WithHelp("match the type declared in the trait"))
+	}
+}
+
+// genericImplAssocBounds 返回泛型 impl 模板所针对 trait 的关联类型约束（泛型 trait
+// 会按实现中给出的 trait 实参做替换），用于模板登记后的静态约束检查。
+func (a *Analyzer) genericImplAssocBounds(gi *genericImpl) map[string][]hir.TraitKey {
+	if gi == nil {
+		return nil
+	}
+	if gi.trait != nil {
+		trait := a.traitByKey(gi.trait.Key())
+		if trait == nil {
+			trait = gi.trait
+		}
+		out := make(map[string][]hir.TraitKey)
+		for _, assoc := range trait.AssocTypes {
+			if assoc != nil && len(assoc.Bounds) > 0 {
+				out[assoc.Name] = assoc.Bounds
+			}
+		}
+		return out
+	}
+	tmpl := gi.traitTmpl
+	if tmpl == nil || tmpl.builtin || tmpl.decl == nil || tmpl.owner == nil {
+		return nil
+	}
+	owner := tmpl.owner
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for i, p := range tmpl.params {
+		if i < len(gi.traitArgs) {
+			subst[p.Name.Text] = gi.traitArgs[i]
+		}
+	}
+	savedSubst := owner.typeSubst
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	owner.typeSubst = subst
+	owner.currentTrait = a.validationTraitContext(gi)
+	owner.currentImpl = a.validationTraitImpl(gi)
+	owner.implSelf = gi.target
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+	}()
+	out := make(map[string][]hir.TraitKey)
+	for _, item := range tmpl.decl.Items {
+		at, ok := item.(*ast.TraitAssocType)
+		if !ok || len(at.Bounds) == 0 {
+			continue
+		}
+		var bounds []hir.TraitKey
+		for _, ref := range at.Bounds {
+			if ref == nil {
+				continue
+			}
+			if trait := owner.resolveTraitRef(ref); trait != nil {
+				bounds = append(bounds, trait.Key())
+			}
+		}
+		if len(bounds) > 0 {
+			out[at.Name.Text] = bounds
+		}
+	}
+	return out
+}
+
+func zeroConstValue(typ types.Type) types.ConstValue {
+	switch types.Underlying(typ).(type) {
+	case types.Bool:
+		return types.ConstValue{Kind: types.ConstBool}
+	case types.Float:
+		return types.ConstValue{Kind: types.ConstFloat}
+	case types.Str:
+		return types.ConstValue{Kind: types.ConstStr}
+	default:
+		return types.ConstValue{Kind: types.ConstInt}
+	}
+}
+
+func (a *Analyzer) genericImplParamHasCopyBound(gi *genericImpl, param *ast.TypeParam) bool {
+	if gi == nil || param == nil {
+		return false
+	}
+	for _, ref := range param.Bounds {
+		if a.traitRefIsCopy(gi, ref) {
+			return true
+		}
+	}
+	for _, constraint := range gi.where {
+		if constraint == nil || !typeExprIsNamedParam(constraint.Type, param.Name.Text) {
+			continue
+		}
+		for _, ref := range constraint.Bounds {
+			if a.traitRefIsCopy(gi, ref) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func typeExprIsNamedParam(expr ast.TypeExpr, name string) bool {
+	switch e := expr.(type) {
+	case *ast.TypeName:
+		return len(e.Args) == 0 && e.Name.Text == name
+	case *ast.TypePath:
+		return len(e.Segments) == 1 && len(e.Args) == 0 && e.Segments[0].Text == name
+	default:
+		return false
+	}
+}
+
+func (a *Analyzer) traitRefIsCopy(gi *genericImpl, ref *ast.TraitRef) bool {
+	if gi == nil || gi.owner == nil || ref == nil || len(ref.Segments) == 0 {
+		return false
+	}
+	if ref.Segments[len(ref.Segments)-1].Text != "Copy" {
+		return false
+	}
+	savedSubst := gi.owner.typeSubst
+	gi.owner.typeSubst = nil
+	trait := gi.owner.resolveTraitRef(ref)
+	gi.owner.typeSubst = savedSubst
+	return trait != nil && isCopyTrait(trait.Key())
+}
+
+func (a *Analyzer) findGenericTypeTemplateForCopyTarget(gi *genericImpl, n *types.Nominal) *genericType {
+	if gi == nil || n == nil {
+		return nil
+	}
+	try := func(m map[string]*genericType) *genericType {
+		if tmpl := m[n.Name]; tmpl != nil && genericTypeTemplatePackagePath(tmpl) == n.PackagePath {
+			return tmpl
+		}
+		return nil
+	}
+	if tmpl := try(gi.owner.genericTypes); tmpl != nil {
+		return tmpl
+	}
+	if tmpl := try(gi.owner.globGenericTypes); tmpl != nil {
+		return tmpl
+	}
+	if exp, ok := gi.owner.projectPackages[n.PackagePath]; ok && exp != nil {
+		if tmpl := exp.GenericTypes[n.Name]; tmpl != nil && genericTypeTemplatePackagePath(tmpl) == n.PackagePath {
+			return tmpl
+		}
+	}
+	return nil
+}
+
+func substituteCopyPatternProxies(ctx *types.Context, t types.Type, proxies map[string]types.Type) types.Type {
+	if t == nil {
+		return nil
+	}
+	if n, ok := isPatternVar(t); ok {
+		if proxy, ok := proxies[n.Name]; ok {
+			return proxy
+		}
+		return t
+	}
+	switch t := t.(type) {
+	case *types.Nominal:
+		if len(t.TypeArgs) == 0 {
+			return t
+		}
+		args := make([]types.Type, len(t.TypeArgs))
+		changed := false
+		for i, arg := range t.TypeArgs {
+			args[i] = substituteCopyPatternProxies(ctx, arg, proxies)
+			if args[i] != arg {
+				changed = true
+			}
+		}
+		if !changed {
+			return t
+		}
+		return ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
+	case *types.Tuple:
+		elems := make([]types.Type, len(t.Elems))
+		changed := false
+		for i, elem := range t.Elems {
+			elems[i] = substituteCopyPatternProxies(ctx, elem, proxies)
+			if elems[i] != elem {
+				changed = true
+			}
+		}
+		if !changed {
+			return t
+		}
+		return ctx.Tuple(elems)
+	case *types.Array:
+		elem := substituteCopyPatternProxies(ctx, t.Elem, proxies)
+		if elem == t.Elem {
+			return t
+		}
+		return ctx.Array(t.Length, elem)
+	case *types.ArrayPattern:
+		elem := substituteCopyPatternProxies(ctx, t.Elem, proxies)
+		if elem == t.Elem {
+			return t
+		}
+		return ctx.ArrayPattern(t.LengthParam, t.LengthType, elem)
+	case *types.Ref:
+		elem := substituteCopyPatternProxies(ctx, t.Elem, proxies)
+		if elem == t.Elem {
+			return t
+		}
+		return ctx.Ref(elem, t.Mutable)
+	case *types.Function:
+		params := make([]types.Type, len(t.Params))
+		changed := false
+		for i, param := range t.Params {
+			params[i] = substituteCopyPatternProxies(ctx, param, proxies)
+			if params[i] != param {
+				changed = true
+			}
+		}
+		result := substituteCopyPatternProxies(ctx, t.Result, proxies)
+		if result != t.Result {
+			changed = true
+		}
+		if !changed {
+			return t
+		}
+		return ctx.Function(params, result)
+	default:
+		return t
+	}
+}
+
+func (a *Analyzer) instantiateGenericTypeQuietly(tmpl *genericType, args []types.Type, pos reader.Position) types.Type {
+	if tmpl == nil || tmpl.owner == nil {
+		return nil
+	}
+	owner := tmpl.owner
+	savedOwnerReporter := owner.reporter
+	savedReporter := a.reporter
+	quiet := report.NewReporter()
+	owner.reporter = quiet
+	savedOwnerValidation := owner.inGenericCopyValidation
+	owner.inGenericCopyValidation = true
+	savedValidation := a.inGenericCopyValidation
+	a.inGenericCopyValidation = true
+	if a != owner {
+		a.reporter = quiet
+	}
+	defer func() {
+		owner.reporter = savedOwnerReporter
+		owner.inGenericCopyValidation = savedOwnerValidation
+		a.inGenericCopyValidation = savedValidation
+		if a != owner {
+			a.reporter = savedReporter
+		}
+	}()
+	return owner.instantiateGenericType(tmpl, args, nil, pos)
+}
+
+func formatCopyProxyType(t types.Type, proxyNames map[string]string) string {
+	if t == nil {
+		return "<nil>"
+	}
+	text := t.String()
+	keys := make([]string, 0, len(proxyNames))
+	for key := range proxyNames {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	for _, key := range keys {
+		text = strings.ReplaceAll(text, key, proxyNames[key])
+	}
+	return text
+}
+
+func (a *Analyzer) clearGenericCopyMarkers(gi *genericImpl, targetNom *types.Nominal) {
+	if gi == nil || targetNom == nil {
+		return
+	}
+	tmpl := a.findGenericTypeTemplateForCopyTarget(gi, targetNom)
+	if tmpl == nil {
+		// 非泛型目标直接清理命中该 impl 的具体名义类型。
+		instances := []*types.Nominal{targetNom}
+		for _, n := range instances {
+			info := a.typeCtx.NominalInfo(n)
+			if info.Copy && a.genericImplPatternMatchesTarget(gi, n) {
+				info.Copy = false
+				a.typeCtx.SetNominalInfo(n, info)
+			}
+		}
+		return
+	}
+	for _, instance := range a.genericTypeInstances[tmpl] {
+		n, ok := instance.(*types.Nominal)
+		if !ok || n == nil {
+			continue
+		}
+		if !a.genericImplPatternMatchesTarget(gi, n) {
+			continue
+		}
+		info := a.typeCtx.NominalInfo(n)
+		if info.Copy {
+			info.Copy = false
+			a.typeCtx.SetNominalInfo(n, info)
+		}
+	}
+}
+
+// checkGenericCopyImpls 在模板登记先于类型解析的阶段结束后，对未实例化的泛型
+// Copy impl 做结构化校验：字段/负载/底层必须为 Copy，类型参数只有带 Copy 约束
+// 才能出现在存储位置。无效声明一律报 not-copy，不再在实例化时静默忽略。
+func (a *Analyzer) checkGenericCopyImpls() {
+	if a.genericImplStore == nil {
+		return
+	}
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent || gi.owner != a || gi.trait == nil || !isCopyTrait(gi.trait.Key()) {
+			continue
+		}
+		targetNom, _ := gi.target.(*types.Nominal)
+		if !a.validateGenericCopyImpl(gi) {
+			gi.copyRejected = true
+			a.clearGenericCopyMarkers(gi, targetNom)
+		}
+	}
+}
+
+func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
+	targetNom, ok := gi.target.(*types.Nominal)
+	if !ok || targetNom == nil {
+		a.reporter.Report(report.NewError(
+			gi.decl.Target.Position(), report.NotCopy,
+			"type `%s` cannot implement Copy: Copy can only be implemented for a nominal type",
+			gi.displayTarget(),
+		).WithHelp("implement Copy for a type declared in this package"))
+		return false
+	}
+	proxies := make(map[string]types.Type, len(gi.params))
+	proxyNames := make(map[string]string, len(gi.params))
+	for i, p := range gi.params {
+		if p == nil {
+			continue
+		}
+		var proxy types.Type
+		if p.IsConst {
+			declared := gi.owner.constParamType(p)
+			if declared == nil {
+				declared = types.Usize
+			}
+			proxy = &types.ConstArg{Value: zeroConstValue(declared), ValueType: declared}
+		} else {
+			name := fmt.Sprintf("$copyprobe%d", i)
+			proxyNom := a.typeCtx.Nominal(types.NominalKey{PackagePath: "$copyprobe", Name: name})
+			if a.genericImplParamHasCopyBound(gi, p) {
+				a.typeCtx.SetNominalInfo(proxyNom, types.NominalInfo{Copy: true})
+			}
+			proxy = proxyNom
+			proxyNames[name] = p.Name.Text
+		}
+		if pv, ok := gi.subst[p.Name.Text]; ok {
+			if pn, ok := isPatternVar(pv); ok {
+				proxies[pn.Name] = proxy
+			}
+		}
+	}
+
+	var inspecting *types.Nominal
+	if tmpl := a.findGenericTypeTemplateForCopyTarget(gi, targetNom); tmpl != nil {
+		args := make([]types.Type, len(targetNom.TypeArgs))
+		for i, arg := range targetNom.TypeArgs {
+			args[i] = substituteCopyPatternProxies(a.typeCtx, arg, proxies)
+		}
+		resolved := a.instantiateGenericTypeQuietly(tmpl, args, gi.decl.Target.Position())
+		n, isNominal := resolved.(*types.Nominal)
+		if !isNominal || n == nil {
+			a.reporter.Report(report.NewError(
+				gi.decl.Target.Position(), report.NotCopy,
+				"type `%s` cannot implement Copy: it has no concrete nominal representation",
+				gi.displayTarget(),
+			).WithHelp("implement Copy only for concrete nominal types"))
+			return false
+		}
+		inspecting = n
+	} else if prelude.IsGenericName(targetNom.Name) && targetNom.PackagePath == prelude.PackagePath {
+		args := make([]types.Type, len(targetNom.TypeArgs))
+		for i, arg := range targetNom.TypeArgs {
+			args[i] = substituteCopyPatternProxies(a.typeCtx, arg, proxies)
+		}
+		if n, ok := prelude.Instantiate(a.typeCtx, targetNom.Name, args); ok {
+			inspecting = n
+		}
+	} else {
+		inspecting = targetNom
+	}
+	if inspecting == nil || inspecting.Underlying == nil {
+		a.reporter.Report(report.NewError(
+			gi.decl.Target.Position(), report.NotCopy,
+			"type `%s` cannot implement Copy: it has no concrete representation",
+			gi.displayTarget(),
+		).WithHelp("implement Copy only for concrete nominal types"))
+		return false
+	}
+	valid := true
+	switch u := inspecting.Underlying.(type) {
+	case *types.Struct:
+		for _, field := range u.Fields {
+			if a.typeCtx.IsCopy(field.Type) {
+				continue
+			}
+			a.reporter.Report(report.NewError(
+				gi.decl.Target.Position(), report.NotCopy,
+				"type `%s` cannot implement Copy: field `%s` has non-Copy type `%s`",
+				gi.displayTarget(), field.Name, formatCopyProxyType(field.Type, proxyNames),
+			).WithHelp("make every field Copy, or do not implement Copy"))
+			valid = false
+		}
+	case *types.Enum:
+		for _, variant := range u.Variants {
+			if variant.Type == nil || a.typeCtx.IsCopy(variant.Type) {
+				continue
+			}
+			a.reporter.Report(report.NewError(
+				gi.decl.Target.Position(), report.NotCopy,
+				"type `%s` cannot implement Copy: variant `%s` has non-Copy payload type `%s`",
+				gi.displayTarget(), variant.Name, formatCopyProxyType(variant.Type, proxyNames),
+			).WithHelp("make every variant payload Copy, or do not implement Copy"))
+			valid = false
+		}
+	default:
+		if !a.typeCtx.IsCopy(u) {
+			a.reporter.Report(report.NewError(
+				gi.decl.Target.Position(), report.NotCopy,
+				"type `%s` cannot implement Copy: underlying type `%s` is not Copy",
+				gi.displayTarget(), formatCopyProxyType(u, proxyNames),
+			).WithHelp("implement Copy only for types whose fields, payloads, and elements are Copy"))
+			valid = false
+		}
+	}
+	return valid
+}

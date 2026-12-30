@@ -1,0 +1,10 @@
+// 测试内容：字段使用未声明 Copy 约束的类型参数时不能静默接受泛型 Copy impl
+// 期望：编译错误 not-copy，位置覆盖 Copy impl 目标类型
+//@ error not-copy
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Copy for ⟦Box⟧::<T> {}
+
+fn main() {}

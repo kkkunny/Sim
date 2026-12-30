@@ -138,6 +138,9 @@ func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo 
 			).WithHelp("supported attributes are `@must_use`, `@import`, `@export`, `@repr`, and `@opaque`"))
 		}
 	}
+	// 无效属性只报告属性诊断，不产生语义上的 @opaque/@import 存在性，避免抑制缺失体检查。
+	info.opaquePresent = info.opaqueValid
+	info.importPresent = info.importValid
 	return info
 }
 

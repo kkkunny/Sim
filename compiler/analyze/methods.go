@@ -314,41 +314,10 @@ func (a *Analyzer) tryQualifiedTraitAssociatedCall(expr *ast.CallExpr, path []to
 }
 
 func (a *Analyzer) tryQualifiedEnumConstruction(expr *ast.CallExpr, path []token.Token, typeArgs []ast.TypeExpr, expected types.Type) (hir.Expr, types.Type, bool) {
-	if len(path) < 4 {
+	if len(path) < 3 || !a.isEnumPath(path) {
 		return nil, nil, false
 	}
-	exp, nameTok, ok := a.resolveExternalPackage(path[:len(path)-1])
-	if !ok || exp == nil {
-		return nil, nil, false
-	}
-	isEnum := false
-	if tmpl := exp.GenericTypes[nameTok.Text]; tmpl != nil && tmpl.decl != nil && tmpl.decl.Enum != nil {
-		isEnum = true
-	}
-	if !isEnum {
-		if decl, ok := exp.Types[nameTok.Text]; ok {
-			if _, _, ok := types.AsEnum(decl.Type); ok {
-				isEnum = true
-			}
-		}
-	}
-	if !isEnum {
-		return nil, nil, false
-	}
-	prefix := path[:len(path)-2]
-	aliasText := strings.Join(tokenTexts(prefix), "::")
-	alias := token.Token{Kind: token.Ident, Text: aliasText, Pos: pathPosition(prefix)}
-	saved, existed := a.imports[aliasText]
-	a.imports[aliasText] = exp
-	defer func() {
-		if existed {
-			a.imports[aliasText] = saved
-		} else {
-			delete(a.imports, aliasText)
-		}
-	}()
-	normalized := []token.Token{alias, path[len(path)-2], path[len(path)-1]}
-	result, typ := a.analyzeEnumConstruction(expr, normalized, typeArgs, expected)
+	result, typ := a.analyzeEnumConstruction(expr, path, typeArgs, expected)
 	return result, typ, true
 }
 

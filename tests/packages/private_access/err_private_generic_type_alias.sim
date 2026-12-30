@@ -1,0 +1,4 @@
+// 测试内容：类型别名不能引用其他包未公开的泛型类型
+// 期望：编译错误 private-item，位置覆盖私有类型路径
+//@ project testdata/private_generic_type_alias
+//@ error private-item

@@ -162,7 +162,10 @@ func (a *Analyzer) resolveTraitRefs(refs []*ast.TraitRef) []hir.TraitKey {
 
 func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 	name := ref.Segments[len(ref.Segments)-1]
-	if tmpl := a.lookupGenericTraitTemplate(ref); tmpl != nil {
+	if tmpl, matched := a.resolveGenericTraitTemplate(ref, true); matched {
+		if tmpl == nil {
+			return nil
+		}
 		if tmpl.builtin {
 			if len(ref.Args) != len(tmpl.params) {
 				a.reporter.Report(report.NewError(
@@ -176,23 +179,6 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 				return nil
 			}
 			return a.builtinGenericTrait(tmpl.name, args)
-		}
-		if len(ref.Segments) > 1 {
-			exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
-			if !ok {
-				a.reporter.Report(report.NewError(
-					ref.Position(), report.UnknownPath,
-					"unknown trait path `%s`", joinTokenText(ref.Segments, "::"),
-				))
-				return nil
-			}
-			if !tmpl.decl.Pub {
-				a.reporter.Report(report.NewError(
-					ref.Position(), report.PrivateItem,
-					"trait `%s` in package `%s` is private", nameTok.Text, exp.Path,
-				).WithHelp("mark the trait with `pub` or use it inside its declaring package"))
-				return nil
-			}
 		}
 		if len(ref.Args) != len(tmpl.params) {
 			a.reporter.Report(report.NewError(
@@ -472,7 +458,7 @@ func (a *Analyzer) checkTraitCycles() {
 			if ref == nil {
 				continue
 			}
-			if parentTmpl := a.lookupGenericTraitTemplate(ref); parentTmpl != nil && !parentTmpl.builtin {
+			if parentTmpl, _ := a.resolveGenericTraitTemplate(ref, false); parentTmpl != nil && !parentTmpl.builtin {
 				node.supertraits = append(node.supertraits, "G:"+parentTmpl.packagePath+"::"+parentTmpl.name)
 				addGenericNode(parentTmpl)
 				continue

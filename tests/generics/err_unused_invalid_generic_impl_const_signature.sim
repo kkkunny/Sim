@@ -1,0 +1,16 @@
+// 测试内容：未实例化的泛型 impl 关联常量类型仍须与 trait 声明一致
+// 期望：编译错误 trait-signature-mismatch，位置覆盖常量类型
+//@ error trait-signature-mismatch
+trait Limits {
+    const MAX: i32
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Limits for Box::<T> {
+    const MAX: ⟦bool⟧ = true
+}
+
+fn main() {}

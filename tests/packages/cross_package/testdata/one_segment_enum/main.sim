@@ -1,0 +1,36 @@
+use lib as l
+
+fn score(c: lib::Color) -> i32 {
+    return match c {
+        lib::Color::Red => 0,
+        lib::Color::Blue(x) => x,
+    }
+}
+
+fn unwrap(m: lib::Maybe::<i32>) -> i32 {
+    return match m {
+        lib::Maybe::None => 0,
+        lib::Maybe::Some(x) => x,
+    }
+}
+
+fn score_alias(c: l::Color) -> i32 {
+    return match c {
+        l::Color::Red => 1,
+        l::Color::Blue(x) => x,
+    }
+}
+
+fn main() {
+    let a = lib::Color::Red
+    let b = lib::Color::Blue(2)
+    let m: lib::Maybe::<i32> = lib::Maybe::<i32>::Some(3)
+    let n: lib::Maybe::<i32> = lib::Maybe::Some(4)
+    let al = l::Color::Blue(5)
+    let x: i32 = score(a) + score(b) + unwrap(m) + unwrap(n) + score_alias(al)
+    if x != 14 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

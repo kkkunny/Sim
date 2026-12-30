@@ -41,6 +41,7 @@ type genericImpl struct {
 	uid               string
 	patternNames      map[string]string
 	supertraitMissing bool
+	copyRejected      bool
 }
 
 func (a *Analyzer) newPatternVars(params []*ast.TypeParam, prefix string) map[string]types.Type {
@@ -258,6 +259,20 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 				pathPosition(t.Segments), report.UnknownPath,
 				"unknown package path `%s`", strings.Join(tokenTexts(t.Segments[:len(t.Segments)-1]), "::"),
 			))
+			return nil
+		}
+		if tmpl, ok := exp.GenericTypes[nameTok.Text]; ok && tmpl != nil && tmpl.decl != nil && !tmpl.decl.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(t.Segments), report.PrivateItem,
+				"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return nil
+		}
+		if decl, ok := exp.Types[nameTok.Text]; ok && !decl.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(t.Segments), report.PrivateItem,
+				"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
 			return nil
 		}
 		var tparams []*ast.TypeParam
@@ -787,7 +802,10 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	}
 	constParams := constParamsMap(decl.TypeParams)
 	if decl.Trait != nil {
-		if tmpl := a.lookupGenericTraitTemplate(decl.Trait); tmpl != nil {
+		if tmpl, matched := a.resolveGenericTraitTemplate(decl.Trait, true); matched {
+			if tmpl == nil {
+				return
+			}
 			gi.traitTmpl = tmpl
 			if len(decl.Trait.Args) != len(tmpl.params) {
 				a.reporter.Report(report.NewError(
@@ -1738,7 +1756,7 @@ func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Po
 		return
 	}
 	for _, gi := range a.genericImplStore.impls {
-		if gi == nil || gi.inherent || gi.trait == nil {
+		if gi == nil || gi.inherent || gi.trait == nil || gi.copyRejected {
 			continue
 		}
 		isCopy := isCopyTrait(gi.trait.Key())
@@ -1768,6 +1786,9 @@ func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Po
 			continue
 		}
 		if isDrop {
+			if a.inGenericCopyValidation {
+				continue
+			}
 			gi.owner.instantiateGenericImpl(gi, args, a, pos)
 		}
 	}
@@ -1819,7 +1840,7 @@ func (a *Analyzer) templateGenericSupertraits(gi *genericImpl) []*hir.Trait {
 			if ref == nil {
 				continue
 			}
-			if parentTmpl := a.lookupGenericTraitTemplate(ref); parentTmpl != nil && !parentTmpl.builtin {
+			if parentTmpl, _ := a.resolveGenericTraitTemplate(ref, false); parentTmpl != nil && !parentTmpl.builtin {
 				args, ok := owner.resolveGenericArgs(parentTmpl.owner, parentTmpl.params, ref.Args)
 				if !ok {
 					continue
@@ -1933,32 +1954,27 @@ func (a *Analyzer) checkGenericImplAssocBounds() {
 		return
 	}
 	for _, gi := range a.genericImplStore.impls {
-		if gi == nil || gi.inherent || gi.owner != a || gi.traitTmpl != nil || gi.trait == nil {
+		if gi == nil || gi.inherent || gi.owner != a || (gi.trait == nil && gi.traitTmpl == nil) {
 			continue
 		}
-		trait := a.traitByKey(gi.trait.Key())
-		if trait == nil {
-			trait = gi.trait
+		assocBy := a.genericImplAssocBounds(gi)
+		if len(assocBy) == 0 {
+			continue
 		}
-		assocBy := make(map[string]*hir.TraitAssocType)
-		for _, assoc := range trait.AssocTypes {
-			assocBy[assoc.Name] = assoc
-		}
-		constParams := constParamsMap(gi.params)
 		for _, item := range gi.decl.Items {
 			it, ok := item.(*ast.ImplAssocType)
 			if !ok {
 				continue
 			}
-			assoc := assocBy[it.Name.Text]
-			if assoc == nil || len(assoc.Bounds) == 0 {
+			bounds := assocBy[it.Name.Text]
+			if len(bounds) == 0 || it.Value == nil {
 				continue
 			}
-			value := a.buildTypePattern(it.Value, gi.subst, constParams)
+			value := a.buildTypePatternQuiet(gi, it.Value)
 			if value == nil || patternContainsVar(value, map[string]types.Type{}) {
 				continue
 			}
-			for _, boundKey := range assoc.Bounds {
+			for _, boundKey := range bounds {
 				bound := a.traitByKey(boundKey)
 				if bound == nil || a.typeImplementsTrait(bound, value) {
 					continue
@@ -1966,7 +1982,7 @@ func (a *Analyzer) checkGenericImplAssocBounds() {
 				a.reporter.Report(report.NewError(
 					it.Value.Position(), report.MissingTraitImpl,
 					"type `%s` does not implement trait `%s` required by associated type `%s`",
-					value, bound.Name, assoc.Name,
+					value, bound.Name, it.Name.Text,
 				).WithHelp("implement `%s` for `%s` or change the associated type", bound.Name, value))
 			}
 		}

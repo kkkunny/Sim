@@ -1,0 +1,3 @@
+fn bound<T: ⟦lib::api::Secret⟧::<i32>>() {}
+
+fn main() {}

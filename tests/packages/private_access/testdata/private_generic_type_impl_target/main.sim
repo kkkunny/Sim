@@ -1,0 +1,5 @@
+trait LocalTrait {}
+
+impl<T> LocalTrait for ⟦lib::api::Hidden⟧::<T> {}
+
+fn main() {}

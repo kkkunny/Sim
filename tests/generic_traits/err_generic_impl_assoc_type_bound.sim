@@ -1,0 +1,22 @@
+// 测试内容：泛型 trait impl 模板的关联类型也必须满足 trait 声明中的约束
+// 期望：编译错误 missing-trait-impl，位置覆盖关联类型取值
+//@ error missing-trait-impl
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+trait Container<T> {
+    type Item: Show
+    fn get(self: &Self) -> T
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Container::<T> for Box::<T> {
+    type Item = ⟦i32⟧
+    fn get(self: &Self) -> T { return self.v }
+}
+
+fn main() {}

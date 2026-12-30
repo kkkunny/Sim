@@ -1,0 +1,4 @@
+// 测试内容：未实例化泛型函数的约束引用私有泛型 trait 被拒绝
+// 期望：编译错误 private-item，位置覆盖私有 trait 类型路径
+//@ project testdata/private_generic_trait_bound
+//@ error private-item

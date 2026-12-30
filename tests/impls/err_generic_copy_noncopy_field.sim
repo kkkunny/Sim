@@ -1,0 +1,11 @@
+// 测试内容：泛型 Copy impl 模板含具体非 Copy 字段时静态报告 not-copy
+// 期望：编译错误 not-copy，位置覆盖 Copy impl 目标类型
+//@ error not-copy
+type Bad<T> struct {
+    s: str,
+    v: T,
+}
+
+impl<T: Copy> Copy for ⟦Bad⟧::<T> {}
+
+fn main() {}

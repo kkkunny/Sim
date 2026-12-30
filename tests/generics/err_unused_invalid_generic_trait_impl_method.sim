@@ -1,0 +1,16 @@
+// 测试内容：未实例化的泛型 trait impl 模板同样检查方法签名与关联类型约束
+// 期望：编译错误 trait-signature-mismatch，位置覆盖方法名
+//@ error trait-signature-mismatch
+trait Convert<T> {
+    fn convert(self: &Self) -> T
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Convert::<T> for Box::<T> {
+    fn ⟦convert⟧(self: &Self) -> bool { return true }
+}
+
+fn main() {}

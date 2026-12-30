@@ -1,0 +1,8 @@
+// 测试内容：泛型函数类型别名占位符路径同样拒绝改变实参的递归展开
+// 期望：编译错误 recursive-type，位置覆盖递归引用的类型名
+//@ error recursive-type
+type Loop<T> = () -> ⟦Loop⟧::<Option::<T>>
+
+type Use = Loop::<i32>
+
+fn main() {}

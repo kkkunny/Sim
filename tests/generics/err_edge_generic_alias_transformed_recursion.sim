@@ -1,0 +1,8 @@
+// 测试内容：泛型别名改变类型实参递归展开时确定性报告递归类型错误而不是无限展开
+// 期望：编译错误 recursive-type，位置覆盖递归引用的类型名
+//@ error recursive-type
+type Loop<T> = ⟦Loop⟧::<Option::<T>>
+
+type Use = Loop::<i32>
+
+fn main() {}

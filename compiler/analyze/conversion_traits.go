@@ -51,7 +51,7 @@ func (a *Analyzer) hasUserTraitNamed(name string) bool {
 	if _, ok := a.globTraits[name]; ok {
 		return true
 	}
-	if _, ok := a.globGenericTraits[name]; ok {
+	if tmpl, ok := a.globGenericTraits[name]; ok && tmpl != nil && !tmpl.builtin {
 		return true
 	}
 	return false

@@ -1,0 +1,9 @@
+pub type Color enum {
+    Red,
+    Blue: i32,
+}
+
+pub type Maybe<T> enum {
+    None,
+    Some: T,
+}

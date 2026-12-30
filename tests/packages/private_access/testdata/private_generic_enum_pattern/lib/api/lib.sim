@@ -1,0 +1,8 @@
+type Secret<T> enum {
+    A,
+    B: T,
+}
+
+pub fn make() -> Secret::<i32> {
+    return Secret::A
+}

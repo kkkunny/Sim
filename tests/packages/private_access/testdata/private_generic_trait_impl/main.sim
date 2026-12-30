@@ -1,0 +1,12 @@
+use lib::api as api
+
+type Local struct {}
+
+impl<U> ⟦lib::api::Secret⟧::<U> for Local {
+    fn secret(self: &Self) -> U {
+        let x: U
+        return x
+    }
+}
+
+fn main() {}

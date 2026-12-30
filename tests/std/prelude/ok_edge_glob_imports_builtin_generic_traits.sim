@@ -1,0 +1,19 @@
+// 测试内容：通配导入 std::prelude 导出的内建泛型 trait From/Into 可用于约束与调用
+// 期望：编译并运行成功
+//@ run
+use std::prelude as .
+
+fn convert<T: From::<i32>>(x: i32) -> T {
+    return From::from(x)
+}
+
+fn main() {
+    let a: i32 = convert(4)
+    let b: i64 = 7
+    let c: i64 = Into::<i64>::into(b)
+    if a != 4 || c != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

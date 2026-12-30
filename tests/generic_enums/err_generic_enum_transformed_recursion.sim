@@ -1,0 +1,11 @@
+// 测试内容：泛型枚举经负载类型改变实参递归展开时确定性报告递归类型错误
+// 期望：编译错误 recursive-type，位置覆盖递归引用的类型名
+//@ error recursive-type
+type Loop<T> enum {
+    End,
+    Next: Option::<⟦Loop⟧::<Option::<T>>>,
+}
+
+type Use = Loop::<i32>
+
+fn main() {}

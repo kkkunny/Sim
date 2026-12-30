@@ -1,0 +1,14 @@
+// 测试内容：泛型 trait 关联类型的约束按具体 trait 实参保留，不因其他实例在展开中丢失
+// 期望：编译错误 missing-trait-impl，位置覆盖关联类型取值
+//@ error missing-trait-impl
+trait Foo<T> {
+    type X: Foo::<i32>
+}
+
+type A struct {}
+
+impl Foo::<i64> for A {
+    type X = ⟦i32⟧
+}
+
+fn main() {}

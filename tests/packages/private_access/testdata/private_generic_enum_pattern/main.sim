@@ -1,0 +1,10 @@
+use lib::api as api
+
+fn main() {
+    let x = api::make()
+    let y: i32 = match x {
+        ⟦api::Secret⟧::A => 1,
+        _ => 0,
+    }
+    let _ = y
+}

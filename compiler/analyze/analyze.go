@@ -80,7 +80,7 @@ type Analyzer struct {
 	globGenericTraits       map[string]*genericTrait
 	genericFnInstances      map[*genericFn]map[string]*hir.Function
 	genericTypeInstances    map[*genericType]map[string]types.Type
-	genericTypeStates       map[string]int
+	genericTypeStates       map[*genericType]string
 	genericTraitInstances   map[*genericTrait]map[string]*hir.Trait
 	genericTraitStates      map[string]int
 	genericMethodStore      *genericMethodStore
@@ -97,6 +97,7 @@ type Analyzer struct {
 	constParamChecked       map[*ast.TypeParam]bool
 	compileTimeDepth        int
 	intrinsicFns            map[string]*hir.Function
+	inGenericCopyValidation bool
 }
 
 func New(reporter *report.Reporter) *Analyzer {
@@ -129,7 +130,7 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		globGenericTraits:      make(map[string]*genericTrait),
 		genericFnInstances:     make(map[*genericFn]map[string]*hir.Function),
 		genericTypeInstances:   make(map[*genericType]map[string]types.Type),
-		genericTypeStates:      make(map[string]int),
+		genericTypeStates:      make(map[*genericType]string),
 		genericTraitInstances:  make(map[*genericTrait]map[string]*hir.Trait),
 		genericTraitStates:     make(map[string]int),
 		genericMethodStore:     &genericMethodStore{},
@@ -158,7 +159,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.genericImplSeq = 0
 	a.genericFnInstances = make(map[*genericFn]map[string]*hir.Function)
 	a.genericTypeInstances = make(map[*genericType]map[string]types.Type)
-	a.genericTypeStates = make(map[string]int)
+	a.genericTypeStates = make(map[*genericType]string)
 	a.genericTraitInstances = make(map[*genericTrait]map[string]*hir.Trait)
 	a.genericTraitStates = make(map[string]int)
 	a.genericMethodInstances = make(map[*genericMethod]map[string]*hir.Method)
@@ -205,6 +206,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.constParamTypes = make(map[*ast.TypeParam]types.Type)
 	a.constParamChecked = make(map[*ast.TypeParam]bool)
 	a.compileTimeDepth = 0
+	a.inGenericCopyValidation = false
 
 	// 第一阶段：注册全部顶层名字并建立占位声明。
 	for _, fileDecl := range file.Decls {
@@ -522,12 +524,14 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 
 	a.ensurePendingImplsProcessed(pkg)
+	a.checkGenericCopyImpls()
 	a.refreshGenericTypeMarkers()
 	a.checkAssociatedTypeBounds()
 	a.checkGenericImplAssocBounds()
 	a.checkImplSupertraits()
 	a.checkGenericImplSupertraits()
 	a.checkCopyImpls()
+	a.refreshGenericTypeMarkers()
 	a.checkCopyDropConflicts()
 
 	for _, sym := range a.globalsOrder {

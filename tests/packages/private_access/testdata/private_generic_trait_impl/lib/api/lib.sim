@@ -1,0 +1,5 @@
+pub trait Public {}
+
+trait Secret<T> {
+    fn secret(self: &Self) -> T
+}

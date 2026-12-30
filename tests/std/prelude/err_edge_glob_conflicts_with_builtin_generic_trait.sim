@@ -1,0 +1,8 @@
+// 测试内容：通配导入 std::prelude 时内建泛型 trait From 与本地同名 trait 冲突
+// 期望：编译错误 import-conflict，位置覆盖 use 声明
+//@ error import-conflict
+⟦use std::prelude as .⟧
+
+trait From<T> {}
+
+fn main() {}

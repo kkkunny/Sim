@@ -234,7 +234,7 @@ func (a *Analyzer) injectPreludeExports(localDefined map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericTraits {
-			if tmpl != nil && !tmpl.builtin && tmpl.decl != nil && tmpl.decl.Pub && !blocked(name) {
+			if genericTraitExported(tmpl) && !blocked(name) {
 				a.globGenericTraits[name] = tmpl
 			}
 		}
@@ -245,19 +245,41 @@ func pathPosition(segments []token.Token) reader.Position {
 	return reader.Mix(segments[0].Pos, segments[len(segments)-1].Pos)
 }
 
+func (a *Analyzer) resolvePackagePrefix(segments []token.Token) (*packageExports, bool) {
+	if len(segments) == 0 {
+		return nil, false
+	}
+	if len(segments) == 1 {
+		if exp, ok := a.imports[segments[0].Text]; ok {
+			return exp, true
+		}
+	}
+	names := make([]string, len(segments))
+	for i := range names {
+		names[i] = segments[i].Text
+	}
+	exp, ok := a.projectPackages[strings.Join(names, "/")]
+	return exp, ok
+}
+
+// resolveExternalEnumPath 将 `pkg::...::Type::Variant`（含单段包路径与 import 别名）
+// 拆为外部包导出表、类型与变体 token。包前缀统一由 resolvePackagePrefix 解析。
+func (a *Analyzer) resolveExternalEnumPath(path []token.Token) (*packageExports, token.Token, token.Token, bool) {
+	if len(path) < 3 {
+		return nil, token.Token{}, token.Token{}, false
+	}
+	exp, ok := a.resolvePackagePrefix(path[:len(path)-2])
+	if !ok {
+		return nil, token.Token{}, token.Token{}, false
+	}
+	return exp, path[len(path)-2], path[len(path)-1], true
+}
+
 func (a *Analyzer) resolveExternalPackage(segments []token.Token) (*packageExports, token.Token, bool) {
 	if len(segments) < 2 {
 		return nil, token.Token{}, false
 	}
-	if exp, ok := a.imports[segments[0].Text]; ok && len(segments) == 2 {
-		return exp, segments[1], true
-	}
-	names := make([]string, len(segments)-1)
-	for i := range names {
-		names[i] = segments[i].Text
-	}
-	pkgPath := strings.Join(names, "/")
-	exp, ok := a.projectPackages[pkgPath]
+	exp, ok := a.resolvePackagePrefix(segments[:len(segments)-1])
 	if !ok {
 		return nil, token.Token{}, false
 	}
@@ -401,7 +423,7 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericTraits {
-			if tmpl != nil && !tmpl.builtin && tmpl.decl != nil && tmpl.decl.Pub {
+			if genericTraitExported(tmpl) {
 				items = append(items, exportedItem{name: name, kind: 7, genericTrait: tmpl})
 			}
 		}
@@ -509,4 +531,14 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 		return
 	}
 	a.imports[alias] = exp
+}
+
+func genericTraitExported(tmpl *genericTrait) bool {
+	if tmpl == nil {
+		return false
+	}
+	if tmpl.builtin {
+		return tmpl.decl == nil || tmpl.decl.Pub
+	}
+	return tmpl.decl != nil && tmpl.decl.Pub
 }

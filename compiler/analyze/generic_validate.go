@@ -251,8 +251,11 @@ func (a *Analyzer) validateTraitRefShape(ref *ast.TraitRef, params []*ast.TypePa
 	if ref == nil || len(ref.Segments) == 0 {
 		return
 	}
-	tmpl := a.lookupGenericTraitTemplate(ref)
-	if tmpl != nil {
+	tmpl, matched := a.resolveGenericTraitTemplate(ref, true)
+	if matched {
+		if tmpl == nil {
+			return
+		}
 		if len(ref.Args) != len(tmpl.params) {
 			a.reporter.Report(report.NewError(
 				ref.Position(), report.InvalidTypeArguments,
@@ -304,6 +307,12 @@ func (a *Analyzer) validateTraitRefShape(ref *ast.TraitRef, params []*ast.TypePa
 		return
 	}
 	if tr, ok := exp.Traits[nameTok.Text]; ok && tr != nil {
+		if !tr.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(ref.Segments), report.PrivateItem,
+				"trait `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the trait with `pub` or use it inside its declaring package"))
+		}
 		return
 	}
 	a.reporter.Report(report.NewError(
@@ -486,6 +495,13 @@ func (a *Analyzer) validateTypeExprShapeCtx(expr ast.TypeExpr, params []*ast.Typ
 			return
 		}
 		if tmpl, ok := exp.GenericTypes[nameTok.Text]; ok && tmpl != nil {
+			if tmpl.decl != nil && !tmpl.decl.Pub {
+				a.reporter.Report(report.NewError(
+					pathPosition(t.Segments), report.PrivateItem,
+					"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
+				).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+				return
+			}
 			if len(t.Args) != len(tmpl.params) {
 				a.reporter.Report(report.NewError(
 					pathPosition(t.Segments), report.InvalidTypeArguments,
@@ -510,6 +526,13 @@ func (a *Analyzer) validateTypeExprShapeCtx(expr ast.TypeExpr, params []*ast.Typ
 			return
 		}
 		if decl, ok := exp.Types[nameTok.Text]; ok {
+			if !decl.Pub {
+				a.reporter.Report(report.NewError(
+					pathPosition(t.Segments), report.PrivateItem,
+					"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
+				).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+				return
+			}
 			if len(t.Args) != 0 {
 				a.reporter.Report(report.NewError(
 					pathPosition(t.Segments), report.InvalidTypeArguments,
@@ -694,6 +717,8 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 		}
 		return
 	}
+	tempTrait := a.validationTraitContext(gi)
+	tempImpl := a.validationTraitImpl(gi)
 	for _, item := range gi.decl.Items {
 		var nameTok token.Token
 		switch it := item.(type) {
@@ -715,6 +740,7 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 		seenRequired[nameTok.Text] = true
 		switch it := item.(type) {
 		case *ast.ImplFn:
+			mark := a.reporter.Mark()
 			if len(it.Decl.TypeParams) > 0 {
 				a.validateGenericFnDeclShape(it.Decl, combineTypeParams(gi.params, it.Decl.TypeParams), true)
 			} else {
@@ -725,6 +751,8 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 					nameTok.Pos, report.UnknownTraitItem,
 					"trait `%s` has no item `%s`", gi.traitName(), nameTok.Text,
 				))
+			} else if !mark.Changed() {
+				a.validateGenericImplMethodSignature(gi, nameTok, it.Decl, tempTrait, tempImpl)
 			}
 		case *ast.ImplAssocType:
 			if it.Value != nil {
@@ -737,6 +765,7 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 				))
 			}
 		case *ast.ImplConst:
+			mark := a.reporter.Mark()
 			if it.Type != nil {
 				a.validateTypeExprShape(it.Type, gi.params)
 			}
@@ -745,6 +774,8 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 					nameTok.Pos, report.UnknownTraitItem,
 					"trait `%s` has no associated constant `%s`", gi.traitName(), nameTok.Text,
 				))
+			} else if !mark.Changed() && it.Type != nil {
+				a.validateGenericImplConstSignature(gi, it, tempTrait, tempImpl)
 			}
 		}
 	}

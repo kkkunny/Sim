@@ -626,6 +626,22 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		return nil
 	}
 
+	// 递归展开按模板（而非具体实参）跟踪：合法递归只能保持相同实参并通过函数类型间接引用。
+	// 改变实参的递归会无限展开（例如 Loop<T> = Loop<Option<T>>），必须在此处确定性拒绝，
+	// 包括函数类型别名的占位符路径。
+	if activeArgs, active := owner.genericTypeStates[tmpl]; active {
+		if activeArgs == key && owner.indirectDepth > 0 && decl.Assign.Kind != token.Assign {
+			return owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
+		}
+		owner.reporter.Report(report.NewError(
+			pos, report.RecursiveType,
+			"type `%s` is defined recursively", tmpl.name,
+		).WithHelp("remove the recursive reference or keep the same type arguments; recursive generic expansion has infinite size"))
+		return nil
+	}
+	owner.genericTypeStates[tmpl] = key
+	defer delete(owner.genericTypeStates, tmpl)
+
 	// 直接函数类型别名需要先发布占位符，使函数类型内部对自身的引用
 	// 指向同一个递归函数类型，而不是 nil Underlying 的名义占位类型。
 	if decl.Assign.Kind == token.Assign {
@@ -651,20 +667,6 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 			return placeholder
 		}
 	}
-
-	stateKey := fmt.Sprintf("%s::%s:%s", genericTypeTemplatePackagePath(tmpl), tmpl.name, key)
-	if owner.genericTypeStates[stateKey] == 1 {
-		if owner.indirectDepth > 0 && decl.Assign.Kind != token.Assign {
-			return owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
-		}
-		owner.reporter.Report(report.NewError(
-			pos, report.RecursiveType,
-			"type `%s` is defined recursively", tmpl.name,
-		).WithHelp("remove the by-value recursive reference; recursive types have infinite size"))
-		return nil
-	}
-	owner.genericTypeStates[stateKey] = 1
-	defer delete(owner.genericTypeStates, stateKey)
 
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
@@ -940,8 +942,15 @@ func (a *Analyzer) genericTypeTemplateForPath(path []token.Token) (*genericType,
 		return nil, false
 	}
 	tmpl, ok := exp.GenericTypes[nameTok.Text]
-	if !ok || !tmpl.decl.Pub {
+	if !ok || tmpl == nil {
 		return nil, false
+	}
+	if tmpl.decl != nil && !tmpl.decl.Pub {
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.PrivateItem,
+			"type `%s` in package `%s` is private", nameTok.Text, exp.Path,
+		).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+		return nil, true
 	}
 	return tmpl, true
 }
@@ -1001,6 +1010,9 @@ func (a *Analyzer) inferGenericTypeFromFields(tmpl *genericType, expr *ast.Struc
 
 func (a *Analyzer) resolveStructLitType(expr *ast.StructLit, expected types.Type) (types.Type, *types.Struct, map[*ast.StructFieldInit]*preAnalyzedExpr, bool) {
 	tmpl, isGeneric := a.genericTypeTemplateForPath(expr.Path)
+	if isGeneric && tmpl == nil {
+		return nil, nil, nil, false
+	}
 	if !isGeneric {
 		if len(expr.TypeArgs) > 0 {
 			a.reporter.Report(report.NewError(
@@ -1059,22 +1071,36 @@ func (a *Analyzer) resolveStructLitType(expr *ast.StructLit, expected types.Type
 	return typ, st, pre, true
 }
 
-func (a *Analyzer) genericEnumTemplateForPath(path []token.Token) *genericType {
+// genericEnumTemplateForPath 解析泛型枚举模板路径；matched 表示路径指向了泛型类型模板
+// （包括因私有访问已报告诊断而返回 nil 的情况），调用方据此停止回退到普通枚举解析。
+func (a *Analyzer) genericEnumTemplateForPath(path []token.Token) (*genericType, bool) {
 	var tmpl *genericType
-	switch len(path) {
-	case 2:
+	switch {
+	case len(path) == 2:
 		tmpl = a.genericTypeTemplateForName(path[0].Text)
-	case 3:
-		if exp, ok := a.imports[path[0].Text]; ok {
-			tmpl = exp.GenericTypes[path[1].Text]
+	case len(path) >= 3:
+		exp, typeTok, _, ok := a.resolveExternalEnumPath(path)
+		if !ok {
+			return nil, false
+		}
+		tmpl = exp.GenericTypes[typeTok.Text]
+		if tmpl == nil {
+			return nil, false
+		}
+		if tmpl.decl != nil && !tmpl.decl.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.PrivateItem,
+				"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return nil, true
 		}
 	default:
-		return nil
+		return nil, false
 	}
-	if tmpl == nil || tmpl.decl.Enum == nil {
-		return nil
+	if tmpl == nil || tmpl.decl == nil || tmpl.decl.Enum == nil {
+		return nil, false
 	}
-	return tmpl
+	return tmpl, true
 }
 
 func (a *Analyzer) resolveGenericEnumVariantPath(tmpl *genericType, path []token.Token, expected types.Type, pos reader.Position) (enumVariantRef, bool) {
@@ -1328,28 +1354,55 @@ func (a *Analyzer) analyzeGenericEnumConstruction(expr *ast.CallExpr, path []tok
 	return &hir.EnumLit{Pos: expr.Position(), Type: typ, VariantIndex: idx, Payload: payload}, typ
 }
 
-func (a *Analyzer) lookupGenericTraitTemplate(ref *ast.TraitRef) *genericTrait {
+// resolveGenericTraitTemplate 查找泛型 trait 模板并把跨包可见性检查集中在此处。
+// matched 表示路径指向了某个泛型模板（即使因私有访问返回 nil 并已报告诊断），
+// 调用方据此停止回退到非泛型 trait 解析。
+func (a *Analyzer) resolveGenericTraitTemplate(ref *ast.TraitRef, reportPrivate bool) (*genericTrait, bool) {
+	if ref == nil || len(ref.Segments) == 0 {
+		return nil, false
+	}
 	name := ref.Segments[len(ref.Segments)-1].Text
 	if len(ref.Segments) == 1 {
 		if tmpl, ok := a.genericTraits[name]; ok {
-			return tmpl
+			return tmpl, true
 		}
 		if _, shadow := a.traitSymbols[name]; shadow {
-			return nil
+			return nil, false
 		}
 		if tmpl, ok := a.globGenericTraits[name]; ok {
-			return tmpl
+			return tmpl, true
 		}
 		if _, shadow := a.globTraits[name]; shadow {
-			return nil
+			return nil, false
 		}
-		return a.builtinGenericTraitTemplate(name)
+		if tmpl := a.builtinGenericTraitTemplate(name); tmpl != nil {
+			return tmpl, true
+		}
+		return nil, false
 	}
 	exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	return exp.GenericTraits[nameTok.Text]
+	tmpl := exp.GenericTraits[nameTok.Text]
+	if tmpl == nil {
+		return nil, false
+	}
+	if tmpl.decl != nil && !tmpl.decl.Pub {
+		if reportPrivate {
+			a.reporter.Report(report.NewError(
+				pathPosition(ref.Segments), report.PrivateItem,
+				"trait `%s` in package `%s` is private", nameTok.Text, exp.Path,
+			).WithHelp("mark the trait with `pub` or use it inside its declaring package"))
+		}
+		return nil, true
+	}
+	return tmpl, true
+}
+
+func (a *Analyzer) lookupGenericTraitTemplate(ref *ast.TraitRef) *genericTrait {
+	tmpl, _ := a.resolveGenericTraitTemplate(ref, true)
+	return tmpl
 }
 
 func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type, requester *Analyzer, pos reader.Position) *hir.Trait {
@@ -1384,7 +1437,7 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	if !okBounds {
 		return nil
 	}
-	stateKey := fmt.Sprintf("%s::%s", tmpl.packagePath, tmpl.name)
+	stateKey := fmt.Sprintf("%s::%s:%s", tmpl.packagePath, tmpl.name, key)
 	if owner.genericTraitStates[stateKey] == 1 {
 		return nil
 	}

@@ -1,0 +1,8 @@
+// 测试内容：无效 @import 不抑制函数缺少函数体的诊断
+// 期望：依次报告 invalid-attribute-argument 与 missing-function-body
+//@ error invalid-attribute-argument
+//@ error missing-function-body
+@⟦import⟧
+fn ⟦missing⟧() -> i32
+
+fn main() {}

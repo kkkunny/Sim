@@ -1,0 +1,16 @@
+// 测试内容：未实例化的泛型 impl 方法接收者种类也必须与 trait 声明一致
+// 期望：编译错误 trait-signature-mismatch，位置覆盖方法名
+//@ error trait-signature-mismatch
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Show for Box::<T> {
+    fn ⟦show⟧(self: &mut Self) -> i32 { return 0 }
+}
+
+fn main() {}

@@ -1,0 +1,25 @@
+// 测试内容：泛型 Copy impl 的嵌套字段与声明顺序无关，满足约束后按 Copy 语义工作
+// 期望：编译并运行成功
+//@ run
+type Inner<T> struct {
+    pub v: T,
+}
+
+type Outer<T> struct {
+    pub inner: Inner::<T>,
+}
+
+impl<T: Copy> Copy for Outer::<T> {}
+
+impl<T: Copy> Copy for Inner::<T> {}
+
+fn main() {
+    let a: Outer::<i32> = Outer { inner: Inner { v: 5 } }
+    let b: Outer::<i32> = a
+    let c: Outer::<i32> = a
+    if b.inner.v != 5 || c.inner.v != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

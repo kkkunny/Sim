@@ -1,0 +1,8 @@
+// 测试内容：带无效参数的 @opaque 不产生语义存在性，仍需报告缺少类型主体
+// 期望：依次报告 invalid-attribute-argument 与 missing-type-body
+//@ error invalid-attribute-argument
+//@ error missing-type-body
+@opaque(⟦extra⟧)
+type ⟦Bad⟧
+
+fn main() {}
