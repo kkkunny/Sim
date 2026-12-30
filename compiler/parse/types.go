@@ -6,7 +6,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
-func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
+func (p *Parser) parseTypeDecl() *ast.TypeDecl {
 	typeTok := p.expect(token.Type, "`type`")
 	name := p.expect(token.Ident, "type name")
 	typeParams := p.parseTypeParams()
@@ -37,7 +37,7 @@ func (p *Parser) parseTypeDecl(allowNoBody bool) *ast.TypeDecl {
 			Enum:       body,
 		}
 	}
-	if allowNoBody && (isSeparator(p.current.Kind) || p.current.Kind == token.Eof) {
+	if isSeparator(p.current.Kind) || p.current.Kind == token.Eof {
 		return &ast.TypeDecl{
 			Type:       typeTok,
 			Name:       name,

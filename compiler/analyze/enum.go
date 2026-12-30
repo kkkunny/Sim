@@ -14,11 +14,12 @@ import (
 )
 
 type enumVariantRef struct {
-	typ     types.Type
-	enum    *types.Enum
-	index   int
-	variant types.EnumVariant
-	pos     reader.Position
+	typ             types.Type
+	enum            *types.Enum
+	index           int
+	variant         types.EnumVariant
+	pos             reader.Position
+	genericTemplate *genericType
 }
 
 func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
@@ -301,6 +302,104 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 		variant: en.Variants[idx],
 		pos:     a.variantPos(en, idx),
 	}, true
+}
+
+// findExternalEnumPath 将 `pkg::...::Type::Variant` 拆为外部包导出表与类型/变体 token。
+func (a *Analyzer) findExternalEnumPath(path []token.Token) (*packageExports, token.Token, token.Token, bool) {
+	if len(path) < 4 {
+		return nil, token.Token{}, token.Token{}, false
+	}
+	for p := len(path) - 2; p >= 1; p-- {
+		pkgPath := strings.Join(tokenTexts(path[:p]), "/")
+		exp, exists := a.projectPackages[pkgPath]
+		if !exists {
+			continue
+		}
+		if len(path)-p != 2 {
+			return nil, token.Token{}, token.Token{}, false
+		}
+		return exp, path[p], path[p+1], true
+	}
+	return nil, token.Token{}, token.Token{}, false
+}
+
+func (a *Analyzer) resolveExternalEnumVariantRef(exp *packageExports, typeTok, variantTok token.Token, pos reader.Position) (enumVariantRef, bool) {
+	if tmpl, ok := exp.GenericTypes[typeTok.Text]; ok && tmpl != nil {
+		if !tmpl.decl.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition([]token.Token{typeTok}), report.PrivateItem,
+				"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return enumVariantRef{}, false
+		}
+		if tmpl.decl.Enum == nil {
+			return enumVariantRef{}, false
+		}
+		return enumVariantRef{genericTemplate: tmpl}, true
+	}
+	exported, ok := exp.Types[typeTok.Text]
+	if !ok {
+		return enumVariantRef{}, false
+	}
+	if !exported.Pub {
+		a.reporter.Report(report.NewError(
+			pathPosition([]token.Token{typeTok}), report.PrivateItem,
+			"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+		).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+		return enumVariantRef{}, false
+	}
+	enumType := exported.Type
+	_, en, isEnum := types.AsEnum(enumType)
+	if !isEnum {
+		a.reporter.Report(report.NewError(
+			pathPosition([]token.Token{typeTok}), report.NotEnum,
+			"type `%s` is not an enum", enumType,
+		).WithHelp("enum constructors use `Enum::Variant` on an enum type"))
+		return enumVariantRef{}, false
+	}
+	idx := en.VariantIndex(variantTok.Text)
+	if idx < 0 {
+		diag := report.NewError(
+			variantTok.Pos, report.UnknownVariant,
+			"enum `%s` has no variant `%s`", enumType, variantTok.Text,
+		)
+		candidates := enumVariantCandidates(en)
+		a.addDidYouMean(diag, variantTok.Text, candidates)
+		addAvailableNames(diag, "variants of this enum", candidates)
+		a.reporter.Report(diag)
+		return enumVariantRef{}, false
+	}
+	return enumVariantRef{
+		typ: enumType, enum: en, index: idx, variant: en.Variants[idx], pos: a.variantPos(en, idx),
+	}, true
+}
+
+// tryQualifiedExternalEnumValue 解析 `pkg::...::Type::Variant` 形式的跨包 enum 单元变体值。
+func (a *Analyzer) tryQualifiedExternalEnumValue(expr *ast.PathExpr, expected types.Type) (hir.Expr, types.Type, bool) {
+	exp, typeTok, variantTok, ok := a.findExternalEnumPath(expr.Path)
+	if !ok {
+		return nil, nil, false
+	}
+	ref, resolved := a.resolveExternalEnumVariantRef(exp, typeTok, variantTok, expr.Position())
+	if !resolved {
+		return nil, nil, false
+	}
+	if ref.genericTemplate != nil {
+		if ref.genericTemplate.decl.Enum == nil {
+			return nil, nil, false
+		}
+		value, typ := a.analyzeGenericEnumVariantValue(expr, ref.genericTemplate, expected)
+		return value, typ, true
+	}
+	display := strings.Join(tokenTexts(expr.Path), "::")
+	if ref.variant.Type != nil {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` requires one argument", display,
+		).WithHelp("construct it as `%s(value)`", display))
+		return nil, nil, true
+	}
+	return &hir.EnumLit{Pos: expr.Position(), Type: ref.typ, VariantIndex: ref.index}, ref.typ, true
 }
 
 func (a *Analyzer) analyzeEnumVariantValue(expr *ast.PathExpr, expected types.Type) (hir.Expr, types.Type) {

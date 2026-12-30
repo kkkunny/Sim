@@ -124,7 +124,6 @@ func walkDecl(decl Decl, visitor Visitor) {
 		}
 		walkAttrs(d.Attrs, visitor)
 		walkTypeParams(d.TypeParams, visitor)
-		walkConstraints(d.Where, visitor)
 		if d.Struct != nil {
 			for _, field := range d.Struct.Fields {
 				if field != nil {

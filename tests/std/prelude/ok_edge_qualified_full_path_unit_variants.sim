@@ -1,0 +1,31 @@
+// 测试内容：边界：限定完整包路径的 prelude 单元变体值（含显式 turbofish）可正常解析
+// 期望：编译并运行成功
+//@ run
+use std::prelude as p
+
+fn main() {
+    let a: std::prelude::Option::<i32> = std::prelude::Option::None
+    let b: std::prelude::Option::<i32> = std::prelude::Option::<i32>::Some(3)
+    let c: std::prelude::Ordering = std::prelude::Ordering::Equal
+    let n: i32 = match a {
+        std::prelude::Option::None => 1,
+        p::Option::Some(_) => 0,
+    }
+    let bv: i32 = match b {
+        std::prelude::Option::Some(v) => v,
+        _ => 0,
+    }
+    let cv: i32 = match c {
+        std::prelude::Ordering::Equal => 2,
+        _ => 0,
+    }
+    let ok: bool = n == 1 && bv == 3 && cv == 2
+    if ok {
+        {}
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

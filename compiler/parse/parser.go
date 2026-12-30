@@ -146,13 +146,13 @@ func (p *Parser) Parse() *ast.File {
 		var decl ast.Decl
 		switch p.current.Kind {
 		case token.Fn:
-			decl = p.parseFn(len(attrs) > 0)
+			decl = p.parseFn(true)
 		case token.Const:
 			decl = p.parseConst()
 		case token.Let:
 			decl = p.parseTopLet()
 		case token.Type:
-			decl = p.parseTypeDecl(hasAttr(attrs, "opaque"))
+			decl = p.parseTypeDecl()
 		case token.Trait:
 			decl = p.parseTrait()
 		case token.Impl:
@@ -325,15 +325,6 @@ func startsDeclaration(kind token.Kind) bool {
 	default:
 		return false
 	}
-}
-
-func hasAttr(attrs []*ast.Attr, name string) bool {
-	for _, attr := range attrs {
-		if attr != nil && attr.Name.Text == name {
-			return true
-		}
-	}
-	return false
 }
 
 func (p *Parser) parseAttr() *ast.Attr {

@@ -1,0 +1,6 @@
+// 测试内容：无函数体且未声明 @import 的顶层函数报告缺少函数体
+// 期望：编译错误 missing-function-body
+//@ error missing-function-body
+fn ⟦missing_body⟧()
+
+fn main() {}

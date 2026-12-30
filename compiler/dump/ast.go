@@ -127,7 +127,6 @@ func printASTDecl(b *strings.Builder, decl ast.Decl) {
 		printASTPub(b, d.Pub)
 		fmt.Fprintf(b, "type %s", d.Name.Text)
 		printASTTypeParams(b, d.TypeParams)
-		printASTWhere(b, d.Where)
 		if d.Struct != nil {
 			b.WriteString(" struct {")
 			for i, field := range d.Struct.Fields {

@@ -1,0 +1,28 @@
+// 测试内容：边界：引用类型在索引 `[]` 处按规范自动解引用，并保持共享/可变权限
+// 期望：编译并运行成功
+//@ run
+fn bump(r: &mut [2]i32) -> i32 {
+    r[0] = r[0] + 1
+    return r[0]
+}
+
+fn first(r: &[2]i32) -> i32 {
+    return r[0]
+}
+
+fn main() {
+    let mut a: [2]i32 = [4, 5]
+    let v: i32 = bump(&mut a)
+    let f: i32 = first(&a)
+    let t: (i32, i32) = (9, 10)
+    let tr: &(i32, i32) = &t
+    let ok: bool = v == 5 && f == 5 && a[0] == 5 && tr[1] == 10
+    if ok {
+        {}
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

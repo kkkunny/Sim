@@ -390,7 +390,6 @@ type TypeDecl struct {
 	Type       token.Token
 	Name       token.Token
 	TypeParams []*TypeParam
-	Where      []*Constraint
 	Assign     token.Token
 	Underlying TypeExpr
 	Struct     *StructBody

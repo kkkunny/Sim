@@ -1,0 +1,8 @@
+// 测试内容：错误属性目标的函数即使缺少函数体也同时报告属性目标错误与缺少函数体
+// 期望：编译错误 invalid-attribute-target、missing-function-body
+//@ error invalid-attribute-target
+//@ error missing-function-body
+@⟦must_use⟧
+fn ⟦f⟧()
+
+fn main() {}

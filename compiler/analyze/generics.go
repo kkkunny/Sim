@@ -21,6 +21,7 @@ type genericFn struct {
 	name   string
 	params []*ast.TypeParam
 	where  []*ast.Constraint
+	attrs  declAttrInfo
 }
 
 // genericType 是泛型类型（struct/enum/别名/新类型）模板。
@@ -30,7 +31,6 @@ type genericType struct {
 	decl    *ast.TypeDecl
 	name    string
 	params  []*ast.TypeParam
-	where   []*ast.Constraint
 	attrs   declAttrInfo
 	builtin bool
 }
@@ -622,7 +622,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 	if checker == nil {
 		checker = owner
 	}
-	if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true); !ok {
+	if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, nil, subst, pos, true); !ok {
 		return nil
 	}
 
@@ -1003,6 +1003,13 @@ func (a *Analyzer) inferGenericTypeFromFields(tmpl *genericType, expr *ast.Struc
 func (a *Analyzer) resolveStructLitType(expr *ast.StructLit, expected types.Type) (types.Type, *types.Struct, map[*ast.StructFieldInit]*preAnalyzedExpr, bool) {
 	tmpl, isGeneric := a.genericTypeTemplateForPath(expr.Path)
 	if !isGeneric {
+		if len(expr.TypeArgs) > 0 {
+			a.reporter.Report(report.NewError(
+				expr.TypeArgs[0].Position(), report.InvalidTypeArguments,
+				"struct literal `%s` does not take explicit type arguments", expr.Path[0].Text,
+			).WithHelp("remove the `::<...>` type arguments"))
+			return nil, nil, nil, false
+		}
 		typ, st, ok := a.resolveStructType(expr.Path, expr.Position())
 		return typ, st, nil, ok
 	}
@@ -1015,7 +1022,21 @@ func (a *Analyzer) resolveStructLitType(expr *ast.StructLit, expected types.Type
 	}
 	var args []types.Type
 	var pre map[*ast.StructFieldInit]*preAnalyzedExpr
-	if n, ok := a.expectedGenericInstance(tmpl, expected); ok {
+	if len(expr.TypeArgs) > 0 {
+		if len(expr.TypeArgs) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				expr.TypeArgs[0].Position(), report.InvalidTypeArguments,
+				"generic struct `%s` expects %d type argument(s), found %d",
+				tmpl.name, len(tmpl.params), len(expr.TypeArgs),
+			).WithHelp("provide exactly %d type argument(s)", len(tmpl.params)))
+			return nil, nil, nil, false
+		}
+		resolved, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, expr.TypeArgs)
+		if !ok {
+			return nil, nil, nil, false
+		}
+		args = resolved
+	} else if n, ok := a.expectedGenericInstance(tmpl, expected); ok {
 		args = n.TypeArgs
 	} else {
 		inferred, analyzed, ok := a.inferGenericTypeFromFields(tmpl, expr)

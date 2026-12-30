@@ -1,0 +1,6 @@
+// 测试内容：既无主体也未标注 @opaque 的顶层类型声明报告缺少类型主体
+// 期望：编译错误 missing-type-body
+//@ error missing-type-body
+type ⟦MissingBody⟧
+
+fn main() {}

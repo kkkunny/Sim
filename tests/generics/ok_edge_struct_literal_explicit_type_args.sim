@@ -1,0 +1,19 @@
+// 测试内容：边界：泛型 struct 字面量可使用显式 turbofish 类型实参
+// 期望：编译并运行成功
+//@ run
+type Box<T> struct {
+    pub value: T,
+}
+
+fn main() {
+    let b: Box::<i32> = Box::<i32> { value: 7 }
+    let ok: bool = b.value == 7
+    if ok {
+        {}
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

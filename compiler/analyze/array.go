@@ -212,6 +212,10 @@ func (a *Analyzer) analyzeIndex(expr *ast.IndexExpr) (hir.Expr, types.Type) {
 	if base == nil || baseType == nil {
 		return nil, nil
 	}
+	if ref, ok := baseType.(*types.Ref); ok {
+		base = &hir.DerefExpr{Pos: base.Position(), Value: base, Type: ref.Elem, Mutable: ref.Mutable}
+		baseType = ref.Elem
+	}
 	if arrayType, ok := baseType.(*types.Array); ok {
 		idx, typ := a.analyzeArrayIndex(base, arrayType, expr.Index, expr.Position())
 		if idx == nil {

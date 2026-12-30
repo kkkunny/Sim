@@ -9,7 +9,6 @@ import (
 	"github.com/kkkunny/Sim/compiler/parse"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
-	"github.com/kkkunny/Sim/compiler/token"
 )
 
 const exhaustiveASTSource = `@must_use
@@ -149,19 +148,6 @@ func TestWalkVisitsEveryASTChildField(t *testing.T) {
 	file := parse.New(lex.New(src, reporter), reporter).Parse()
 	if reporter.HasErrors() {
 		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
-	}
-
-	// TypeDecl.Where 目前语法不写入，但 Walk 必须覆盖该字段；手动填充以验证。
-	for _, decl := range file.Decls {
-		td, ok := decl.(*ast.TypeDecl)
-		if !ok || td.Name.Text != "Pair" {
-			continue
-		}
-		td.Where = []*ast.Constraint{{
-			Type:   &ast.TypeName{Name: token.Token{Kind: token.Ident, Text: "A"}},
-			Colon:  token.Token{Kind: token.Colon, Text: ":"},
-			Bounds: []*ast.TraitRef{{Segments: []token.Token{{Kind: token.Ident, Text: "Show"}}}},
-		}}
 	}
 
 	visited := make(map[any]bool)

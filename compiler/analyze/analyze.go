@@ -229,7 +229,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
 			if len(decl.TypeParams) > 0 {
-				tmpl := &genericFn{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where}
+				tmpl := &genericFn{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where, attrs: attrs}
 				if !a.validateGenericParams(tmpl.params) {
 					continue
 				}
@@ -337,7 +337,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 			defined[name] = true
 			declPositions[name] = decl.Name.Pos
 			if len(decl.TypeParams) > 0 {
-				tmpl := &genericType{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, where: decl.Where, attrs: attrs}
+				tmpl := &genericType{owner: a, pkg: pkg, decl: decl, name: name, params: decl.TypeParams, attrs: attrs}
 				if !a.validateGenericParams(tmpl.params) {
 					continue
 				}
@@ -565,7 +565,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 
 	for _, item := range pendingFns {
 		if item.decl.Body == nil {
-			if !item.attrs.importPresent && len(item.decl.Attrs) == 0 {
+			if !item.attrs.importPresent {
 				a.reporter.Report(report.NewError(
 					item.decl.Name.Pos, report.MissingFunctionBody,
 					"function `%s` requires a body", item.fn.Name,

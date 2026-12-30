@@ -301,6 +301,10 @@ func (a *Analyzer) analyzePlace(expr ast.Expr) (hir.Expr, types.Type, *hir.Local
 		if baseType == nil {
 			return nil, nil, nil, true
 		}
+		if ref, ok := baseType.(*types.Ref); ok {
+			base = &hir.DerefExpr{Pos: base.Position(), Value: base, Type: ref.Elem, Mutable: ref.Mutable}
+			baseType = ref.Elem
+		}
 		switch bt := baseType.(type) {
 		case *types.Array:
 			idx, typ := a.analyzeArrayIndex(base, bt, e.Index, e.Position())

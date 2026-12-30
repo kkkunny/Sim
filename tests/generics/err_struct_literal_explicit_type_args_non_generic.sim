@@ -1,0 +1,11 @@
+// 测试内容：非泛型 struct 字面量拒绝显式类型实参
+// 期望：编译错误 invalid-type-arguments
+//@ error invalid-type-arguments
+type Point struct {
+    pub x: i32,
+}
+
+fn main() {
+    let p = Point::<⟦i32⟧> { x: 1 }
+    let _ = p
+}

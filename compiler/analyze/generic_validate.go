@@ -77,17 +77,6 @@ func (a *Analyzer) validateGenericTypeTemplate(tmpl *genericType) {
 		return
 	}
 	decl := tmpl.decl
-	for _, constraint := range decl.Where {
-		if constraint == nil {
-			continue
-		}
-		if constraint.Type != nil {
-			a.validateTypeExprShape(constraint.Type, tmpl.params)
-		}
-		for _, ref := range constraint.Bounds {
-			a.validateTraitRefShape(ref, tmpl.params)
-		}
-	}
 	switch {
 	case decl.Struct != nil:
 		seen := make(map[string]reader.Position)
@@ -177,7 +166,7 @@ func (a *Analyzer) validateGenericFnTemplate(tmpl *genericFn) {
 	if tmpl == nil || tmpl.decl == nil {
 		return
 	}
-	if tmpl.decl.Body == nil && len(tmpl.decl.Attrs) == 0 {
+	if tmpl.decl.Body == nil && !tmpl.attrs.importPresent {
 		a.reporter.Report(report.NewError(
 			tmpl.decl.Name.Pos, report.MissingFunctionBody,
 			"function `%s` requires a body", tmpl.name,

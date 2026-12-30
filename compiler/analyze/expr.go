@@ -93,6 +93,8 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 			result, actual = a.analyzeSelfAssociatedValue(e.Path, e.Position())
 		} else if a.isEnumPath(e.Path) {
 			result, actual = a.analyzeEnumVariantValue(e, expectedType)
+		} else if value, typ, ok := a.tryQualifiedExternalEnumValue(e, expectedType); ok {
+			result, actual = value, typ
 		} else if value, typ, ok := a.tryTypeValuePath(e); ok {
 			result, actual = value, typ
 		} else {

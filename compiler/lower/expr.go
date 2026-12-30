@@ -132,6 +132,9 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		local := f.newTemp(op.Type, "borrow.temp")
 		place := lir.LocalPlace(local)
 		f.assign(place, &lir.Use{Pos: pos, Value: op}, pos)
+		if f.l.needsDrop(op.Type) {
+			f.ensureTempOwner(local, op.Type, pos)
+		}
 		return f.materialize(&lir.Borrow{Pos: pos, Place: place, Type: e.Type}, e.Type, pos, "borrow"), true
 	case *hir.CastExpr:
 		op, has := f.lowerExpr(e.Value)
@@ -370,6 +373,13 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	args, ok := f.lowerArgs(e.Args)
 	if !ok {
 		return lir.Operand{}, false
+	}
+	// C ABI 的 str 参数只是调用期间有效的只读视图，不接管所有权；
+	// 作为实参传出的临时所有权值仍需由调用方在稍后释放。
+	if callee, found := f.l.hirFuncs[e.Callee]; found && callee.External {
+		for _, arg := range args {
+			f.trackTempOperandOwner(arg, pos)
+		}
 	}
 	resType := e.Type
 	if resType == nil {

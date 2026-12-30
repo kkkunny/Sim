@@ -251,7 +251,12 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 		return nil
 	}
 	if p.current.Kind != token.LBrace {
-		if allowNoBody {
+		if allowNoBody && isSeparator(p.current.Kind) {
+			// 函数体必须与签名处于同一逻辑行；`fn f()\n{}` 仍是缺少 `{` 的语法错误。
+			if p.current.Kind == token.Newline && p.peekToken(1).Kind == token.LBrace {
+				p.expect(token.LBrace, "`{`")
+				return nil
+			}
 			return &ast.FnDecl{Fn: fn, Name: name, TypeParams: typeParams, LParen: lparen, Params: params, RParen: rparen, Arrow: arrow, Result: result, Where: where}
 		}
 		p.expect(token.LBrace, "`{`")
