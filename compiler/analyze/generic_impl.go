@@ -2,10 +2,12 @@ package analyze
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -24,19 +26,21 @@ func (s *genericImplStore) add(gi *genericImpl) {
 }
 
 type genericImpl struct {
-	owner     *Analyzer
-	pkg       *hir.Package
-	decl      *ast.ImplDecl
-	params    []*ast.TypeParam
-	inherent  bool
-	traitTmpl *genericTrait
-	traitRef  *ast.TraitRef
-	trait     *hir.Trait // 非泛型 trait 的具体声明
-	traitArgs []types.Type
-	target    types.Type
-	where     []*ast.Constraint
-	subst     map[string]types.Type
-	uid       string
+	owner             *Analyzer
+	pkg               *hir.Package
+	decl              *ast.ImplDecl
+	params            []*ast.TypeParam
+	inherent          bool
+	traitTmpl         *genericTrait
+	traitRef          *ast.TraitRef
+	trait             *hir.Trait // 非泛型 trait 的具体声明
+	traitArgs         []types.Type
+	target            types.Type
+	where             []*ast.Constraint
+	subst             map[string]types.Type
+	uid               string
+	patternNames      map[string]string
+	supertraitMissing bool
 }
 
 func (a *Analyzer) newPatternVars(params []*ast.TypeParam, prefix string) map[string]types.Type {
@@ -56,6 +60,81 @@ func isPatternVar(t types.Type) (*types.Nominal, bool) {
 		return nil, false
 	}
 	return n, true
+}
+
+func constPatternVarName(expr ast.TypeExpr, constParams map[string]*ast.TypeParam) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.TypeName:
+		if len(e.Args) == 0 && constParams[e.Name.Text] != nil {
+			return e.Name.Text, true
+		}
+	case *ast.TypePath:
+		if len(e.Segments) == 1 && len(e.Args) == 0 && constParams[e.Segments[0].Text] != nil {
+			return e.Segments[0].Text, true
+		}
+	case *ast.ConstArgExpr:
+		switch v := e.Value.(type) {
+		case *ast.IdentExpr:
+			if constParams[v.Name.Text] != nil {
+				return v.Name.Text, true
+			}
+		case *ast.PathExpr:
+			if len(v.Path) == 1 && constParams[v.Path[0].Text] != nil {
+				return v.Path[0].Text, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (a *Analyzer) buildTypePatternArg(expr ast.TypeExpr, param *ast.TypeParam, templateOwner *Analyzer, vars map[string]types.Type, constParams map[string]*ast.TypeParam) types.Type {
+	if expr == nil {
+		return nil
+	}
+	if param != nil && param.IsConst {
+		if name, ok := constPatternVarName(expr, constParams); ok {
+			if v, ok := vars[name]; ok {
+				return v
+			}
+		}
+		if _, ok := expr.(*ast.ConstArgExpr); ok {
+			if arg, ok := a.resolveConstGenericArg(templateOwner, param, expr); ok {
+				return arg
+			}
+			return nil
+		}
+		if _, ok := expr.(*ast.TypeName); ok {
+			if arg, ok := a.resolveConstGenericArg(templateOwner, param, expr); ok {
+				return arg
+			}
+			return nil
+		}
+		if _, ok := expr.(*ast.TypePath); ok {
+			if arg, ok := a.resolveConstGenericArg(templateOwner, param, expr); ok {
+				return arg
+			}
+			return nil
+		}
+		if _, ok := expr.(*ast.ConstArgExpr); !ok {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.InvalidTypeArguments,
+				"const generic parameter `%s` expects a compile-time value", param.Name.Text,
+			))
+			return nil
+		}
+	}
+	if constExpr, isConstExpr := expr.(*ast.ConstArgExpr); isConstExpr {
+		if typeExpr := constArgExprAsTypeExpr(constExpr); typeExpr != nil {
+			return a.buildTypePattern(typeExpr, vars, constParams)
+		}
+		// 类型位置上的 const 表达式（例如类型值形参）不参与模式匹配变量。
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidTypeArguments,
+			"constant expression cannot be used as a type argument here",
+		))
+		return nil
+	}
+	return a.buildTypePattern(expr, vars, constParams)
 }
 
 // buildTypePattern 将 impl 目标/约束中的类型表达式转换为只含名义身份与模式变量的类型。
@@ -113,9 +192,20 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			))
 			return nil
 		}
+		var tparams []*ast.TypeParam
+		var towner *Analyzer
+		if tmpl, ok := a.genericTypes[t.Name.Text]; ok {
+			tparams, towner = tmpl.params, tmpl.owner
+		} else if tmpl, ok := a.globGenericTypes[t.Name.Text]; ok {
+			tparams, towner = tmpl.params, tmpl.owner
+		}
 		args := make([]types.Type, len(t.Args))
 		for i, argExpr := range t.Args {
-			arg := a.buildTypePattern(argExpr, vars, constParams)
+			var param *ast.TypeParam
+			if i < len(tparams) {
+				param = tparams[i]
+			}
+			arg := a.buildTypePatternArg(argExpr, param, towner, vars, constParams)
 			if arg == nil {
 				return nil
 			}
@@ -123,7 +213,7 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 		}
 		var pkg, name string
 		if tmpl, ok := a.genericTypes[t.Name.Text]; ok {
-			pkg, name = tmpl.owner.packagePath, tmpl.name
+			pkg, name = genericTypeTemplatePackagePath(tmpl), tmpl.name
 			if len(args) != len(tmpl.params) {
 				a.reporter.Report(report.NewError(
 					t.Name.Pos, report.InvalidTypeArguments,
@@ -132,7 +222,7 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 				return nil
 			}
 		} else if tmpl, ok := a.globGenericTypes[t.Name.Text]; ok {
-			pkg, name = tmpl.owner.packagePath, tmpl.name
+			pkg, name = genericTypeTemplatePackagePath(tmpl), tmpl.name
 			if len(args) != len(tmpl.params) {
 				a.reporter.Report(report.NewError(
 					t.Name.Pos, report.InvalidTypeArguments,
@@ -170,15 +260,32 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			))
 			return nil
 		}
+		var tparams []*ast.TypeParam
+		var towner *Analyzer
+		if tmpl, ok := exp.GenericTypes[nameTok.Text]; ok && tmpl != nil {
+			tparams, towner = tmpl.params, tmpl.owner
+		} else if exp.Path == stdPreludePath() && (nameTok.Text == "Option" || nameTok.Text == "Result") {
+			n := 1
+			if nameTok.Text == "Result" {
+				n = 2
+			}
+			for i := 0; i < n; i++ {
+				tparams = append(tparams, &ast.TypeParam{Name: token.Token{Kind: token.Ident, Text: fmt.Sprintf("T%d", i)}})
+			}
+		}
 		args := make([]types.Type, len(t.Args))
 		for i, argExpr := range t.Args {
-			arg := a.buildTypePattern(argExpr, vars, constParams)
+			var param *ast.TypeParam
+			if i < len(tparams) {
+				param = tparams[i]
+			}
+			arg := a.buildTypePatternArg(argExpr, param, towner, vars, constParams)
 			if arg == nil {
 				return nil
 			}
 			args[i] = arg
 		}
-		if tmpl, ok := exp.GenericTypes[nameTok.Text]; ok {
+		if tmpl, ok := exp.GenericTypes[nameTok.Text]; ok && tmpl != nil {
 			if len(args) != len(tmpl.params) {
 				a.reporter.Report(report.NewError(
 					pathPosition(t.Segments), report.InvalidTypeArguments,
@@ -186,7 +293,21 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 				))
 				return nil
 			}
-			return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: tmpl.owner.packagePath, Name: tmpl.name}, args)
+			return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: genericTypeTemplatePackagePath(tmpl), Name: tmpl.name}, args)
+		}
+		if exp.Path == stdPreludePath() && (nameTok.Text == "Option" || nameTok.Text == "Result") {
+			want := 1
+			if nameTok.Text == "Result" {
+				want = 2
+			}
+			if len(args) != want {
+				a.reporter.Report(report.NewError(
+					pathPosition(t.Segments), report.InvalidTypeArguments,
+					"generic type `%s` expects %d type argument(s), found %d", nameTok.Text, want, len(args),
+				))
+				return nil
+			}
+			return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: prelude.PackagePath, Name: nameTok.Text}, args)
 		}
 		decl, ok := exp.Types[nameTok.Text]
 		if !ok {
@@ -251,6 +372,11 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			return nil
 		}
 		return a.typeCtx.Function(params, result)
+	case *ast.ConstArgExpr:
+		if typeExpr := constArgExprAsTypeExpr(t); typeExpr != nil {
+			return a.buildTypePattern(typeExpr, vars, constParams)
+		}
+		return nil
 	default:
 		return nil
 	}
@@ -298,7 +424,7 @@ func bindArrayPatternLength(pattern *types.ArrayPattern, length uint64, bindings
 	return true
 }
 
-func extractGenericImplPatternArgs(gi *genericImpl, bindings map[string]types.Type) ([]types.Type, bool) {
+func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings map[string]types.Type) ([]types.Type, bool) {
 	args := make([]types.Type, len(gi.params))
 	for i, p := range gi.params {
 		if p.IsConst {
@@ -314,7 +440,7 @@ func extractGenericImplPatternArgs(gi *genericImpl, bindings map[string]types.Ty
 			if patternContainsVar(v, bindings) {
 				return nil, false
 			}
-			arg, ok := resolveBoundPattern(v, bindings).(*types.ConstArg)
+			arg, ok := resolveBoundPattern(ctx, v, bindings).(*types.ConstArg)
 			if !ok {
 				return nil, false
 			}
@@ -325,7 +451,7 @@ func extractGenericImplPatternArgs(gi *genericImpl, bindings map[string]types.Ty
 		if patternContainsVar(v, bindings) {
 			return nil, false
 		}
-		args[i] = resolveBoundPattern(v, bindings)
+		args[i] = resolveBoundPattern(ctx, v, bindings)
 	}
 	return args, true
 }
@@ -395,8 +521,19 @@ func unifyTypePatterns(ctx *types.Context, left, right types.Type, bindings map[
 	}
 	if lp, ok := left.(*types.ArrayPattern); ok {
 		if rp, ok := right.(*types.ArrayPattern); ok {
-			if lp.LengthParam != rp.LengthParam && !types.Equal(lp.LengthType, rp.LengthType) {
+			if !types.Equal(lp.LengthType, rp.LengthType) {
 				return false
+			}
+			if lb, lok := bindings[lp.LengthParam]; lok {
+				if rb, rok := bindings[rp.LengthParam]; rok {
+					if !types.Equal(lb, rb) {
+						return false
+					}
+				} else {
+					bindings[rp.LengthParam] = lb
+				}
+			} else if rb, rok := bindings[rp.LengthParam]; rok {
+				bindings[lp.LengthParam] = rb
 			}
 			return unifyTypePatterns(ctx, lp.Elem, rp.Elem, bindings)
 		}
@@ -547,13 +684,13 @@ func patternContainsVar(t types.Type, bindings map[string]types.Type) bool {
 	return false
 }
 
-func resolveBoundPattern(t types.Type, bindings map[string]types.Type) types.Type {
+func resolveBoundPattern(ctx *types.Context, t types.Type, bindings map[string]types.Type) types.Type {
 	if n, ok := isPatternVar(t); ok {
 		bound, exists := bindings[n.Name]
 		if !exists {
 			return t
 		}
-		return resolveBoundPattern(bound, bindings)
+		return resolveBoundPattern(ctx, bound, bindings)
 	}
 	switch t := t.(type) {
 	case *types.Nominal:
@@ -561,28 +698,80 @@ func resolveBoundPattern(t types.Type, bindings map[string]types.Type) types.Typ
 			return t
 		}
 		args := make([]types.Type, len(t.TypeArgs))
+		changed := false
 		for i, a := range t.TypeArgs {
-			args[i] = resolveBoundPattern(a, bindings)
+			args[i] = resolveBoundPattern(ctx, a, bindings)
+			if args[i] != a {
+				changed = true
+			}
+		}
+		if !changed {
+			return t
+		}
+		if ctx != nil {
+			return ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
 		}
 		return &types.Nominal{PackagePath: t.PackagePath, Name: t.Name, TypeArgs: args}
 	case *types.Tuple:
 		elems := make([]types.Type, len(t.Elems))
+		changed := false
 		for i, e := range t.Elems {
-			elems[i] = resolveBoundPattern(e, bindings)
+			elems[i] = resolveBoundPattern(ctx, e, bindings)
+			if elems[i] != e {
+				changed = true
+			}
+		}
+		if !changed {
+			return t
+		}
+		if ctx != nil {
+			return ctx.Tuple(elems)
 		}
 		return &types.Tuple{Elems: elems}
 	case *types.Array:
-		return &types.Array{Length: t.Length, Elem: resolveBoundPattern(t.Elem, bindings)}
+		elem := resolveBoundPattern(ctx, t.Elem, bindings)
+		if elem == t.Elem {
+			return t
+		}
+		if ctx != nil {
+			return ctx.Array(t.Length, elem)
+		}
+		return &types.Array{Length: t.Length, Elem: elem}
 	case *types.ArrayPattern:
-		return &types.ArrayPattern{LengthParam: t.LengthParam, LengthType: t.LengthType, Elem: resolveBoundPattern(t.Elem, bindings)}
+		elem := resolveBoundPattern(ctx, t.Elem, bindings)
+		if elem == t.Elem {
+			return t
+		}
+		return &types.ArrayPattern{LengthParam: t.LengthParam, LengthType: t.LengthType, Elem: elem}
 	case *types.Ref:
-		return &types.Ref{Elem: resolveBoundPattern(t.Elem, bindings), Mutable: t.Mutable}
+		elem := resolveBoundPattern(ctx, t.Elem, bindings)
+		if elem == t.Elem {
+			return t
+		}
+		if ctx != nil {
+			return ctx.Ref(elem, t.Mutable)
+		}
+		return &types.Ref{Elem: elem, Mutable: t.Mutable}
 	case *types.Function:
 		params := make([]types.Type, len(t.Params))
+		changed := false
 		for i, p := range t.Params {
-			params[i] = resolveBoundPattern(p, bindings)
+			params[i] = resolveBoundPattern(ctx, p, bindings)
+			if params[i] != p {
+				changed = true
+			}
 		}
-		return &types.Function{Params: params, Result: resolveBoundPattern(t.Result, bindings)}
+		result := resolveBoundPattern(ctx, t.Result, bindings)
+		if result != t.Result {
+			changed = true
+		}
+		if !changed {
+			return t
+		}
+		if ctx != nil {
+			return ctx.Function(params, result)
+		}
+		return &types.Function{Params: params, Result: result}
 	}
 	return t
 }
@@ -592,6 +781,12 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		return
 	}
 	a.validateConstParamTypes(decl.TypeParams)
+	seq := a.genericImplSeq
+	a.genericImplSeq++
+	pkgName := a.packagePath
+	if pkgName == "" {
+		pkgName = "<main>"
+	}
 	gi := &genericImpl{
 		owner:    a,
 		pkg:      pkg,
@@ -600,9 +795,15 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		inherent: decl.Trait == nil,
 		traitRef: decl.Trait,
 		where:    decl.Where,
-		uid:      fmt.Sprintf("%p", decl),
+		uid:      fmt.Sprintf("%s#%d", pkgName, seq),
 	}
 	gi.subst = a.newPatternVars(decl.TypeParams, gi.uid)
+	gi.patternNames = make(map[string]string, len(decl.TypeParams))
+	for _, p := range decl.TypeParams {
+		if n, ok := isPatternVar(gi.subst[p.Name.Text]); ok {
+			gi.patternNames[n.Name] = p.Name.Text
+		}
+	}
 	constParams := constParamsMap(decl.TypeParams)
 	if decl.Trait != nil {
 		if tmpl := a.lookupGenericTraitTemplate(decl.Trait); tmpl != nil {
@@ -614,8 +815,12 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 				))
 				return
 			}
-			for _, argExpr := range decl.Trait.Args {
-				arg := a.buildTypePattern(argExpr, gi.subst, constParams)
+			for i, argExpr := range decl.Trait.Args {
+				var param *ast.TypeParam
+				if i < len(tmpl.params) {
+					param = tmpl.params[i]
+				}
+				arg := a.buildTypePatternArg(argExpr, param, tmpl.owner, gi.subst, constParams)
 				if arg == nil {
 					return
 				}
@@ -647,7 +852,7 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		if !a.genericImplOrphanOK(gi) {
 			a.reporter.Report(report.NewError(
 				decl.Target.Position(), report.OrphanImpl,
-				"cannot implement foreign trait `%s` for foreign type `%s`", gi.traitName(), gi.target,
+				"cannot implement foreign trait `%s` for foreign type `%s`", gi.traitName(), gi.displayTarget(),
 			).WithHelp("implement the trait for a type defined in this package, or define the trait here"))
 			return
 		}
@@ -675,7 +880,7 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			if existing != nil && !gi.inherent && a.genericImplOverlapsConcrete(gi, existing) {
 				a.reporter.Report(report.NewError(
 					decl.Target.Position(), report.TraitImplConflict,
-					"conflicting implementation of trait `%s` for type `%s`", gi.traitName(), gi.target,
+					"conflicting implementation of trait `%s` for type `%s`", gi.traitName(), gi.displayTarget(),
 				).WithHelp("a trait/type pair may have only one impl; remove the duplicate implementation"))
 				return
 			}
@@ -696,29 +901,122 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			if conflict := a.genericImplInherentConflict(gi, other); conflict != "" {
 				a.reporter.Report(report.NewError(
 					decl.Target.Position(), report.DuplicateInherentItem,
-					"type `%s` already has an inherent item named `%s`", gi.target, conflict,
+					"type `%s` already has an inherent item named `%s`", gi.displayTarget(), conflict,
 				).WithHelp("remove the duplicate or merge the inherent impl blocks"))
 				return
 			}
 		} else if a.genericImplOverlapsGeneric(gi, other) {
 			a.reporter.Report(report.NewError(
 				decl.Target.Position(), report.TraitImplConflict,
-				"conflicting implementation of trait `%s` for type `%s`", gi.traitName(), gi.target,
+				"conflicting implementation of trait `%s` for type `%s`", gi.traitName(), gi.displayTarget(),
 			).WithHelp("generic impls that may cover the same trait/type pair overlap; remove one or specialize explicitly"))
 			return
 		}
 	}
+	a.validateGenericImplItems(gi)
 	a.genericImplStore.add(gi)
 }
 
-func (a *Analyzer) traitNameForGenericImpl(gi *genericImpl) string {
-	if gi.traitTmpl != nil {
-		return gi.traitTmpl.name
+func (gi *genericImpl) displayTarget() string {
+	if gi == nil {
+		return "<nil>"
 	}
-	if gi.trait != nil {
-		return gi.trait.Name
+	return formatGenericPatternType(gi.target, gi.patternNames)
+}
+
+func formatGenericPatternType(t types.Type, names map[string]string) string {
+	switch t := t.(type) {
+	case nil:
+		return "<nil>"
+	case *types.Nominal:
+		if n, ok := isPatternVar(t); ok {
+			if name, ok := names[n.Name]; ok {
+				return name
+			}
+		}
+		if len(t.TypeArgs) == 0 {
+			return t.Name
+		}
+		parts := make([]string, len(t.TypeArgs))
+		for i, arg := range t.TypeArgs {
+			parts[i] = formatGenericPatternType(arg, names)
+		}
+		return t.Name + "<" + strings.Join(parts, ", ") + ">"
+	case *types.Tuple:
+		parts := make([]string, len(t.Elems))
+		for i, elem := range t.Elems {
+			parts[i] = formatGenericPatternType(elem, names)
+		}
+		return "(" + strings.Join(parts, ", ") + ")"
+	case *types.Array:
+		return fmt.Sprintf("[%d]%s", t.Length, formatGenericPatternType(t.Elem, names))
+	case *types.ArrayPattern:
+		name := t.LengthParam
+		if mapped, ok := names[name]; ok {
+			name = mapped
+		}
+		return fmt.Sprintf("[%s]%s", name, formatGenericPatternType(t.Elem, names))
+	case *types.Ref:
+		if t.Mutable {
+			return "&mut " + formatGenericPatternType(t.Elem, names)
+		}
+		return "&" + formatGenericPatternType(t.Elem, names)
+	case *types.Function:
+		params := make([]string, len(t.Params))
+		for i, p := range t.Params {
+			params[i] = formatGenericPatternType(p, names)
+		}
+		return "(" + strings.Join(params, ", ") + ") -> " + formatGenericPatternType(t.Result, names)
+	case *types.ConstArg:
+		return t.String()
+	default:
+		return t.String()
 	}
-	return ""
+}
+
+func (a *Analyzer) registerGenericImplTemplates(pkg *hir.Package) {
+	for _, decl := range a.pendingImpls {
+		if decl == nil || len(decl.TypeParams) == 0 || a.implProcessed[decl] {
+			continue
+		}
+		a.implProcessed[decl] = true
+		if pkg == nil {
+			pkg = a.pkg
+		}
+		if pkg == nil {
+			continue
+		}
+		a.processImpl(decl, pkg)
+	}
+}
+
+func (a *Analyzer) refreshGenericTypeMarkers() {
+	for {
+		changed := false
+		for _, tmpl := range a.genericTypeOrder {
+			instances := a.genericTypeInstances[tmpl]
+			if len(instances) == 0 {
+				continue
+			}
+			keys := make([]string, 0, len(instances))
+			for key := range instances {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				if nominal, ok := instances[key].(*types.Nominal); ok && nominal != nil {
+					before := a.typeCtx.NominalInfo(nominal).Copy
+					a.applyGenericMarkerImpls(nominal, tmpl.decl.Name.Pos)
+					if !before && a.typeCtx.NominalInfo(nominal).Copy {
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			return
+		}
+	}
 }
 
 func (gi *genericImpl) traitName() string {
@@ -873,7 +1171,7 @@ func (a *Analyzer) matchGenericImpl(gi *genericImpl, trait *hir.Trait, selfType 
 	if !unifyTypePatterns(a.typeCtx, gi.target, selfType, bindings) {
 		return nil, false
 	}
-	args, ok := extractGenericImplPatternArgs(gi, bindings)
+	args, ok := extractGenericImplPatternArgs(a.typeCtx, gi, bindings)
 	if !ok {
 		return nil, false
 	}
@@ -917,13 +1215,6 @@ func (a *Analyzer) findGenericTraitImpl(trait *hir.Trait, selfType types.Type) *
 }
 
 func (a *Analyzer) findTraitGenericTemplateForMethod(trait *hir.Trait, name string) *genericMethod {
-	if a.traitGenericMethods != nil {
-		for tm, gm := range a.traitGenericMethods {
-			if tm != nil && gm != nil && gm.trait == trait && tm.Fn != nil && tm.Fn.Name == name && gm.selfType == nil {
-				return gm
-			}
-		}
-	}
 	if a.genericMethodStore != nil {
 		for _, gm := range a.genericMethodStore.methods {
 			if gm != nil && gm.trait == trait && gm.name == name && gm.selfType == nil && gm.decl != nil && len(gm.decl.TypeParams) > 0 {
@@ -950,9 +1241,6 @@ func (a *Analyzer) findTraitMethodDecl(tm *hir.TraitMethod) *ast.FnDecl {
 	if tm == nil {
 		return nil
 	}
-	if decl := a.traitMethodDecls[tm]; decl != nil {
-		return decl
-	}
 	if a.traitDeclStore != nil {
 		return a.traitDeclStore.decls[tm]
 	}
@@ -962,9 +1250,6 @@ func (a *Analyzer) findTraitMethodDecl(tm *hir.TraitMethod) *ast.FnDecl {
 func (a *Analyzer) traitMethodSubstitution(tm *hir.TraitMethod) map[string]types.Type {
 	if tm == nil {
 		return nil
-	}
-	if subst := a.traitMethodSubst[tm]; subst != nil {
-		return subst
 	}
 	if a.traitDeclStore != nil {
 		return a.traitDeclStore.substs[tm]
@@ -988,37 +1273,10 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	for i, p := range gi.params {
 		subst[p.Name.Text] = args[i]
 	}
-	savedSubst := owner.typeSubst
-	savedFn := owner.currentFunction
-	savedScope := owner.scope
-	savedTrait := owner.currentTrait
-	savedImpl := owner.currentImpl
-	savedSelf := owner.implSelf
-	savedLoops := owner.loops
-	savedConst := owner.constMode
+	env := owner.enterInstantiation(requester)
+	defer env.restore()
 	savedHiddenLen := len(owner.hiddenFunctions)
 	owner.typeSubst = subst
-	owner.currentFunction = nil
-	owner.scope = nil
-	owner.currentTrait = nil
-	owner.currentImpl = nil
-	owner.implSelf = nil
-	owner.loops = nil
-	owner.constMode = false
-	if requester != nil && requester != owner {
-		owner.globalImpls = requester.globalImpls
-		owner.globalMethods = requester.globalMethods
-	}
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.currentFunction = savedFn
-		owner.scope = savedScope
-		owner.currentTrait = savedTrait
-		owner.currentImpl = savedImpl
-		owner.implSelf = savedSelf
-		owner.loops = savedLoops
-		owner.constMode = savedConst
-	}()
 
 	var trait *hir.Trait
 	if gi.traitTmpl != nil {
@@ -1051,18 +1309,11 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		owner.pkg.Impls = append(owner.pkg.Impls, impl)
 	}
 	owner.globalImpls = append(owner.globalImpls, impl)
-	if requester != nil && requester != owner {
-		requester.globalImpls = append(requester.globalImpls, impl)
-		if requester.pkg != nil {
-			requester.pkg.Impls = append(requester.pkg.Impls, impl)
-		}
-	}
 	owner.currentImpl = impl
 	owner.currentTrait = trait
 	owner.implSelf = target
-	savedBounds := owner.boundTraits
 	boundMap := make(map[hir.TraitKey]bool)
-	for k := range savedBounds {
+	for k := range owner.boundTraits {
 		boundMap[k] = true
 	}
 	if requester != nil {
@@ -1076,7 +1327,27 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		}
 	}
 	owner.boundTraits = boundMap
-	defer func() { owner.boundTraits = savedBounds }()
+	if trait != nil && !gi.supertraitMissing {
+		for _, parentKey := range trait.Supertraits {
+			parent := owner.traitByKey(parentKey)
+			if parent == nil {
+				continue
+			}
+			if owner.findTraitImpl(parent, target) == nil {
+				owner.reporter.Report(report.NewError(
+					gi.decl.Target.Position(), report.MissingSupertraitImpl,
+					"implementation of `%s` for `%s` requires parent trait `%s`",
+					trait.Name, target, parent.Name,
+				).WithHelp("implement `%s` for `%s` first", parent.Name, target))
+			}
+		}
+	}
+	type pendingImplBody struct {
+		decl  *ast.FnDecl
+		fn    *hir.Function
+		subst map[string]types.Type
+	}
+	var pendingBodies []pendingImplBody
 
 	if gi.inherent {
 		seen := make(map[string]bool)
@@ -1121,13 +1392,11 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 			}
 			owner.globalMethods = append(owner.globalMethods, method)
-			if requester != nil && requester != owner {
-				requester.globalMethods = append(requester.globalMethods, method)
-				if requester.pkg != nil {
-					requester.pkg.Methods = append(requester.pkg.Methods, method)
-				}
-			}
-			fn.Body = owner.analyzeFunctionBody(it.Decl, fn)
+			pendingBodies = append(pendingBodies, pendingImplBody{decl: it.Decl, fn: fn, subst: subst})
+		}
+		for _, body := range pendingBodies {
+			owner.typeSubst = body.subst
+			body.fn.Body = owner.analyzeFunctionBody(body.decl, body.fn)
 		}
 		if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
 			owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
@@ -1152,13 +1421,27 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		if !ok {
 			continue
 		}
-		if _, declared := traitTypes[it.Name.Text]; !declared {
+		assocDecl, declared := traitTypes[it.Name.Text]
+		if !declared {
 			continue
 		}
 		value := owner.resolveTypeExprAt(it.Value, typePosForbidden)
-		if value != nil {
-			impl.AssocTypes[it.Name.Text] = value
+		if value == nil {
+			continue
 		}
+		if types.Equal(value, types.UnitType) {
+			owner.reporter.Report(report.NewError(
+				it.Value.Position(), report.UnitNotReturnType,
+				"unit is only allowed as a function return type",
+			).WithHelp("use a value type for the associated type"))
+			continue
+		}
+		impl.AssocTypes[it.Name.Text] = value
+		targetAnalyzer := requester
+		if targetAnalyzer == nil {
+			targetAnalyzer = owner
+		}
+		owner.queueAssocTypeCheck(targetAnalyzer, trait.Name, assocDecl, value, it.Value.Position())
 	}
 	seen := make(map[string]bool)
 	for _, item := range gi.decl.Items {
@@ -1250,13 +1533,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 			}
 			owner.globalMethods = append(owner.globalMethods, method)
-			if requester != nil && requester != owner {
-				requester.globalMethods = append(requester.globalMethods, method)
-				if requester.pkg != nil {
-					requester.pkg.Methods = append(requester.pkg.Methods, method)
-				}
-			}
-			fn.Body = owner.analyzeFunctionBody(it.Decl, fn)
+			pendingBodies = append(pendingBodies, pendingImplBody{decl: it.Decl, fn: fn, subst: subst})
 		case *ast.ImplAssocType:
 			if _, ok := traitTypes[nameTok.Text]; !ok {
 				owner.reporter.Report(report.NewError(
@@ -1331,13 +1608,13 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		if methodDecl == nil {
 			continue
 		}
-		saved := owner.typeSubst
+		bodySubst := subst
 		if traitSubst := a.traitMethodSubstitution(tm); traitSubst != nil {
-			owner.typeSubst = traitSubst
+			bodySubst = traitSubst
 		}
+		owner.typeSubst = bodySubst
 		fn, receiver := owner.analyzeImplFnSignature(trait, gi.decl, methodDecl, target)
 		if fn == nil {
-			owner.typeSubst = saved
 			continue
 		}
 		fn.DisplayName = trait.Name + "::" + tm.Fn.Name + " for " + target.String()
@@ -1351,14 +1628,11 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 		}
 		owner.globalMethods = append(owner.globalMethods, method)
-		if requester != nil && requester != owner {
-			requester.globalMethods = append(requester.globalMethods, method)
-			if requester.pkg != nil {
-				requester.pkg.Methods = append(requester.pkg.Methods, method)
-			}
-		}
-		fn.Body = owner.analyzeFunctionBody(methodDecl, fn)
-		owner.typeSubst = saved
+		pendingBodies = append(pendingBodies, pendingImplBody{decl: methodDecl, fn: fn, subst: bodySubst})
+	}
+	for _, body := range pendingBodies {
+		owner.typeSubst = body.subst
+		body.fn.Body = owner.analyzeFunctionBody(body.decl, body.fn)
 	}
 	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
 		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
@@ -1374,7 +1648,7 @@ func (a *Analyzer) matchGenericInherentImpl(gi *genericImpl, selfType types.Type
 	if !unifyTypePatterns(a.typeCtx, gi.target, selfType, bindings) {
 		return nil, false
 	}
-	args, ok := extractGenericImplPatternArgs(gi, bindings)
+	args, ok := extractGenericImplPatternArgs(a.typeCtx, gi, bindings)
 	if !ok {
 		return nil, false
 	}
@@ -1470,7 +1744,7 @@ func (a *Analyzer) matchGenericImplTargetOnly(gi *genericImpl, selfType types.Ty
 	if !unifyTypePatterns(a.typeCtx, gi.target, selfType, bindings) {
 		return nil, false
 	}
-	args, ok := extractGenericImplPatternArgs(gi, bindings)
+	args, ok := extractGenericImplPatternArgs(a.typeCtx, gi, bindings)
 	if !ok {
 		return nil, false
 	}
@@ -1540,52 +1814,205 @@ func (a *Analyzer) genericImplMatchesTrait(gi *genericImpl, trait *hir.Trait) bo
 	return gi.trait != nil && gi.trait.Key() == trait.Key()
 }
 
+func (a *Analyzer) templateGenericSupertraits(gi *genericImpl) []*hir.Trait {
+	if gi == nil || gi.inherent {
+		return nil
+	}
+	if gi.traitTmpl != nil {
+		tmpl := gi.traitTmpl
+		if tmpl.builtin || tmpl.decl == nil || tmpl.owner == nil {
+			return nil
+		}
+		owner := tmpl.owner
+		subst := make(map[string]types.Type, len(tmpl.params))
+		for i, p := range tmpl.params {
+			if i < len(gi.traitArgs) {
+				subst[p.Name.Text] = gi.traitArgs[i]
+			}
+		}
+		saved := owner.typeSubst
+		owner.typeSubst = subst
+		defer func() { owner.typeSubst = saved }()
+		var result []*hir.Trait
+		for _, ref := range tmpl.decl.Supertraits {
+			if ref == nil {
+				continue
+			}
+			if parentTmpl := a.lookupGenericTraitTemplate(ref); parentTmpl != nil && !parentTmpl.builtin {
+				args, ok := owner.resolveGenericArgs(parentTmpl.owner, parentTmpl.params, ref.Args)
+				if !ok {
+					continue
+				}
+				result = append(result, &hir.Trait{
+					PackagePath: parentTmpl.packagePath,
+					Name:        parentTmpl.name,
+					TypeArgs:    typeArgKey(args),
+					GenericArgs: args,
+				})
+				continue
+			}
+			if parent := owner.resolveTraitRef(ref); parent != nil {
+				result = append(result, parent)
+			}
+		}
+		return result
+	}
+	if gi.trait != nil {
+		trait := a.traitByKey(gi.trait.Key())
+		if trait == nil {
+			trait = gi.trait
+		}
+		var result []*hir.Trait
+		for _, key := range trait.Supertraits {
+			if parent := a.traitByKey(key); parent != nil {
+				result = append(result, parent)
+			}
+		}
+		return result
+	}
+	return nil
+}
+
+func (a *Analyzer) concreteImplMatchesTrait(impl *hir.TraitImpl, parent *hir.Trait, bindings map[string]types.Type) bool {
+	if impl == nil || parent == nil {
+		return false
+	}
+	if len(parent.GenericArgs) == 0 && parent.TypeArgs == "" {
+		return impl.Trait == parent.Key()
+	}
+	trait := a.traitByKey(impl.Trait)
+	if trait == nil || trait.PackagePath != parent.PackagePath || trait.Name != parent.Name {
+		return false
+	}
+	if len(trait.GenericArgs) != len(parent.GenericArgs) {
+		return false
+	}
+	for i, arg := range parent.GenericArgs {
+		if !unifyTypePatterns(a.typeCtx, arg, trait.GenericArgs[i], bindings) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Analyzer) genericImplMatchesTraitPattern(gi *genericImpl, trait *hir.Trait, bindings map[string]types.Type) bool {
+	if gi == nil || gi.inherent || trait == nil {
+		return false
+	}
+	if gi.traitTmpl != nil {
+		if trait.PackagePath != gi.traitTmpl.packagePath || trait.Name != gi.traitTmpl.name {
+			return false
+		}
+		if len(trait.GenericArgs) != len(gi.traitArgs) {
+			return false
+		}
+		for i, arg := range gi.traitArgs {
+			if !unifyTypePatterns(a.typeCtx, arg, trait.GenericArgs[i], bindings) {
+				return false
+			}
+		}
+		return true
+	}
+	if len(trait.GenericArgs) != 0 || trait.TypeArgs != "" {
+		return false
+	}
+	return gi.trait != nil && gi.trait.Key() == trait.Key()
+}
+
+func (a *Analyzer) genericImplHasSupertraitImpl(gi *genericImpl, parent *hir.Trait) bool {
+	for _, impl := range a.globalImpls {
+		if impl == nil {
+			continue
+		}
+		bindings := make(map[string]types.Type)
+		if !unifyTypePatterns(a.typeCtx, gi.target, impl.SelfType, bindings) {
+			continue
+		}
+		if a.concreteImplMatchesTrait(impl, parent, bindings) {
+			return true
+		}
+	}
+	for _, other := range a.genericImplStore.impls {
+		if other == nil || other == gi || other.inherent {
+			continue
+		}
+		bindings := make(map[string]types.Type)
+		if !unifyTypePatterns(a.typeCtx, gi.target, other.target, bindings) {
+			continue
+		}
+		if a.genericImplMatchesTraitPattern(other, parent, bindings) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) checkGenericImplAssocBounds() {
+	if a.genericImplStore == nil {
+		return
+	}
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent || gi.owner != a || gi.traitTmpl != nil || gi.trait == nil {
+			continue
+		}
+		trait := a.traitByKey(gi.trait.Key())
+		if trait == nil {
+			trait = gi.trait
+		}
+		assocBy := make(map[string]*hir.TraitAssocType)
+		for _, assoc := range trait.AssocTypes {
+			assocBy[assoc.Name] = assoc
+		}
+		constParams := constParamsMap(gi.params)
+		for _, item := range gi.decl.Items {
+			it, ok := item.(*ast.ImplAssocType)
+			if !ok {
+				continue
+			}
+			assoc := assocBy[it.Name.Text]
+			if assoc == nil || len(assoc.Bounds) == 0 {
+				continue
+			}
+			value := a.buildTypePattern(it.Value, gi.subst, constParams)
+			if value == nil || patternContainsVar(value, map[string]types.Type{}) {
+				continue
+			}
+			for _, boundKey := range assoc.Bounds {
+				bound := a.traitByKey(boundKey)
+				if bound == nil || a.typeImplementsTrait(bound, value) {
+					continue
+				}
+				a.reporter.Report(report.NewError(
+					it.Value.Position(), report.MissingTraitImpl,
+					"type `%s` does not implement trait `%s` required by associated type `%s`",
+					value, bound.Name, assoc.Name,
+				).WithHelp("implement `%s` for `%s` or change the associated type", bound.Name, value))
+			}
+		}
+	}
+}
+
 func (a *Analyzer) checkGenericImplSupertraits() {
 	if a.genericImplStore == nil {
 		return
 	}
 	for _, gi := range a.genericImplStore.impls {
-		if gi == nil || gi.owner != a || gi.inherent || gi.trait == nil {
+		if gi == nil || gi.owner != a || gi.inherent {
 			continue
 		}
-		for _, parentKey := range gi.trait.Supertraits {
-			parent := a.traitByKey(parentKey)
+		for _, parent := range a.templateGenericSupertraits(gi) {
 			if parent == nil {
 				continue
 			}
-			found := false
-			for _, impl := range a.globalImpls {
-				if impl == nil || !sameTrait(impl.Trait, parent) {
-					continue
-				}
-				bindings := make(map[string]types.Type)
-				if unifyTypePatterns(a.typeCtx, gi.target, impl.SelfType, bindings) {
-					found = true
-					break
-				}
+			if a.genericImplHasSupertraitImpl(gi, parent) {
+				continue
 			}
-			if !found {
-				for _, other := range a.genericImplStore.impls {
-					if other == nil || other == gi || other.inherent {
-						continue
-					}
-					if !a.genericImplMatchesTrait(other, parent) {
-						continue
-					}
-					bindings := make(map[string]types.Type)
-					if unifyTypePatterns(a.typeCtx, gi.target, other.target, bindings) {
-						found = true
-						break
-					}
-				}
-			}
-			if !found {
-				a.reporter.Report(report.NewError(
-					gi.decl.Target.Position(), report.MissingSupertraitImpl,
-					"implementation of `%s` for `%s` requires parent trait `%s`",
-					gi.trait.Name, gi.target, parent.Name,
-				).WithHelp("implement `%s` for `%s` first", parent.Name, gi.target))
-			}
+			gi.supertraitMissing = true
+			a.reporter.Report(report.NewError(
+				gi.decl.Target.Position(), report.MissingSupertraitImpl,
+				"implementation of `%s` for `%s` requires parent trait `%s`",
+				gi.traitName(), gi.displayTarget(), parent.Name,
+			).WithHelp("implement `%s` for `%s` first", parent.Name, gi.displayTarget()))
 		}
 	}
 }

@@ -1,0 +1,16 @@
+// 测试内容：边界：同一泛型类型同时存在条件 Copy 泛型 impl 与 Drop 泛型 impl 时静态报冲突
+// 期望：编译错误 copy-drop-conflict，位置覆盖 Drop impl 的目标类型
+//@ error copy-drop-conflict
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+impl<T> Drop for ⟦Box⟧::<T> {
+    fn drop(self: &mut Self) {
+        let _ = self.value
+    }
+}
+
+fn main() {}

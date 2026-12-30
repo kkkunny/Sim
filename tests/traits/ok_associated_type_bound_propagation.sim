@@ -1,0 +1,43 @@
+// 测试内容：关联类型约束在 trait 默认方法中传播，可对 Self::Item 调用约束 trait 的方法
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+trait Container {
+    type Item: Show
+    fn item(self: &Self) -> Self::Item
+    fn show_item(self: &Self) -> i32 {
+        return self.item().show()
+    }
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Copy for A {}
+
+impl Show for A {
+    fn show(self: &Self) -> i32 {
+        return self.x
+    }
+}
+
+impl Container for A {
+    type Item = A
+    fn item(self: &Self) -> Self::Item {
+        return *self
+    }
+}
+
+fn main() {
+    let a: A = A { x: 5 }
+    let n: i32 = a.show_item()
+    if n != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -22,8 +22,7 @@ type Analyzer struct {
 	typeCtx                 *types.Context
 	symbols                 *hir.SymbolTable
 	preludeExports          []*packageExports
-	structFieldPos          map[*types.Struct][]reader.Position
-	enumVariantPos          map[*types.Enum][]reader.Position
+	typeMeta                *typeMetaStore
 	scope                   *localScope
 	functions               map[string]*hir.Function
 	consts                  map[string]*constSymbol
@@ -32,7 +31,6 @@ type Analyzer struct {
 	typeOrder               []*typeSymbol
 	traitSymbols            map[string]*traitSymbol
 	traitOrder              []*traitSymbol
-	traitMethodDecls        map[*hir.TraitMethod]*ast.FnDecl
 	packagePath             string
 	projectPackages         map[string]*packageExports
 	imports                 map[string]*packageExports
@@ -52,6 +50,7 @@ type Analyzer struct {
 	pendingTraitMethods     []pendingTraitMethod
 	pendingImpls            []*ast.ImplDecl
 	pendingImplMethods      []pendingImplMethod
+	pendingAssocTypeChecks  []assocTypeCheck
 	implProcessed           map[*ast.ImplDecl]bool
 	implsProcessing         bool
 	globalImpls             []*hir.TraitImpl
@@ -72,6 +71,10 @@ type Analyzer struct {
 	genericFuncs            map[string]*genericFn
 	genericTypes            map[string]*genericType
 	genericTraits           map[string]*genericTrait
+	genericFuncOrder        []*genericFn
+	genericTypeOrder        []*genericType
+	genericTraitOrder       []*genericTrait
+	genericImplSeq          int
 	globGenericFuncs        map[string]*genericFn
 	globGenericTypes        map[string]*genericType
 	globGenericTraits       map[string]*genericTrait
@@ -79,12 +82,11 @@ type Analyzer struct {
 	genericTypeInstances    map[*genericType]map[string]types.Type
 	genericTypeStates       map[string]int
 	genericTraitInstances   map[*genericTrait]map[string]*hir.Trait
+	genericTraitStates      map[string]int
 	genericMethodStore      *genericMethodStore
 	genericMethodInstances  map[*genericMethod]map[string]*hir.Method
-	traitGenericMethods     map[*hir.TraitMethod]*genericMethod
 	genericImplStore        *genericImplStore
 	genericImplInstances    map[*genericImpl]map[string]*hir.TraitImpl
-	traitMethodSubst        map[*hir.TraitMethod]map[string]types.Type
 	boundTraits             map[hir.TraitKey]bool
 	traitDeclStore          *traitDeclStore
 	hasNewFunctions         bool
@@ -106,13 +108,11 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		reporter:               reporter,
 		typeCtx:                typeCtx,
 		symbols:                symbols,
-		structFieldPos:         make(map[*types.Struct][]reader.Position),
-		enumVariantPos:         make(map[*types.Enum][]reader.Position),
+		typeMeta:               newTypeMetaStore(),
 		functions:              make(map[string]*hir.Function),
 		consts:                 make(map[string]*constSymbol),
 		typeSymbols:            make(map[string]*typeSymbol),
 		traitSymbols:           make(map[string]*traitSymbol),
-		traitMethodDecls:       make(map[*hir.TraitMethod]*ast.FnDecl),
 		imports:                make(map[string]*packageExports),
 		globConsts:             make(map[string]*hir.Const),
 		globals:                make(map[string]*globalSymbol),
@@ -131,12 +131,11 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		genericTypeInstances:   make(map[*genericType]map[string]types.Type),
 		genericTypeStates:      make(map[string]int),
 		genericTraitInstances:  make(map[*genericTrait]map[string]*hir.Trait),
+		genericTraitStates:     make(map[string]int),
 		genericMethodStore:     &genericMethodStore{},
 		genericMethodInstances: make(map[*genericMethod]map[string]*hir.Method),
-		traitGenericMethods:    make(map[*hir.TraitMethod]*genericMethod),
 		genericImplStore:       &genericImplStore{},
 		genericImplInstances:   make(map[*genericImpl]map[string]*hir.TraitImpl),
-		traitMethodSubst:       make(map[*hir.TraitMethod]map[string]types.Type),
 		traitDeclStore:         newTraitDeclStore(),
 		pendingFnDecls:         make(map[*hir.Function]*ast.FnDecl),
 		fnBodyStates:           make(map[*hir.Function]fnBodyState),
@@ -153,14 +152,17 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.genericFuncs = make(map[string]*genericFn)
 	a.genericTypes = make(map[string]*genericType)
 	a.genericTraits = make(map[string]*genericTrait)
+	a.genericFuncOrder = nil
+	a.genericTypeOrder = nil
+	a.genericTraitOrder = nil
+	a.genericImplSeq = 0
 	a.genericFnInstances = make(map[*genericFn]map[string]*hir.Function)
 	a.genericTypeInstances = make(map[*genericType]map[string]types.Type)
 	a.genericTypeStates = make(map[string]int)
 	a.genericTraitInstances = make(map[*genericTrait]map[string]*hir.Trait)
+	a.genericTraitStates = make(map[string]int)
 	a.genericMethodInstances = make(map[*genericMethod]map[string]*hir.Method)
-	a.traitGenericMethods = make(map[*hir.TraitMethod]*genericMethod)
 	a.genericImplInstances = make(map[*genericImpl]map[string]*hir.TraitImpl)
-	a.traitMethodSubst = make(map[*hir.TraitMethod]map[string]types.Type)
 	if a.traitDeclStore == nil {
 		a.traitDeclStore = newTraitDeclStore()
 	}
@@ -186,6 +188,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.pendingTraitMethods = nil
 	a.pendingImpls = nil
 	a.pendingImplMethods = nil
+	a.pendingAssocTypeChecks = nil
 	a.implProcessed = make(map[*ast.ImplDecl]bool)
 	a.implsProcessing = false
 	a.constsOrder = nil
@@ -231,6 +234,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 					continue
 				}
 				a.genericFuncs[name] = tmpl
+				a.genericFuncOrder = append(a.genericFuncOrder, tmpl)
 				continue
 			}
 			if name == "main" && a.packagePath == "" {
@@ -338,6 +342,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 					continue
 				}
 				a.genericTypes[name] = tmpl
+				a.genericTypeOrder = append(a.genericTypeOrder, tmpl)
 				a.typeSymbols[name] = &typeSymbol{decl: decl, generic: tmpl, attrs: attrs}
 				continue
 			}
@@ -382,6 +387,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 					continue
 				}
 				a.genericTraits[name] = tmpl
+				a.genericTraitOrder = append(a.genericTraitOrder, tmpl)
 				a.traitSymbols[name] = &traitSymbol{decl: decl, generic: tmpl}
 				continue
 			}
@@ -413,18 +419,23 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	// 自动导入标准库 prelude；本地顶层声明与显式导入优先。
 	a.injectPreludeExports(defined)
 
+	// 在解析类型/签名/方法体之前校验泛型模板的顶层结构，并登记全部泛型 impl
+	// 模板，使 Copy/Drop 等 marker 在首次实例化类型时就已可见。
+	a.validateGenericTemplates()
+	a.registerGenericImplTemplates(pkg)
+
 	// 阶段二：解析所有类型声明（按需递归解析依赖）。
 	for _, sym := range a.typeOrder {
 		a.resolveTypeSymbol(sym, sym.decl.Name.Pos)
 	}
 
-	for _, tmpl := range a.genericFuncs {
+	for _, tmpl := range a.genericFuncOrder {
 		a.validateConstParamTypes(tmpl.params)
 	}
-	for _, tmpl := range a.genericTypes {
+	for _, tmpl := range a.genericTypeOrder {
 		a.validateConstParamTypes(tmpl.params)
 	}
-	for _, tmpl := range a.genericTraits {
+	for _, tmpl := range a.genericTraitOrder {
 		a.validateConstParamTypes(tmpl.params)
 	}
 
@@ -511,6 +522,9 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	}
 
 	a.ensurePendingImplsProcessed(pkg)
+	a.refreshGenericTypeMarkers()
+	a.checkAssociatedTypeBounds()
+	a.checkGenericImplAssocBounds()
 	a.checkImplSupertraits()
 	a.checkGenericImplSupertraits()
 	a.checkCopyImpls()
@@ -562,8 +576,10 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 		a.analyzePendingFunction(item.decl, item.fn)
 	}
+	a.checkAssociatedTypeBounds()
 	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
 	a.analyzeClosures(pkg)
+	a.checkAssociatedTypeBounds()
 	a.checkMoves(pkg)
 	a.checkBorrows(pkg)
 	a.symbols.RegisterPackage(pkg)

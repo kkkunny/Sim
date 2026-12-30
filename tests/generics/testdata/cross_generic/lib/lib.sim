@@ -1,0 +1,29 @@
+pub trait Score {
+    fn score(self: &Self) -> i32
+}
+
+pub type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Score for Box::<T> {
+    fn score(self: &Self) -> i32 {
+        return 10
+    }
+}
+
+impl<T> Box::<T> {
+    fn first(self: &Self) -> T {
+        return self.second()
+    }
+
+    fn second(self: &Self) -> T {
+        return self.value
+    }
+
+    fn pick<U>(self: &Self, other: Self, value: U) -> U {
+        let _ = self.value
+        let _ = other.value
+        return value
+    }
+}

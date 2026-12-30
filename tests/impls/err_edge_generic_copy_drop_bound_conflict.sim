@@ -1,0 +1,16 @@
+// 测试内容：边界：带约束的泛型 Copy impl 与具体 Drop impl 目标重叠时静态报 copy-drop 冲突
+// 期望：编译错误 copy-drop-conflict，位置覆盖后声明的 impl 目标类型
+//@ error copy-drop-conflict
+type Box<T> struct {
+    pub val: T,
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+impl Drop for ⟦Box⟧::<i32> {
+    fn drop(self: &mut Self) {
+        let _ = self.val
+    }
+}
+
+fn main() {}

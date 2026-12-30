@@ -1,6 +1,7 @@
-// Package prelude 集中定义编译器预导入的标准库声明。当前尚未实现用户泛型，
-// 因此 Option/Result 与内建 trait 由这里显式构造；它们是唯一依赖编译器内建语义的
-// 标准库边界，后续泛型落地后可替换为嵌入式标准库源码。
+// Package prelude 集中定义编译器预导入的标准库内建声明。
+// Option/Result/Ordering 与 Copy/Drop/运算符等内建 trait 由这里显式构造并作为
+// std/prelude 的公开导出参与限定/别名/通配导入；它们是依赖编译器内建语义的
+// 标准库边界，其余标准库声明来自内嵌 std 源码。
 package prelude
 
 import (
@@ -181,6 +182,20 @@ func builtinTypeArgsKey(args []types.Type) string {
 		parts[i] = types.Key(arg)
 	}
 	return strings.Join(parts, ",")
+}
+
+// BuiltinTraitNames 返回编译器内建声明的标准库 trait 名称（不含泛型 From/Into）。
+func BuiltinTraitNames() []string {
+	return []string{
+		"Copy", "Drop", "Add", "Sub", "Mul", "Div", "Rem",
+		"BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "Not",
+		"PartialEq", "Eq", "PartialOrd", "Ord", "Index", "Try",
+	}
+}
+
+// BuiltinGenericTraitNames 返回编译器内建声明的泛型 trait 名称。
+func BuiltinGenericTraitNames() []string {
+	return []string{"From", "Into"}
 }
 
 // BuiltinTrait 返回编译器内建声明的标准库 trait（Copy/Drop/运算符等）。

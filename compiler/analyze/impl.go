@@ -157,7 +157,8 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			continue
 		}
 		preSeen[it.Name.Text] = true
-		if _, declared := traitTypes[it.Name.Text]; !declared {
+		assocDecl, declared := traitTypes[it.Name.Text]
+		if !declared {
 			continue
 		}
 		value := a.resolveTypeExpr(it.Value)
@@ -172,6 +173,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		}
 		preTypes[it] = value
 		impl.AssocTypes[it.Name.Text] = value
+		a.queueAssocTypeCheck(a, trait.Name, assocDecl, value, it.Value.Position())
 	}
 	seen := make(map[string]bool)
 	for _, item := range decl.Items {

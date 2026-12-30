@@ -1,0 +1,18 @@
+// 测试内容：实现 trait 时为带约束的关联类型提供不满足约束的具体类型应报错
+// 期望：编译错误 missing-trait-impl，位置覆盖具体关联类型
+//@ error missing-trait-impl
+trait Show {}
+
+trait Container {
+    type Item: Show
+}
+
+type A struct {
+    x: i32,
+}
+
+impl Container for A {
+    type Item = ⟦i32⟧
+}
+
+fn main() {}

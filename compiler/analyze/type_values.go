@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
@@ -210,6 +211,56 @@ func (a *Analyzer) tryTypeValueIdent(name token.Token) (hir.Expr, types.Type, bo
 	return typeValueExpr(name.Pos, typ), types.MetaType{}, true
 }
 
+func (a *Analyzer) tryQualifiedEnumUnitVariant(e *ast.PathExpr) (hir.Expr, types.Type, bool) {
+	if e == nil || len(e.Path) < 4 {
+		return nil, nil, false
+	}
+	exp, typeTok, ok := a.resolveExternalPackage(e.Path[:len(e.Path)-1])
+	if !ok || exp == nil {
+		return nil, nil, false
+	}
+	variantTok := e.Path[len(e.Path)-1]
+	if tmpl := exp.GenericTypes[typeTok.Text]; tmpl != nil && tmpl.decl != nil && tmpl.decl.Enum != nil {
+		return nil, nil, false
+	}
+	decl, ok := exp.Types[typeTok.Text]
+	if !ok {
+		return nil, nil, false
+	}
+	if !decl.Pub {
+		a.reporter.Report(report.NewError(
+			pathPosition(e.Path[:len(e.Path)-1]), report.PrivateItem,
+			"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+		).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+		return nil, nil, true
+	}
+	_, en, ok := types.AsEnum(decl.Type)
+	if !ok {
+		return nil, nil, false
+	}
+	idx := en.VariantIndex(variantTok.Text)
+	if idx < 0 {
+		diag := report.NewError(
+			variantTok.Pos, report.UnknownVariant,
+			"enum `%s` has no variant `%s`", decl.Type, variantTok.Text,
+		)
+		candidates := enumVariantCandidates(en)
+		a.addDidYouMean(diag, variantTok.Text, candidates)
+		addAvailableNames(diag, "variants of this enum", candidates)
+		a.reporter.Report(diag)
+		return nil, nil, true
+	}
+	if en.Variants[idx].Type != nil {
+		a.reporter.Report(report.NewError(
+			e.Position(), report.VariantArgCount,
+			"payload variant `%s` requires one argument", strings.Join(tokenTexts(e.Path), "::"),
+		).WithHelp("construct it as `%s(value)`", strings.Join(tokenTexts(e.Path), "::")))
+		return nil, nil, true
+	}
+	typ := decl.Type
+	return &hir.EnumLit{Pos: e.Position(), Type: typ, VariantIndex: idx}, typ, true
+}
+
 func (a *Analyzer) tryTypeValuePath(e *ast.PathExpr) (hir.Expr, types.Type, bool) {
 	if e == nil || len(e.Path) == 0 {
 		return nil, nil, false
@@ -223,6 +274,9 @@ func (a *Analyzer) tryTypeValuePath(e *ast.PathExpr) (hir.Expr, types.Type, bool
 			return typeValueExpr(e.Position(), typ), types.MetaType{}, true
 		}
 		return a.tryTypeValueIdent(e.Path[0])
+	}
+	if result, typ, handled := a.tryQualifiedEnumUnitVariant(e); handled {
+		return result, typ, handled
 	}
 	exp, nameTok, ok := a.resolveExternalPackage(e.Path)
 	if !ok {

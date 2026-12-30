@@ -1,0 +1,22 @@
+// 测试内容：实现带父 trait 的泛型 trait 时缺少父 trait 的泛型 impl 报错
+// 期望：编译错误 missing-supertrait-impl，位置覆盖 impl 目标类型
+//@ error missing-supertrait-impl
+trait Parent<T> {
+    fn p(self: &Self) -> T
+}
+
+trait Child<T>: Parent::<T> {
+    fn c(self: &Self) -> T
+}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Child::<T> for ⟦Box⟧::<T> {
+    fn c(self: &Self) -> T {
+        return self.value
+    }
+}
+
+fn main() {}

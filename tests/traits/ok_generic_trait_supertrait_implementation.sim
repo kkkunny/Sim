@@ -1,0 +1,36 @@
+// 测试内容：泛型 trait 的父 trait 约束可被对应的泛型父 impl 满足并成功单态化调用
+// 期望：编译并运行成功
+//@ run
+trait Parent<T> {
+    fn p(self: &Self) -> T
+}
+
+trait Child<T>: Parent::<T> {
+    fn c(self: &Self) -> T
+}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T: Copy> Parent::<T> for Box::<T> {
+    fn p(self: &Self) -> T {
+        return self.value
+    }
+}
+
+impl<T: Copy> Child::<T> for Box::<T> {
+    fn c(self: &Self) -> T {
+        return self.p()
+    }
+}
+
+fn main() {
+    let b: Box::<i32> = Box { value: 6 }
+    let n: i32 = b.c()
+    if n != 6 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

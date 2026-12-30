@@ -1,0 +1,39 @@
+// 测试内容：边界：泛型 impl 目标模式可包含具体 const 泛型实参（嵌套 Buffer::<3>）并正确匹配实例化类型
+// 期望：编译并运行成功
+//@ run
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+type Pair<A, B> struct {
+    pub a: A,
+    pub b: B,
+}
+
+trait Score {
+    fn score(self: &Self) -> i32
+}
+
+impl<T> Score for Pair::<Buffer::<3>, T> {
+    fn score(self: &Self) -> i32 {
+        return 3
+    }
+}
+
+impl<T> Score for Pair::<Buffer::<2>, T> {
+    fn score(self: &Self) -> i32 {
+        return 2
+    }
+}
+
+fn main() {
+    let p3: Pair::<Buffer::<3>, i32> = Pair { a: Buffer { data: [1, 2, 3] }, b: 7 }
+    let p2: Pair::<Buffer::<2>, i32> = Pair { a: Buffer { data: [4, 5] }, b: 8 }
+    let n: i32 = p3.score()
+    let m: i32 = p2.score()
+    if n != 3 || m != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

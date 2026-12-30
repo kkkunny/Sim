@@ -1,0 +1,47 @@
+// 测试内容：泛型 impl 方法体可前向调用同名 impl 的后续方法，泛型方法可在自由函数中解析 Self 参数，泛型返回值保持规范 struct 类型
+// 期望：编译并运行成功
+//@ run
+type Inner<T> struct {
+    pub val: T,
+}
+
+impl<T: Copy> Copy for Inner::<T> {}
+
+type Box<T> struct {
+    pub value: T,
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+impl<T> Box::<T> {
+    fn first(self: &Self) -> T {
+        return self.second()
+    }
+
+    fn second(self: &Self) -> T {
+        return self.value
+    }
+
+    fn choose<U>(self: &Self, other: Self, value: U) -> U {
+        let _ = self.value
+        let _ = other.value
+        return value
+    }
+}
+
+fn pick_from_free(a: &Box::<i32>, b: Box::<i32>) -> i32 {
+    return a.choose(b, 7)
+}
+
+fn main() {
+    let b: Box::<Inner::<i32>> = Box { value: Inner { val: 5 } }
+    let n: i32 = b.first().val
+    let a: Box::<i32> = Box { value: 3 }
+    let c: Box::<i32> = Box { value: 4 }
+    let k: i32 = pick_from_free(&a, c)
+    if n != 5 || k != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

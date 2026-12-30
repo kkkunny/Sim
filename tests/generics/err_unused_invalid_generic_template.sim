@@ -1,0 +1,6 @@
+// 测试内容：未实例化的泛型函数也会在声明阶段检查重复参数等结构错误
+// 期望：编译错误 duplicate-parameter，位置覆盖重复参数名
+//@ error duplicate-parameter
+fn dead<T>(x: T, ⟦x⟧: T) {}
+
+fn main() {}

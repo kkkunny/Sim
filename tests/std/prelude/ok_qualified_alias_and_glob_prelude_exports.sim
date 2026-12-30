@@ -1,0 +1,42 @@
+// 测试内容：std::prelude 通过导出表公开内建 Option/Result/Ordering 与内建 trait，限定路径、别名与通配导入均可使用
+// 期望：编译并运行成功
+//@ run
+use std::prelude as p
+use std::prelude as .
+
+type Wrap<T> struct {
+    pub x: T,
+}
+
+impl<T: Copy> Copy for Wrap::<T> {}
+
+fn identity<T: p::Copy>(x: T) -> T {
+    return x
+}
+
+fn main() {
+    let a: std::prelude::Option::<i32> = std::prelude::Option::Some(3)
+    let n: i32 = match a {
+        p::Option::None => 0,
+        p::Option::Some(v) => v,
+    }
+    let r: p::Result::<i32, i32> = p::Result::Ok(4)
+    let k: i32 = match r {
+        p::Result::Ok(v) => v,
+        p::Result::Err(e) => e,
+    }
+    let o: std::prelude::Ordering = std::prelude::Ordering::Equal
+    let m: i32 = match o {
+        Ordering::Less => 1,
+        Ordering::Equal => 2,
+        Ordering::Greater => 3,
+    }
+    let f: i32 = p::From::<i32>::from(8)
+    let f2: i32 = p::From::from(9)
+    let v: i32 = identity(7)
+    if n != 3 || k != 4 || m != 2 || f != 8 || f2 != 9 || v != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

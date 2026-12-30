@@ -220,6 +220,13 @@ func (a *Analyzer) resolveSelfAssociatedType(t *ast.TypePath) types.Type {
 		return nil
 	}
 	if a.currentTrait != nil {
+		if a.implSelf != nil && !types.Equal(a.implSelf, types.SelfType) {
+			if impl := a.findTraitImpl(a.currentTrait, a.implSelf); impl != nil {
+				if typ, ok := impl.AssocTypes[name]; ok {
+					return typ
+				}
+			}
+		}
 		for _, assoc := range a.currentTrait.AssocTypes {
 			if assoc.Name == name {
 				return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
@@ -521,7 +528,7 @@ func (a *Analyzer) resolveStructFields(decl *ast.TypeDecl) (*types.Struct, bool)
 		return nil, false
 	}
 	st := a.typeCtx.NewStruct(a.packagePath, fields)
-	a.structFieldPos[st] = positions
+	a.typeMeta.setFieldPos(st, positions)
 	return st, true
 }
 
@@ -650,7 +657,7 @@ func (a *Analyzer) resolveEnumVariants(decl *ast.TypeDecl) (*types.Enum, bool) {
 		next++
 	}
 	en := a.typeCtx.NewEnum(a.packagePath, variants, tagBits)
-	a.enumVariantPos[en] = variantPositions
+	a.typeMeta.setVariantPos(en, variantPositions)
 	return en, true
 }
 
@@ -786,11 +793,6 @@ func (a *Analyzer) reportReferenceEscape(pos reader.Position, format string, arg
 // 函数类型的参数位置允许引用（E1），因此不把函数类型参数中的引用视为禁止项。
 func typeContainsForbiddenRef(t types.Type) bool {
 	return typeContainsRefImpl(t, false, make(map[types.Type]bool))
-}
-
-// typeContainsAnyRef 递归检查任意位置的引用类型（用于 FFI 等受限边界）。
-func typeContainsAnyRef(t types.Type) bool {
-	return typeContainsRefImpl(t, true, make(map[types.Type]bool))
 }
 
 func typeContainsRefImpl(t types.Type, includeFunctionParams bool, visiting map[types.Type]bool) bool {

@@ -7,13 +7,8 @@ import (
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
-	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
-
-func typeSubstArgKey(args []types.Type) string {
-	return typeArgKey(args)
-}
 
 func typeParamsOnly(params []*ast.TypeParam) map[string]bool {
 	names := make(map[string]bool, len(params))
@@ -119,6 +114,22 @@ func constArgMatchesType(arg *types.ConstArg, typ types.Type) bool {
 	default:
 		return false
 	}
+}
+
+// constArgExprAsTypeExpr 识别解析器在类型实参位置把泛型路径（如 Box::<T>）
+// 包装成 ConstArgExpr 的 type value 形式，并还原为类型表达式。
+func constArgExprAsTypeExpr(e *ast.ConstArgExpr) ast.TypeExpr {
+	if e == nil {
+		return nil
+	}
+	pathExpr, ok := e.Value.(*ast.PathExpr)
+	if !ok || len(pathExpr.TypeArgs) == 0 || len(pathExpr.Path) == 0 {
+		return nil
+	}
+	if len(pathExpr.Path) == 1 {
+		return &ast.TypeName{Name: pathExpr.Path[0], Args: pathExpr.TypeArgs}
+	}
+	return &ast.TypePath{Segments: pathExpr.Path, Args: pathExpr.TypeArgs}
 }
 
 // typeArgAsConstExpr 把类型实参位置上的裸类型名/路径视为可求值的 const 表达式。
@@ -338,37 +349,53 @@ func (a *Analyzer) bindConstLengthPattern(expr ast.Expr, length uint64, subst ma
 		}
 		break
 	}
-	ident, ok := expr.(*ast.IdentExpr)
-	if !ok {
-		return !exprContainsUnboundConst(expr, subst, constParams)
+	var identName string
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+		identName = e.Name.Text
+	case *ast.PathExpr:
+		if len(e.Path) == 1 {
+			identName = e.Path[0].Text
+		}
 	}
-	param := constParams[ident.Name.Text]
-	if param == nil {
+	if identName != "" {
+		if param := constParams[identName]; param != nil {
+			if existing, ok := subst[identName]; ok {
+				arg, ok := existing.(*types.ConstArg)
+				return ok && arg.Value.Kind == types.ConstInt && arg.Value.Int == length
+			}
+			declared := a.constParamType(param)
+			if declared == nil {
+				return false
+			}
+			arg := &types.ConstArg{
+				Value:     types.ConstValue{Kind: types.ConstInt, Int: length},
+				ValueType: declared,
+			}
+			if !constArgMatchesType(arg, declared) {
+				return false
+			}
+			subst[identName] = arg
+			return true
+		}
+	}
+	if exprContainsUnboundConst(expr, map[string]types.Type{}, constParams) {
 		return true
 	}
-	if existing, ok := subst[ident.Name.Text]; ok {
-		arg, ok := existing.(*types.ConstArg)
-		return ok && arg.Value.Kind == types.ConstInt && arg.Value.Int == length
-	}
-	declared := a.constParamType(param)
-	if declared == nil {
+	if exprContainsUnboundConst(expr, subst, constParams) {
 		return false
 	}
-	arg := &types.ConstArg{
-		Value:     types.ConstValue{Kind: types.ConstInt, Int: length},
-		ValueType: declared,
-	}
-	if !constArgMatchesType(arg, declared) {
+	value, ok := a.evalArrayLength(expr)
+	if !ok {
 		return false
 	}
-	subst[ident.Name.Text] = arg
-	return true
+	return value == length
 }
 
 func isConstPatternArg(arg ast.TypeExpr, constParams map[string]*ast.TypeParam) bool {
 	switch a := arg.(type) {
 	case *ast.ConstArgExpr:
-		return true
+		return constArgExprAsTypeExpr(a) == nil
 	case *ast.TypeName:
 		return len(a.Args) == 0 && constParams[a.Name.Text] != nil
 	case *ast.TypePath:
@@ -377,9 +404,50 @@ func isConstPatternArg(arg ast.TypeExpr, constParams map[string]*ast.TypeParam) 
 	return false
 }
 
+func (a *Analyzer) evalConstPatternArg(arg ast.TypeExpr, declared types.Type) (*types.ConstArg, bool) {
+	if arg == nil || declared == nil {
+		return nil, false
+	}
+	expr := typeArgAsConstExpr(arg)
+	if expr == nil {
+		return nil, false
+	}
+	prevMode := a.constMode
+	prevScope := a.scope
+	a.constMode = true
+	a.scope = nil
+	defer func() {
+		a.constMode = prevMode
+		a.scope = prevScope
+	}()
+	mark := a.reporter.Mark()
+	value, actual := a.analyzeExprWith(expr, expectation{
+		typ:    declared,
+		pos:    arg.Position(),
+		reason: fmt.Sprintf("const generic pattern argument has type `%s` here", declared),
+		code:   report.InvalidTypeArguments,
+	})
+	if mark.Changed() || value == nil || actual == nil || !types.Equal(actual, declared) {
+		return nil, false
+	}
+	constValue, err := a.evalConst(value)
+	if err != nil {
+		return nil, false
+	}
+	converted, ok := hirConstValueToTypes(constValue)
+	if !ok {
+		return nil, false
+	}
+	out := &types.ConstArg{Value: converted, ValueType: declared}
+	if !constArgMatchesType(out, declared) {
+		return nil, false
+	}
+	return out, true
+}
+
 func (a *Analyzer) bindConstPatternArg(arg ast.TypeExpr, actual types.Type, subst map[string]types.Type, constParams map[string]*ast.TypeParam) bool {
 	actualArg, ok := actual.(*types.ConstArg)
-	if !ok {
+	if !ok || actualArg == nil {
 		return false
 	}
 	var identName string
@@ -399,8 +467,19 @@ func (a *Analyzer) bindConstPatternArg(arg ast.TypeExpr, actual types.Type, subs
 	}
 	param := constParams[identName]
 	if param == nil {
-		// 具体常量表达式模式：不在此处反推，交给实例化阶段求解与比较。
-		return true
+		if expr := typeArgAsConstExpr(arg); expr != nil && exprContainsUnboundConst(expr, map[string]types.Type{}, constParams) {
+			// 符号化 const 表达式模式（如 N + 1）在后续实例化/参数匹配阶段求解，不在此处误判为具体值。
+			return true
+		}
+		declared := actualArg.ValueType
+		if declared == nil {
+			return false
+		}
+		expected, ok := a.evalConstPatternArg(arg, declared)
+		if !ok {
+			return false
+		}
+		return types.Equal(expected, actualArg)
 	}
 	if existing, ok := subst[identName]; ok {
 		prev, ok := existing.(*types.ConstArg)
@@ -462,9 +541,3 @@ func (a *Analyzer) instantiateConstGenericArgs(owner *Analyzer, params []*ast.Ty
 	}
 	return out, true
 }
-
-func constArgEqual(a, b *types.ConstArg) bool {
-	return types.Equal(a, b)
-}
-
-func isConstGenericToken(kind token.Kind) bool { return kind == token.Const }

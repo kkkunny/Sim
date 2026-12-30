@@ -1,0 +1,24 @@
+// 测试内容：边界：泛型 Copy impl 声明在函数签名/定义之后也能在签名实例化时生效，按 Copy 语义使用
+// 期望：编译并运行成功
+//@ run
+type Box<T> struct {
+    pub val: T,
+}
+
+fn use_twice(x: Box::<i32>) -> i32 {
+    let y: Box::<i32> = x
+    let z: Box::<i32> = x
+    return y.val + z.val
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+fn main() {
+    let b: Box::<i32> = Box { val: 4 }
+    let n: i32 = use_twice(b)
+    if n != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

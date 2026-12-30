@@ -1,0 +1,28 @@
+// 测试内容：具体 trait impl 与泛型 trait impl 同时提供同名方法时视为歧义而非静默选择具体实现
+// 期望：编译错误 ambiguous-method，位置覆盖方法名
+//@ error ambiguous-method
+trait A {
+    fn m(self: &Self) -> i32
+}
+
+trait B {
+    fn m(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl A for Box::<i32> {
+    fn m(self: &Self) -> i32 { return 1 }
+}
+
+impl<T> B for Box::<T> {
+    fn m(self: &Self) -> i32 { return 2 }
+}
+
+fn main() {
+    let b: Box::<i32> = Box { v: 3 }
+    let _ = b.⟦m⟧()
+    {}
+}

@@ -1,0 +1,10 @@
+use lib as .
+
+pub fn make() -> Box::<i32> {
+    return Box { value: 5 }
+}
+
+pub fn helper_score() -> i32 {
+    let b: Box::<i32> = make()
+    return b.score()
+}

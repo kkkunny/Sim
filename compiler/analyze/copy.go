@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/types"
 )
@@ -172,5 +173,92 @@ func (a *Analyzer) checkCopyDropConflicts() {
 				break
 			}
 		}
+	}
+	if a.genericImplStore == nil {
+		return
+	}
+	// 泛型 Copy/Drop 模板与具体 impl 或另一泛型模板在目标模式重叠时同样冲突。
+	var genericCopy, genericDrop []*genericImpl
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent {
+			continue
+		}
+		if gi.trait != nil && isCopyTrait(gi.trait.Key()) {
+			genericCopy = append(genericCopy, gi)
+		} else if gi.trait != nil && isDropTrait(gi.trait.Key()) {
+			genericDrop = append(genericDrop, gi)
+		}
+	}
+	for _, gi := range genericCopy {
+		a.checkGenericConcreteCopyDropConflict(gi, true)
+	}
+	for _, gi := range genericDrop {
+		a.checkGenericConcreteCopyDropConflict(gi, false)
+	}
+	for _, left := range genericCopy {
+		for _, right := range genericDrop {
+			if !a.genericImplTargetsOverlap(left, right) {
+				continue
+			}
+			if left.owner != a && right.owner != a {
+				continue
+			}
+			pos := right.decl.Target.Position()
+			target := left.displayTarget()
+			if right.owner != a {
+				pos = left.decl.Target.Position()
+				target = right.displayTarget()
+			} else if left.owner == a && sameSourceLater(right.decl.Target.Position(), left.decl.Target.Position()) {
+				pos = left.decl.Target.Position()
+				target = left.displayTarget()
+			} else {
+				target = right.displayTarget()
+			}
+			a.reporter.Report(report.NewError(
+				pos, report.CopyDropConflict,
+				"type `%s` cannot implement both Copy and Drop", target,
+			).WithHelp("remove either the Copy impl or the Drop impl"))
+		}
+	}
+}
+
+func sameSourceLater(aPos, bPos reader.Position) bool {
+	if aPos.Source != nil && aPos.Source == bPos.Source {
+		return bPos.Begin >= aPos.Begin
+	}
+	return true
+}
+
+func (a *Analyzer) checkGenericConcreteCopyDropConflict(gi *genericImpl, genericIsCopy bool) {
+	for _, impl := range a.globalImpls {
+		if impl == nil {
+			continue
+		}
+		otherIsCopy := isCopyTrait(impl.Trait)
+		otherIsDrop := isDropTrait(impl.Trait)
+		if genericIsCopy && !otherIsDrop || !genericIsCopy && !otherIsCopy {
+			continue
+		}
+		if gi.owner != a && impl.PackagePath != a.packagePath {
+			continue
+		}
+		bindings := make(map[string]types.Type)
+		if !unifyTypePatterns(a.typeCtx, gi.target, impl.SelfType, bindings) {
+			continue
+		}
+		pos := impl.TargetPos
+		target := impl.SelfType.String()
+		if gi.owner == a && impl.PackagePath != a.packagePath {
+			pos = gi.decl.Target.Position()
+			target = gi.displayTarget()
+		} else if gi.owner == a && impl.PackagePath == a.packagePath &&
+			sameSourceLater(impl.TargetPos, gi.decl.Target.Position()) {
+			pos = gi.decl.Target.Position()
+			target = gi.displayTarget()
+		}
+		a.reporter.Report(report.NewError(
+			pos, report.CopyDropConflict,
+			"type `%s` cannot implement both Copy and Drop", target,
+		).WithHelp("remove either the Copy impl or the Drop impl"))
 	}
 }

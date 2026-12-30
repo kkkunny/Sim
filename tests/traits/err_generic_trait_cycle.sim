@@ -1,0 +1,7 @@
+// 测试内容：泛型 trait 的父 trait 关系成环同样报告 cyclic-trait
+// 期望：编译错误 cyclic-trait，位置覆盖形成环的 trait 名
+//@ error cyclic-trait
+trait ⟦A⟧<T>: B::<T> {}
+trait B<T>: A::<T> {}
+
+fn main() {}

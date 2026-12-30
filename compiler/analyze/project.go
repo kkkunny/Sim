@@ -76,6 +76,7 @@ func (a *Analyzer) buildPackageExports(pkg *hir.Package) *packageExports {
 	for _, trait := range pkg.Traits {
 		exp.Traits[trait.Name] = trait
 	}
+	a.populatePreludeBuiltinExports(exp, pkg)
 	return exp
 }
 
@@ -98,13 +99,13 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 	}
 	var preludeExports []*packageExports
 	var analyzers []*Analyzer
-	var globalImpls []*hir.TraitImpl
-	var globalMethods []*hir.Method
 	methodStore := &genericMethodStore{}
 	implStore := &genericImplStore{}
 	traitStore := newTraitDeclStore()
+	typeMeta := newTypeMetaStore()
 	for _, input := range inputs {
 		a := newAnalyzer(reporter, typeCtx, symbols)
+		a.typeMeta = typeMeta
 		analyzers = append(analyzers, a)
 		a.genericMethodStore = methodStore
 		a.genericImplStore = implStore
@@ -112,8 +113,17 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 		a.packagePath = input.Path
 		a.projectPackages = exports
 		a.preludeExports = append([]*packageExports(nil), preludeExports...)
-		a.globalImpls = append(a.globalImpls, globalImpls...)
-		a.globalMethods = append(a.globalMethods, globalMethods...)
+		var globalImpls []*hir.TraitImpl
+		var globalMethods []*hir.Method
+		for _, prev := range program.Packages {
+			if prev == nil {
+				continue
+			}
+			globalImpls = mergeTraitImpls(globalImpls, prev.Impls)
+			globalMethods = mergeMethods(globalMethods, prev.Methods)
+		}
+		a.globalImpls = globalImpls
+		a.globalMethods = globalMethods
 		pkg := a.Analyze(input.File)
 		pkg.Path = input.Path
 		if input.Path == "" {
@@ -124,8 +134,6 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 				}
 			}
 		}
-		globalImpls = append(globalImpls, pkg.Impls...)
-		globalMethods = append(globalMethods, pkg.Methods...)
 		exp := a.buildPackageExports(pkg)
 		exports[input.Path] = exp
 		if preludeSet[input.Path] {
@@ -139,6 +147,7 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 				continue
 			}
 			a.analyzeClosures(a.pkg)
+			a.checkAssociatedTypeBounds()
 			a.checkMoves(a.pkg)
 			a.checkBorrows(a.pkg)
 		}
@@ -195,7 +204,7 @@ func (a *Analyzer) injectPreludeExports(localDefined map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericFunctions {
-			if tmpl != nil && tmpl.decl.Pub && !blocked(name) {
+			if tmpl != nil && tmpl.decl != nil && tmpl.decl.Pub && !blocked(name) {
 				a.globGenericFuncs[name] = tmpl
 			}
 		}
@@ -215,7 +224,7 @@ func (a *Analyzer) injectPreludeExports(localDefined map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericTypes {
-			if tmpl != nil && tmpl.decl.Pub && !blocked(name) {
+			if tmpl != nil && tmpl.decl != nil && tmpl.decl.Pub && !blocked(name) {
 				a.globGenericTypes[name] = tmpl
 			}
 		}
@@ -225,7 +234,7 @@ func (a *Analyzer) injectPreludeExports(localDefined map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericTraits {
-			if tmpl != nil && tmpl.decl.Pub && !blocked(name) {
+			if tmpl != nil && !tmpl.builtin && tmpl.decl != nil && tmpl.decl.Pub && !blocked(name) {
 				a.globGenericTraits[name] = tmpl
 			}
 		}
@@ -362,7 +371,7 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericFunctions {
-			if tmpl.decl.Pub {
+			if tmpl != nil && tmpl.decl != nil && tmpl.decl.Pub {
 				items = append(items, exportedItem{name: name, kind: 5, genericFn: tmpl})
 			}
 		}
@@ -382,7 +391,7 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericTypes {
-			if tmpl.decl.Pub {
+			if tmpl != nil && tmpl.decl != nil && tmpl.decl.Pub {
 				items = append(items, exportedItem{name: name, kind: 6, genericType: tmpl})
 			}
 		}
@@ -392,11 +401,16 @@ func (a *Analyzer) processUse(use *ast.UseDecl, localNames map[string]bool) {
 			}
 		}
 		for name, tmpl := range exp.GenericTraits {
-			if tmpl.decl.Pub {
+			if tmpl != nil && !tmpl.builtin && tmpl.decl != nil && tmpl.decl.Pub {
 				items = append(items, exportedItem{name: name, kind: 7, genericTrait: tmpl})
 			}
 		}
-		sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].name != items[j].name {
+				return items[i].name < items[j].name
+			}
+			return items[i].kind < items[j].kind
+		})
 		for _, item := range items {
 			conflict := localNames[item.name]
 			if !conflict {

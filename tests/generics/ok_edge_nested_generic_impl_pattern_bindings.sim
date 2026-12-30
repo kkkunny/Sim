@@ -1,0 +1,32 @@
+// 测试内容：边界：泛型 impl 目标模式中的嵌套泛型类型值（如 Box::<T>）与重复模式变量绑定正确匹配
+// 期望：编译并运行成功
+//@ run
+type Pair<A, B> struct {
+    pub a: A,
+    pub b: B,
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+trait Pick {
+    fn pick(self: &Self, x: i32) -> i32
+}
+
+impl<T> Pick for Pair::<T, Box::<T>> {
+    fn pick(self: &Self, x: i32) -> i32 {
+        let _ = self.a
+        return x
+    }
+}
+
+fn main() {
+    let p: Pair::<i32, Box::<i32>> = Pair { a: 1, b: Box { v: 2 } }
+    let n: i32 = p.pick(9)
+    if n != 9 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

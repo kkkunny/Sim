@@ -1,0 +1,17 @@
+use lib as .
+use helper as .
+
+fn main() {
+    let b: Box::<i32> = make()
+    let x: i32 = b.first()
+    let y: i32 = b.score()
+    let z: i32 = b.pick(Box { value: 6 }, 9)
+    let c: Box::<i32> = Box { value: 7 }
+    let w: i32 = c.first() + c.score()
+    let h: i32 = helper_score()
+    if x != 5 || y != 10 || z != 9 || w != 17 || h != 10 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

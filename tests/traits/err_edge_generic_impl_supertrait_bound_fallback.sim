@@ -1,0 +1,36 @@
+// 测试内容：边界：泛型父 trait impl 带约束，实例化时约束不满足应报 missing-supertrait-impl
+// 期望：编译错误 missing-supertrait-impl，位置覆盖子 trait impl 的目标类型
+//@ error missing-supertrait-impl
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+trait Parent {
+    fn p(self: &Self) -> i32
+}
+
+trait Child: Parent {
+    fn c(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+type A struct {
+    x: i32,
+}
+
+impl<T: Show> Parent for Box::<T> {
+    fn p(self: &Self) -> i32 { return 0 }
+}
+
+impl<T> Child for ⟦Box⟧::<T> {
+    fn c(self: &Self) -> i32 { return 0 }
+}
+
+fn main() {
+    let b: Box::<A> = Box { v: A { x: 1 } }
+    let _ = b.c()
+    {}
+}

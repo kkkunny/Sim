@@ -5,9 +5,11 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/prelude"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
+	"sort"
 )
 
 type traitSymbol struct {
@@ -64,7 +66,6 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 			if fn != nil {
 				method := &hir.TraitMethod{Fn: fn, Receiver: receiver, HasBody: decl.Body != nil}
 				sym.hir.Methods = append(sym.hir.Methods, method)
-				a.traitMethodDecls[method] = decl
 				a.traitDeclStore.decls[method] = decl
 				if decl.Body != nil {
 					a.pendingTraitMethods = append(a.pendingTraitMethods, pendingTraitMethod{
@@ -367,23 +368,146 @@ func receiverKindFor(t types.Type, selfType types.Type) (hir.ReceiverKind, bool)
 	return hir.ReceiverShared, true
 }
 
+func (a *Analyzer) findGenericTraitTemplateByName(pkgPath, name string) *genericTrait {
+	if tmpl, ok := a.genericTraits[name]; ok && tmpl.packagePath == pkgPath {
+		return tmpl
+	}
+	if tmpl, ok := a.globGenericTraits[name]; ok && tmpl.packagePath == pkgPath {
+		return tmpl
+	}
+	return nil
+}
+
+func (a *Analyzer) lookupTraitRefNoDiag(ref *ast.TraitRef) *hir.Trait {
+	if ref == nil || len(ref.Segments) == 0 {
+		return nil
+	}
+	name := ref.Segments[len(ref.Segments)-1].Text
+	if len(ref.Segments) == 1 {
+		if sym, ok := a.traitSymbols[name]; ok && sym != nil && sym.generic == nil {
+			return sym.hir
+		}
+		if tr, ok := a.globTraits[name]; ok {
+			return tr
+		}
+		if len(ref.Args) == 0 {
+			return a.builtinTrait(name)
+		}
+		return nil
+	}
+	exp, nameTok, ok := a.resolveExternalPackage(ref.Segments)
+	if !ok {
+		return nil
+	}
+	if tr, ok := exp.Traits[nameTok.Text]; ok {
+		return tr
+	}
+	return nil
+}
+
+func (a *Analyzer) traitNodeKey(t *hir.Trait) string {
+	if t == nil {
+		return ""
+	}
+	if t.TypeArgs != "" {
+		if tmpl := a.findGenericTraitTemplateByName(t.PackagePath, t.Name); tmpl != nil {
+			return "G:" + tmpl.packagePath + "::" + tmpl.name
+		}
+	}
+	return "T:" + t.Key().String()
+}
+
 func (a *Analyzer) checkTraitCycles() {
 	const (
 		unvisited = iota
 		visiting
 		visited
 	)
-	state := make(map[hir.TraitKey]int)
+	type traitNode struct {
+		key         string
+		name        string
+		pos         reader.Position
+		supertraits []string
+	}
+	nodes := make(map[string]*traitNode)
+	addNode := func(node *traitNode) {
+		if node != nil && node.key != "" {
+			if _, ok := nodes[node.key]; !ok {
+				nodes[node.key] = node
+			}
+		}
+	}
+	for _, sym := range a.traitOrder {
+		if sym == nil || sym.hir == nil {
+			continue
+		}
+		node := &traitNode{
+			key:  a.traitNodeKey(sym.hir),
+			name: sym.hir.Name,
+			pos:  sym.hir.NamePos,
+		}
+		for _, parentKey := range sym.hir.Supertraits {
+			if parent := a.traitByKey(parentKey); parent != nil {
+				node.supertraits = append(node.supertraits, a.traitNodeKey(parent))
+			}
+		}
+		addNode(node)
+	}
+	var addGenericNode func(*genericTrait)
+	addGenericNode = func(tmpl *genericTrait) {
+		if tmpl == nil || tmpl.decl == nil || tmpl.builtin {
+			return
+		}
+		key := "G:" + tmpl.packagePath + "::" + tmpl.name
+		if _, ok := nodes[key]; ok {
+			return
+		}
+		node := &traitNode{
+			key:  key,
+			name: tmpl.name,
+			pos:  tmpl.decl.Name.Pos,
+		}
+		nodes[key] = node
+		for _, ref := range tmpl.decl.Supertraits {
+			if ref == nil {
+				continue
+			}
+			if parentTmpl := a.lookupGenericTraitTemplate(ref); parentTmpl != nil && !parentTmpl.builtin {
+				node.supertraits = append(node.supertraits, "G:"+parentTmpl.packagePath+"::"+parentTmpl.name)
+				addGenericNode(parentTmpl)
+				continue
+			}
+			if parent := a.lookupTraitRefNoDiag(ref); parent != nil {
+				node.supertraits = append(node.supertraits, a.traitNodeKey(parent))
+			}
+		}
+		addNode(node)
+	}
+	for _, tmpl := range a.genericTraitOrder {
+		addGenericNode(tmpl)
+	}
+	globNames := make([]string, 0, len(a.globGenericTraits))
+	for name := range a.globGenericTraits {
+		globNames = append(globNames, name)
+	}
+	sort.Strings(globNames)
+	for _, name := range globNames {
+		addGenericNode(a.globGenericTraits[name])
+	}
+	state := make(map[string]int)
 	reported := false
-	var visit func(*hir.Trait)
-	visit = func(trait *hir.Trait) {
-		key := trait.Key()
+	var visit func(key string)
+	visit = func(key string) {
+		node := nodes[key]
+		if node == nil {
+			return
+		}
 		switch state[key] {
 		case visiting:
 			if !reported {
 				a.reporter.Report(report.NewError(
-					trait.NamePos, report.CyclicTrait,
-					"trait `%s` is part of a cyclic supertrait relationship", trait.Name,
+					node.pos, report.CyclicTrait,
+					"trait `%s` is part of a cyclic supertrait relationship", node.name,
 				).WithHelp("remove the cycle so the supertrait graph is acyclic"))
 				reported = true
 			}
@@ -392,15 +516,26 @@ func (a *Analyzer) checkTraitCycles() {
 			return
 		}
 		state[key] = visiting
-		for _, parentKey := range trait.Supertraits {
-			if parent := a.traitByKey(parentKey); parent != nil {
-				visit(parent)
-			}
+		for _, parentKey := range node.supertraits {
+			visit(parentKey)
 		}
 		state[key] = visited
 	}
 	for _, sym := range a.traitOrder {
-		visit(sym.hir)
+		if sym != nil && sym.hir != nil {
+			visit(a.traitNodeKey(sym.hir))
+		}
+	}
+	for _, tmpl := range a.genericTraitOrder {
+		if tmpl != nil && !tmpl.builtin {
+			visit("G:" + tmpl.packagePath + "::" + tmpl.name)
+		}
+	}
+	for _, name := range globNames {
+		tmpl := a.globGenericTraits[name]
+		if tmpl != nil && !tmpl.builtin {
+			visit("G:" + tmpl.packagePath + "::" + tmpl.name)
+		}
 	}
 }
 

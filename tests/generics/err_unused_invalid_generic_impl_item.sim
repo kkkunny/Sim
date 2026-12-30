@@ -1,0 +1,17 @@
+// 测试内容：未实例化的泛型 trait impl 同样在登记阶段检查未知 trait 项
+// 期望：编译错误 unknown-trait-item，位置覆盖未知项名
+//@ error unknown-trait-item
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Show for Box::<T> {
+    fn show(self: &Self) -> i32 { return 0 }
+    fn ⟦extra⟧(self: &Self) {}
+}
+
+fn main() {}

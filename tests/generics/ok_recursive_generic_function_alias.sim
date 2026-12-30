@@ -1,0 +1,11 @@
+// 测试内容：泛型函数类型别名可经由函数类型递归引用自身且不产生 nil 底层占位类型
+// 期望：编译并运行成功
+//@ run
+type Callback<T> = (T) -> Callback::<T>
+
+fn main() {
+    let cb: Callback::<i32>
+    let same: Callback::<i32> = cb
+    let _ = same
+    {}
+}
