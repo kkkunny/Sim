@@ -333,6 +333,10 @@ func (f *funcLowerer) spillToPlace(op lir.Operand, pos reader.Position) lir.Plac
 	return place
 }
 
+func isABIFunctionHIR(fn *hir.Function) bool {
+	return fn != nil && (fn.External || fn.ExportSymbol != "")
+}
+
 func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	pos := e.Position()
 	if e.CalleeValue != nil {
@@ -374,9 +378,9 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	if !ok {
 		return lir.Operand{}, false
 	}
-	// C ABI 的 str 参数只是调用期间有效的只读视图，不接管所有权；
-	// 作为实参传出的临时所有权值仍需由调用方在稍后释放。
-	if callee, found := f.l.hirFuncs[e.Callee]; found && callee.External {
+	// C ABI 函数的参数（包括 @export 与 @import）只接收调用期间有效的视图，
+	// 不接管所有权；作为实参传出的临时所有权值仍由调用方释放。
+	if callee, found := f.l.hirFuncs[e.Callee]; found && isABIFunctionHIR(callee) {
 		for _, arg := range args {
 			f.trackTempOperandOwner(arg, pos)
 		}
@@ -558,17 +562,21 @@ func (f *funcLowerer) lowerLogical(e *hir.LogicalExpr) (lir.Operand, bool) {
 		f.branch(left, mergeBlock, rhsBlock, pos)
 	}
 	f.start(rhsBlock)
+	f.pushScope()
 	right, hasRight := f.lowerExpr(e.Right)
 	if f.terminated {
-		if !f.terminated {
-			f.fail("unreachable")
-		}
+		f.popScope()
 		// 右操作数自身终止了控制流时，短路路径仍可到达 merge 块。
 		f.start(mergeBlock)
 		return lir.PlaceOperand(resultPlace, types.BoolType), true
 	}
 	if !hasRight {
 		f.fail("logical right operand has no value")
+	}
+	f.emitScopeDrops(f.currentScope())
+	f.popScope()
+	if f.terminated {
+		return lir.Operand{}, false
 	}
 	f.assign(resultPlace, &lir.Use{Pos: pos, Value: right}, pos)
 	f.jump(mergeBlock, pos)
@@ -578,12 +586,19 @@ func (f *funcLowerer) lowerLogical(e *hir.LogicalExpr) (lir.Operand, bool) {
 
 func (f *funcLowerer) lowerIf(e *hir.IfExpr) (lir.Operand, bool) {
 	pos := e.Position()
+	f.pushScope()
 	cond, hasCond := f.lowerExpr(e.Cond)
 	if f.terminated {
+		f.popScope()
 		return lir.Operand{}, false
 	}
 	if !hasCond {
 		f.fail("if condition has no value")
+	}
+	f.emitScopeDrops(f.currentScope())
+	f.popScope()
+	if f.terminated {
+		return lir.Operand{}, false
 	}
 	needValue := !isUnitOrNever(e.Type)
 	var resultLocal lir.LocalID
@@ -617,9 +632,11 @@ func (f *funcLowerer) lowerIf(e *hir.IfExpr) (lir.Operand, bool) {
 	elseFalls := true
 	if e.Else != nil {
 		f.start(elseBlock)
+		f.pushScope()
 		elseOp, elseHas := f.lowerExpr(e.Else)
 		if f.terminated {
 			elseFalls = false
+			f.popScope()
 		} else {
 			if needValue {
 				if !elseHas {
@@ -627,7 +644,13 @@ func (f *funcLowerer) lowerIf(e *hir.IfExpr) (lir.Operand, bool) {
 				}
 				f.assign(lir.LocalPlace(resultLocal), &lir.Use{Pos: pos, Value: elseOp}, pos)
 			}
-			f.jump(mergeBlock, pos)
+			f.emitScopeDrops(f.currentScope())
+			f.popScope()
+			if f.terminated {
+				elseFalls = false
+			} else {
+				f.jump(mergeBlock, pos)
+			}
 		}
 	}
 	f.start(mergeBlock)
@@ -649,13 +672,21 @@ func (f *funcLowerer) lowerFor(e *hir.ForExpr) (lir.Operand, bool) {
 		endBlock := f.newBlock("for.end")
 		f.jump(condBlock, pos)
 		f.start(condBlock)
+		f.pushScope()
 		cond, hasCond := f.lowerExpr(e.Cond)
 		if f.terminated {
+			f.popScope()
 			f.start(endBlock)
 			return lir.Operand{}, false
 		}
 		if !hasCond {
 			f.fail("for condition has no value")
+		}
+		f.emitScopeDrops(f.currentScope())
+		f.popScope()
+		if f.terminated {
+			f.start(endBlock)
+			return lir.Operand{}, false
 		}
 		f.branch(cond, bodyBlock, endBlock, pos)
 		f.start(bodyBlock)
@@ -856,38 +887,10 @@ func (f *funcLowerer) clearMovedExpr(expr hir.Expr, place lir.Place, moved bool)
 	case *hir.FieldExpr:
 		if e.Move || moved {
 			f.clearPlaceDrop(place)
-			if !e.Move || e.AutoDeref {
-				return
-			}
-			if cap := captureRootOfHIR(e); cap != nil {
-				f.clearCaptureMoveFlag(cap)
-			}
 		}
 	case *hir.IndexExpr:
 		if e.Move || moved {
 			f.clearPlaceDrop(place)
-			if !e.Move {
-				return
-			}
-			if cap := captureRootOfHIR(e); cap != nil {
-				f.clearCaptureMoveFlag(cap)
-			}
 		}
-	}
-}
-
-func captureRootOfHIR(expr hir.Expr) *hir.Capture {
-	switch e := expr.(type) {
-	case *hir.CaptureRef:
-		return e.Capture
-	case *hir.FieldExpr:
-		if e.AutoDeref {
-			return nil
-		}
-		return captureRootOfHIR(e.Base)
-	case *hir.IndexExpr:
-		return captureRootOfHIR(e.Base)
-	default:
-		return nil
 	}
 }

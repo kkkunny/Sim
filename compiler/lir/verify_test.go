@@ -235,8 +235,11 @@ func TestVerifyNegativeCases(t *testing.T) {
 		{
 			name: "return missing value",
 			make: func() (*lir.Program, error) {
-				fn := newFn(types.I32, nil, &lir.Block{ID: 0, Name: "entry", Term: &lir.Return{}})
-				return validMainProgram(fn), nil
+				helper := newFn(types.I32, nil, &lir.Block{ID: 0, Name: "entry", Term: &lir.Return{}})
+				helper.Symbol = symbol.Key{Name: "helper"}
+				prog := validMainProgram(newFn(types.UnitType, nil, nil))
+				prog.Packages[0].Functions = append(prog.Packages[0].Functions, helper)
+				return prog, nil
 			},
 			want: "missing return value",
 		},
@@ -244,8 +247,11 @@ func TestVerifyNegativeCases(t *testing.T) {
 			name: "return wrong type",
 			make: func() (*lir.Program, error) {
 				val := lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: true}, types.BoolType)
-				fn := newFn(types.I32, nil, &lir.Block{ID: 0, Name: "entry", Term: &lir.Return{Value: &val}})
-				return validMainProgram(fn), nil
+				helper := newFn(types.I32, nil, &lir.Block{ID: 0, Name: "entry", Term: &lir.Return{Value: &val}})
+				helper.Symbol = symbol.Key{Name: "helper"}
+				prog := validMainProgram(newFn(types.UnitType, nil, nil))
+				prog.Packages[0].Functions = append(prog.Packages[0].Functions, helper)
+				return prog, nil
 			},
 			want: "return type",
 		},
@@ -393,6 +399,291 @@ func TestVerifyNegativeCases(t *testing.T) {
 				return validMainProgram(fn), nil
 			},
 			want: "requires payload",
+		},
+		{
+			name: "string len non-ref operand",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "s", Type: types.StrType},
+						{ID: 1, Name: "n", Type: types.Usize},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.StringLen{
+								Value: lir.PlaceOperand(lir.LocalPlace(0), types.StrType),
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "string length operand",
+		},
+		{
+			name: "string equal non-str operand",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "x", Type: types.I32},
+						{ID: 1, Name: "b", Type: types.BoolType},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.StringEqual{
+								Left:  lir.PlaceOperand(lir.LocalPlace(0), types.I32),
+								Right: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstStr, Str: "x"}, types.StrType),
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "string equality left operand",
+		},
+		{
+			name: "string byte non-usize index",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "r", Type: &types.Ref{Elem: types.StrType}},
+						{ID: 1, Name: "i", Type: types.I32},
+						{ID: 2, Name: "b", Type: types.U8},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(2),
+							Value: &lir.StringByte{
+								Value: lir.PlaceOperand(lir.LocalPlace(0), &types.Ref{Elem: types.StrType}),
+								Index: lir.PlaceOperand(lir.LocalPlace(1), types.I32),
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "string byte index",
+		},
+		{
+			name: "int to str signed mismatch",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "x", Type: types.I64},
+						{ID: 1, Name: "s", Type: types.StrType},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.IntToStr{
+								Value:  lir.PlaceOperand(lir.LocalPlace(0), types.I64),
+								Signed: false,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "integer to string operand",
+		},
+		{
+			name: "float to str f32 operand",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "x", Type: types.F32},
+						{ID: 1, Name: "s", Type: types.StrType},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.FloatToStr{
+								Value: lir.PlaceOperand(lir.LocalPlace(0), types.F32),
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "float to string operand",
+		},
+		{
+			name: "unary not non-bool",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "x", Type: types.I32},
+						{ID: 1, Name: "r", Type: types.I32},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.Unary{
+								Op:      lir.Not,
+								Operand: lir.PlaceOperand(lir.LocalPlace(0), types.I32),
+								Type:    types.I32,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "not operand",
+		},
+		{
+			name: "unary neg non-numeric",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "x", Type: types.BoolType},
+						{ID: 1, Name: "r", Type: types.BoolType},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.Unary{
+								Op:      lir.Neg,
+								Operand: lir.PlaceOperand(lir.LocalPlace(0), types.BoolType),
+								Type:    types.BoolType,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "not numeric",
+		},
+		{
+			name: "cast str to i32",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "s", Type: types.StrType},
+						{ID: 1, Name: "x", Type: types.I32},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.Cast{
+								Value:      lir.PlaceOperand(lir.LocalPlace(0), types.StrType),
+								SourceType: types.StrType,
+								Type:       types.I32,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "cast from",
+		},
+		{
+			name: "unit local",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType, []lir.Local{{ID: 0, Name: "u", Type: types.UnitType}}, nil)
+				return validMainProgram(fn), nil
+			},
+			want: "non-storable type",
+		},
+		{
+			name: "never local",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType, []lir.Local{{ID: 0, Name: "n", Type: types.NeverType}}, nil)
+				return validMainProgram(fn), nil
+			},
+			want: "non-storable type",
+		},
+		{
+			name: "aggregate result contains unit",
+			make: func() (*lir.Program, error) {
+				tuple := tctx.Tuple([]types.Type{types.UnitType})
+				helper := newFn(tuple, nil, &lir.Block{ID: 0, Name: "entry", Term: &lir.Return{}})
+				helper.Symbol = symbol.Key{Name: "helper"}
+				prog := validMainProgram(newFn(types.UnitType, nil, nil))
+				prog.Packages[0].Functions = append(prog.Packages[0].Functions, helper)
+				return prog, nil
+			},
+			want: "not storable",
+		},
+		{
+			name: "global string constant",
+			make: func() (*lir.Program, error) {
+				prog := validMainProgram(newFn(types.UnitType, nil, nil))
+				prog.Packages[0].Globals = []*lir.Global{{
+					Symbol:  symbol.Key{Name: "G"},
+					Type:    types.StrType,
+					HasInit: true,
+					Init:    lir.ConstValue{Kind: lir.ConstStr, Str: "x"},
+				}}
+				return prog, nil
+			},
+			want: "string constant",
+		},
+		{
+			name: "function null constant",
+			make: func() (*lir.Program, error) {
+				prog := validMainProgram(newFn(types.UnitType, nil, nil))
+				prog.Packages[0].Globals = []*lir.Global{{
+					Symbol:  symbol.Key{Name: "G"},
+					Type:    tctx.Function(nil, types.UnitType),
+					HasInit: true,
+					Init:    lir.ConstValue{Kind: lir.ConstNull},
+				}}
+				return prog, nil
+			},
+			want: "null constant",
+		},
+		{
+			name: "external function with blocks",
+			make: func() (*lir.Program, error) {
+				prog := validMainProgram(newFn(types.UnitType, nil, nil))
+				ext := &lir.Function{
+					Symbol:   symbol.Key{Name: "ext"},
+					External: true,
+					Result:   types.UnitType,
+					Blocks:   []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+				}
+				prog.Packages[0].Functions = append(prog.Packages[0].Functions, ext)
+				return prog, nil
+			},
+			want: "external function has blocks",
+		},
+		{
+			name: "main with parameters",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType, []lir.Local{{ID: 0, Name: "x", Type: types.I32}}, nil)
+				fn.Params = []lir.LocalID{0}
+				return validMainProgram(fn), nil
+			},
+			want: "must not have parameters",
+		},
+		{
+			name: "main non-unit result",
+			make: func() (*lir.Program, error) {
+				val := lir.ConstOperand(lir.ConstValue{Kind: lir.ConstInt, Int: 0}, types.I32)
+				fn := newFn(types.I32, nil, &lir.Block{ID: 0, Name: "entry", Term: &lir.Return{Value: &val}})
+				return validMainProgram(fn), nil
+			},
+			want: "must return unit",
+		},
+		{
+			name: "main external",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType, nil, nil)
+				fn.External = true
+				fn.Blocks = nil
+				return validMainProgram(fn), nil
+			},
+			want: "must not be external",
 		},
 	}
 	for _, tc := range tests {

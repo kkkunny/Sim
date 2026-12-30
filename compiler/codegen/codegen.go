@@ -415,6 +415,13 @@ func (s *sharedCodegen) emitAdapter(job adapterJob) error {
 		if err != nil {
 			return err
 		}
+		paramTypes := make([]types.Type, len(job.target.Params))
+		for i, paramID := range job.target.Params {
+			paramTypes[i] = job.target.LocalType(paramID)
+		}
+		if err := gen.releaseABIStrArguments(paramTypes, argVals); err != nil {
+			return err
+		}
 		if hasValue {
 			s.builder.Ret(v)
 		} else {

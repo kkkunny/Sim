@@ -62,3 +62,64 @@ fn main() {
 		t.Errorf("ABI function pointer parameters must lower to raw pointer:\n%s", text)
 	}
 }
+
+func TestGenerateABIStrOwnershipReleasesInAdapterAndWrapper(t *testing.T) {
+	program := frontendProgram(t, `@export(sim_eat_str)
+fn eat_str(s: str) -> usize {
+    return s.len()
+}
+@export(sim_apply_owned_str)
+fn apply_owned_str(cb: (str) -> usize) -> usize {
+    let s: str = "x" + "y"
+    return cb(s)
+}
+fn measure(s: str) -> usize {
+    return s.len()
+}
+fn main() {
+    let f: (str) -> usize = eat_str
+    let n: usize = f("a" + "b")
+    let m: usize = apply_owned_str(measure)
+    n; m;
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "abi-str-ownership")
+	defer module.Close()
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, prefix := range []string{"_sim_adapter_", "_sim_abi_cb_"} {
+		fnText := llvmFunctionDefinition(t, text, prefix)
+		if !strings.Contains(fnText, "@free(") {
+			t.Errorf("%s function does not release owned str arguments:\n%s", prefix, fnText)
+		}
+	}
+}
+
+func llvmFunctionDefinition(t *testing.T, moduleText, prefix string) string {
+	t.Helper()
+	lines := strings.Split(moduleText, "\n")
+	start := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "define ") && strings.Contains(trimmed, "@"+prefix) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("function with prefix @%s not found", prefix)
+	}
+	var b strings.Builder
+	for i := start; i < len(lines); i++ {
+		b.WriteString(lines[i])
+		b.WriteByte('\n')
+		if i > start && strings.TrimSpace(lines[i]) == "}" {
+			break
+		}
+	}
+	return b.String()
+}

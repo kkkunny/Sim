@@ -1,0 +1,48 @@
+// 测试内容：@export 的 str 参数按只读视图传递，调用方与回调包装层释放临时所有权且不重复释放
+// 期望：编译并运行成功
+//@ run
+@export(c_eat_str_test)
+fn eat_str(s: str) -> usize {
+    return s.len()
+}
+
+@export(c_apply_owned_str_test)
+fn apply_owned_str(cb: (str) -> usize) -> usize {
+    let s: str = "x" + "y"
+    return cb(s)
+}
+
+fn measure(s: str) -> usize {
+    return s.len()
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let owned: str = "a" + "b"
+    let n: usize = eat_str(owned)
+    check(n == 2)
+
+    let f: (str) -> usize = eat_str
+    let p: usize = f("p" + "q")
+    check(p == 2)
+
+    let q: usize = apply_owned_str(measure)
+    check(q == 2)
+
+    let mut i: i32 = 0
+    for i < 4 {
+        let t: str = "loop" + "-str"
+        let l: usize = eat_str(t)
+        check(l == 8)
+        i = i + 1
+    }
+    {}
+}

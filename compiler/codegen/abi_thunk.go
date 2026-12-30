@@ -170,20 +170,50 @@ func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 	if job.plan.result.kind == abiValueVoid || job.plan.result.kind == abiValueStructMem {
 		call := s.builder.CallIndirect[llvm.VoidT](raw, sig, prep.args, "")
 		applyABICallAttrs(call, prep.attrs)
-		_, _, err := gen.finishABIVoidResult(job.plan, prep)
+		result, hasResult, err := gen.finishABIVoidResult(job.plan, prep)
 		if err != nil {
 			return err
 		}
-		s.builder.RetVoid()
+		if err := gen.releaseABIStrArguments(job.sig.Params, argVals); err != nil {
+			return err
+		}
+		if hasResult {
+			s.builder.Ret(result)
+		} else {
+			s.builder.RetVoid()
+		}
 		return nil
 	}
 	call := s.builder.CallIndirect[llvm.DynT](raw, sig, prep.args, "")
 	applyABICallAttrs(call, prep.attrs)
-	result, _, err := gen.finishABIValueResult(job.plan, call.Value)
+	result, hasResult, err := gen.finishABIValueResult(job.plan, call.Value)
 	if err != nil {
 		return err
 	}
+	if !hasResult {
+		return fmt.Errorf("ABI callback wrapper result is missing")
+	}
+	if err := gen.releaseABIStrArguments(job.sig.Params, argVals); err != nil {
+		return err
+	}
 	s.builder.Ret(result)
+	return nil
+}
+
+// releaseABIStrArguments 释放 Sim 调用方移交给 ABI 包装层的 owned str 实参。
+// ABI 目标只读取视图本身，所有权由包装层在转发返回后回收。
+func (g *functionGenerator) releaseABIStrArguments(params []types.Type, args []value) error {
+	for i, param := range params {
+		if _, ok := param.(types.Str); !ok {
+			continue
+		}
+		if i >= len(args) {
+			continue
+		}
+		if err := g.releaseOwnedStringValue(args[i], fmt.Sprintf("abi.str.arg%d", i)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

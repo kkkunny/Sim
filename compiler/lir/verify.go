@@ -51,11 +51,27 @@ func Verify(program *Program) error {
 				return fmt.Errorf("external global %s has an initializer", g.Symbol)
 			}
 			if g.HasInit {
-				if err := verifyConstValue(program.Types, g.Type, g.Init, 0); err != nil {
+				if err := verifyConstValue(program.Types, g.Type, g.Init, 0, false); err != nil {
 					return fmt.Errorf("global %s initializer: %w", g.Symbol, err)
 				}
 			}
 		}
+	}
+	mainFn, ok := funcs[program.Main.Symbol]
+	if !ok || mainFn != program.Main {
+		return fmt.Errorf("main function %s is not declared in any package", program.Main.Symbol)
+	}
+	if mainFn.External {
+		return fmt.Errorf("main function %s must not be external", mainFn.Symbol)
+	}
+	if mainFn.HasEnv {
+		return fmt.Errorf("main function %s must not capture an environment", mainFn.Symbol)
+	}
+	if len(mainFn.Params) != 0 {
+		return fmt.Errorf("main function %s must not have parameters", mainFn.Symbol)
+	}
+	if !types.Equal(mainFn.ResultType(), types.UnitType) {
+		return fmt.Errorf("main function %s must return unit, found %s", mainFn.Symbol, mainFn.ResultType())
 	}
 	for _, fn := range funcOrder {
 		if err := verifyFunction(program, fn, funcs, globals); err != nil {
@@ -66,12 +82,22 @@ func Verify(program *Program) error {
 }
 
 func verifyType(tctx *types.Context, t types.Type) error {
-	return verifyTypeVisiting(tctx, t, make(map[types.Type]bool))
+	return verifyTypeVisiting(tctx, t, false, make(map[types.Type]bool))
 }
 
-func verifyTypeVisiting(tctx *types.Context, t types.Type, visiting map[types.Type]bool) error {
+func verifyTypeAllowUnit(tctx *types.Context, t types.Type) error {
+	return verifyTypeVisiting(tctx, t, true, make(map[types.Type]bool))
+}
+
+func verifyTypeVisiting(tctx *types.Context, t types.Type, allowUnit bool, visiting map[types.Type]bool) error {
 	if t == nil {
 		return fmt.Errorf("nil type")
+	}
+	if types.Equal(t, types.UnitType) || types.IsNever(t) {
+		if allowUnit {
+			return nil
+		}
+		return fmt.Errorf("type %s is not storable in LIR", t)
 	}
 	if visiting[t] {
 		return nil
@@ -86,46 +112,46 @@ func verifyTypeVisiting(tctx *types.Context, t types.Type, visiting map[types.Ty
 			return fmt.Errorf("nominal type without identity")
 		}
 		for _, arg := range t.TypeArgs {
-			if err := verifyTypeVisiting(tctx, arg, visiting); err != nil {
+			if err := verifyTypeVisiting(tctx, arg, false, visiting); err != nil {
 				return err
 			}
 		}
 		if t.Underlying != nil && !tctx.IsOpaque(t) {
-			if err := verifyTypeVisiting(tctx, t.Underlying, visiting); err != nil {
+			if err := verifyTypeVisiting(tctx, t.Underlying, allowUnit, visiting); err != nil {
 				return err
 			}
 		}
 	case *types.Tuple:
 		for _, elem := range t.Elems {
-			if err := verifyTypeVisiting(tctx, elem, visiting); err != nil {
+			if err := verifyTypeVisiting(tctx, elem, false, visiting); err != nil {
 				return err
 			}
 		}
 	case *types.Array:
-		return verifyTypeVisiting(tctx, t.Elem, visiting)
+		return verifyTypeVisiting(tctx, t.Elem, false, visiting)
 	case *types.Ref:
-		return verifyTypeVisiting(tctx, t.Elem, visiting)
+		return verifyTypeVisiting(tctx, t.Elem, false, visiting)
 	case *types.Ptr:
 		if t.Elem != nil {
-			return verifyTypeVisiting(tctx, t.Elem, visiting)
+			return verifyTypeVisiting(tctx, t.Elem, false, visiting)
 		}
 	case *types.Function:
 		for _, param := range t.Params {
-			if err := verifyTypeVisiting(tctx, param, visiting); err != nil {
+			if err := verifyTypeVisiting(tctx, param, false, visiting); err != nil {
 				return err
 			}
 		}
-		return verifyTypeVisiting(tctx, t.Result, visiting)
+		return verifyTypeVisiting(tctx, t.Result, true, visiting)
 	case *types.Struct:
 		for _, field := range t.Fields {
-			if err := verifyTypeVisiting(tctx, field.Type, visiting); err != nil {
+			if err := verifyTypeVisiting(tctx, field.Type, false, visiting); err != nil {
 				return err
 			}
 		}
 	case *types.Enum:
 		for _, variant := range t.Variants {
 			if variant.Type != nil {
-				if err := verifyTypeVisiting(tctx, variant.Type, visiting); err != nil {
+				if err := verifyTypeVisiting(tctx, variant.Type, false, visiting); err != nil {
 					return err
 				}
 			}
@@ -134,7 +160,7 @@ func verifyTypeVisiting(tctx *types.Context, t types.Type, visiting map[types.Ty
 	return nil
 }
 
-func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth int) error {
+func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth int, allowStr bool) error {
 	if depth > 1024 {
 		return fmt.Errorf("constant value nesting too deep")
 	}
@@ -162,13 +188,16 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 		}
 		return nil
 	case ConstStr:
+		if !allowStr {
+			return fmt.Errorf("string constant is not allowed in global or aggregate constant")
+		}
 		if _, ok := base.(types.Str); !ok {
 			return fmt.Errorf("string constant has type %s", typ)
 		}
 		return nil
 	case ConstNull:
 		switch base.(type) {
-		case *types.Ptr, *types.Ref, *types.Function:
+		case *types.Ptr, *types.Ref:
 			return nil
 		default:
 			return fmt.Errorf("null constant has non-pointer type %s", typ)
@@ -182,7 +211,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 			return fmt.Errorf("array constant has %d element(s), want %d", len(v.Elems), arr.Length)
 		}
 		for i, elem := range v.Elems {
-			if err := verifyConstValue(tctx, arr.Elem, elem, depth+1); err != nil {
+			if err := verifyConstValue(tctx, arr.Elem, elem, depth+1, false); err != nil {
 				return fmt.Errorf("array element %d: %w", i, err)
 			}
 		}
@@ -196,7 +225,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 			return fmt.Errorf("tuple constant has %d element(s), want %d", len(v.Elems), len(tuple.Elems))
 		}
 		for i, elem := range v.Elems {
-			if err := verifyConstValue(tctx, tuple.Elems[i], elem, depth+1); err != nil {
+			if err := verifyConstValue(tctx, tuple.Elems[i], elem, depth+1, false); err != nil {
 				return fmt.Errorf("tuple element %d: %w", i, err)
 			}
 		}
@@ -210,7 +239,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 			return fmt.Errorf("struct constant has %d field(s), want %d", len(v.Elems), len(st.Fields))
 		}
 		for i, field := range v.Elems {
-			if err := verifyConstValue(tctx, st.Fields[i].Type, field, depth+1); err != nil {
+			if err := verifyConstValue(tctx, st.Fields[i].Type, field, depth+1, false); err != nil {
 				return fmt.Errorf("struct field %s: %w", st.Fields[i].Name, err)
 			}
 		}
@@ -233,7 +262,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 		if len(v.Elems) != 1 {
 			return fmt.Errorf("variant %s requires one payload value", variant.Name)
 		}
-		if err := verifyConstValue(tctx, variant.Type, v.Elems[0], depth+1); err != nil {
+		if err := verifyConstValue(tctx, variant.Type, v.Elems[0], depth+1, false); err != nil {
 			return fmt.Errorf("variant %s payload: %w", variant.Name, err)
 		}
 		return nil
@@ -243,12 +272,15 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 }
 
 func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Function, globals map[symbol.Key]*Global) error {
-	if err := verifyType(program.Types, fn.ResultType()); err != nil {
+	if err := verifyTypeAllowUnit(program.Types, fn.ResultType()); err != nil {
 		return fmt.Errorf("result: %w", err)
 	}
 	for i, local := range fn.Locals {
 		if local.ID != LocalID(i) {
 			return fmt.Errorf("local id %d out of order (index %d)", local.ID, i)
+		}
+		if types.Equal(local.Type, types.UnitType) || types.IsNever(local.Type) {
+			return fmt.Errorf("local %s has non-storable type %s", local.Name, local.Type)
 		}
 		if err := verifyType(program.Types, local.Type); err != nil {
 			return fmt.Errorf("local %s: %w", local.Name, err)
@@ -265,6 +297,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		seenParams[id] = true
 	}
 	if fn.External {
+		if len(fn.Blocks) != 0 {
+			return fmt.Errorf("external function has blocks")
+		}
 		return nil
 	}
 	if len(fn.Blocks) == 0 {
@@ -317,7 +352,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		}
 		switch op.Kind {
 		case OperandConst:
-			return verifyConstValue(program.Types, op.Type, op.Const, 0)
+			return verifyConstValue(program.Types, op.Type, op.Const, 0, true)
 		case OperandPlace:
 			if err := checkPlace(op.Place); err != nil {
 				return err
@@ -437,9 +472,21 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				default:
 					return fmt.Errorf("is-null operand type %s is not pointer-like", r.Operand.Type)
 				}
-			case Neg, Pos, Not:
+			case Neg, Pos:
 				if !types.Equal(r.Operand.Type, r.Type) {
 					return fmt.Errorf("unary operand type %s does not match result type %s", r.Operand.Type, r.Type)
+				}
+				switch types.Underlying(r.Type).(type) {
+				case types.Int, types.Float:
+				default:
+					return fmt.Errorf("unary %s operand type %s is not numeric", unaryOpName(r.Op), r.Operand.Type)
+				}
+			case Not:
+				if !types.Equal(r.Operand.Type, r.Type) {
+					return fmt.Errorf("unary operand type %s does not match result type %s", r.Operand.Type, r.Type)
+				}
+				if _, ok := types.Underlying(r.Type).(types.Bool); !ok {
+					return fmt.Errorf("not operand type %s is not bool", r.Operand.Type)
 				}
 			default:
 				return fmt.Errorf("unknown unary operator %d", r.Op)
@@ -457,6 +504,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			}
 			if !types.Equal(r.Value.Type, r.SourceType) {
 				return fmt.Errorf("cast operand type %s does not match source type %s", r.Value.Type, r.SourceType)
+			}
+			if !validCastDomain(r.SourceType, r.Type) {
+				return fmt.Errorf("cast from %s to %s is not supported", r.SourceType, r.Type)
 			}
 			return checkResult(r.Type)
 		case *Aggregate:
@@ -637,6 +687,12 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if err := checkOperand(r.Right); err != nil {
 				return err
 			}
+			if !isStrValueType(r.Left.Type) {
+				return fmt.Errorf("string equality left operand type %s is not str", r.Left.Type)
+			}
+			if !isStrValueType(r.Right.Type) {
+				return fmt.Errorf("string equality right operand type %s is not str", r.Right.Type)
+			}
 			if !types.Equal(destType, types.BoolType) {
 				return fmt.Errorf("string equality result type %s is not bool", destType)
 			}
@@ -645,6 +701,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if err := checkOperand(r.Value); err != nil {
 				return err
 			}
+			if !isStrRefType(r.Value.Type) {
+				return fmt.Errorf("string length operand type %s is not &str", r.Value.Type)
+			}
 			if !types.Equal(destType, types.Usize) {
 				return fmt.Errorf("string length result type %s is not usize", destType)
 			}
@@ -652,6 +711,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		case *StringClone:
 			if err := checkOperand(r.Value); err != nil {
 				return err
+			}
+			if !isStrRefType(r.Value.Type) {
+				return fmt.Errorf("string clone operand type %s is not &str", r.Value.Type)
 			}
 			if _, ok := types.Underlying(destType).(types.Str); !ok {
 				return fmt.Errorf("string clone result type %s is not str", destType)
@@ -664,6 +726,12 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if err := checkOperand(r.Right); err != nil {
 				return err
 			}
+			if !isStrRefType(r.Left.Type) {
+				return fmt.Errorf("string concat left operand type %s is not &str", r.Left.Type)
+			}
+			if !isStrRefType(r.Right.Type) {
+				return fmt.Errorf("string concat right operand type %s is not &str", r.Right.Type)
+			}
 			if _, ok := types.Underlying(destType).(types.Str); !ok {
 				return fmt.Errorf("string concat result type %s is not str", destType)
 			}
@@ -674,6 +742,12 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			}
 			if err := checkOperand(r.Right); err != nil {
 				return err
+			}
+			if !isStrRefType(r.Left.Type) {
+				return fmt.Errorf("string compare left operand type %s is not &str", r.Left.Type)
+			}
+			if !isStrRefType(r.Right.Type) {
+				return fmt.Errorf("string compare right operand type %s is not &str", r.Right.Type)
 			}
 			if !types.Equal(destType, types.I32) {
 				return fmt.Errorf("string compare result type %s is not i32", destType)
@@ -686,6 +760,12 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if err := checkOperand(r.Index); err != nil {
 				return err
 			}
+			if !isStrRefType(r.Value.Type) {
+				return fmt.Errorf("string byte operand type %s is not &str", r.Value.Type)
+			}
+			if !types.Equal(r.Index.Type, types.Usize) {
+				return fmt.Errorf("string byte index type %s is not usize", r.Index.Type)
+			}
 			if !types.Equal(destType, types.U8) {
 				return fmt.Errorf("string byte result type %s is not u8", destType)
 			}
@@ -693,6 +773,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		case *StringFromByte:
 			if err := checkOperand(r.Value); err != nil {
 				return err
+			}
+			if !types.Equal(r.Value.Type, types.U8) {
+				return fmt.Errorf("byte string operand type %s is not u8", r.Value.Type)
 			}
 			if _, ok := types.Underlying(destType).(types.Str); !ok {
 				return fmt.Errorf("byte string result type %s is not str", destType)
@@ -702,6 +785,10 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if err := checkOperand(r.Value); err != nil {
 				return err
 			}
+			intType, ok := types.Underlying(r.Value.Type).(types.Int)
+			if !ok || intType.Bits != 64 || intType.Signed != r.Signed {
+				return fmt.Errorf("integer to string operand type %s does not match signed=%v i64", r.Value.Type, r.Signed)
+			}
 			if _, ok := types.Underlying(destType).(types.Str); !ok {
 				return fmt.Errorf("integer to string result type %s is not str", destType)
 			}
@@ -709,6 +796,10 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		case *FloatToStr:
 			if err := checkOperand(r.Value); err != nil {
 				return err
+			}
+			floatType, ok := types.Underlying(r.Value.Type).(types.Float)
+			if !ok || floatType.Bits != 64 {
+				return fmt.Errorf("float to string operand type %s is not f64", r.Value.Type)
 			}
 			if _, ok := types.Underlying(destType).(types.Str); !ok {
 				return fmt.Errorf("float to string result type %s is not str", destType)
@@ -813,7 +904,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				if i.Result == nil {
 					return fmt.Errorf("block %s: raw call has nil result type", block.Name)
 				}
-				if err := verifyType(program.Types, i.Result); err != nil {
+				if err := verifyTypeAllowUnit(program.Types, i.Result); err != nil {
 					return fmt.Errorf("block %s: raw call result: %w", block.Name, err)
 				}
 				if err := verifyCallDest(program, fn, i.Result, i.Dest, checkDestPlace); err != nil {
@@ -892,6 +983,59 @@ func sameLIRType(a, b types.Type) bool {
 		return true
 	}
 	return types.Equal(types.Underlying(a), types.Underlying(b))
+}
+
+func isStrValueType(t types.Type) bool {
+	_, ok := types.Underlying(t).(types.Str)
+	return ok
+}
+
+func isStrRefType(t types.Type) bool {
+	ref, ok := t.(*types.Ref)
+	return ok && ref != nil && isStrValueType(ref.Elem)
+}
+
+func validCastDomain(from, to types.Type) bool {
+	src := types.Underlying(from)
+	dst := types.Underlying(to)
+	if types.Equal(src, dst) {
+		return true
+	}
+	if isNumericLIRType(src) && isNumericLIRType(dst) {
+		return true
+	}
+	return isPointerLikeLIRType(src) && isPointerLikeLIRType(dst)
+}
+
+func isNumericLIRType(t types.Type) bool {
+	switch t.(type) {
+	case types.Int, types.Float:
+		return true
+	default:
+		return false
+	}
+}
+
+func isPointerLikeLIRType(t types.Type) bool {
+	switch t.(type) {
+	case *types.Ptr, *types.Ref:
+		return true
+	default:
+		return false
+	}
+}
+
+func unaryOpName(op UnaryOp) string {
+	switch op {
+	case Neg:
+		return "neg"
+	case Pos:
+		return "pos"
+	case Not:
+		return "not"
+	default:
+		return "unary"
+	}
 }
 
 func verifyFunctionTypeMatches(caller *Function, target *Function, ft *types.Function) error {

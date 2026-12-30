@@ -198,6 +198,8 @@ func lirFunctionReferences(fn *lir.Function) ([]symbol.Key, map[symbol.Key]bool)
 				}
 			case *lir.HeapFree:
 				addOperand(i.Pointer)
+			case *lir.StringDrop:
+				placeReferences(i.Place, globals)
 			}
 		}
 		switch t := block.Term.(type) {

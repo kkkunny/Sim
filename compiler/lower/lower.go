@@ -37,8 +37,9 @@ type closureLayout struct {
 	envPtrType    types.Type
 	dropSymbol    symbol.Key
 	captureFields map[*hir.Capture]uint64
-	moveFlags     map[*hir.Capture]uint64
+	moveRoots     map[*hir.Capture]*dropNode
 	moveCaptures  []*hir.Capture
+	envFlagFields []dropFlag
 }
 
 type lowerer struct {

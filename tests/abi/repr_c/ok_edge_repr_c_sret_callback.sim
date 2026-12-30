@@ -1,0 +1,34 @@
+// 测试内容：ABI 回调包装层返回大 @repr(c) 结构体时通过 sret 正确取回结果
+// 期望：编译并运行成功
+//@ run
+@repr(c)
+type Big struct {
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+}
+
+fn make_big() -> Big {
+    return Big { a: 1, b: 2, c: 3 }
+}
+
+@export(sim_call_big_cb)
+fn call_big(cb: () -> Big) -> i64 {
+    let v: Big = cb()
+    return v.a + v.b + v.c
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let total: i64 = call_big(make_big)
+    check(total == 6)
+    {}
+}

@@ -1,0 +1,44 @@
+// 测试内容：移动捕获的聚合值部分移出字段后，环境释放仍 Drop 其余字段
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type C struct {
+    mut id: i32,
+}
+
+impl Drop for C {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+type Pair struct {
+    a: C,
+    b: C,
+}
+
+fn make() -> () -> C {
+    let h = Pair { a: C { id: 1 }, b: C { id: 2 } }
+    return fn() -> C { return h.a }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    {
+        let f = make()
+        let g = f()
+        let id: i32 = g.id
+        let _ = id
+    }
+    check(DROPS == 2)
+    {}
+}

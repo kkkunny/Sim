@@ -32,8 +32,18 @@ type dropIndex struct {
 }
 
 type dropFlag struct {
-	local lir.LocalID
-	dims  []uint64
+	local    lir.LocalID
+	isEnv    bool
+	envField uint64
+	dims     []uint64
+}
+
+func dropFlagType(tctx *types.Context, dims []uint64) types.Type {
+	typ := types.Type(types.BoolType)
+	for i := len(dims) - 1; i >= 0; i-- {
+		typ = tctx.Array(dims[i], typ)
+	}
+	return typ
 }
 
 type dropChild struct {
@@ -61,18 +71,11 @@ type dropNode struct {
 }
 
 func (f *funcLowerer) newDropFlag(name string, dims []uint64) dropFlag {
-	typ := types.Type(types.BoolType)
-	for i := len(dims) - 1; i >= 0; i-- {
-		typ = f.l.tctx.Array(dims[i], typ)
-	}
+	typ := dropFlagType(f.l.tctx, dims)
 	id := f.newLocal(name+".drop", typ)
-	if len(dims) == 0 {
-		f.assign(lir.LocalPlace(id), &lir.Use{
-			Pos:   f.hirFn.Pos,
-			Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
-		}, f.hirFn.Pos)
-	}
-	return dropFlag{local: id, dims: append([]uint64(nil), dims...)}
+	flag := dropFlag{local: id, dims: append([]uint64(nil), dims...)}
+	f.dropFlagLocals = append(f.dropFlagLocals, flag)
+	return flag
 }
 
 func appendDropDim(dims []uint64, dim uint64) []uint64 {
@@ -82,16 +85,47 @@ func appendDropDim(dims []uint64, dim uint64) []uint64 {
 	return out
 }
 
+type dropNodeBuilder struct {
+	l     *lowerer
+	alloc func(name string, dims []uint64) dropFlag
+}
+
 func (f *funcLowerer) buildDropNode(typ types.Type, name string, dims []uint64) *dropNode {
-	if typ == nil || !f.l.needsDrop(typ) {
+	b := &dropNodeBuilder{l: f.l, alloc: f.newDropFlag}
+	return b.build(typ, name, dims, false)
+}
+
+func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trackInit bool) *dropNode {
+	if typ == nil {
+		return nil
+	}
+	hasDrop := b.l.needsDrop(typ)
+	if !hasDrop && !(trackInit && !b.l.tctx.IsCopy(typ)) {
 		return nil
 	}
 	node := &dropNode{typ: typ}
-	if method, ok := f.l.dropMethodFor(typ); ok {
+	if method, ok := b.l.dropMethodFor(typ); ok {
 		node.method = method
 		node.hasMethod = true
-		node.flag = f.newDropFlag(name, dims)
+		node.flag = b.alloc(name, dims)
 		node.hasFlag = true
+	}
+	effectiveTrack := trackInit || node.hasMethod
+	if !hasDrop && !node.hasFlag {
+		node.flag = b.alloc(name, dims)
+		node.hasFlag = true
+	}
+	addFieldChild := func(fieldType types.Type, childName string, index uint64) {
+		fieldHasDrop := b.l.needsDrop(fieldType)
+		if !fieldHasDrop && !(effectiveTrack && !b.l.tctx.IsCopy(fieldType)) {
+			return
+		}
+		child := b.build(fieldType, childName, dims, effectiveTrack)
+		if child != nil {
+			node.children = append(node.children, dropChild{
+				step: dropStep{kind: dropPathField, index: index}, node: child,
+			})
+		}
 	}
 	switch t := typ.(type) {
 	case *types.Nominal:
@@ -101,74 +135,59 @@ func (f *funcLowerer) buildDropNode(typ types.Type, name string, dims []uint64) 
 		switch u := t.Underlying.(type) {
 		case *types.Struct:
 			for i, field := range u.Fields {
-				if !f.l.needsDrop(field.Type) {
-					continue
-				}
-				child := f.buildDropNode(field.Type, fmt.Sprintf("%s.f%d", name, i), dims)
-				if child != nil {
-					node.children = append(node.children, dropChild{
-						step: dropStep{kind: dropPathField, index: uint64(i)}, node: child,
-					})
-				}
+				addFieldChild(field.Type, fmt.Sprintf("%s.f%d", name, i), uint64(i))
 			}
 		case *types.Enum:
-			if enumPayloadNeedsDrop(f.l, u) {
+			if enumPayloadNeedsDrop(b.l, u) {
 				if !node.hasFlag {
-					node.flag = f.newDropFlag(name, dims)
+					node.flag = b.alloc(name, dims)
 					node.hasFlag = true
 				}
 				node.enumPayload = true
 			}
 		default:
-			if f.l.needsDrop(u) {
-				if child := f.buildDropNode(u, name+".new", dims); child != nil {
+			if b.l.needsDrop(u) || (effectiveTrack && !b.l.tctx.IsCopy(u)) {
+				if child := b.build(u, name+".new", dims, effectiveTrack); child != nil {
 					node.children = append(node.children, dropChild{transparent: true, node: child})
 				}
 			}
 		}
 	case *types.Struct:
 		for i, field := range t.Fields {
-			if !f.l.needsDrop(field.Type) {
-				continue
-			}
-			if child := f.buildDropNode(field.Type, fmt.Sprintf("%s.f%d", name, i), dims); child != nil {
-				node.children = append(node.children, dropChild{
-					step: dropStep{kind: dropPathField, index: uint64(i)}, node: child,
-				})
-			}
+			addFieldChild(field.Type, fmt.Sprintf("%s.f%d", name, i), uint64(i))
 		}
 	case *types.Tuple:
 		for i, elem := range t.Elems {
-			if !f.l.needsDrop(elem) {
+			if !b.l.needsDrop(elem) && !(effectiveTrack && !b.l.tctx.IsCopy(elem)) {
 				continue
 			}
-			if child := f.buildDropNode(elem, fmt.Sprintf("%s.t%d", name, i), dims); child != nil {
+			if child := b.build(elem, fmt.Sprintf("%s.t%d", name, i), dims, effectiveTrack); child != nil {
 				node.children = append(node.children, dropChild{
 					step: dropStep{kind: dropPathTuple, index: uint64(i)}, node: child,
 				})
 			}
 		}
 	case *types.Array:
-		if t.Length > 0 && f.l.needsDrop(t.Elem) {
-			elem := f.buildDropNode(t.Elem, name+"[]", appendDropDim(dims, t.Length))
+		if t.Length > 0 && (b.l.needsDrop(t.Elem) || (effectiveTrack && !b.l.tctx.IsCopy(t.Elem))) {
+			elem := b.build(t.Elem, name+"[]", appendDropDim(dims, t.Length), effectiveTrack)
 			if elem != nil {
 				node.array = &dropArray{length: t.Length, elem: elem}
 			}
 		}
 	case *types.Enum:
-		if enumPayloadNeedsDrop(f.l, t) {
+		if enumPayloadNeedsDrop(b.l, t) {
 			if !node.hasFlag {
-				node.flag = f.newDropFlag(name, dims)
+				node.flag = b.alloc(name, dims)
 				node.hasFlag = true
 			}
 			node.enumPayload = true
 		}
 	case *types.Function:
-		node.flag = f.newDropFlag(name, dims)
+		node.flag = b.alloc(name, dims)
 		node.hasFlag = true
 		node.funcValue = true
 	case types.Str:
-		node.flag = f.newDropFlag(name, dims)
+		node.flag = b.alloc(name, dims)
 		node.hasFlag = true
 		node.strValue = true
 	}
@@ -227,7 +246,17 @@ func (f *funcLowerer) dropFlagPlace(flag dropFlag, indices []dropIndex) lir.Plac
 	if len(indices) != len(flag.dims) {
 		f.fail("drop flag index depth %d does not match %d array dimensions", len(indices), len(flag.dims))
 	}
-	place := lir.LocalPlace(flag.local)
+	var place lir.Place
+	if flag.isEnv {
+		if f.layout == nil {
+			f.fail("env drop flag used without closure layout")
+		}
+		place = lir.LocalPlace(f.envParam).
+			With(lir.Projection{Kind: lir.ProjDeref}).
+			With(lir.Projection{Kind: lir.ProjField, Index: flag.envField})
+	} else {
+		place = lir.LocalPlace(flag.local)
+	}
 	for _, idx := range indices {
 		if idx.dynamic {
 			place = place.With(lir.Projection{Kind: lir.ProjArrayDynamic, IndexLocal: idx.local})
@@ -266,6 +295,29 @@ func (f *funcLowerer) setNodeFlagsAt(node *dropNode, initialized bool, indices [
 			f.setNodeFlagsAt(node.array.elem, initialized, next)
 		})
 	}
+}
+
+func (f *funcLowerer) emitDropFlagInitializers(pos reader.Position) {
+	for _, flag := range f.dropFlagLocals {
+		if flag.isEnv {
+			continue
+		}
+		f.initializeDropFlag(flag, nil, pos)
+	}
+}
+
+func (f *funcLowerer) initializeDropFlag(flag dropFlag, indices []dropIndex, pos reader.Position) {
+	if len(indices) == len(flag.dims) {
+		f.assign(f.dropFlagPlace(flag, indices), &lir.Use{
+			Pos:   pos,
+			Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
+		}, pos)
+		return
+	}
+	dim := flag.dims[len(indices)]
+	f.emitIndexedLoop(dim, pos, func(idx lir.LocalID) {
+		f.initializeDropFlag(flag, appendDropIndex(indices, dropIndex{local: idx, dynamic: true}), pos)
+	})
 }
 
 func appendDropIndex(indices []dropIndex, index dropIndex) []dropIndex {
@@ -344,14 +396,27 @@ func (f *funcLowerer) dropNodeAt(place lir.Place, node *dropNode, indices []drop
 			Pos: pos, Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
 		}, pos)
 		if node.hasMethod {
-			f.dropMethodCall(node.method, place, node.typ, pos)
+			if nodeHasTrackedChildren(node) {
+				cond := f.emitNodeChildrenInitialized(node, indices, pos)
+				callBlock := f.newBlock("drop.method")
+				skipBlock := f.newBlock("drop.method.skip")
+				f.branch(cond, callBlock, skipBlock, pos)
+				f.start(callBlock)
+				f.dropMethodCall(node.method, place, node.typ, pos)
+				if !f.terminated {
+					f.jump(skipBlock, pos)
+				}
+				f.start(skipBlock)
+			} else {
+				f.dropMethodCall(node.method, place, node.typ, pos)
+			}
 		}
-		if node.enumPayload {
+		if node.enumPayload && !f.terminated {
 			if en := enumTypeOf(node.typ); en != nil {
 				f.emitDropGlueCall(en, place, pos)
 			}
 		}
-		if node.funcValue || node.strValue {
+		if (node.funcValue || node.strValue) && !f.terminated {
 			f.emitDropGlueCall(node.typ, place, pos)
 		}
 		if !f.terminated {
@@ -381,6 +446,64 @@ func (f *funcLowerer) dropNodeAt(place lir.Place, node *dropNode, indices []drop
 			childPlace := place.With(lir.Projection{Kind: lir.ProjArrayDynamic, IndexLocal: idx})
 			next := appendDropIndex(indices, dropIndex{local: idx, dynamic: true})
 			f.dropNodeAt(childPlace, node.array.elem, next)
+		})
+	}
+}
+
+func nodeHasTrackedChildren(node *dropNode) bool {
+	if node == nil {
+		return false
+	}
+	if len(node.children) > 0 || node.array != nil {
+		return true
+	}
+	return false
+}
+
+// emitNodeChildrenInitialized 生成运行时检查：node 的所有子孙 drop flag 均为 true。
+func (f *funcLowerer) emitNodeChildrenInitialized(node *dropNode, indices []dropIndex, pos reader.Position) lir.Operand {
+	result := f.newTemp(types.BoolType, "drop.init")
+	resultPlace := lir.LocalPlace(result)
+	f.assign(resultPlace, &lir.Use{
+		Pos:   pos,
+		Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: true}, types.BoolType),
+	}, pos)
+	for _, child := range node.children {
+		f.emitNodeInitCheck(resultPlace, child.node, indices, pos)
+	}
+	if node.array != nil {
+		f.emitIndexedLoop(node.array.length, pos, func(idx lir.LocalID) {
+			next := appendDropIndex(indices, dropIndex{local: idx, dynamic: true})
+			f.emitNodeInitCheck(resultPlace, node.array.elem, next, pos)
+		})
+	}
+	return lir.PlaceOperand(resultPlace, types.BoolType)
+}
+
+func (f *funcLowerer) emitNodeInitCheck(result lir.Place, node *dropNode, indices []dropIndex, pos reader.Position) {
+	if node == nil || f.terminated {
+		return
+	}
+	if node.hasFlag {
+		continueBlock := f.newBlock("drop.init.next")
+		falseBlock := f.newBlock("drop.init.false")
+		flagOp := lir.PlaceOperand(f.dropFlagPlace(node.flag, indices), types.BoolType)
+		f.branch(flagOp, continueBlock, falseBlock, pos)
+		f.start(falseBlock)
+		f.assign(result, &lir.Use{
+			Pos:   pos,
+			Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
+		}, pos)
+		f.jump(continueBlock, pos)
+		f.start(continueBlock)
+	}
+	for _, child := range node.children {
+		f.emitNodeInitCheck(result, child.node, indices, pos)
+	}
+	if node.array != nil {
+		f.emitIndexedLoop(node.array.length, pos, func(idx lir.LocalID) {
+			next := appendDropIndex(indices, dropIndex{local: idx, dynamic: true})
+			f.emitNodeInitCheck(result, node.array.elem, next, pos)
 		})
 	}
 }
@@ -595,12 +718,9 @@ func dropStepFromProjection(proj lir.Projection) (dropStep, bool) {
 	}
 }
 
-func (f *funcLowerer) dropPlaceSteps(place lir.Place) ([]dropStep, bool) {
-	if place.IsGlobal {
-		return nil, false
-	}
-	steps := make([]dropStep, 0, len(place.Projs))
-	for _, proj := range place.Projs {
+func (f *funcLowerer) dropPlaceStepsFromProjections(projs []lir.Projection) ([]dropStep, bool) {
+	steps := make([]dropStep, 0, len(projs))
+	for _, proj := range projs {
 		step, ok := dropStepFromProjection(proj)
 		if !ok {
 			return nil, false
@@ -647,11 +767,19 @@ func (f *funcLowerer) placeDropRoot(place lir.Place) (*dropNode, []dropStep, boo
 	if place.IsGlobal {
 		return nil, nil, false
 	}
-	steps, ok := f.dropPlaceSteps(place)
+	root := f.dropRoots[place.Local]
+	if root == nil {
+		return nil, nil, false
+	}
+	projs := place.Projs
+	if place.Local == f.envParam && len(projs) > 0 && projs[0].Kind == lir.ProjDeref {
+		projs = projs[1:]
+	}
+	steps, ok := f.dropPlaceStepsFromProjections(projs)
 	if !ok {
 		return nil, nil, false
 	}
-	return f.dropRoots[place.Local], steps, true
+	return root, steps, true
 }
 
 func (f *funcLowerer) clearPlaceDrop(place lir.Place) {

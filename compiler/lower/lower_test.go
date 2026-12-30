@@ -229,3 +229,34 @@ func TestLowerHasNoBlockWithoutTerminator(t *testing.T) {
 		}
 	}
 }
+
+func TestLowerABIStrCallKeepsTemporaryOwnerDrop(t *testing.T) {
+	program := lowerSource(t, `@export(sim_take_str)
+fn take_str(s: str) -> usize {
+    return s.len()
+}
+@import(c_take_str)
+fn c_take_str(s: str) -> usize
+fn main() {
+    let s: str = "ab"
+    let n: usize = take_str(s)
+    let t: str = "cd"
+    let m: usize = c_take_str(t)
+    let u: str = "ef"
+    let f: (str) -> usize = take_str
+    let p: usize = f(u)
+    n; m; p;
+    {}
+}`)
+	mainFn := findFunction(t, program, "main")
+	tempOwners := 0
+	for _, local := range mainFn.Locals {
+		if local.Name == "$temp.drop" && types.Equal(local.Type, types.BoolType) {
+			tempOwners++
+		}
+	}
+	// 直接 ABI 调用的两个临时所有者由调用方释放；函数值适配器在 codegen 侧释放。
+	if tempOwners != 2 {
+		t.Fatalf("main has %d temporary drop owner(s), want 2 for direct @export/@import ABI calls", tempOwners)
+	}
+}

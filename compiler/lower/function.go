@@ -24,17 +24,18 @@ type loopContext struct {
 
 type funcLowerer struct {
 	*builder
-	l          *lowerer
-	hirFn      *hir.Function
-	locals     map[*hir.Local]lir.LocalID
-	dropTrees  map[*hir.Local]*dropNode
-	dropRoots  map[lir.LocalID]*dropNode
-	tempOwners map[lir.LocalID]*hir.Local
-	freshTemps map[lir.LocalID]bool
-	scopes     []*scope
-	loops      []*loopContext
-	envParam   lir.LocalID
-	layout     *closureLayout
+	l              *lowerer
+	hirFn          *hir.Function
+	locals         map[*hir.Local]lir.LocalID
+	dropTrees      map[*hir.Local]*dropNode
+	dropRoots      map[lir.LocalID]*dropNode
+	tempOwners     map[lir.LocalID]*hir.Local
+	freshTemps     map[lir.LocalID]bool
+	dropFlagLocals []dropFlag
+	scopes         []*scope
+	loops          []*loopContext
+	envParam       lir.LocalID
+	layout         *closureLayout
 }
 
 func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
@@ -59,6 +60,26 @@ func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
 		}
 		fl.envParam = fl.newLocal("$env", envType)
 		lf.Params = append(lf.Params, fl.envParam)
+		if fl.layout != nil {
+			root := &dropNode{typ: fl.layout.envStruct}
+			for _, capture := range fl.layout.moveCaptures {
+				node := fl.layout.moveRoots[capture]
+				if node == nil {
+					continue
+				}
+				idx, ok := fl.layout.captureFields[capture]
+				if !ok {
+					fl.fail("missing env capture field for %s", capture.Name)
+				}
+				root.children = append(root.children, dropChild{
+					step: dropStep{kind: dropPathField, index: idx},
+					node: node,
+				})
+			}
+			if len(root.children) > 0 {
+				fl.dropRoots[fl.envParam] = root
+			}
+		}
 	}
 	stdParams := make([]*hir.Local, 0, len(fn.Params))
 	for _, param := range fn.Params {
@@ -81,7 +102,8 @@ func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
 		return
 	}
 	entry := fl.newBlock("entry")
-	fl.start(entry)
+	body := fl.newBlock("entry.body")
+	fl.start(body)
 	root := &scope{}
 	fl.scopes = []*scope{root}
 	for _, local := range stdParams {
@@ -100,6 +122,9 @@ func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
 			fl.ret(nil, fn.Pos)
 		}
 	}
+	fl.start(entry)
+	fl.emitDropFlagInitializers(fn.Pos)
+	fl.jump(body, fn.Pos)
 	fl.finish()
 }
 

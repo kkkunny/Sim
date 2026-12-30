@@ -63,6 +63,30 @@ func (g *functionGenerator) evalStringDrop(r *lir.StringDrop) error {
 	return nil
 }
 
+// releaseOwnedStringValue 释放按值持有的 owned str 存储；owned 标志为 0 时保持视图不变。
+func (g *functionGenerator) releaseOwnedStringValue(v value, name string) error {
+	ownedDyn := g.builder.ExtractValue[llvm.DynT](v, []uint32{2}, name+".owned")
+	owned, err := ownedDyn.As[llvm.IntT]()
+	if err != nil {
+		return err
+	}
+	i8 := g.ctx.Int(8)
+	unowned := g.builder.ICmp(llvm.IntEQ, owned, g.ctx.ConstInt(i8, 0), "")
+	freeBlock := g.fn.NewBlock(name + ".free")
+	endBlock := g.fn.NewBlock(name + ".end")
+	g.builder.CondBr(unowned, endBlock, freeBlock)
+	g.builder.MoveToEnd(freeBlock)
+	ptrDyn := g.builder.ExtractValue[llvm.DynT](v, []uint32{0}, name+".ptr")
+	ptr, err := ptrDyn.As[llvm.PtrT]()
+	if err != nil {
+		return err
+	}
+	g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{ptr.Dyn()}, "")
+	g.builder.Br(endBlock)
+	g.builder.MoveToEnd(endBlock)
+	return nil
+}
+
 // loadStringRef 从 &str 指针值加载 (ptr, len)。
 func (g *functionGenerator) loadStringRef(v value) (llvm.Value[llvm.PtrT], llvm.Value[llvm.IntT], error) {
 	ptr, err := v.As[llvm.PtrT]()

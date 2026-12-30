@@ -1,6 +1,8 @@
 package lower
 
 import (
+	"fmt"
+
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -18,7 +20,7 @@ func (l *lowerer) closureLayout(fn *hir.Function) *closureLayout {
 	layout := &closureLayout{
 		fn:            fn,
 		captureFields: make(map[*hir.Capture]uint64, len(fn.Captures)),
-		moveFlags:     make(map[*hir.Capture]uint64),
+		moveRoots:     make(map[*hir.Capture]*dropNode),
 	}
 	fields := []types.StructField{
 		{Name: "$drop", Type: l.rawPtrType},
@@ -35,13 +37,31 @@ func (l *lowerer) closureLayout(fn *hir.Function) *closureLayout {
 		layout.captureFields[capture] = uint64(len(fields))
 		fields = append(fields, types.StructField{Name: capture.Name, Type: fieldType})
 	}
+	builder := &dropNodeBuilder{
+		l: l,
+		alloc: func(name string, dims []uint64) dropFlag {
+			idx := uint64(len(fields))
+			flag := dropFlag{
+				isEnv:    true,
+				envField: idx,
+				dims:     append([]uint64(nil), dims...),
+			}
+			fields = append(fields, types.StructField{
+				Name: fmt.Sprintf("$dropflag.%d", idx),
+				Type: dropFlagType(l.tctx, dims),
+			})
+			layout.envFlagFields = append(layout.envFlagFields, flag)
+			return flag
+		},
+	}
 	for _, capture := range fn.Captures {
 		if capture.Mode != hir.CaptureMove {
 			continue
 		}
-		layout.moveFlags[capture] = uint64(len(fields))
 		layout.moveCaptures = append(layout.moveCaptures, capture)
-		fields = append(fields, types.StructField{Name: "$moved." + capture.Name, Type: types.BoolType})
+		if root := builder.build(capture.Type, "$env."+capture.Name, nil, false); root != nil {
+			layout.moveRoots[capture] = root
+		}
 	}
 	layout.envStruct = l.tctx.NewStruct(fn.PackagePath, fields)
 	layout.envPtrType = &types.Ptr{Elem: layout.envStruct}
@@ -74,16 +94,11 @@ func (f *funcLowerer) clearCaptureMoveFlag(capture *hir.Capture) {
 	if capture == nil || capture.Mode != hir.CaptureMove || f.layout == nil {
 		return
 	}
-	idx, ok := f.layout.moveFlags[capture]
-	if !ok {
+	root := f.layout.moveRoots[capture]
+	if root == nil {
 		return
 	}
-	base := lir.LocalPlace(f.envParam).With(lir.Projection{Kind: lir.ProjDeref})
-	flagPlace := base.With(lir.Projection{Kind: lir.ProjField, Index: idx})
-	f.assign(flagPlace, &lir.Use{
-		Pos:   f.hirFn.Pos,
-		Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
-	}, f.hirFn.Pos)
+	f.setNodeFlags(root, false)
 }
 
 func (f *funcLowerer) captureSourcePlace(capture *hir.Capture) (lir.Place, types.Type) {
@@ -95,6 +110,18 @@ func (f *funcLowerer) captureSourcePlace(capture *hir.Capture) (lir.Place, types
 	}
 	f.fail("capture %s has no source", capture.Name)
 	return lir.Place{}, nil
+}
+
+func boolFlagConstValue(dims []uint64, value bool) lir.ConstValue {
+	if len(dims) == 0 {
+		return lir.ConstValue{Kind: lir.ConstBool, Bool: value}
+	}
+	elem := boolFlagConstValue(dims[1:], value)
+	elems := make([]lir.ConstValue, dims[0])
+	for i := range elems {
+		elems[i] = elem
+	}
+	return lir.ConstValue{Kind: lir.ConstArray, Elems: elems}
 }
 
 func (f *funcLowerer) lowerClosure(e *hir.FnExpr) (lir.Operand, bool) {
@@ -126,15 +153,11 @@ func (f *funcLowerer) lowerClosure(e *hir.FnExpr) (lir.Operand, bool) {
 				fields[idx] = f.loadSnapshot(srcPlace, srcType, pos, "cap.value")
 			}
 		}
-		for _, capture := range e.Function.Captures {
-			if capture.Mode != hir.CaptureMove {
-				continue
-			}
-			idx, ok := layout.moveFlags[capture]
-			if !ok {
-				f.fail("missing move flag for capture %s", capture.Name)
-			}
-			fields[idx] = lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: true}, types.BoolType)
+		for _, flag := range layout.envFlagFields {
+			fields[flag.envField] = lir.ConstOperand(
+				boolFlagConstValue(flag.dims, true),
+				dropFlagType(f.l.tctx, flag.dims),
+			)
 		}
 		envValue := f.materialize(&lir.Aggregate{
 			Pos: pos, Kind: lir.AggregateStruct, Type: layout.envStruct, Elems: fields,
@@ -189,35 +212,39 @@ func (l *lowerer) emitEnvDrop(layout *closureLayout) {
 		Result: types.UnitType,
 	}
 	pkg.Functions = append(pkg.Functions, lf)
-	b := newBuilder(l, lf)
-	param := b.newLocal("$env", layout.envPtrType)
+	fl := &funcLowerer{
+		builder:    newBuilder(l, lf),
+		l:          l,
+		hirFn:      layout.fn,
+		locals:     make(map[*hir.Local]lir.LocalID),
+		dropTrees:  make(map[*hir.Local]*dropNode),
+		dropRoots:  make(map[lir.LocalID]*dropNode),
+		tempOwners: make(map[lir.LocalID]*hir.Local),
+		freshTemps: make(map[lir.LocalID]bool),
+		layout:     layout,
+	}
+	param := fl.newLocal("$env", layout.envPtrType)
 	lf.Params = []lir.LocalID{param}
-	entry := b.newBlock("entry")
-	b.start(entry)
+	fl.envParam = param
+	entry := fl.newBlock("entry")
+	fl.start(entry)
 	base := lir.LocalPlace(param).With(lir.Projection{Kind: lir.ProjDeref})
 	pos := layout.fn.Pos
 	for _, capture := range layout.moveCaptures {
-		flagIdx, ok := layout.moveFlags[capture]
-		if !ok {
-			b.fail("missing env move flag for %s", capture.Name)
+		root := layout.moveRoots[capture]
+		if root == nil {
+			continue
 		}
 		fieldIdx, ok := layout.captureFields[capture]
 		if !ok {
-			b.fail("missing env capture field for %s", capture.Name)
+			fl.fail("missing env capture field for %s", capture.Name)
 		}
-		flagPlace := base.With(lir.Projection{Kind: lir.ProjField, Index: flagIdx})
 		fieldPlace := base.With(lir.Projection{Kind: lir.ProjField, Index: fieldIdx})
-		thenBlock := b.newBlock("envdrop.then")
-		mergeBlock := b.newBlock("envdrop.merge")
-		b.branch(lir.PlaceOperand(flagPlace, types.BoolType), thenBlock, mergeBlock, pos)
-		b.start(thenBlock)
-		b.dropGlueCall(l, capture.Type, fieldPlace, pos)
-		if !b.terminated {
-			b.jump(mergeBlock, pos)
-		}
-		b.start(mergeBlock)
+		fl.dropNodeAt(fieldPlace, root, nil)
 	}
-	b.emit(&lir.HeapFree{Pos: pos, Pointer: lir.PlaceOperand(lir.LocalPlace(param), layout.envPtrType)})
-	b.ret(nil, pos)
-	b.finish()
+	if !fl.terminated {
+		fl.emit(&lir.HeapFree{Pos: pos, Pointer: lir.PlaceOperand(lir.LocalPlace(param), layout.envPtrType)})
+		fl.ret(nil, pos)
+	}
+	fl.finish()
 }
