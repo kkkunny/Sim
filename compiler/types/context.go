@@ -1,10 +1,5 @@
 package types
 
-import (
-	"fmt"
-	"strings"
-)
-
 // NominalKey 是名义类型在程序中的稳定身份：声明它的包路径与名字。
 type NominalKey struct {
 	PackagePath string
@@ -31,25 +26,354 @@ type NominalInfo struct {
 
 // Context 持有一次编译中的所有类型定义，负责类型驻留、规范化与属性查询。
 type Context struct {
-	nominals    map[string]*Nominal
-	infos       map[string]NominalInfo
-	tuples      map[string]*Tuple
-	arrays      map[string]*Array
-	refs        map[string]*Ref
-	functions   map[string]*Function
-	projections map[string]*Projection
+	nominals      map[string]*Nominal
+	infos         map[string]NominalInfo
+	infoOwners    map[string]*Nominal
+	tuples        map[string]*Tuple
+	arrays        map[string]*Array
+	arrayPatterns map[string]*ArrayPattern
+	refs          map[string]*Ref
+	functions     map[string]*Function
+	projections   map[string]*Projection
+	// placeholderKeys 记录函数类型占位符最近一次参与键计算时的规范键；
+	// 占位符字段被回填后，键变化会触发驻留缓存重建，避免留下过期缓存键。
+	placeholderKeys map[*Function]string
+	order           map[any]uint64
+	nextOrder       uint64
 }
 
 func NewContext() *Context {
-	return &Context{
-		nominals:    make(map[string]*Nominal),
-		infos:       make(map[string]NominalInfo),
-		tuples:      make(map[string]*Tuple),
-		arrays:      make(map[string]*Array),
-		refs:        make(map[string]*Ref),
-		functions:   make(map[string]*Function),
-		projections: make(map[string]*Projection),
+	c := &Context{}
+	c.ensure()
+	return c
+}
+
+func (c *Context) ensure() {
+	if c.nominals == nil {
+		c.nominals = make(map[string]*Nominal)
 	}
+	if c.infos == nil {
+		c.infos = make(map[string]NominalInfo)
+	}
+	if c.infoOwners == nil {
+		c.infoOwners = make(map[string]*Nominal)
+	}
+	if c.tuples == nil {
+		c.tuples = make(map[string]*Tuple)
+	}
+	if c.arrays == nil {
+		c.arrays = make(map[string]*Array)
+	}
+	if c.arrayPatterns == nil {
+		c.arrayPatterns = make(map[string]*ArrayPattern)
+	}
+	if c.refs == nil {
+		c.refs = make(map[string]*Ref)
+	}
+	if c.functions == nil {
+		c.functions = make(map[string]*Function)
+	}
+	if c.projections == nil {
+		c.projections = make(map[string]*Projection)
+	}
+	if c.placeholderKeys == nil {
+		c.placeholderKeys = make(map[*Function]string)
+	}
+	if c.order == nil {
+		c.order = make(map[any]uint64)
+	}
+}
+
+func (c *Context) mark(v any) {
+	if _, ok := c.order[v]; ok {
+		return
+	}
+	c.order[v] = c.nextOrder
+	c.nextOrder++
+}
+
+// syncPlaceholders 在每次驻留操作前检查占位符字段是否已回填；若键发生变化，
+// 重新索引所有复合类型缓存，保证后续查询仍命中原规范实例。
+func (c *Context) syncPlaceholders() {
+	if len(c.placeholderKeys) == 0 {
+		return
+	}
+	current := make(map[*Function]string, len(c.placeholderKeys))
+	changed := false
+	for fn, previous := range c.placeholderKeys {
+		key := Key(fn)
+		current[fn] = key
+		if key != previous {
+			changed = true
+		}
+	}
+	for fn, key := range current {
+		c.placeholderKeys[fn] = key
+	}
+	if changed {
+		c.reindexCaches()
+	}
+}
+
+func reindexCache[T any](m map[string]*T, keyOf func(*T) string, order map[any]uint64) map[string]*T {
+	out := make(map[string]*T, len(m))
+	chosen := make(map[string]uint64, len(m))
+	for _, value := range m {
+		key := keyOf(value)
+		ord, ok := order[any(value)]
+		if !ok {
+			ord = ^uint64(0)
+		}
+		if previous, exists := chosen[key]; exists && previous <= ord {
+			continue
+		}
+		out[key] = value
+		chosen[key] = ord
+	}
+	return out
+}
+
+func (c *Context) reindexCaches() {
+	c.nominals = reindexCache(c.nominals, func(n *Nominal) string { return Key(n) }, c.order)
+	c.tuples = reindexCache(c.tuples, func(t *Tuple) string { return Key(t) }, c.order)
+	c.arrays = reindexCache(c.arrays, func(t *Array) string { return Key(t) }, c.order)
+	c.arrayPatterns = reindexCache(c.arrayPatterns, func(t *ArrayPattern) string { return Key(t) }, c.order)
+	c.refs = reindexCache(c.refs, func(t *Ref) string { return Key(t) }, c.order)
+	c.functions = reindexCache(c.functions, func(t *Function) string { return Key(t) }, c.order)
+	c.projections = reindexCache(c.projections, func(t *Projection) string { return Key(t) }, c.order)
+	if len(c.infos) == 0 {
+		return
+	}
+	infos := make(map[string]NominalInfo, len(c.infos))
+	owners := make(map[string]*Nominal, len(c.infos))
+	for oldKey, info := range c.infos {
+		key := oldKey
+		owner := c.infoOwners[oldKey]
+		if owner != nil {
+			key = Key(owner)
+		}
+		if existing, ok := infos[key]; ok {
+			existingOwner := owners[key]
+			ord := ^uint64(0)
+			if owner != nil {
+				if v, ok := c.order[any(owner)]; ok {
+					ord = v
+				}
+			}
+			prevOrd := ^uint64(0)
+			if existingOwner != nil {
+				if v, ok := c.order[any(existingOwner)]; ok {
+					prevOrd = v
+				}
+			}
+			if prevOrd <= ord {
+				_ = existing
+				continue
+			}
+		}
+		infos[key] = info
+		if owner != nil {
+			owners[key] = owner
+		}
+	}
+	c.infos = infos
+	c.infoOwners = owners
+}
+
+func (c *Context) internalizeSlice(in []Type, visiting map[Type]Type) []Type {
+	if in == nil {
+		return nil
+	}
+	out := make([]Type, len(in))
+	for i, elem := range in {
+		out[i] = c.internalize(elem, visiting)
+	}
+	return out
+}
+
+// internalize 将外部构造（或手工副本）的类型节点规范化到当前上下文：
+// 已存在等价的驻留实例时复用规范指针；否则登记新的规范实例。
+// 函数占位符保持其指针身份（便于回填），但只规范化其字段中的子类型。
+func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
+	if t == nil {
+		return nil
+	}
+	switch v := t.(type) {
+	case Bool, Int, Float, Str, Unit, Never, MetaType, Self:
+		return t
+	case *Nominal:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		rawKey := Key(v)
+		if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
+			visiting[t] = existing
+			return existing
+		}
+		n := &Nominal{PackagePath: v.PackagePath, Name: v.Name}
+		visiting[t] = n
+		n.TypeArgs = c.internalizeSlice(v.TypeArgs, visiting)
+		key := Key(n)
+		if existing, ok := c.nominals[key]; ok && Key(existing) == key {
+			visiting[t] = existing
+			return existing
+		}
+		c.nominals[key] = n
+		c.mark(n)
+		return n
+	case *Tuple:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		rawKey := Key(v)
+		if existing, ok := c.tuples[rawKey]; ok && Key(existing) == rawKey {
+			visiting[t] = existing
+			return existing
+		}
+		nt := &Tuple{}
+		visiting[t] = nt
+		nt.Elems = c.internalizeSlice(v.Elems, visiting)
+		key := Key(nt)
+		if existing, ok := c.tuples[key]; ok && Key(existing) == key {
+			visiting[t] = existing
+			return existing
+		}
+		c.tuples[key] = nt
+		c.mark(nt)
+		return nt
+	case *Array:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		rawKey := Key(v)
+		if existing, ok := c.arrays[rawKey]; ok && Key(existing) == rawKey {
+			visiting[t] = existing
+			return existing
+		}
+		na := &Array{Length: v.Length}
+		visiting[t] = na
+		na.Elem = c.internalize(v.Elem, visiting)
+		key := Key(na)
+		if existing, ok := c.arrays[key]; ok && Key(existing) == key {
+			visiting[t] = existing
+			return existing
+		}
+		c.arrays[key] = na
+		c.mark(na)
+		return na
+	case *ArrayPattern:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		rawKey := Key(v)
+		if existing, ok := c.arrayPatterns[rawKey]; ok && Key(existing) == rawKey {
+			visiting[t] = existing
+			return existing
+		}
+		na := &ArrayPattern{LengthParam: v.LengthParam}
+		visiting[t] = na
+		na.LengthType = c.internalize(v.LengthType, visiting)
+		na.Elem = c.internalize(v.Elem, visiting)
+		key := Key(na)
+		if existing, ok := c.arrayPatterns[key]; ok && Key(existing) == key {
+			visiting[t] = existing
+			return existing
+		}
+		c.arrayPatterns[key] = na
+		c.mark(na)
+		return na
+	case *Ref:
+		if v == nil {
+			return t
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		rawKey := Key(v)
+		if existing, ok := c.refs[rawKey]; ok && Key(existing) == rawKey {
+			visiting[t] = existing
+			return existing
+		}
+		nr := &Ref{Mutable: v.Mutable}
+		visiting[t] = nr
+		nr.Elem = c.internalize(v.Elem, visiting)
+		key := Key(nr)
+		if existing, ok := c.refs[key]; ok && Key(existing) == key {
+			visiting[t] = existing
+			return existing
+		}
+		c.refs[key] = nr
+		c.mark(nr)
+		return nr
+	case *Function:
+		if v == nil {
+			return t
+		}
+		if _, isPlaceholder := c.placeholderKeys[v]; isPlaceholder {
+			if mapped, ok := visiting[t]; ok {
+				return mapped
+			}
+			visiting[t] = v
+			v.Params = c.internalizeSlice(v.Params, visiting)
+			v.Result = c.internalize(v.Result, visiting)
+			return v
+		}
+		if mapped, ok := visiting[t]; ok {
+			return mapped
+		}
+		rawKey := Key(v)
+		if existing, ok := c.functions[rawKey]; ok && Key(existing) == rawKey {
+			visiting[t] = existing
+			return existing
+		}
+		nf := &Function{}
+		visiting[t] = nf
+		nf.Params = c.internalizeSlice(v.Params, visiting)
+		nf.Result = c.internalize(v.Result, visiting)
+		key := Key(nf)
+		if existing, ok := c.functions[key]; ok && Key(existing) == key {
+			visiting[t] = existing
+			return existing
+		}
+		c.functions[key] = nf
+		c.mark(nf)
+		return nf
+	case *Projection:
+		if v == nil {
+			return t
+		}
+		key := Key(v)
+		if existing, ok := c.projections[key]; ok && Key(existing) == key {
+			return existing
+		}
+		p := &Projection{Trait: v.Trait, Name: v.Name}
+		c.projections[key] = p
+		c.mark(p)
+		return p
+	default:
+		return t
+	}
+}
+
+// Canonical 返回类型在当前上下文中的规范驻留形式；nil、标量与非驻留聚合类型原样返回，
+// 手工构造的驻留类型/递归图会按结构规范化并复用已有规范实例。
+// 分析器后续构造手工类型节点后可用本方法接入上下文，避免产生脱离缓存的等价副本。
+func (c *Context) Canonical(t Type) Type {
+	c.ensure()
+	c.syncPlaceholders()
+	return c.internalize(t, make(map[Type]Type))
 }
 
 // Nominal 返回 key 对应的规范非泛型名义类型；不存在时创建占位定义。
@@ -63,47 +387,59 @@ func (c *Context) GenericNominal(key NominalKey, args []Type) *Nominal {
 }
 
 func (c *Context) nominalInstance(key NominalKey, args []Type) *Nominal {
-	internKey := nominalInstanceKey(key.PackagePath, key.Name, args)
+	c.ensure()
+	c.syncPlaceholders()
+	canonicalArgs := c.internalizeSlice(args, make(map[Type]Type))
+	probe := &Nominal{
+		PackagePath: key.PackagePath,
+		Name:        key.Name,
+		TypeArgs:    canonicalArgs,
+	}
+	internKey := Key(probe)
 	if existing, ok := c.nominals[internKey]; ok {
-		return existing
+		if Key(existing) == internKey {
+			return existing
+		}
+		delete(c.nominals, internKey)
 	}
 	n := &Nominal{
 		PackagePath: key.PackagePath,
 		Name:        key.Name,
-		TypeArgs:    append([]Type(nil), args...),
+		TypeArgs:    append([]Type(nil), canonicalArgs...),
 	}
-	c.nominals[internKey] = n
+	actualKey := Key(n)
+	if existing, ok := c.nominals[actualKey]; ok && Key(existing) == actualKey {
+		return existing
+	}
+	c.nominals[actualKey] = n
+	c.mark(n)
 	return n
-}
-
-func nominalInstanceKey(packagePath, name string, args []Type) string {
-	var b strings.Builder
-	writeKeyPart(&b, packagePath)
-	writeKeyPart(&b, name)
-	if len(args) > 0 {
-		b.WriteByte('(')
-		visiting := make(map[Type]bool)
-		for _, arg := range args {
-			writeKeyPart(&b, typeKey(arg, visiting))
-		}
-		b.WriteByte(')')
-	}
-	return b.String()
 }
 
 func nominalKeyOf(n *Nominal) string {
 	if n == nil {
 		return ""
 	}
-	return nominalInstanceKey(n.PackagePath, n.Name, n.TypeArgs)
+	return Key(n)
 }
 
-// SetNominalUnderlying 为已驻留的名义类型设置底层表示。
+// SetNominalUnderlying 为名义类型设置底层表示。若同一身份的规范实例已驻留，
+// 则同步更新该规范实例与传入实例；否则将传入实例的规范副本登记为驻留实例，
+// 避免后续 Context.Nominal/GenericNominal 返回缺少底层表示的副本。
 func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	if n == nil {
 		return
 	}
-	n.Underlying = underlying
+	c.ensure()
+	c.syncPlaceholders()
+	canonical, _ := c.internalize(n, make(map[Type]Type)).(*Nominal)
+	if canonical == nil {
+		canonical = n
+	}
+	canonical.Underlying = underlying
+	if n != canonical {
+		n.Underlying = underlying
+	}
 }
 
 func (c *Context) NominalInfo(n *Nominal) NominalInfo {
@@ -117,7 +453,11 @@ func (c *Context) SetNominalInfo(n *Nominal, info NominalInfo) {
 	if n == nil {
 		return
 	}
-	c.infos[nominalKeyOf(n)] = info
+	c.ensure()
+	c.syncPlaceholders()
+	key := nominalKeyOf(n)
+	c.infos[key] = info
+	c.infoOwners[key] = n
 }
 
 func (c *Context) IsMustUse(t Type) bool {
@@ -182,61 +522,135 @@ func (c *Context) IsCopy(t Type) bool {
 }
 
 func (c *Context) Tuple(elems []Type) *Tuple {
-	key := tupleKey(elems, make(map[Type]bool))
+	c.ensure()
+	c.syncPlaceholders()
+	canonicalElems := c.internalizeSlice(elems, make(map[Type]Type))
+	key := Key(&Tuple{Elems: canonicalElems})
 	if existing, ok := c.tuples[key]; ok {
-		return existing
+		if Key(existing) == key {
+			return existing
+		}
+		delete(c.tuples, key)
 	}
-	t := &Tuple{Elems: append([]Type(nil), elems...)}
+	t := &Tuple{Elems: canonicalElems}
 	c.tuples[key] = t
+	c.mark(t)
 	return t
 }
 
 func (c *Context) Array(length uint64, elem Type) *Array {
-	key := fmt.Sprintf("%d:%s", length, typeKey(elem, make(map[Type]bool)))
+	c.ensure()
+	c.syncPlaceholders()
+	canonicalElem := c.internalize(elem, make(map[Type]Type))
+	key := Key(&Array{Length: length, Elem: canonicalElem})
 	if existing, ok := c.arrays[key]; ok {
-		return existing
+		if Key(existing) == key {
+			return existing
+		}
+		delete(c.arrays, key)
 	}
-	t := &Array{Length: length, Elem: elem}
+	t := &Array{Length: length, Elem: canonicalElem}
 	c.arrays[key] = t
+	c.mark(t)
+	return t
+}
+
+// ArrayPattern 返回泛型 impl 目标模式中长度由 const 泛型参数决定的规范数组类型。
+func (c *Context) ArrayPattern(lengthParam string, lengthType, elem Type) *ArrayPattern {
+	c.ensure()
+	c.syncPlaceholders()
+	visiting := make(map[Type]Type)
+	canonicalLengthType := c.internalize(lengthType, visiting)
+	canonicalElem := c.internalize(elem, visiting)
+	key := Key(&ArrayPattern{LengthParam: lengthParam, LengthType: canonicalLengthType, Elem: canonicalElem})
+	if existing, ok := c.arrayPatterns[key]; ok {
+		if Key(existing) == key {
+			return existing
+		}
+		delete(c.arrayPatterns, key)
+	}
+	t := &ArrayPattern{LengthParam: lengthParam, LengthType: canonicalLengthType, Elem: canonicalElem}
+	c.arrayPatterns[key] = t
+	c.mark(t)
 	return t
 }
 
 func (c *Context) Ref(elem Type, mutable bool) *Ref {
-	key := typeKey(&Ref{Elem: elem, Mutable: mutable}, make(map[Type]bool))
+	c.ensure()
+	c.syncPlaceholders()
+	canonicalElem := c.internalize(elem, make(map[Type]Type))
+	key := Key(&Ref{Elem: canonicalElem, Mutable: mutable})
 	if existing, ok := c.refs[key]; ok {
-		return existing
+		if Key(existing) == key {
+			return existing
+		}
+		delete(c.refs, key)
 	}
-	t := &Ref{Elem: elem, Mutable: mutable}
+	t := &Ref{Elem: canonicalElem, Mutable: mutable}
 	c.refs[key] = t
+	c.mark(t)
 	return t
 }
 
 func (c *Context) Function(params []Type, result Type) *Function {
-	key := functionKey(params, result, make(map[Type]bool))
+	c.ensure()
+	c.syncPlaceholders()
+	visiting := make(map[Type]Type)
+	canonicalParams := c.internalizeSlice(params, visiting)
+	canonicalResult := c.internalize(result, visiting)
+	key := Key(&Function{Params: canonicalParams, Result: canonicalResult})
 	if existing, ok := c.functions[key]; ok {
-		return existing
+		if Key(existing) == key {
+			return existing
+		}
+		delete(c.functions, key)
 	}
-	t := &Function{Params: append([]Type(nil), params...), Result: result}
+	t := &Function{Params: canonicalParams, Result: canonicalResult}
 	c.functions[key] = t
+	c.mark(t)
 	return t
 }
 
 // NewFunctionPlaceholder 创建未驻留的函数类型占位符，仅供递归函数类型别名在解析期间回填。
+// 占位符会被上下文追踪，字段回填后下一次驻留操作会自动重建受影响的缓存键。
 func (c *Context) NewFunctionPlaceholder() *Function {
-	return &Function{}
+	c.ensure()
+	c.syncPlaceholders()
+	fn := &Function{}
+	c.placeholderKeys[fn] = Key(fn)
+	return fn
+}
+
+// FillFunctionPlaceholder 安全回填函数类型占位符：规范化实参类型并立即同步上下文缓存。
+// 分析器后续应使用本方法替代直接赋值 fn.Params/fn.Result，以保持驻留缓存与占位符键一致。
+func (c *Context) FillFunctionPlaceholder(fn *Function, params []Type, result Type) {
+	if fn == nil {
+		return
+	}
+	c.ensure()
+	c.syncPlaceholders()
+	if _, ok := c.placeholderKeys[fn]; !ok {
+		c.placeholderKeys[fn] = Key(fn)
+	}
+	visiting := make(map[Type]Type)
+	fn.Params = c.internalizeSlice(params, visiting)
+	fn.Result = c.internalize(result, visiting)
+	c.syncPlaceholders()
 }
 
 func (c *Context) Projection(trait, name string) *Projection {
-	var b strings.Builder
-	b.WriteString("P")
-	writeKeyPart(&b, trait)
-	writeKeyPart(&b, name)
-	key := b.String()
+	c.ensure()
+	c.syncPlaceholders()
+	key := Key(&Projection{Trait: trait, Name: name})
 	if existing, ok := c.projections[key]; ok {
-		return existing
+		if Key(existing) == key {
+			return existing
+		}
+		delete(c.projections, key)
 	}
 	t := &Projection{Trait: trait, Name: name}
 	c.projections[key] = t
+	c.mark(t)
 	return t
 }
 
@@ -246,191 +660,4 @@ func (c *Context) NewStruct(packagePath string, fields []StructField) *Struct {
 
 func (c *Context) NewEnum(packagePath string, variants []EnumVariant, tagBits uint32) *Enum {
 	return &Enum{PackagePath: packagePath, Variants: append([]EnumVariant(nil), variants...), TagBits: tagBits}
-}
-
-func tupleKey(elems []Type, visiting map[Type]bool) string {
-	var b strings.Builder
-	b.WriteString("T(")
-	for _, elem := range elems {
-		writeKeyPart(&b, typeKey(elem, visiting))
-	}
-	b.WriteByte(')')
-	return b.String()
-}
-
-func functionKey(params []Type, result Type, visiting map[Type]bool) string {
-	var b strings.Builder
-	b.WriteString("F(")
-	for _, param := range params {
-		writeKeyPart(&b, typeKey(param, visiting))
-	}
-	b.WriteString(")->")
-	writeKeyPart(&b, typeKey(result, visiting))
-	return b.String()
-}
-
-func writeKeyPart(b *strings.Builder, part string) {
-	fmt.Fprintf(b, "%d:%s", len(part), part)
-}
-
-func typeKey(t Type, visiting map[Type]bool) string {
-	if t == nil {
-		return "nil"
-	}
-	if _, ok := t.(*Nominal); !ok {
-		if visiting[t] {
-			return fmt.Sprintf("@%p", t)
-		}
-	}
-	switch t := t.(type) {
-	case Bool:
-		return "bool"
-	case Int:
-		return fmt.Sprintf("int:%d:%t:%t", t.Bits, t.Signed, t.Word)
-	case Float:
-		return fmt.Sprintf("float:%d", t.Bits)
-	case Str:
-		return "str"
-	case Unit:
-		return "unit"
-	case Never:
-		return "never"
-	case MetaType:
-		return "meta:type"
-	case Self:
-		return "self"
-	case *Nominal:
-		if t == nil {
-			return "nominal:nil"
-		}
-		if visiting[t] {
-			return fmt.Sprintf("@%p", t)
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		var b strings.Builder
-		b.WriteString("N")
-		writeKeyPart(&b, t.PackagePath)
-		writeKeyPart(&b, t.Name)
-		if len(t.TypeArgs) > 0 {
-			b.WriteByte('(')
-			for _, arg := range t.TypeArgs {
-				writeKeyPart(&b, typeKey(arg, visiting))
-			}
-			b.WriteByte(')')
-		}
-		return b.String()
-	case *Tuple:
-		if t == nil {
-			return "tuple:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		var b strings.Builder
-		b.WriteString("T(")
-		for _, elem := range t.Elems {
-			writeKeyPart(&b, typeKey(elem, visiting))
-		}
-		b.WriteByte(')')
-		return b.String()
-	case *Array:
-		if t == nil {
-			return "array:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		return fmt.Sprintf("A%d:%s", t.Length, typeKey(t.Elem, visiting))
-	case *ArrayPattern:
-		if t == nil {
-			return "arraypattern:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		return fmt.Sprintf("AP%s:%s:%s", t.LengthParam, typeKey(t.LengthType, visiting), typeKey(t.Elem, visiting))
-	case *Struct:
-		if t == nil {
-			return "struct:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		var b strings.Builder
-		b.WriteString("S")
-		writeKeyPart(&b, t.PackagePath)
-		for _, field := range t.Fields {
-			writeKeyPart(&b, field.Name)
-			writeKeyPart(&b, typeKey(field.Type, visiting))
-			if field.Pub {
-				b.WriteByte('p')
-			} else {
-				b.WriteByte('-')
-			}
-			if field.Mutable {
-				b.WriteByte('m')
-			} else {
-				b.WriteByte('-')
-			}
-		}
-		return b.String()
-	case *Enum:
-		if t == nil {
-			return "enum:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		var b strings.Builder
-		b.WriteString("E")
-		writeKeyPart(&b, t.PackagePath)
-		fmt.Fprintf(&b, "%d:", t.TagBits)
-		for _, variant := range t.Variants {
-			writeKeyPart(&b, variant.Name)
-			writeKeyPart(&b, typeKey(variant.Type, visiting))
-			fmt.Fprintf(&b, "%d;", variant.Discriminant)
-		}
-		return b.String()
-	case *Ref:
-		if t == nil {
-			return "ref:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		return fmt.Sprintf("&%t:%s", t.Mutable, typeKey(t.Elem, visiting))
-	case *Ptr:
-		if t == nil {
-			return "ptr:nil"
-		}
-		if t.Elem == nil {
-			return "ptr"
-		}
-		return "p:" + typeKey(t.Elem, visiting)
-	case *Projection:
-		if t == nil {
-			return "projection:nil"
-		}
-		return "P" + t.Trait + "::" + t.Name
-	case *Function:
-		if t == nil {
-			return "function:nil"
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		var b strings.Builder
-		b.WriteString("F(")
-		for _, param := range t.Params {
-			writeKeyPart(&b, typeKey(param, visiting))
-		}
-		b.WriteString(")->")
-		writeKeyPart(&b, typeKey(t.Result, visiting))
-		return b.String()
-	case *ConstArg:
-		if t == nil {
-			return "const:nil"
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "C%d:%d:%t:%g:", t.Value.Kind, t.Value.Int, t.Value.Bool, t.Value.Float)
-		writeKeyPart(&b, t.Value.Str)
-		writeKeyPart(&b, typeKey(t.ValueType, visiting))
-		return b.String()
-	default:
-		return fmt.Sprintf("%T", t)
-	}
 }

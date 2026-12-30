@@ -57,6 +57,8 @@ type ConstValue struct {
 }
 
 // ConstArg 把编译期值编码为类型实参，供泛型实例化、规范键与相等判定使用。
+// 相等与规范键由 ValueType、Value.Kind 及对应负载决定：浮点 -0.0/+0.0 归一为
+// +0.0，所有 NaN 归一为同一规范 quiet NaN；与 Kind 无关的未使用字段被忽略。
 type ConstArg struct {
 	Value     ConstValue
 	ValueType Type
@@ -97,13 +99,18 @@ type Nominal struct {
 func (*Nominal) typeNode()        {}
 func (n *Nominal) String() string { return formatType(n, make(map[Type]bool)) }
 
-// Underlying 递归剥去名义包装，返回最底层类型。
+// Underlying 递归剥去名义包装，返回最底层类型。检测到底层类型环时停止并返回环上的名义类型。
 func Underlying(t Type) Type {
+	seen := make(map[*Nominal]bool)
 	for {
 		n, ok := t.(*Nominal)
-		if !ok || n.Underlying == nil {
+		if !ok || n == nil || n.Underlying == nil {
 			return t
 		}
+		if seen[n] {
+			return t
+		}
+		seen[n] = true
 		t = n.Underlying
 	}
 }
@@ -307,11 +314,6 @@ func (*Function) typeNode() {}
 func (f *Function) String() string { return formatType(f, make(map[Type]bool)) }
 
 // formatType 渲染类型文本；visiting 记录递归路径，避免递归函数类型导致无限展开。
-// Key 返回类型的稳定规范键，用于泛型实例缓存与去重。
-func Key(t Type) string {
-	return typeKey(t, make(map[Type]bool))
-}
-
 func formatType(t Type, visiting map[Type]bool) string {
 	if t == nil {
 		return "<nil>"
@@ -496,6 +498,8 @@ func Builtin(name string) (Type, bool) {
 	}
 }
 
+// Equal 报告两个类型是否具有相同的规范键。Equal 与 Key 共用同一套规范编码，
+// 因此结构相同的递归类型（不同指针）相等，而不同名义身份、投影或 const 实参不等。
 func Equal(a, b Type) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -503,107 +507,7 @@ func Equal(a, b Type) bool {
 	if a == b {
 		return true
 	}
-	if isScalarType(a) || isScalarType(b) {
-		return false
-	}
-	return equalTypes(a, b, make(map[[2]Type]bool))
-}
-
-func isScalarType(t Type) bool {
-	switch t.(type) {
-	case Bool, Int, Float, Str, Unit, Never, Self, MetaType:
-		return true
-	default:
-		return false
-	}
-}
-
-func equalTypes(a, b Type, seen map[[2]Type]bool) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	if a == b {
-		return true
-	}
-	pair := [2]Type{a, b}
-	if seen[pair] {
-		return true
-	}
-	seen[pair] = true
-	if na, ok := a.(*Nominal); ok {
-		nb, ok := b.(*Nominal)
-		if !ok {
-			return false
-		}
-		if na.PackagePath != nb.PackagePath || na.Name != nb.Name || len(na.TypeArgs) != len(nb.TypeArgs) {
-			return false
-		}
-		for i := range na.TypeArgs {
-			if !equalTypes(na.TypeArgs[i], nb.TypeArgs[i], seen) {
-				return false
-			}
-		}
-		return true
-	}
-	if aa, ok := a.(*Array); ok {
-		ab, ok := b.(*Array)
-		return ok && aa.Length == ab.Length && equalTypes(aa.Elem, ab.Elem, seen)
-	}
-	if aa, ok := a.(*ArrayPattern); ok {
-		ab, ok := b.(*ArrayPattern)
-		return ok && aa.LengthParam == ab.LengthParam && equalTypes(aa.LengthType, ab.LengthType, seen) && equalTypes(aa.Elem, ab.Elem, seen)
-	}
-	if ta, ok := a.(*Tuple); ok {
-		tb, ok := b.(*Tuple)
-		if !ok || len(ta.Elems) != len(tb.Elems) {
-			return false
-		}
-		for i := range ta.Elems {
-			if !equalTypes(ta.Elems[i], tb.Elems[i], seen) {
-				return false
-			}
-		}
-		return true
-	}
-	if pa, ok := a.(*Projection); ok {
-		pb, ok := b.(*Projection)
-		return ok && pa.Trait == pb.Trait && pa.Name == pb.Name
-	}
-	if ra, ok := a.(*Ref); ok {
-		rb, ok := b.(*Ref)
-		return ok && ra.Mutable == rb.Mutable && equalTypes(ra.Elem, rb.Elem, seen)
-	}
-	if pa, ok := a.(*Ptr); ok {
-		pb, ok := b.(*Ptr)
-		if !ok || (pa.Elem == nil) != (pb.Elem == nil) {
-			return false
-		}
-		return pa.Elem == nil || equalTypes(pa.Elem, pb.Elem, seen)
-	}
-	if fa, ok := a.(*Function); ok {
-		fb, ok := b.(*Function)
-		if !ok || len(fa.Params) != len(fb.Params) || !equalTypes(fa.Result, fb.Result, seen) {
-			return false
-		}
-		for i := range fa.Params {
-			if !equalTypes(fa.Params[i], fb.Params[i], seen) {
-				return false
-			}
-		}
-		return true
-	}
-	if ca, ok := a.(*ConstArg); ok {
-		cb, ok := b.(*ConstArg)
-		if !ok || ca == nil || cb == nil {
-			return ca == cb
-		}
-		if ca.Value.Kind != cb.Value.Kind || ca.Value.Int != cb.Value.Int ||
-			ca.Value.Bool != cb.Value.Bool || ca.Value.Float != cb.Value.Float || ca.Value.Str != cb.Value.Str {
-			return false
-		}
-		return equalTypes(ca.ValueType, cb.ValueType, seen)
-	}
-	return a == b
+	return Key(a) == Key(b)
 }
 
 func IsNever(t Type) bool {

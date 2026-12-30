@@ -73,3 +73,47 @@ func TestOpaqueNominalIsCopy(t *testing.T) {
 		t.Fatal("opaque nominal should be Copy and Opaque")
 	}
 }
+
+func TestIsCopySpecialCasesRemainStable(t *testing.T) {
+	ctx := types.NewContext()
+
+	// 共享引用只由可变性决定 Copy，不递归要求被引用类型 Copy。
+	sharedStrRef := ctx.Ref(types.StrType, false)
+	if !ctx.IsCopy(sharedStrRef) {
+		t.Fatal("shared reference is Copy regardless of pointee")
+	}
+	if ctx.IsCopy(ctx.Ref(types.I32, true)) {
+		t.Fatal("mutable reference must not be Copy")
+	}
+
+	// Opaque 名义类型始终具有句柄式 Copy 语义，即使底层是不可 Copy 的聚合。
+	opaque := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "OpaqueHandle"})
+	ctx.SetNominalUnderlying(opaque, ctx.NewStruct("main", []types.StructField{{Name: "s", Type: types.StrType}}))
+	ctx.SetNominalInfo(opaque, types.NominalInfo{Opaque: true})
+	if !ctx.IsCopy(opaque) {
+		t.Fatal("opaque nominal must be Copy even with non-Copy underlying")
+	}
+
+	// CopyIfArgs 递归检查所有实参，且通过结构相等的手工副本查询属性时与规范实例一致。
+	optionKey := types.NominalKey{PackagePath: "std", Name: "Option"}
+	info := types.NominalInfo{CopyIfArgs: true}
+	optionI32 := ctx.GenericNominal(optionKey, []types.Type{types.I32})
+	ctx.SetNominalInfo(optionI32, info)
+	rawOptionI32 := &types.Nominal{PackagePath: "std", Name: "Option", TypeArgs: []types.Type{types.I32}}
+	if !ctx.IsCopy(rawOptionI32) {
+		t.Fatal("CopyIfArgs lookup through structurally equal nominal copy must match canonical info")
+	}
+
+	nestedCopy := ctx.GenericNominal(optionKey, []types.Type{ctx.Tuple([]types.Type{types.I32, types.BoolType})})
+	ctx.SetNominalInfo(nestedCopy, info)
+	if !ctx.IsCopy(nestedCopy) {
+		t.Fatal("CopyIfArgs with Copy tuple argument must be Copy")
+	}
+	innerMove := ctx.GenericNominal(optionKey, []types.Type{types.StrType})
+	ctx.SetNominalInfo(innerMove, info)
+	outerMove := ctx.GenericNominal(optionKey, []types.Type{innerMove})
+	ctx.SetNominalInfo(outerMove, info)
+	if ctx.IsCopy(outerMove) {
+		t.Fatal("CopyIfArgs with non-Copy nested argument must not be Copy")
+	}
+}
