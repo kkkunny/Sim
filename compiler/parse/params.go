@@ -98,7 +98,6 @@ func (p *Parser) parseTypeParams() []*ast.TypeParam {
 		return nil
 	}
 	p.advance()
-	defer p.enterTypeArgs()()
 	p.skipNewlines()
 	var params []*ast.TypeParam
 	for {
@@ -251,7 +250,7 @@ func (p *Parser) parseFn(allowNoBody bool) *ast.FnDecl {
 		return nil
 	}
 	if p.current.Kind != token.LBrace {
-		if allowNoBody && isSeparator(p.current.Kind) {
+		if allowNoBody && (isSeparator(p.current.Kind) || p.current.Kind == token.Eof) {
 			// 函数体必须与签名处于同一逻辑行；`fn f()\n{}` 仍是缺少 `{` 的语法错误。
 			if p.current.Kind == token.Newline && p.peekToken(1).Kind == token.LBrace {
 				p.expect(token.LBrace, "`{`")

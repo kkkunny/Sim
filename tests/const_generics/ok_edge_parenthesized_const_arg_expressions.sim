@@ -1,0 +1,25 @@
+// 测试内容：const 泛型实参中括号包裹的标识符表达式可继续参与运算
+// 期望：编译并运行成功
+//@ run
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+type PlusOne<const N: usize> = Buffer::<(N) + 1>
+type DoubleParen<const N: usize> = Buffer::<((N)) + 1>
+
+fn make<const N: usize>() -> Buffer::<(N) + 1> {
+    let b: Buffer::<4> = Buffer { data: [1, 2, 3, 4] }
+    return b
+}
+
+fn main() {
+    let p: PlusOne::<3> = Buffer { data: [1, 2, 3, 4] }
+    let q: DoubleParen::<3> = Buffer { data: [1, 2, 3, 4] }
+    let r: Buffer::<4> = make::<3>()
+    if p.data[3] != 4 || q.data[3] != 4 || r.data[3] != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -150,35 +150,86 @@ func TestWalkVisitsEveryASTChildField(t *testing.T) {
 		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
 	}
 
-	visited := make(map[any]bool)
+	visited := make(map[any]int)
+	order := make([]any, 0)
+	orderIndex := make(map[any]int)
+	visit := func(node any) {
+		visited[node]++
+		if _, ok := orderIndex[node]; !ok {
+			orderIndex[node] = len(order)
+		}
+		order = append(order, node)
+	}
 	ast.Walk(file, ast.Visitor{
-		Decl:     func(node ast.Decl) { visited[node] = true },
-		Stmt:     func(node ast.Stmt) { visited[node] = true },
-		Expr:     func(node ast.Expr) { visited[node] = true },
-		TypeExpr: func(node ast.TypeExpr) { visited[node] = true },
-		Pattern:  func(node ast.Pattern) { visited[node] = true },
-		TraitRef: func(node *ast.TraitRef) { visited[node] = true },
-		Attr:     func(node *ast.Attr) { visited[node] = true },
+		Decl:     func(node ast.Decl) { visit(node) },
+		Stmt:     func(node ast.Stmt) { visit(node) },
+		Expr:     func(node ast.Expr) { visit(node) },
+		TypeExpr: func(node ast.TypeExpr) { visit(node) },
+		Pattern:  func(node ast.Pattern) { visit(node) },
+		TraitRef: func(node *ast.TraitRef) { visit(node) },
+		Attr:     func(node *ast.Attr) { visit(node) },
 	})
 
-	expected := make(map[any]bool)
-	collectASTNodes(reflect.ValueOf(file), expected)
-	for node := range expected {
-		if !visited[node] {
-			t.Errorf("Walk did not visit %T", node)
+	expected := make(map[any]int)
+	parents := make(map[any]any)
+	collectASTNodes(reflect.ValueOf(file), nil, expected, parents)
+	for node, count := range expected {
+		if visited[node] != count {
+			t.Errorf("Walk visited %T %d time(s), want %d", node, visited[node], count)
 		}
 	}
-	for node := range visited {
-		if !expected[node] {
+	for node, count := range visited {
+		if expected[node] != count {
 			t.Errorf("Walk visited node not reachable from File: %T", node)
+		}
+	}
+	for node, parent := range parents {
+		if parent == nil {
+			continue
+		}
+		parentIdx, parentOK := orderIndex[parent]
+		nodeIdx, nodeOK := orderIndex[node]
+		if !parentOK || !nodeOK {
+			t.Errorf("Walk missing order entry for parent %T or child %T", parent, node)
+			continue
+		}
+		if parentIdx >= nodeIdx {
+			t.Errorf("Walk visited child %T at %d before parent %T at %d", node, nodeIdx, parent, parentIdx)
 		}
 	}
 	if len(expected) == 0 {
 		t.Fatal("reflection collected no AST nodes")
 	}
+	if len(order) == 0 {
+		t.Fatal("Walk visited no AST nodes")
+	}
 }
 
-func collectASTNodes(v reflect.Value, out map[any]bool) {
+func TestWalkFnAttributesOnceAfterDecl(t *testing.T) {
+	source := "@first\n@second\nfn f() {}\n@third\nfn g() {}\n"
+	src := reader.New("attrs.sim", []byte(source))
+	reporter := report.NewReporter()
+	file := parse.New(lex.New(src, reporter), reporter).Parse()
+	if reporter.HasErrors() {
+		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
+	}
+	var order []string
+	ast.Walk(file, ast.Visitor{
+		Decl: func(node ast.Decl) { order = append(order, "decl:"+node.DeclName().Text) },
+		Attr: func(node *ast.Attr) { order = append(order, "attr:"+node.Name.Text) },
+	})
+	want := []string{"decl:f", "attr:first", "attr:second", "decl:g", "attr:third"}
+	if len(order) != len(want) {
+		t.Fatalf("visit order = %v, want %v", order, want)
+	}
+	for i := range want {
+		if order[i] != want[i] {
+			t.Fatalf("visit order = %v, want %v", order, want)
+		}
+	}
+}
+
+func collectASTNodes(v reflect.Value, parent any, counts map[any]int, parents map[any]any) {
 	if !v.IsValid() {
 		return
 	}
@@ -187,7 +238,7 @@ func collectASTNodes(v reflect.Value, out map[any]bool) {
 		if v.IsNil() {
 			return
 		}
-		collectASTNodes(v.Elem(), out)
+		collectASTNodes(v.Elem(), parent, counts, parents)
 	case reflect.Pointer:
 		if v.IsNil() {
 			return
@@ -196,19 +247,24 @@ func collectASTNodes(v reflect.Value, out map[any]bool) {
 			return
 		}
 		if isASTNodeType(v.Type()) {
-			out[v.Interface()] = true
+			node := v.Interface()
+			counts[node]++
+			if _, ok := parents[node]; !ok {
+				parents[node] = parent
+			}
+			parent = node
 		}
-		collectASTNodes(v.Elem(), out)
+		collectASTNodes(v.Elem(), parent, counts, parents)
 	case reflect.Struct:
 		if v.Type().PkgPath() != "github.com/kkkunny/Sim/compiler/ast" {
 			return
 		}
 		for i := 0; i < v.NumField(); i++ {
-			collectASTNodes(v.Field(i), out)
+			collectASTNodes(v.Field(i), parent, counts, parents)
 		}
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < v.Len(); i++ {
-			collectASTNodes(v.Index(i), out)
+			collectASTNodes(v.Index(i), parent, counts, parents)
 		}
 	}
 }

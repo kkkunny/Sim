@@ -8,38 +8,76 @@ import (
 )
 
 type Parser struct {
-	lexer        *lex.Lexer
-	reporter     *report.Reporter
-	current      token.Token
-	buffered     []token.Token
-	failed       bool
-	parenDepth   int
-	noStructLit  bool
-	typeArgExpr  int
-	typeArgDepth int
+	lexer       *lex.Lexer
+	reporter    *report.Reporter
+	current     token.Token
+	tokens      []token.Token
+	cursor      int
+	failed      bool
+	parenDepth  int
+	noStructLit bool
+	typeArgExpr int
+	typeArgStop bool
+}
+
+// parserState 是可供类型实参消歧回退的解析器状态。
+// 已扫描的 token 缓存在 Parser.tokens 中，因此回退只移动 cursor。
+type parserState struct {
+	reporter    *report.Reporter
+	current     token.Token
+	cursor      int
+	failed      bool
+	parenDepth  int
+	noStructLit bool
+	typeArgExpr int
+	typeArgStop bool
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
-	p := &Parser{lexer: lexer, reporter: reporter}
+	p := &Parser{lexer: lexer, reporter: reporter, cursor: -1}
 	p.current = p.nextToken()
 	return p
 }
 
 func (p *Parser) nextToken() token.Token {
-	if len(p.buffered) != 0 {
-		tok := p.buffered[0]
-		p.buffered = p.buffered[1:]
-		return tok
+	p.cursor++
+	for len(p.tokens) <= p.cursor {
+		p.tokens = append(p.tokens, p.lexer.Scan())
 	}
-	return p.lexer.Scan()
+	return p.tokens[p.cursor]
 }
 
 // peekToken 返回当前 token 之后第 n 个 token（n 从 1 开始），不消费。
 func (p *Parser) peekToken(n int) token.Token {
-	for len(p.buffered) < n {
-		p.buffered = append(p.buffered, p.lexer.Scan())
+	idx := p.cursor + n
+	for len(p.tokens) <= idx {
+		p.tokens = append(p.tokens, p.lexer.Scan())
 	}
-	return p.buffered[n-1]
+	return p.tokens[idx]
+}
+
+func (p *Parser) saveState() parserState {
+	return parserState{
+		reporter:    p.reporter,
+		current:     p.current,
+		cursor:      p.cursor,
+		failed:      p.failed,
+		parenDepth:  p.parenDepth,
+		noStructLit: p.noStructLit,
+		typeArgExpr: p.typeArgExpr,
+		typeArgStop: p.typeArgStop,
+	}
+}
+
+func (p *Parser) restoreState(state parserState) {
+	p.reporter = state.reporter
+	p.current = state.current
+	p.cursor = state.cursor
+	p.failed = state.failed
+	p.parenDepth = state.parenDepth
+	p.noStructLit = state.noStructLit
+	p.typeArgExpr = state.typeArgExpr
+	p.typeArgStop = state.typeArgStop
 }
 
 func (p *Parser) advance() {
@@ -83,23 +121,31 @@ func (p *Parser) enterNoStructLit(disabled bool) func() {
 	return once(func() { p.noStructLit = prev })
 }
 
-// enterTypeArgExpr 标记正在解析泛型实参位置上的表达式（`>`/`>>` 可能结束实参列表）。
-func (p *Parser) enterTypeArgExpr() func() {
+// enterTypeArgExprMode 标记正在解析泛型实参位置顶层的表达式。
+// stop 为 true 时 `>`/`>>` 一律视为实参列表结束符（保守解析）；否则将其视为
+// 可后接操作数的运算符（贪婪解析）。具体选择由 parseTypeArgExprWithFallback
+// 根据能否在实参列表边界收束来决定。
+func (p *Parser) enterTypeArgExprMode(stop bool) func() {
+	prevExpr := p.typeArgExpr
+	prevStop := p.typeArgStop
 	p.typeArgExpr++
-	return once(func() { p.typeArgExpr-- })
+	p.typeArgStop = stop
+	return once(func() {
+		p.typeArgExpr = prevExpr
+		p.typeArgStop = prevStop
+	})
 }
 
 // resetTypeArgExpr 在括号分组内清除“处于泛型实参表达式”状态；返回的恢复函数幂等。
 func (p *Parser) resetTypeArgExpr() func() {
-	prev := p.typeArgExpr
+	prevExpr := p.typeArgExpr
+	prevStop := p.typeArgStop
 	p.typeArgExpr = 0
-	return once(func() { p.typeArgExpr = prev })
-}
-
-// enterTypeArgs 标记进入一层泛型实参列表；返回的恢复函数幂等。
-func (p *Parser) enterTypeArgs() func() {
-	p.typeArgDepth++
-	return once(func() { p.typeArgDepth-- })
+	p.typeArgStop = false
+	return once(func() {
+		p.typeArgExpr = prevExpr
+		p.typeArgStop = prevStop
+	})
 }
 
 func (p *Parser) Parse() *ast.File {

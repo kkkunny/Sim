@@ -245,7 +245,8 @@ func (p *Parser) parseRelFrom(left ast.Expr) ast.Expr {
 	}
 	for p.current.Kind == token.Lt || p.current.Kind == token.Le ||
 		p.current.Kind == token.Gt || p.current.Kind == token.Ge {
-		if p.current.Kind == token.Gt && p.typeArgExpr > 0 && !p.typeArgGtStartsOperand() {
+		if p.current.Kind == token.Gt && p.typeArgExpr > 0 &&
+			(p.typeArgStop || !p.typeArgCloserFollowedByOperand()) {
 			break
 		}
 		op := p.current
@@ -277,7 +278,8 @@ func (p *Parser) parseShiftFrom(left ast.Expr) ast.Expr {
 		return nil
 	}
 	for p.current.Kind == token.Shl || p.current.Kind == token.Shr {
-		if p.current.Kind == token.Shr && p.typeArgExpr > 0 && !p.typeArgShrStartsOperand() {
+		if p.current.Kind == token.Shr && p.typeArgExpr > 0 &&
+			(p.typeArgStop || !p.typeArgCloserFollowedByOperand()) {
 			break
 		}
 		op := p.current
@@ -434,37 +436,6 @@ func startsExprComparisonOperand(kind token.Kind) bool {
 	}
 }
 
-// typeArgGtStartsOperand 在泛型实参表达式中判断当前位置的 `>` 是关系运算符还是实参列表结束符。
-func (p *Parser) typeArgGtStartsOperand() bool {
-	next := p.peekToken(1)
-	if next.Kind == token.LParen && adjacentTokens(p.current, next) {
-		// `foo::<4>()`：紧邻的 `(` 是 turbofish 调用实参列表，不是比较右操作数。
-		return false
-	}
-	return startsExprComparisonOperand(next.Kind)
-}
-
-func adjacentTokens(left, right token.Token) bool {
-	if left.Pos.Source == nil || left.Pos.Source != right.Pos.Source {
-		return false
-	}
-	return left.Pos.End == right.Pos.Begin
-}
-
-// typeArgShrStartsOperand 在泛型实参表达式中判断当前位置的 `>>` 是移位运算符还是两层结束符。
-func (p *Parser) typeArgShrStartsOperand() bool {
-	next := p.peekToken(1).Kind
-	if !startsExprComparisonOperand(next) {
-		return false
-	}
-	// 嵌套泛型实参 `Foo::<Bar::<T>>(...)` 中，`>>` 结束两层实参列表，紧随其后的
-	// `(` 是外层路径调用的实参列表，而不是移位右操作数。
-	if p.typeArgDepth >= 2 && next == token.LParen {
-		return false
-	}
-	return true
-}
-
 // pathContinuesExpr 报告路径之后紧跟的 token 是否使该实参成为表达式而不是类型。
 func (p *Parser) pathContinuesExpr(kind token.Kind, inParen bool) bool {
 	switch kind {
@@ -476,16 +447,8 @@ func (p *Parser) pathContinuesExpr(kind token.Kind, inParen bool) bool {
 		token.Eq, token.Ne, token.Lt, token.Le, token.Ge,
 		token.AndAnd, token.OrOr, token.BitAnd, token.BitOr, token.BitXor, token.Shl:
 		return true
-	case token.Gt:
-		if inParen {
-			return true
-		}
-		return p.typeArgGtStartsOperand()
-	case token.Shr:
-		if inParen {
-			return true
-		}
-		return p.typeArgShrStartsOperand()
+	case token.Gt, token.Shr:
+		return inParen
 	default:
 		return false
 	}

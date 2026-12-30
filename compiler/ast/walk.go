@@ -35,7 +35,6 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d == nil {
 			return
 		}
-		walkAttrs(d.Attrs, visitor)
 		walkFnDecl(d, visitor, false)
 	case *ConstDecl:
 		if d == nil {

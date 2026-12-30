@@ -1,0 +1,13 @@
+// 测试内容：文件末尾无换行的 @import 无函数体声明可正常解析并调用
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let x: i32 = c_abs(-7)
+    if x != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
+@import(abs)
+fn c_abs(x: i32) -> i32

@@ -1,0 +1,6 @@
+// 测试内容：文件末尾无换行时无函数体顶层函数仍由语法接受并报告缺少函数体
+// 期望：编译错误 missing-function-body
+//@ error missing-function-body
+fn main() {}
+
+fn ⟦f⟧()

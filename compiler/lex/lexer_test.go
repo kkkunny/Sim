@@ -323,3 +323,33 @@ func TestInvalidLiteralDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionLookaheadKeepsUnterminatedBlockComment(t *testing.T) {
+	source := "a?\n/* open"
+	src := reader.New("test.sim", []byte(source))
+	reporter := report.NewReporter()
+	lexer := lex.New(src, reporter)
+	var tokens []token.Token
+	for i := 0; i < 10; i++ {
+		tok := lexer.Scan()
+		tokens = append(tokens, tok)
+		if tok.Kind == token.Eof {
+			break
+		}
+	}
+	want := []token.Kind{token.Ident, token.Question, token.Newline, token.Illegal, token.Eof}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("tokens = %+v, want kinds %v", tokens, want)
+	}
+	illegal := tokens[3]
+	if illegal.Pos.Begin != 3 || illegal.Pos.End != len(source) {
+		t.Fatalf("illegal span = [%d,%d), want [3,%d)", illegal.Pos.Begin, illegal.Pos.End, len(source))
+	}
+	diags := reporter.Diagnostics()
+	if len(diags) != 1 || diags[0].Code != report.UnterminatedBlockComment {
+		t.Fatalf("diagnostics = %+v, want one unterminated-block-comment", diags)
+	}
+	if eof := lexer.Scan(); eof.Kind != token.Eof {
+		t.Fatalf("scan after eof = %+v", eof)
+	}
+}

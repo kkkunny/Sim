@@ -8,18 +8,18 @@ import (
 )
 
 type parsedTypeArg struct {
-	typ  ast.TypeExpr
-	expr ast.Expr
+	typ   ast.TypeExpr
+	expr  ast.Expr
+	final bool
 }
 
 // parseTypeArgs 解析 turbofish 或 trait 约束中的 `<TypeArg, ...>` 实参列表。
-// 每个实参由语法确定地解析为类型或编译期值表达式，不使用回溯或任意长度前瞻。
+// 每个实参由可见 token 上下文确定地解析为类型或编译期值表达式。
 func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 	p.expect(token.Lt, "`<`")
 	if p.failed {
 		return nil
 	}
-	defer p.enterTypeArgs()()
 	p.skipNewlines()
 	var args []ast.TypeExpr
 	for {
@@ -74,22 +74,23 @@ func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
 	case token.Integer, token.Float, token.Char, token.String, token.True, token.False,
 		token.Minus, token.Plus, token.Bang, token.Star, token.Const,
 		token.If, token.For, token.Match, token.Fn, token.LBrace, token.Self:
-		return parsedTypeArg{expr: p.parseTypeArgExpr(inParen)}
+		return parsedTypeArg{expr: p.parseTypeArgExpr(inParen), final: true}
 	case token.BitAnd, token.AndAnd, token.LBracket, token.Type:
-		return parsedTypeArg{typ: p.parseType()}
+		return parsedTypeArg{typ: p.parseType(), final: true}
 	case token.LParen:
 		node := p.parseParenTypeArg()
 		if p.failed {
 			return parsedTypeArg{}
 		}
-		if node.expr != nil {
-			node.expr = p.parseTypeArgExprFrom(node.expr, inParen)
-		}
-		return node
+		return p.resolveParsedTypeArg(node, inParen)
 	case token.Ident, token.SelfType:
-		return p.parsePathTypeArg(inParen)
+		node := p.parsePathTypeArg(inParen)
+		if p.failed {
+			return parsedTypeArg{}
+		}
+		return p.resolveParsedTypeArg(node, inParen)
 	default:
-		return parsedTypeArg{typ: p.parseType()}
+		return parsedTypeArg{typ: p.parseType(), final: true}
 	}
 }
 
@@ -97,16 +98,140 @@ func (p *Parser) parseTypeArgExpr(inParen bool) ast.Expr {
 	if inParen {
 		return p.parseExpr()
 	}
-	defer p.enterTypeArgExpr()()
-	return p.parseExpr()
+	return p.parseTypeArgExprWithFallback(func() ast.Expr {
+		return p.parseExpr()
+	})
 }
 
 func (p *Parser) parseTypeArgExprFrom(primary ast.Expr, inParen bool) ast.Expr {
 	if inParen {
 		return p.parseExprFrom(primary)
 	}
-	defer p.enterTypeArgExpr()()
-	return p.parseExprFrom(primary)
+	return p.parseTypeArgExprWithFallback(func() ast.Expr {
+		return p.parseExprFrom(primary)
+	})
+}
+
+// parseTypeArgExprWithFallback 在不加括号的 const 实参中解析表达式。
+// 先按贪婪规则把后接操作数的 `>`/`>>` 当作运算符尝试解析，只有解析结果停在
+// 实参列表边界（逗号或结束符）时才采用；否则回退为在 `>`/`>>` 前停止的保守解析。
+// 这样 `Buffer::<N > 0>` 中的 `>` 是比较运算符，而 `f::<i32> (1)` 中的 `>` 是结束符。
+func (p *Parser) parseTypeArgExprWithFallback(parse func() ast.Expr) ast.Expr {
+	start := p.saveState()
+	if expr, ok := p.tryTypeArgExprGreedy(start, parse); ok {
+		return expr
+	}
+	p.restoreState(start)
+	restore := p.enterTypeArgExprMode(true)
+	defer restore()
+	return parse()
+}
+
+func (p *Parser) tryTypeArgExprGreedy(start parserState, parse func() ast.Expr) (ast.Expr, bool) {
+	p.reporter = report.NewReporter()
+	restore := p.enterTypeArgExprMode(false)
+	expr := parse()
+	consumed := p.cursor != start.cursor || p.current != start.current
+	ok := !p.failed && expr != nil && consumed && p.atTypeArgBoundary()
+	restore()
+	if !ok {
+		p.restoreState(start)
+		return nil, false
+	}
+	p.restoreState(start)
+	restore = p.enterTypeArgExprMode(false)
+	defer restore()
+	expr = parse()
+	if p.failed || expr == nil {
+		p.restoreState(start)
+		return nil, false
+	}
+	return expr, true
+}
+
+// atTypeArgBoundary 报告当前 token 是否可能位于显式实参列表的边界。
+func (p *Parser) atTypeArgBoundary() bool {
+	switch p.current.Kind {
+	case token.Gt, token.Shr, token.Comma:
+		return true
+	case token.Newline:
+		n := 1
+		for p.peekToken(n).Kind == token.Newline {
+			n++
+		}
+		switch p.peekToken(n).Kind {
+		case token.Gt, token.Shr, token.Comma:
+			return true
+		}
+	}
+	return false
+}
+
+// typeArgCloserFollowedByOperand 报告当前位置的 `>`/`>>` 后（跳过可续行的换行）
+// 是否跟着可作为比较/移位右操作数的 token。
+func (p *Parser) typeArgCloserFollowedByOperand() bool {
+	for n := 1; ; n++ {
+		tok := p.peekToken(n)
+		if tok.Kind == token.Newline {
+			continue
+		}
+		return startsExprComparisonOperand(tok.Kind)
+	}
+}
+
+func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTypeArg {
+	if p.failed || node.final {
+		return node
+	}
+	if node.expr == nil {
+		return parsedTypeArg{typ: node.typ, final: true}
+	}
+	kind := p.current.Kind
+	if inParen {
+		if kind == token.Gt || kind == token.Shr || p.pathContinuesExpr(kind, true) {
+			expr := p.parseTypeArgExprFrom(node.expr, true)
+			if p.failed {
+				return parsedTypeArg{}
+			}
+			return parsedTypeArg{expr: expr, final: true}
+		}
+		if node.typ != nil {
+			return parsedTypeArg{typ: node.typ, expr: node.expr}
+		}
+		return parsedTypeArg{expr: node.expr}
+	}
+	if kind == token.Gt || kind == token.Shr {
+		if node.typ == nil {
+			if p.typeArgCloserFollowedByOperand() {
+				expr := p.parseTypeArgExprFrom(node.expr, false)
+				if p.failed {
+					return parsedTypeArg{}
+				}
+				return parsedTypeArg{expr: expr, final: true}
+			}
+			return parsedTypeArg{expr: node.expr, final: true}
+		}
+		if p.typeArgCloserFollowedByOperand() {
+			start := p.saveState()
+			if expr, ok := p.tryTypeArgExprGreedy(start, func() ast.Expr {
+				return p.parseExprFrom(node.expr)
+			}); ok {
+				return parsedTypeArg{expr: expr, final: true}
+			}
+		}
+		return parsedTypeArg{typ: node.typ, final: true}
+	}
+	if p.pathContinuesExpr(kind, false) {
+		expr := p.parseTypeArgExprFrom(node.expr, false)
+		if p.failed {
+			return parsedTypeArg{}
+		}
+		return parsedTypeArg{expr: expr, final: true}
+	}
+	if node.typ != nil {
+		return parsedTypeArg{typ: node.typ, final: true}
+	}
+	return parsedTypeArg{expr: node.expr, final: true}
 }
 
 func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
@@ -139,7 +264,11 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 		}
 		segments = append(segments[:len(segments)-1], more...)
 		primary := &ast.PathExpr{Path: segments, TypeArgs: typeArgs}
-		return parsedTypeArg{expr: p.parseTypeArgExprFrom(primary, inParen)}
+		expr := p.parseTypeArgExprFrom(primary, inParen)
+		if p.failed {
+			return parsedTypeArg{}
+		}
+		return parsedTypeArg{expr: expr, final: true}
 	}
 	if hasTurbofish && p.current.Kind == token.LParen {
 		var callee ast.Expr
@@ -152,7 +281,11 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 		if p.failed {
 			return parsedTypeArg{}
 		}
-		return parsedTypeArg{expr: p.parseTypeArgExprFrom(call, inParen)}
+		expr := p.parseTypeArgExprFrom(call, inParen)
+		if p.failed {
+			return parsedTypeArg{}
+		}
+		return parsedTypeArg{expr: expr, final: true}
 	}
 	if hasTurbofish && !p.noStructLit && p.current.Kind == token.LBrace {
 		lit := p.parseStructLit(segments)
@@ -160,47 +293,53 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 			return parsedTypeArg{}
 		}
 		lit.(*ast.StructLit).TypeArgs = typeArgs
-		return parsedTypeArg{expr: p.parseTypeArgExprFrom(lit, inParen)}
-	}
-	if hasTurbofish {
-		if p.pathContinuesExpr(p.current.Kind, inParen) {
-			primary := &ast.PathExpr{Path: segments, TypeArgs: typeArgs}
-			return parsedTypeArg{expr: p.parseTypeArgExprFrom(primary, inParen)}
+		expr := p.parseTypeArgExprFrom(lit, inParen)
+		if p.failed {
+			return parsedTypeArg{}
 		}
-		if len(segments) == 1 {
-			return parsedTypeArg{typ: &ast.TypeName{Name: first, Args: typeArgs}}
-		}
-		return parsedTypeArg{typ: &ast.TypePath{Segments: segments, Args: typeArgs}}
+		return parsedTypeArg{expr: expr, final: true}
 	}
-	if p.current.Kind == token.LParen {
+	if !hasTurbofish && p.current.Kind == token.LParen {
 		var callee ast.Expr
 		if len(segments) == 1 {
 			callee = &ast.IdentExpr{Name: first}
 		} else {
 			callee = &ast.PathExpr{Path: segments}
 		}
-		return parsedTypeArg{expr: p.parseTypeArgExprFrom(callee, inParen)}
+		expr := p.parseTypeArgExprFrom(callee, inParen)
+		if p.failed {
+			return parsedTypeArg{}
+		}
+		return parsedTypeArg{expr: expr, final: true}
 	}
-	if p.current.Kind == token.LBrace && !p.noStructLit {
+	if !hasTurbofish && !p.noStructLit && p.current.Kind == token.LBrace {
 		lit := p.parseStructLit(segments)
 		if p.failed {
 			return parsedTypeArg{}
 		}
-		return parsedTypeArg{expr: p.parseTypeArgExprFrom(lit, inParen)}
-	}
-	if p.pathContinuesExpr(p.current.Kind, inParen) {
-		var primary ast.Expr
-		if len(segments) == 1 {
-			primary = &ast.IdentExpr{Name: first}
-		} else {
-			primary = &ast.PathExpr{Path: segments}
+		expr := p.parseTypeArgExprFrom(lit, inParen)
+		if p.failed {
+			return parsedTypeArg{}
 		}
-		return parsedTypeArg{expr: p.parseTypeArgExprFrom(primary, inParen)}
+		return parsedTypeArg{expr: expr, final: true}
 	}
-	if len(segments) == 1 {
-		return parsedTypeArg{typ: &ast.TypeName{Name: first}}
+	var typ ast.TypeExpr
+	var expr ast.Expr
+	if hasTurbofish {
+		if len(segments) == 1 {
+			typ = &ast.TypeName{Name: first, Args: typeArgs}
+		} else {
+			typ = &ast.TypePath{Segments: segments, Args: typeArgs}
+		}
+		expr = &ast.PathExpr{Path: segments, TypeArgs: typeArgs}
+	} else if len(segments) == 1 {
+		typ = &ast.TypeName{Name: first}
+		expr = &ast.IdentExpr{Name: first}
+	} else {
+		typ = &ast.TypePath{Segments: segments}
+		expr = &ast.PathExpr{Path: segments}
 	}
-	return parsedTypeArg{typ: &ast.TypePath{Segments: segments}}
+	return parsedTypeArg{typ: typ, expr: expr}
 }
 
 func (p *Parser) parseParenTypeArg() parsedTypeArg {
@@ -220,9 +359,12 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		restoreTypeArg()
 		p.advance()
 		if p.current.Kind == token.Arrow {
-			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, nil, rparen)}
+			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, nil, rparen), final: true}
 		}
-		return parsedTypeArg{typ: &ast.TupleType{LParen: lparen, RParen: rparen}}
+		return parsedTypeArg{
+			typ:  &ast.TupleType{LParen: lparen, RParen: rparen},
+			expr: &ast.TupleLit{LParen: lparen, RParen: rparen},
+		}
 	}
 	first := p.parseTypeArgNode(true)
 	if p.failed {
@@ -234,22 +376,26 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		restoreTypeArg()
 		p.advance()
 		if p.current.Kind == token.Arrow {
-			if first.expr != nil {
+			if first.typ == nil {
 				p.reporter.Error(rparen.Pos, report.ExpectedToken,
 					"expected `)` or `,` in tuple literal, found `->`")
 				p.failed = true
 				return parsedTypeArg{}
 			}
-			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, []ast.TypeExpr{first.typ}, rparen)}
+			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, []ast.TypeExpr{first.typ}, rparen), final: true}
+		}
+		node := parsedTypeArg{}
+		if first.typ != nil {
+			node.typ = first.typ
 		}
 		if first.expr != nil {
-			return parsedTypeArg{expr: &ast.GroupExpr{LParen: lparen, Value: first.expr, RParen: rparen}}
+			node.expr = &ast.GroupExpr{LParen: lparen, Value: first.expr, RParen: rparen}
 		}
-		return parsedTypeArg{typ: first.typ}
+		return node
 	}
 	if p.current.Kind != token.Comma {
 		message := "expected `,` or `)` in tuple type"
-		if first.expr != nil {
+		if first.typ == nil && first.expr != nil {
 			message = "expected `)` or `,` in tuple literal"
 		}
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
@@ -257,36 +403,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		p.failed = true
 		return parsedTypeArg{}
 	}
-	if first.expr != nil {
-		elems := []ast.Expr{first.expr}
-		for p.current.Kind == token.Comma {
-			p.advance()
-			if p.current.Kind == token.RParen {
-				if len(elems) < 2 {
-					p.unexpected("another tuple element")
-					return parsedTypeArg{}
-				}
-				break
-			}
-			elem := p.parseExprAllowStruct()
-			if p.failed {
-				return parsedTypeArg{}
-			}
-			elems = append(elems, elem)
-		}
-		if p.current.Kind != token.RParen {
-			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected `)` in tuple literal, found %s", describeToken(p.current))
-			p.failed = true
-			return parsedTypeArg{}
-		}
-		rparen := p.current
-		restoreParen()
-		restoreTypeArg()
-		p.advance()
-		return parsedTypeArg{expr: &ast.TupleLit{LParen: lparen, Elems: elems, RParen: rparen}}
-	}
-	elems := []ast.TypeExpr{first.typ}
+	elems := []parsedTypeArg{first}
 	trailingComma := false
 	for p.current.Kind == token.Comma {
 		p.advance()
@@ -294,15 +411,19 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 			trailingComma = true
 			break
 		}
-		elem := p.parseType()
+		elem := p.parseTypeArgNode(true)
 		if p.failed {
 			return parsedTypeArg{}
 		}
 		elems = append(elems, elem)
 	}
 	if p.current.Kind != token.RParen {
+		message := "expected `)` in tuple type"
+		if first.typ == nil && first.expr != nil {
+			message = "expected `)` in tuple literal"
+		}
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected `)` in tuple type, found %s", describeToken(p.current))
+			"%s, found %s", message, describeToken(p.current))
 		p.failed = true
 		return parsedTypeArg{}
 	}
@@ -310,15 +431,48 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 	restoreParen()
 	restoreTypeArg()
 	p.advance()
-	if p.current.Kind == token.Arrow {
-		return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, elems, rparen)}
+	canType := true
+	canExpr := true
+	for _, elem := range elems {
+		if elem.typ == nil {
+			canType = false
+		}
+		if elem.expr == nil {
+			canExpr = false
+		}
+	}
+	if p.current.Kind == token.Arrow && canType {
+		typElems := make([]ast.TypeExpr, len(elems))
+		for i, elem := range elems {
+			typElems[i] = elem.typ
+		}
+		return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, typElems, rparen), final: true}
 	}
 	if len(elems) < 2 || (len(elems) == 1 && trailingComma) {
-		p.reporter.Error(rparen.Pos, report.UnexpectedToken, "unexpected `)` in tuple type")
+		if canType {
+			p.reporter.Error(rparen.Pos, report.UnexpectedToken, "unexpected `)` in tuple type")
+		} else {
+			p.reporter.Error(rparen.Pos, report.UnexpectedToken, "unexpected `)` in tuple literal: expected another tuple element")
+		}
 		p.failed = true
 		return parsedTypeArg{}
 	}
-	return parsedTypeArg{typ: &ast.TupleType{LParen: lparen, Elems: elems, RParen: rparen}}
+	var node parsedTypeArg
+	if canType {
+		typElems := make([]ast.TypeExpr, len(elems))
+		for i, elem := range elems {
+			typElems[i] = elem.typ
+		}
+		node.typ = &ast.TupleType{LParen: lparen, Elems: typElems, RParen: rparen}
+	}
+	if canExpr {
+		exprElems := make([]ast.Expr, len(elems))
+		for i, elem := range elems {
+			exprElems[i] = elem.expr
+		}
+		node.expr = &ast.TupleLit{LParen: lparen, Elems: exprElems, RParen: rparen}
+	}
+	return node
 }
 
 func (p *Parser) consumeTypeArgGt() bool {

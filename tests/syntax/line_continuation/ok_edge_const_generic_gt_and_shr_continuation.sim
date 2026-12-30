@@ -1,0 +1,25 @@
+// 测试内容：未括号化的泛型实参中 `>`/`>>` 作为运算符时跨行续行
+// 期望：编译并运行成功
+//@ run
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+type FlagBuffer<const FLAG: bool> struct {
+    pub marker: i32,
+}
+
+type Greater = FlagBuffer::<2 >
+    0>
+type Shifted = Buffer::<8 >>
+    2>
+
+fn main() {
+    let g: Greater = FlagBuffer { marker: 1 }
+    let s: Shifted = Buffer { data: [5, 6] }
+    if g.marker != 1 || s.data[0] != 5 || s.data[1] != 6 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

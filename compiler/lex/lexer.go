@@ -44,7 +44,7 @@ func (l *Lexer) nextRawToken() token.Token {
 // Scan 返回下一个 token。未闭合块注释只返回一次 Illegal 并消费到文件末尾，
 // 之后再次调用返回 Eof。
 func (l *Lexer) Scan() token.Token {
-	if l.unterminated {
+	if l.unterminated && len(l.buffered) == 0 {
 		return l.eof()
 	}
 	for {
