@@ -1,6 +1,7 @@
 // 测试内容：std::io::println 输出字符串并换行
 // 期望：编译并运行成功
 //@ run
+//@ output "hello\n\n"
 use std::io
 
 fn main() {

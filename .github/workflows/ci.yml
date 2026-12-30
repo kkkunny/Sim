@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install LLVM 23
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          sudo add-apt-repository -y "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main"
+          sudo apt-get update
+          sudo apt-get install -y llvm-23-dev libllvm23 clang-23
+          sudo ln -sf /usr/bin/llvm-config-23 /usr/local/bin/llvm-config
+          llvm-config --version
+          clang-23 --version
+
+      - name: Configure cgo for LLVM 23
+        run: |
+          {
+            echo "CGO_CFLAGS=$(llvm-config-23 --cflags)"
+            echo "CGO_CXXFLAGS=$(llvm-config-23 --cxxflags | sed 's/-fno-exceptions//g')"
+            echo "CGO_LDFLAGS=$(llvm-config-23 --ldflags --libs)"
+          } >> "$GITHUB_ENV"
+
+      - name: Check formatting
+        run: make fmt-check
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...

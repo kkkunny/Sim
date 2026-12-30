@@ -1,9 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/reader"
+	"github.com/kkkunny/Sim/compiler/report"
 )
 
 func TestParseArgsOptions(t *testing.T) {
@@ -60,7 +71,10 @@ func TestParseArgsOptions(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		stage, opts, args := parseArgs(tt.raw)
+		stage, opts, args, err := parseArgs(tt.raw)
+		if err != nil {
+			t.Fatalf("parseArgs(%v) error: %v", tt.raw, err)
+		}
 		if stage != tt.stage || opts.format != tt.format || opts.output != tt.output || opts.target != tt.target {
 			t.Errorf("parseArgs(%v) = (%q, %+v), want (%q, %+v)", tt.raw, stage, opts, tt.stage, struct {
 				format errorFormat
@@ -77,6 +91,312 @@ func TestParseArgsOptions(t *testing.T) {
 				t.Errorf("parseArgs(%v) args = %v, want %v", tt.raw, args, tt.args)
 				break
 			}
+		}
+	}
+}
+
+func TestParseArgsErrors(t *testing.T) {
+	tests := []struct {
+		raw     []string
+		contain string
+	}{
+		{[]string{}, "missing stage"},
+		{[]string{"--unknown", "lex", "main.sim"}, "unknown option"},
+		{[]string{"--error-format"}, "requires a value"},
+		{[]string{"--error-format=xml", "lex", "main.sim"}, "unknown error format"},
+		{[]string{"--opt=9", "compile", "main.sim"}, "unknown optimization level"},
+		{[]string{"-o"}, "requires a value"},
+		{[]string{"--opt"}, "requires a value"},
+		{[]string{"--target"}, "requires a value"},
+		{[]string{"--cpu"}, "requires a value"},
+		{[]string{"--features"}, "requires a value"},
+	}
+	for _, tt := range tests {
+		_, _, _, err := parseArgs(tt.raw)
+		if err == nil {
+			t.Errorf("parseArgs(%v) unexpectedly succeeded", tt.raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), tt.contain) {
+			t.Errorf("parseArgs(%v) error = %q, want substring %q", tt.raw, err, tt.contain)
+		}
+		var argErr *argError
+		if !errors.As(err, &argErr) || !argErr.showUsage {
+			t.Errorf("parseArgs(%v) error should request usage", tt.raw)
+		}
+	}
+}
+
+func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	code = run(args, &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func writeSim(t *testing.T, dir, name, source string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunUsageAndArgumentErrors(t *testing.T) {
+	dir := t.TempDir()
+	valid := writeSim(t, dir, "main.sim", "fn main() {}\n")
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no args", nil, "missing stage"},
+		{"unknown stage", []string{"frobnicate", valid}, "unknown stage"},
+		{"unknown option", []string{"--bogus", "lex", valid}, "unknown option"},
+		{"bad format", []string{"--error-format", "xml", "lex", valid}, "unknown error format"},
+		{"bad opt", []string{"--opt=4", "compile", valid}, "unknown optimization level"},
+		{"missing value", []string{"--output"}, "requires a value"},
+		{"lex extra args", []string{"lex", valid, valid}, "lex requires exactly one"},
+		{"parse missing arg", []string{"parse"}, "parse requires exactly one"},
+		{"analyze missing arg", []string{"analyze"}, "analyze requires exactly one"},
+		{"codegen extra args", []string{"codegen", valid, valid}, "codegen requires exactly one"},
+		{"compile missing arg", []string{"compile"}, "compile requires exactly one"},
+		{"debug extra args", []string{"debug", valid, valid}, "debug takes at most one"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runCLI(t, tt.args...)
+			if code != exitUsage {
+				t.Fatalf("exit code = %d, want %d\nstderr:\n%s", code, exitUsage, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout should be empty, got %q", stdout)
+			}
+			if !strings.Contains(stderr, tt.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr, tt.want)
+			}
+			if !strings.Contains(stderr, "usage: sim") {
+				t.Fatalf("stderr should include usage:\n%s", stderr)
+			}
+		})
+	}
+}
+
+func TestRunMissingPathDoesNotLoadSiblingSource(t *testing.T) {
+	dir := t.TempDir()
+	writeSim(t, dir, "main.sim", "fn main() {}\n")
+	missing := filepath.Join(dir, "does_not_exist.sim")
+	code, stdout, stderr := runCLI(t, "analyze", missing)
+	if code == exitOK {
+		t.Fatalf("analyze missing path exited 0\nstdout:\n%s", stdout)
+	}
+	if stdout != "" {
+		t.Fatalf("missing path must not dump sibling HIR:\n%s", stdout)
+	}
+	if !strings.Contains(stderr, "does not exist") || !strings.Contains(stderr, missing) {
+		t.Fatalf("stderr = %q, want missing path diagnostic", stderr)
+	}
+}
+
+func TestRunFileAndDirectoryProjectMode(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := writeSim(t, dir, "main.sim", "fn main() {}\n")
+
+	code, stdout, stderr := runCLI(t, "analyze", mainPath)
+	if code != exitOK {
+		t.Fatalf("analyze file exit = %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "fn main") {
+		t.Fatalf("analyze file output missing HIR:\n%s", stdout)
+	}
+
+	code, dirStdout, stderr := runCLI(t, "analyze", dir)
+	if code != exitOK {
+		t.Fatalf("analyze directory exit = %d, stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(dirStdout, "fn main") {
+		t.Fatalf("analyze directory output missing HIR:\n%s", dirStdout)
+	}
+	if dirStdout != stdout {
+		t.Fatalf("file and directory project mode should analyze same package")
+	}
+
+	code, stdout, stderr = runCLI(t, "lex", dir)
+	if code != exitUsage {
+		t.Fatalf("lex directory exit = %d, want %d", code, exitUsage)
+	}
+	if stdout != "" || !strings.Contains(stderr, "regular .sim file") {
+		t.Fatalf("lex directory stdout=%q stderr=%q", stdout, stderr)
+	}
+
+	// A directory ending in .sim is still a directory, not a source file.
+	dirNamedSim := filepath.Join(t.TempDir(), "project.sim")
+	if err := os.MkdirAll(dirNamedSim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr = runCLI(t, "lex", dirNamedSim)
+	if code != exitUsage || !strings.Contains(stderr, "directory") {
+		t.Fatalf("lex directory named .sim: exit=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestRunValidatesRegularSimFile(t *testing.T) {
+	dir := t.TempDir()
+	wrongExt := filepath.Join(dir, "main.txt")
+	if err := os.WriteFile(wrongExt, []byte("fn main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := runCLI(t, "parse", wrongExt)
+	if code != exitUsage || !strings.Contains(stderr, ".sim extension") {
+		t.Fatalf("wrong extension: exit=%d stderr=%q", code, stderr)
+	}
+	code, _, stderr = runCLI(t, "lex", filepath.Join(dir, "missing.sim"))
+	if code != exitUsage || !strings.Contains(stderr, "does not exist") {
+		t.Fatalf("missing source: exit=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestRunJSONDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	path := writeSim(t, dir, "bad.sim", "fn main() {\n    let x: i32 = true\n}\n")
+	code, stdout, stderr := runCLI(t, "--error-format=json", "analyze", path)
+	if code != exitFailure {
+		t.Fatalf("exit code = %d, want %d\nstderr:\n%s", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout should be empty on error, got %q", stdout)
+	}
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		t.Fatalf("missing JSON diagnostics in stderr: %q", stderr)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &decoded); err != nil {
+		t.Fatalf("stderr is not JSON: %v\n%s", err, stderr)
+	}
+	if decoded["severity"] != "error" || decoded["code"] != "type-mismatch" || decoded["category"] != "G2" {
+		t.Fatalf("unexpected JSON diagnostic: %+v", decoded)
+	}
+	if decoded["path"] != path {
+		t.Fatalf("JSON path = %v, want %s", decoded["path"], path)
+	}
+}
+
+func TestPrintDiagnosticsRendersWarningsAndExitZero(t *testing.T) {
+	src := reader.New("warn.sim", []byte("fn main() {}\n"))
+	reporter := report.NewReporter()
+	reporter.Warning(src.Position(0, 2), report.UnusedLocal, "unused test warning")
+
+	var out, errOut bytes.Buffer
+	c := &cli{stdout: &out, stderr: &errOut}
+	if code := c.handleDiagnostics(reporter, formatText); code != exitOK {
+		t.Fatalf("warning-only exit code = %d, want %d\nstderr:\n%s", code, exitOK, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "warning[unused-local]: unused test warning") {
+		t.Fatalf("warning was not rendered:\n%s", errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := c.handleDiagnostics(reporter, formatJSON); code != exitOK {
+		t.Fatalf("warning-only JSON exit code = %d", code)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(errOut.Bytes()), &decoded); err != nil {
+		t.Fatalf("JSON warning output invalid: %v\n%s", err, errOut.String())
+	}
+	if decoded["severity"] != "warning" || decoded["code"] != "unused-local" {
+		t.Fatalf("unexpected warning JSON: %+v", decoded)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestHandleDiagnosticsReturnsFailureOnWriteError(t *testing.T) {
+	src := reader.New("bad.sim", []byte("fn main() {}\n"))
+	reporter := report.NewReporter()
+	reporter.Error(src.Position(0, 2), report.TypeMismatch, "bad")
+	c := &cli{stdout: &bytes.Buffer{}, stderr: failingWriter{}}
+	if code := c.handleDiagnostics(reporter, formatText); code != exitFailure {
+		t.Fatalf("exit code = %d, want %d", code, exitFailure)
+	}
+}
+
+func TestProcessExitCode(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	cmd := exec.Command("sh", "-c", "exit 7")
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("expected ExitError, got %v", err)
+	}
+	if got := processExitCode(exitErr.ProcessState); got != 7 {
+		t.Fatalf("exit code = %d, want 7", got)
+	}
+
+	cmd = exec.Command("sh", "-c", "kill -TERM $$")
+	err = cmd.Run()
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("expected ExitError for signaled process, got %v", err)
+	}
+	if got := processExitCode(exitErr.ProcessState); got != 128+int(syscall.SIGTERM) {
+		t.Fatalf("signal exit code = %d, want %d", got, 128+int(syscall.SIGTERM))
+	}
+}
+
+func TestRunDebugPropagatesChildExitStatus(t *testing.T) {
+	if _, err := compile.LookupLinker(); err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	path := writeSim(t, dir, "exit.sim", `@import(_exit)
+fn c_exit(code: i32) -> unit
+
+fn main() {
+    c_exit(7)
+}
+`)
+	code, _, stderr := runCLI(t, "debug", path)
+	if code != 7 {
+		t.Fatalf("debug exit code = %d, want 7\nstderr:\n%s", code, stderr)
+	}
+}
+
+func TestRunDebugCleansTempDirOnCompileFailure(t *testing.T) {
+	if _, err := compile.LookupLinker(); err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	path := writeSim(t, dir, "broken_link.sim", `@import(no_such_symbol_for_sim_debug_test)
+fn missing() -> i32
+
+fn main() {
+    let x: i32 = missing()
+    x;
+    {}
+}
+`)
+	code, _, stderr := runCLI(t, "debug", path)
+	if code == exitOK {
+		t.Fatalf("debug should fail when linking unresolved symbol")
+	}
+	if !strings.Contains(stderr, "compile failed") {
+		t.Fatalf("stderr should mention compile failure:\n%s", stderr)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "sim-debug-") || strings.HasPrefix(entry.Name(), "sim-compile-") {
+			t.Fatalf("temporary directory leaked after failure: %s", entry.Name())
 		}
 	}
 }

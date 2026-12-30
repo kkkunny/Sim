@@ -28,28 +28,29 @@ type lineMarker struct {
 	multiline bool
 }
 
-func printDiagnostic(w io.Writer, d Diagnostic) {
+func printDiagnostic(w io.Writer, d Diagnostic) error {
+	var b strings.Builder
 	severity := d.Severity
 	if severity == "" {
 		severity = SeverityError
 	}
 	path := sourcePath(d.Position.Source)
 	line, col := d.Position.LineCol()
-	fmt.Fprintf(w, "%s:%d:%d: %s[%s]: %s\n", path, line, col, severity, d.Code, d.Message)
+	fmt.Fprintf(&b, "%s:%d:%d: %s[%s]: %s\n", path, line, col, severity, d.Code, d.Message)
 
 	groups := collectRenderGroups(d)
 	for i, group := range groups {
 		if i > 0 || group.src != d.Position.Source {
 			line, col := group.spans[0].pos.LineCol()
-			fmt.Fprintf(w, "  --> %s:%d:%d\n", group.src.Path(), line, col)
+			fmt.Fprintf(&b, "  --> %s:%d:%d\n", group.src.Path(), line, col)
 		}
-		printRenderGroup(w, group)
+		printRenderGroup(&b, group)
 	}
 	for _, note := range d.Notes {
-		fmt.Fprintf(w, "  = note: %s\n", note)
+		fmt.Fprintf(&b, "  = note: %s\n", note)
 	}
 	for _, help := range d.Helps {
-		fmt.Fprintf(w, "  = help: %s\n", help)
+		fmt.Fprintf(&b, "  = help: %s\n", help)
 	}
 	for _, fix := range d.Fixes {
 		line, col := fix.Position.LineCol()
@@ -58,13 +59,15 @@ func printDiagnostic(w io.Writer, d Diagnostic) {
 			verb = "insert"
 		}
 		if fix.Message != "" {
-			fmt.Fprintf(w, "  = help: %s\n", fix.Message)
+			fmt.Fprintf(&b, "  = help: %s\n", fix.Message)
 		}
-		fmt.Fprintf(w, "  = fix: at %s:%d:%d %s %q\n", sourcePath(fix.Position.Source), line, col, verb, fix.Replacement)
+		fmt.Fprintf(&b, "  = fix: at %s:%d:%d %s %q\n", sourcePath(fix.Position.Source), line, col, verb, fix.Replacement)
 	}
 	if d.Category != "" {
-		fmt.Fprintf(w, "  = category: %s\n", d.Category)
+		fmt.Fprintf(&b, "  = category: %s\n", d.Category)
 	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func collectRenderGroups(d Diagnostic) []*renderGroup {
@@ -94,6 +97,9 @@ func collectRenderGroups(d Diagnostic) []*renderGroup {
 	}
 	primary := d.Position.Source
 	sort.SliceStable(groups, func(i, j int) bool {
+		if groups[i].src == groups[j].src {
+			return false
+		}
 		if groups[i].src == primary {
 			return true
 		}
@@ -164,15 +170,19 @@ func printRenderGroup(w io.Writer, group *renderGroup) {
 			lastText, _ := src.Line(lastLine)
 			lastRel = len(lastText)
 		}
-		markersByLine[lastLine] = append(markersByLine[lastLine], lineMarker{
-			startCol:  0,
-			endCol:    lastRel,
-			message:   span.message,
-			primary:   span.primary,
-			multiline: true,
-		})
-		if lastLine > startLine+1 {
-			multiRanges = append(multiRanges, [2]int{startLine, lastLine})
+		// 跨一行且终止于下一行行首时，最后一行回退到起始行；起始行标记已覆盖到行尾，
+		// 不能再追加第二条标记，否则同一行会渲染出重复的标记行。
+		if lastLine > startLine {
+			markersByLine[lastLine] = append(markersByLine[lastLine], lineMarker{
+				startCol:  0,
+				endCol:    lastRel,
+				message:   span.message,
+				primary:   span.primary,
+				multiline: true,
+			})
+			if lastLine > startLine+1 {
+				multiRanges = append(multiRanges, [2]int{startLine, lastLine})
+			}
 		}
 	}
 

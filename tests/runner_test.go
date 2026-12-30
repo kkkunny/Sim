@@ -2,15 +2,18 @@ package tests
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/config"
@@ -21,8 +24,9 @@ import (
 )
 
 const (
-	spanOpen  = "⟦"
-	spanClose = "⟧"
+	spanOpen    = "⟦"
+	spanClose   = "⟧"
+	execTimeout = 10 * time.Second
 )
 
 type sourceSpan struct {
@@ -38,6 +42,8 @@ type testCase struct {
 	trap       bool
 	codes      []report.Code
 	projectDir string
+	hasOutput  bool
+	output     string
 }
 
 func TestSpec(t *testing.T) {
@@ -68,7 +74,7 @@ func TestSpec(t *testing.T) {
 					}
 					return
 				}
-				if err := compileAndRun(t, session, program); err != nil {
+				if err := compileAndRun(t, session, program, tc); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -179,9 +185,11 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 		if len(fields) == 0 {
 			return testCase{}, fmt.Errorf("empty //@ directive")
 		}
-		switch fields[0] {
+		name := fields[0]
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(directive), name))
+		switch name {
 		case "run":
-			if len(fields) != 1 {
+			if rest != "" {
 				return testCase{}, fmt.Errorf("//@ run does not take arguments")
 			}
 			if tc.run {
@@ -189,7 +197,7 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 			}
 			tc.run = true
 		case "trap":
-			if len(fields) != 1 {
+			if rest != "" {
 				return testCase{}, fmt.Errorf("//@ trap does not take arguments")
 			}
 			if tc.trap {
@@ -197,20 +205,35 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 			}
 			tc.trap = true
 		case "error":
-			if len(fields) != 2 {
+			args := strings.Fields(rest)
+			if len(args) != 1 {
 				return testCase{}, fmt.Errorf("//@ error requires exactly one diagnostic code")
 			}
-			tc.codes = append(tc.codes, report.Code(fields[1]))
+			tc.codes = append(tc.codes, report.Code(args[0]))
 		case "project":
-			if len(fields) != 2 {
+			args := strings.Fields(rest)
+			if len(args) != 1 {
 				return testCase{}, fmt.Errorf("//@ project requires exactly one fixture directory")
 			}
 			if tc.projectDir != "" {
 				return testCase{}, fmt.Errorf("duplicate //@ project")
 			}
-			tc.projectDir = fields[1]
+			tc.projectDir = args[0]
+		case "output":
+			if tc.hasOutput {
+				return testCase{}, fmt.Errorf("duplicate //@ output")
+			}
+			if rest == "" || !strings.HasPrefix(rest, "\"") {
+				return testCase{}, fmt.Errorf("//@ output requires a quoted string literal")
+			}
+			value, err := strconv.Unquote(rest)
+			if err != nil {
+				return testCase{}, fmt.Errorf("invalid //@ output string literal: %v", err)
+			}
+			tc.hasOutput = true
+			tc.output = value
 		default:
-			return testCase{}, fmt.Errorf("unknown directive %q", fields[0])
+			return testCase{}, fmt.Errorf("unknown directive %q", name)
 		}
 	}
 
@@ -219,6 +242,9 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 	}
 	if (tc.run || tc.trap) && len(tc.codes) != 0 {
 		return testCase{}, fmt.Errorf("//@ run/trap cannot be combined with //@ error")
+	}
+	if tc.hasOutput && !tc.run {
+		return testCase{}, fmt.Errorf("//@ output requires //@ run (stdout is only checked for //@ run tests)")
 	}
 	if !tc.run && !tc.trap && len(tc.codes) == 0 {
 		return testCase{}, fmt.Errorf("missing //@ run, //@ trap or //@ error directive")
@@ -340,21 +366,34 @@ func compileTestExecutable(t *testing.T, session *driver.Session, program *hir.P
 	return output, nil
 }
 
-func compileAndRun(t *testing.T, session *driver.Session, program *hir.Program) error {
+func compileAndRun(t *testing.T, session *driver.Session, program *hir.Program, tc testCase) error {
 	t.Helper()
 	output, err := compileTestExecutable(t, session, program)
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(output)
-	out, err := cmd.CombinedOutput()
+	stdout, stderr, err := runExecutable(output)
 	if err != nil {
-		if len(out) != 0 {
-			return fmt.Errorf("run executable: %w\n%s", err, out)
-		}
-		return fmt.Errorf("run executable: %w", err)
+		return fmt.Errorf("run executable: %w\n%s", err, formatOutput(stdout, stderr))
+	}
+	if tc.hasOutput && string(stdout) != tc.output {
+		return fmt.Errorf("stdout mismatch:\ngot:  %q\nwant: %q", string(stdout), tc.output)
 	}
 	return nil
+}
+
+func runExecutable(path string) (stdout, stderr []byte, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return outBuf.Bytes(), errBuf.Bytes(), fmt.Errorf("executable timed out after %s", execTimeout)
+	}
+	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
 func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Program) error {
@@ -363,23 +402,36 @@ func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Pr
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(output)
-	out, err := cmd.CombinedOutput()
+	stdout, stderr, err := runExecutable(output)
 	if err == nil {
-		return fmt.Errorf("expected trap, but executable exited successfully")
+		return fmt.Errorf("expected trap, but executable exited successfully\n%s", formatOutput(stdout, stderr))
 	}
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
-		return fmt.Errorf("run executable: %w", err)
+		return fmt.Errorf("run executable: %w\n%s", err, formatOutput(stdout, stderr))
 	}
 	status, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus)
 	if !ok || !status.Signaled() {
-		if len(out) != 0 {
-			return fmt.Errorf("expected trap signal, got exit status %d\n%s", exitErr.ExitCode(), out)
-		}
-		return fmt.Errorf("expected trap signal, got exit status %d", exitErr.ExitCode())
+		return fmt.Errorf("expected deliberate trap signal (SIGILL or SIGABRT), got exit status %d\n%s",
+			exitErr.ExitCode(), formatOutput(stdout, stderr))
+	}
+	signal := status.Signal()
+	if !isDeliberateTrapSignal(signal) {
+		return fmt.Errorf("expected deliberate trap signal (SIGILL or SIGABRT), got %s\n%s",
+			signal, formatOutput(stdout, stderr))
 	}
 	return nil
+}
+
+// isDeliberateTrapSignal accepts only signals produced by deliberate termination:
+// llvm.trap (SIGILL) and the standard library panic abort (SIGABRT).
+// Crashes such as SIGSEGV/SIGBUS/SIGFPE are test failures, not valid traps.
+func isDeliberateTrapSignal(signal syscall.Signal) bool {
+	return signal == syscall.SIGILL || signal == syscall.SIGABRT
+}
+
+func formatOutput(stdout, stderr []byte) string {
+	return fmt.Sprintf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
 }
 
 func runProjectTest(t *testing.T, testPath string, tc testCase) {
@@ -450,7 +502,7 @@ func runProjectTest(t *testing.T, testPath string, tc testCase) {
 			}
 			return
 		}
-		if err := compileAndRun(t, session, program); err != nil {
+		if err := compileAndRun(t, session, program, tc); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -517,4 +569,68 @@ func formatDiagnostics(diags []report.Diagnostic) string {
 func formatSpan(src *reader.Source, pos reader.Position) string {
 	line, col := pos.LineCol()
 	return fmt.Sprintf("%d:%d [%d,%d)", line, col, pos.Begin, pos.End)
+}
+
+func TestParseTestCaseOutputDirective(t *testing.T) {
+	raw := []byte(`// 测试内容：output directive
+// 期望：capture exact stdout
+//@ run
+//@ output "a\nb\n"
+fn main() {}
+`)
+	tc, err := parseTestCase("ok_output.sim", raw)
+	if err != nil {
+		t.Fatalf("parseTestCase: %v", err)
+	}
+	if !tc.hasOutput || tc.output != "a\nb\n" {
+		t.Fatalf("output directive = (%v, %q), want (true, %q)", tc.hasOutput, tc.output, "a\nb\n")
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "unquoted output",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ run\n//@ output hello\nfn main() {}\n",
+			want: "quoted string literal",
+		},
+		{
+			name: "duplicate output",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ run\n//@ output \"a\"\n//@ output \"b\"\nfn main() {}\n",
+			want: "duplicate //@ output",
+		},
+		{
+			name: "output without run",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ error type-mismatch\n//@ output \"a\"\n",
+			want: "requires //@ run",
+		},
+		{
+			name: "output with trap",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ trap\n//@ output \"a\"\nfn main() {}\n",
+			want: "requires //@ run",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseTestCase("ok_output.sim", []byte(tt.raw))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("parseTestCase error = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsDeliberateTrapSignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGILL, syscall.SIGABRT} {
+		if !isDeliberateTrapSignal(sig) {
+			t.Errorf("%s should be accepted as deliberate trap", sig)
+		}
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGSEGV, syscall.SIGBUS, syscall.SIGFPE, syscall.SIGTERM, syscall.SIGKILL} {
+		if isDeliberateTrapSignal(sig) {
+			t.Errorf("%s must be rejected as non-deliberate crash", sig)
+		}
+	}
 }

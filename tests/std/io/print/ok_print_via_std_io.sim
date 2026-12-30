@@ -1,6 +1,7 @@
 // 测试内容：std::io::print 通过标准库 @import 绑定输出字符串
 // 期望：编译并运行成功
 //@ run
+//@ output "hello world"
 use std::io
 
 fn main() {

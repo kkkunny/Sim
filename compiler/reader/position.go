@@ -10,7 +10,11 @@ type Position struct {
 
 func (p Position) String() string {
 	line, col := p.LineCol()
-	return fmt.Sprintf("%s:%d:%d", p.Source.Path(), line, col)
+	path := "<unknown>"
+	if p.Source != nil {
+		path = p.Source.Path()
+	}
+	return fmt.Sprintf("%s:%d:%d", path, line, col)
 }
 
 func (p Position) LineCol() (line, col int) {

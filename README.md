@@ -41,8 +41,21 @@ go run ./cmd/sim codegen examples/main.sim   # LLVM IR
 go run ./cmd/sim debug   examples/main.sim   # compile and run
 ```
 
-`compile` writes `main.out` in the current working directory. The compiler
-does not generate C; LLVM emits the object directly and the system linker
-driver links it into an executable.
+An existing `.sim` file must be a regular file; its parent directory is used as
+the project root, so sibling files in the same package are loaded as usual.
+For `analyze`, `codegen`, `compile`, and `debug` you can also pass a project
+directory directly. `lex` and `parse` require a single file. Missing paths are
+reported as errors instead of loading a sibling package.
 
-Run tests with `go test ./...`.
+Useful options include `--error-format=json` for one JSON diagnostic per line,
+`-o`/`--output <path>` to choose the compile output, and `--opt`, `--target`,
+`--cpu`, `--features` for backend configuration. Warning-only diagnostics are
+printed without failing the stage; any error exits with status 1, and usage or
+path errors exit with status 2.
+
+`compile` writes `main.out` in the current working directory by default. The
+compiler does not generate C; LLVM emits the object directly and the system
+linker driver links it into an executable.
+
+Run tests with `go test ./...`, or use `make fmt`, `make fmt-check`, and
+`make vet` for formatting and static checks.

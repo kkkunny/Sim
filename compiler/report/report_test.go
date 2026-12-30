@@ -3,6 +3,12 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,7 +35,9 @@ func TestPrintDiagnosticWithLabelsNotesHelpAndFix(t *testing.T) {
 	reporter.Report(diag)
 
 	var out bytes.Buffer
-	reporter.Print(&out)
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
 	want := "test.sim:2:22: error[type-mismatch]: expected type `i32`, found `bool`\n" +
 		"    1 | fn main() {\n" +
 		"    2 |     let x: i32 = 1 + true\n" +
@@ -53,7 +61,9 @@ func TestPrintUnicodeAndTabAlignment(t *testing.T) {
 	reporter.Report(diag)
 
 	var out bytes.Buffer
-	reporter.Print(&out)
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("unexpected output:\n%s", out.String())
@@ -86,7 +96,9 @@ func TestPrintMultiLineSpan(t *testing.T) {
 	reporter.Report(diag)
 
 	var out bytes.Buffer
-	reporter.Print(&out)
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
 	got := out.String()
 	if !strings.Contains(got, "    1 | fn main() {") ||
 		!strings.Contains(got, "    4 | }") ||
@@ -107,7 +119,9 @@ func TestPrintLongLineTruncation(t *testing.T) {
 	reporter.Report(diag)
 
 	var out bytes.Buffer
-	reporter.Print(&out)
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
 	got := out.String()
 	if !strings.Contains(got, "...") {
 		t.Fatalf("expected truncated line with ellipsis:\n%s", got)
@@ -151,29 +165,262 @@ func TestWarningDoesNotCountAsError(t *testing.T) {
 }
 
 func TestCategoryForAllCodes(t *testing.T) {
-	codes := []Code{
-		InvalidUTF8, InvalidCharacter, UnterminatedBlockComment, UnexpectedToken,
-		ExpectedToken, ExpectedSeparator, UnclosedBlock, DuplicateFunction,
-		DuplicateDeclaration, MissingConstInitializer, InvalidGlobalType, InvalidABIType, ConflictingAttributes, ConstEvalError, RecursiveType,
-		InvalidCast, InvalidIndex, InvalidArrayLength, UnknownPath,
-		DependencyCycle, PrivateItem, ImportConflict, DuplicateParameter,
-		MissingMain, InvalidMainSignature, UnknownType, TypeMismatch,
-		ConditionTypeMismatch, OperatorTypeMismatch, AssignmentTypeMismatch,
-		ArgumentTypeMismatch, BreakTypeMismatch, IndexTypeMismatch,
-		IntegerLiteralOutOfRange, InvalidIntegerLiteral, InvalidFloatLiteral,
-		FloatLiteralOutOfRange, InvalidCharLiteral, UnterminatedChar,
-		UnterminatedString, InvalidEscape, UnknownIdentifier, NotCallable,
-		ArgumentCount, ReturnTypeMismatch, TryMismatch, MissingReturn, UnitNotReturnType,
-		ChainedComparison, BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop,
-		UnsupportedForIn, DuplicateLocal, UnusedLocal, InvalidAssignmentTarget,
-		ImmutableAssignment, UnitNotStorable, MissingLetTypeOrValue, MissingZeroValue,
-		DuplicateField, MissingField, UnknownField, PrivateField,
-		InvalidFieldAccess, NotStruct,
+	expected := map[Code]Category{
+		InvalidUTF8: CategoryG1, InvalidCharacter: CategoryG1, UnterminatedBlockComment: CategoryG1,
+		UnexpectedToken: CategoryG1, ExpectedToken: CategoryG1, ExpectedSeparator: CategoryG1,
+		UnclosedBlock: CategoryG1, ChainedComparison: CategoryG1, UnsupportedForIn: CategoryG1,
+		InvalidIntegerLiteral: CategoryG1, InvalidFloatLiteral: CategoryG1, InvalidCharLiteral: CategoryG1,
+		UnterminatedChar: CategoryG1, UnterminatedString: CategoryG1, InvalidEscape: CategoryG1,
+		MissingLetTypeOrValue: CategoryG1, MissingFunctionBody: CategoryG1, MissingTypeBody: CategoryG1,
+
+		TypeMismatch: CategoryG2, ConditionTypeMismatch: CategoryG2, OperatorTypeMismatch: CategoryG2,
+		AssignmentTypeMismatch: CategoryG2, ArgumentTypeMismatch: CategoryG2, BreakTypeMismatch: CategoryG2,
+		IndexTypeMismatch: CategoryG2, IntegerLiteralOutOfRange: CategoryG2, FloatLiteralOutOfRange: CategoryG2,
+		InvalidCast: CategoryG2, InvalidArrayLength: CategoryG2, UnitNotReturnType: CategoryG2,
+		UnitNotStorable: CategoryG2, InvalidIndex: CategoryG2, NotCallable: CategoryG2,
+		ArgumentCount: CategoryG2, InvalidMainSignature: CategoryG2, InvalidVariantPayload: CategoryG2,
+		InvalidDiscriminant: CategoryG2, DiscriminantOutOfRange: CategoryG2, NotEnum: CategoryG2,
+		PatternTypeMismatch: CategoryG2, InvalidTypeArguments: CategoryG2, TypeArgumentInference: CategoryG2,
+		NestedReference: CategoryG2, InvalidDeref: CategoryG2, InvalidSelfReceiver: CategoryG2,
+		InvalidSelfContext: CategoryG2, InvalidGlobalType: CategoryG2, InvalidABIType: CategoryG2,
+
+		DuplicateFunction: CategoryG3, DuplicateDeclaration: CategoryG3, DuplicateParameter: CategoryG3,
+		DuplicateLocal: CategoryG3, DuplicateField: CategoryG3, DuplicateVariant: CategoryG3,
+		DuplicateDiscriminant: CategoryG3, UnusedLocal: CategoryG3, UnusedMustUse: CategoryG3,
+
+		ImmutableAssignment: CategoryG4, ImmutableFieldAssignment: CategoryG4, InvalidAssignmentTarget: CategoryG4,
+		InvalidBorrowPlace: CategoryG4, ImmutableBorrow: CategoryG4, UseAfterMove: CategoryG4,
+		InvalidMove: CategoryG4, BorrowConflict: CategoryG4, CopyDropConflict: CategoryG4,
+
+		ReferenceEscape: CategoryG5,
+
+		VariantArgCount: CategoryG6, PatternArgCount: CategoryG6, InvalidPatternBinding: CategoryG6,
+		NonExhaustiveMatch: CategoryG6,
+
+		ReturnTypeMismatch: CategoryG7, TryMismatch: CategoryG7, MissingReturn: CategoryG7,
+		MissingMain: CategoryG7, BreakOutsideLoop: CategoryG7, InvalidBreakValue: CategoryG7,
+		ContinueOutsideLoop: CategoryG7,
+
+		PrivateItem: CategoryG8, PrivateField: CategoryG8, MissingField: CategoryG8,
+		UnknownField: CategoryG8, InvalidFieldAccess: CategoryG8, NotStruct: CategoryG8,
+
+		MissingZeroValue: CategoryG9,
+
+		MissingTraitItem: CategoryG10, UnknownTraitItem: CategoryG10, TraitSignatureMismatch: CategoryG10,
+		InherentImplForeign: CategoryG10, InvalidInherentItem: CategoryG10, DuplicateInherentItem: CategoryG10,
+		UnknownAssociatedFunction: CategoryG10, MissingTraitImpl: CategoryG10, AssociatedFunctionAsMethod: CategoryG10,
+		InvalidReceiver: CategoryG10, MethodNotFound: CategoryG10, AmbiguousMethod: CategoryG10,
+		UnknownAssociatedItem: CategoryG10, OrphanImpl: CategoryG10, TraitImplConflict: CategoryG10,
+		MissingSupertraitImpl: CategoryG10, NotCopy: CategoryG10,
+
+		RecursiveType: CategoryG11,
+
+		ConstEvalError: CategoryG12, MissingConstInitializer: CategoryG12,
+
+		UnknownPath: CategoryG15, DependencyCycle: CategoryG15, ImportConflict: CategoryG15,
+		UnknownType: CategoryG15, UnknownTrait: CategoryG15, CyclicTrait: CategoryG15,
+		UnknownIdentifier: CategoryG15, UnknownVariant: CategoryG15, UnknownAttribute: CategoryG15,
+		InvalidAttributeArgument: CategoryG15, InvalidAttributeTarget: CategoryG15, ConflictingAttributes: CategoryG15,
 	}
-	for _, code := range codes {
-		if got := CategoryFor(code); got == "" {
-			t.Errorf("code %s has empty category", code)
+
+	declared := declaredCodes(t)
+	if len(declared) != len(expected) {
+		t.Fatalf("declared Code constants = %d, expected table has %d entries", len(declared), len(expected))
+	}
+	for _, code := range declared {
+		want, ok := expected[code]
+		if !ok {
+			t.Errorf("Code constant %q is missing from the expected category table", code)
+			continue
 		}
+		if got := CategoryFor(code); got != want {
+			t.Errorf("CategoryFor(%q) = %q, want %q", code, got, want)
+		}
+		if got, ok := KnownCategoryFor(code); !ok || got != want {
+			t.Errorf("KnownCategoryFor(%q) = (%q, %v), want (%q, true)", code, got, ok, want)
+		}
+	}
+	declaredLookup := declaredSet(declared)
+	for code := range expected {
+		if !declaredLookup[code] {
+			t.Errorf("expected table contains non-constant code %q", code)
+		}
+	}
+	for code := range categoryByCode {
+		if _, ok := expected[code]; !ok {
+			t.Errorf("categoryByCode contains unexpected code %q", code)
+		}
+	}
+
+	// 文档一致性：每个已使用的类别都必须在 docs/guarantees.md 的保证表中定义。
+	doc, err := os.ReadFile("../../docs/guarantees.md")
+	if err != nil {
+		t.Fatalf("read docs/guarantees.md: %v", err)
+	}
+	documented := make(map[Category]bool)
+	for _, line := range strings.Split(string(doc), "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) >= 3 {
+			documented[Category(strings.TrimSpace(fields[1]))] = true
+		}
+	}
+	for _, want := range expected {
+		if !documented[want] {
+			t.Errorf("category %q is not documented in docs/guarantees.md", want)
+		}
+	}
+	if !strings.Contains(string(doc), "| G4 |") || !strings.Contains(string(doc), "`Drop` 类型实现 `Copy`") {
+		t.Error("docs/guarantees.md G4 must describe the Drop/Copy conflict")
+	}
+
+	if _, ok := KnownCategoryFor(Code("not-a-real-code")); ok {
+		t.Error("unknown code must not be reported as known")
+	}
+	if got := CategoryFor(Code("not-a-real-code")); got != FallbackCategory {
+		t.Errorf("CategoryFor(unknown) = %q, want explicit fallback %q", got, FallbackCategory)
+	}
+}
+
+func declaredCodes(t *testing.T) []Code {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "code.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse code.go: %v", err)
+	}
+	var codes []Code
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			valueSpec, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			ident, ok := valueSpec.Type.(*ast.Ident)
+			if !ok || ident.Name != "Code" {
+				continue
+			}
+			for i := range valueSpec.Names {
+				valueIndex := i
+				if valueIndex >= len(valueSpec.Values) {
+					valueIndex = len(valueSpec.Values) - 1
+				}
+				if valueIndex < 0 {
+					t.Fatalf("Code constant %s has no value literal", valueSpec.Names[i].Name)
+				}
+				literal, ok := valueSpec.Values[valueIndex].(*ast.BasicLit)
+				if !ok || literal.Kind != token.STRING {
+					t.Fatalf("Code constant %s value is not a string literal", valueSpec.Names[i].Name)
+				}
+				value, err := strconv.Unquote(literal.Value)
+				if err != nil {
+					t.Fatalf("unquote Code constant %s: %v", valueSpec.Names[i].Name, err)
+				}
+				codes = append(codes, Code(value))
+			}
+		}
+	}
+	if len(codes) == 0 {
+		t.Fatal("found no Code constants in code.go")
+	}
+	return codes
+}
+
+func declaredSet(codes []Code) map[Code]bool {
+	set := make(map[Code]bool, len(codes))
+	for _, code := range codes {
+		set[code] = true
+	}
+	return set
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write failed")
+}
+
+func TestPrintReturnsWriterError(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\n"))
+	reporter := NewReporter()
+	reporter.Error(sourceRange(t, src, "a"), TypeMismatch, "bad")
+	if err := reporter.Print(failingWriter{}); err == nil {
+		t.Fatal("Print should return writer errors")
+	}
+	if err := reporter.PrintJSON(failingWriter{}); err == nil {
+		t.Fatal("PrintJSON should return writer errors")
+	}
+}
+
+func TestRenderMultilineEndingAtNextLineStartDoesNotDuplicateMarker(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\nlet b = 2\n"))
+	// [4,10) 覆盖 "a = 1\n"：起始于第 1 行，终止于第 2 行行首。
+	diag := NewError(src.Position(4, 10), UnclosedBlock, "ends at next line start")
+	reporter := NewReporter()
+	reporter.Report(diag)
+
+	var out bytes.Buffer
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	markerLines := 0
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "      | ") {
+			markerLines++
+		}
+	}
+	if markerLines != 1 {
+		t.Fatalf("expected exactly one marker line, got %d:\n%s", markerLines, out.String())
+	}
+	if !strings.Contains(out.String(), "error[unclosed-block]: ends at next line start") {
+		t.Fatalf("missing diagnostic message:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "      |     ^^^^^") {
+		t.Fatalf("expected one marker covering the first line:\n%s", out.String())
+	}
+}
+
+func TestPrintWarningRendersAndReportsNoError(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\n"))
+	reporter := NewReporter()
+	reporter.Warning(sourceRange(t, src, "a"), UnusedLocal, "unused")
+	var out bytes.Buffer
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	if !strings.Contains(out.String(), "warning[unused-local]: unused") ||
+		!strings.Contains(out.String(), "= category: G3") {
+		t.Fatalf("warning output missing severity/category:\n%s", out.String())
+	}
+	if reporter.HasErrors() {
+		t.Fatal("warning-only reporter must not have errors")
+	}
+}
+
+func TestPrintJSONNormalizesCategoryAndRange(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\n"))
+	var out bytes.Buffer
+	if err := printJSONDiagnostic(&out, Diagnostic{
+		Code:     TypeMismatch,
+		Message:  "bad",
+		Position: reader.Position{Source: src, Begin: 4, End: 100},
+	}); err != nil {
+		t.Fatalf("printJSONDiagnostic: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if decoded["severity"] != "error" || decoded["category"] != "G2" {
+		t.Fatalf("unexpected normalized metadata: %+v", decoded)
+	}
+	location := decoded["range"].(map[string]any)
+	end := location["end"].(map[string]any)
+	if end["offset"] != float64(src.Len()) {
+		t.Fatalf("end offset = %v, want clamped %d", end["offset"], src.Len())
 	}
 }
 

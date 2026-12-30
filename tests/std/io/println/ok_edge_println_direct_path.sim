@@ -1,6 +1,7 @@
 // 测试内容：边界：直接使用完整 std::io::println 路径且多次调用正常
 // 期望：编译并运行成功
 //@ run
+//@ output "a\nb\n"
 fn main() {
     std::io::println("a")
     std::io::println("b")

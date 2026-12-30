@@ -173,10 +173,13 @@ func (m Mark) Changed() bool {
 }
 
 // Print 将全部诊断按源码范围格式化写入 w
-func (r *Reporter) Print(w io.Writer) {
+func (r *Reporter) Print(w io.Writer) error {
 	for _, d := range sortedDiagnostics(r.diagnostics) {
-		printDiagnostic(w, d)
+		if err := printDiagnostic(w, d); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // PrintJSON 以每行一个 JSON 对象的形式输出诊断

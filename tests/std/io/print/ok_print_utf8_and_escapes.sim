@@ -1,0 +1,7 @@
+// 测试内容：std::io::print 按字节原样输出 UTF-8、转义字符且不追加换行
+// 期望：stdout 精确等于指定文本
+//@ run
+//@ output "中文\t\"quoted\"\\line"
+fn main() {
+    std::io::print("中文\t\"quoted\"\\line")
+}

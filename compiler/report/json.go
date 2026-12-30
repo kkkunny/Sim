@@ -45,10 +45,18 @@ type jsonDiagnostic struct {
 }
 
 func printJSONDiagnostic(w io.Writer, d Diagnostic) error {
+	severity := d.Severity
+	if severity == "" {
+		severity = SeverityError
+	}
+	category := d.Category
+	if category == "" {
+		category = CategoryFor(d.Code)
+	}
 	out := jsonDiagnostic{
-		Severity: d.Severity,
+		Severity: severity,
 		Code:     d.Code,
-		Category: d.Category,
+		Category: category,
 		Message:  d.Message,
 		Path:     sourcePath(d.Position.Source),
 		Range:    makeJSONRange(d.Position),
@@ -56,9 +64,6 @@ func printJSONDiagnostic(w io.Writer, d Diagnostic) error {
 		Notes:    append([]string{}, d.Notes...),
 		Helps:    append([]string{}, d.Helps...),
 		Fixes:    make([]jsonFix, 0, len(d.Fixes)),
-	}
-	if out.Severity == "" {
-		out.Severity = SeverityError
 	}
 	for _, label := range d.Labels {
 		out.Labels = append(out.Labels, jsonLabel{
@@ -81,15 +86,17 @@ func printJSONDiagnostic(w io.Writer, d Diagnostic) error {
 }
 
 func makeJSONRange(pos reader.Position) jsonRange {
-	startLine, startCol := pos.LineCol()
+	startOffset, endOffset := pos.Begin, pos.End
+	startLine, startCol := 1, 1
 	endLine, endCol := 1, 1
 	if pos.Source != nil {
-		endLine, endCol = pos.Source.Position(pos.End, pos.End).LineCol()
-	} else {
-		startLine, startCol = pos.LineCol()
+		normalized := pos.Source.Position(pos.Begin, pos.End)
+		startOffset, endOffset = normalized.Begin, normalized.End
+		startLine, startCol = pos.Source.LineCol(startOffset)
+		endLine, endCol = pos.Source.LineCol(endOffset)
 	}
 	return jsonRange{
-		Start: jsonPoint{Offset: pos.Begin, Line: startLine, Column: startCol},
-		End:   jsonPoint{Offset: pos.End, Line: endLine, Column: endCol},
+		Start: jsonPoint{Offset: startOffset, Line: startLine, Column: startCol},
+		End:   jsonPoint{Offset: endOffset, Line: endLine, Column: endCol},
 	}
 }

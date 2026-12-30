@@ -20,11 +20,21 @@ stage with:
 go run ./cmd/sim <stage> <file.sim>
 ```
 
-- `lex` / `parse` / `analyze` / `codegen` — print tokens / AST / HIR / LLVM IR.
-- `compile` — lower to LLVM, emit an object file, link `main.out` in the current
-  working directory (not next to the source).
-- `debug` — compile and run `examples/main.sim` (or the given file) from a
-  temporary directory.
+- `lex` / `parse` — print tokens / AST; the input must be an existing regular
+  `.sim` file.
+- `analyze` / `codegen` — print HIR / LLVM IR; accept either an existing regular
+  `.sim` file (its parent directory is the project root) or a project directory.
+- `compile` — lower to LLVM, emit an object file, link `main.out` (or `--output`)
+  in the current working directory (not next to the source).
+- `debug` — compile and run `examples/main.sim` (or the given file/directory)
+  from a temporary directory.
+
+CLI path validation runs before creating a session: a missing path, a directory
+passed to `lex`/`parse`, or a file without the `.sim` extension is a usage error
+(exit 2) and never falls back to loading a sibling package. Warning-only
+diagnostics are still rendered (text or `--error-format=json`) and exit 0; errors
+exit 1. `debug` propagates the child's exit status and maps signal termination
+to `128+signal` instead of `-1`/255.
 
 After `compile`, run the result with `./main.out`.
 
@@ -89,32 +99,39 @@ clear, orthogonal language and avoid special cases in the compiler.
   library layers return errors/diagnostics instead of exiting. `Reporter.Mark`
   records a diagnostic position so analysis phases can detect whether a nested
   operation added diagnostics. Diagnostics are deduplicated and sorted by
-  source position; `Print` renders text with Unicode/tab-aware snippets, and
-  `PrintJSON` emits one JSON object per diagnostic (`--error-format=json`).
-- `compiler/config` holds compiler constants and `Options`: project root plus
-  target/optimization configuration (`Target{Triple, CPU, Features, OptLevel}`)
-  passed from the CLI through `driver.Session` to compilation.
-- `compiler/lex` recognizes implemented keywords (`fn`, `let`, `mut`) and
-  reserves `true`/`false`; unimplemented keywords remain identifiers. It emits
-  newline/integer tokens, skips nested block comments, and decodes literal
-  tokens (integer/float values, char/string escapes) into `token.Literal`;
-  invalid escapes and char contents are reported during lexing.
+  source position; `Print` renders text with Unicode/tab-aware snippets and
+  returns writer errors, and `PrintJSON` emits one JSON object per diagnostic
+  (`--error-format=json`). Every `Code` maps explicitly to a `CategoryFor`
+  category; unknown codes fall back to the documented `FallbackCategory`.
+- `compiler/config` holds compiler constants and `Options`: project root,
+  embedded/overridable standard-library root (`StdRoot`), automatic prelude
+  package paths (`Prelude`), and target/optimization configuration
+  (`Target{Triple, CPU, Features, OptLevel}`) passed from the CLI through
+  `driver.Session` to compilation.
+- `compiler/lex` recognizes the language keyword set (including `in`, `where`,
+  `self`/`Self`) and reserves `true`/`false`. It emits newline/integer tokens,
+  skips nested block comments, and decodes literal tokens (integer/float
+  values, char/string escapes) into `token.Literal`; invalid escapes and char
+  contents are reported during lexing.
 - `compiler/token` defines token kinds and the decoded `Literal` payload.
 - `compiler/parse` separates statements/declarations with newline or `;`;
   newlines in grouping parentheses are ignored by the parser context, not by a
   global lexer filter. Unary prefix operators bind tighter than `* / %`,
   which bind tighter than `+ -`, which bind tighter than right-associative
-  assignment. The package splits top-level declarations, statements, and
-  expressions into `decl.go`, `stmt.go`, and `expr.go`.
+  assignment. The package splits top-level declarations, statements,
+  expressions, patterns, and impls into `decl.go`, `stmt.go`, `expr.go`,
+  `pattern.go`, and `impl.go`.
 - `compiler/ast` provides the `ast.Walk` visitor over declarations, statements,
   expressions, and type expressions; package discovery and other tooling should
-  use it instead of hand-written traversals.
+  use it instead of hand-written traversals. Match patterns and attributes are
+  not separately visited, and new AST node kinds must be added to `Walk`.
 - `compiler/analyze` checks the function table, requires exactly one `main`,
   resolves local scopes, enforces mutability/type/zero-value rules, and reports
   duplicate or unused locals. Shadows are allowed only in nested scopes.
   `AnalyzePackages` builds per-package exports and returns a `hir.Program`.
   Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
-  `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`).
+  `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`, plus
+  generics, traits/impls, copy/move/borrow, stdlib, and ABI files).
 - `compiler/consteval` is an independent compile-time evaluator over HIR
   expressions: explicit `Evaluator` with step/depth limits, structured
   position-carrying `Error`, local scopes/block/if/cast support, checked
@@ -143,13 +160,22 @@ clear, orthogonal language and avoid special cases in the compiler.
   environment allocation/drop. It emits no user diagnostics (all user-visible
   errors must already be reported by analysis) and verifies the LIR before
   handing it to codegen.
+- `compiler/prelude` provides the compiler-built prelude declarations
+  (`Option`/`Result`/`Ordering` and built-in traits such as `Copy`, `Drop`,
+  operator traits, and `Try`) that bridge compiler builtins to the standard
+  library boundary.
+- `compiler/stdlib` embeds the standard library source tree under `std/`
+  (`prelude`, `io`, `meta`) and exposes it through `stdlib.FS()`; `compiler/load`
+  uses it when `Options.StdRoot` is empty.
 - `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages.
 - `compiler/load` discovers packages under the project root, detects dependency
   cycles, merges per-directory `.sim` files, and returns parsed package inputs
-  in dependency order; dependency collection uses `ast.Walk`.
+  in dependency order; dependency collection uses `ast.Walk`. `Options` keeps
+  `ProjectRoot`, `StdRoot`, and `Prelude` independent.
 - `compiler/driver` owns a `Session` (options + reporter) and is the single
   pipeline used by `cmd/sim` and tests: `ParseSource`, `AnalyzeSource` (single
-  in-memory file), `LoadProgram` (project), and `Compile`.
+  in-memory file), `LoadProgram` (project), and `Compile`. `Session.Options()`
+  carries `StdRoot`/`Prelude`/`Target` through to loading, analysis, and codegen.
 - `compiler/mangle` maps LIR symbol keys to internal LLVM symbol names.
 - `compiler/codegen` consumes only `lir.Program` (never imports `hir`), lowers
   basic blocks/instructions into a caller-owned go-llvm context/module and
@@ -179,7 +205,9 @@ clear, orthogonal language and avoid special cases in the compiler.
 
 ## Testing
 
-Run the full suite with `go test ./...`.
+Run the full suite with `go test ./...`. Formatting/vet helpers are available
+through `make fmt`, `make fmt-check`, and `make vet`; CI runs all three checks
+with LLVM 23 installed.
 
 - Go unit tests beside compiler packages (`compiler/*/*_test.go`) cover internal
   algorithms and invariants.
@@ -191,8 +219,12 @@ Run the full suite with `go test ./...`.
 - Every `.sim` test starts with `// 测试内容：...` and `// 期望：...` comments
   explaining what it checks, followed by `//@` directives:
   - `//@ run` — compilation must succeed and the executable must exit 0.
+  - `//@ output "<Go string literal>"` — with `//@ run` (including project
+    fixtures), require the executable's complete stdout to equal the decoded
+    string literal exactly (for example `//@ output "hello\n"`).
   - `//@ trap` — compilation must succeed and the executable must terminate
-    via a trap signal.
+    via a deliberate trap signal: `SIGILL` from `llvm.trap` or `SIGABRT` from
+    the standard library `panic`; crashes such as `SIGSEGV` are rejected.
   - `//@ error <code>` — compilation must fail with exactly the listed
     diagnostics in order. Use one directive per expected diagnostic.
   - `//@ project <dir>` — compile the project fixture directory `<dir>`
@@ -204,6 +236,7 @@ Run the full suite with `go test ./...`.
   - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips
     them before compilation and checks the exact source span. Use `⟦⟧` for a
     zero-width position such as EOF.
+  - Executed tests are killed after a 10 second timeout.
 - `tests/runner_test.go` auto-discovers `.sim` files and enforces headers,
   filename prefixes, directive/prefix agreement, and per-directory positive,
   negative, and boundary coverage. Extend the runner when a new runtime

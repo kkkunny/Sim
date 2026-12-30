@@ -143,54 +143,165 @@ const (
 	CategoryG15 Category = "G15"
 )
 
-// CategoryFor 返回错误码所属的语言保证类别
+// FallbackCategory 是未登记诊断码的显式兜底类别；新增诊断码时必须同时登记到 categoryByCode。
+const FallbackCategory = CategoryG1
+
+// categoryByCode 是每个诊断码到语言保证类别的唯一映射；G13/G14 尚无对应诊断码。
+var categoryByCode = map[Code]Category{
+	// G1：词法/语法错误
+	InvalidUTF8:              CategoryG1,
+	InvalidCharacter:         CategoryG1,
+	UnterminatedBlockComment: CategoryG1,
+	UnexpectedToken:          CategoryG1,
+	ExpectedToken:            CategoryG1,
+	ExpectedSeparator:        CategoryG1,
+	UnclosedBlock:            CategoryG1,
+	ChainedComparison:        CategoryG1,
+	UnsupportedForIn:         CategoryG1,
+	InvalidIntegerLiteral:    CategoryG1,
+	InvalidFloatLiteral:      CategoryG1,
+	InvalidCharLiteral:       CategoryG1,
+	UnterminatedChar:         CategoryG1,
+	UnterminatedString:       CategoryG1,
+	InvalidEscape:            CategoryG1,
+	MissingLetTypeOrValue:    CategoryG1,
+	MissingFunctionBody:      CategoryG1,
+	MissingTypeBody:          CategoryG1,
+
+	// G2：类型错误
+	TypeMismatch:             CategoryG2,
+	ConditionTypeMismatch:    CategoryG2,
+	OperatorTypeMismatch:     CategoryG2,
+	AssignmentTypeMismatch:   CategoryG2,
+	ArgumentTypeMismatch:     CategoryG2,
+	BreakTypeMismatch:        CategoryG2,
+	IndexTypeMismatch:        CategoryG2,
+	IntegerLiteralOutOfRange: CategoryG2,
+	FloatLiteralOutOfRange:   CategoryG2,
+	InvalidCast:              CategoryG2,
+	InvalidArrayLength:       CategoryG2,
+	UnitNotReturnType:        CategoryG2,
+	UnitNotStorable:          CategoryG2,
+	InvalidIndex:             CategoryG2,
+	NotCallable:              CategoryG2,
+	ArgumentCount:            CategoryG2,
+	InvalidMainSignature:     CategoryG2,
+	InvalidVariantPayload:    CategoryG2,
+	InvalidDiscriminant:      CategoryG2,
+	DiscriminantOutOfRange:   CategoryG2,
+	NotEnum:                  CategoryG2,
+	PatternTypeMismatch:      CategoryG2,
+	InvalidTypeArguments:     CategoryG2,
+	TypeArgumentInference:    CategoryG2,
+	NestedReference:          CategoryG2,
+	InvalidDeref:             CategoryG2,
+	InvalidSelfReceiver:      CategoryG2,
+	InvalidSelfContext:       CategoryG2,
+	InvalidGlobalType:        CategoryG2,
+	InvalidABIType:           CategoryG2,
+
+	// G3：重复声明与未使用
+	DuplicateFunction:     CategoryG3,
+	DuplicateDeclaration:  CategoryG3,
+	DuplicateParameter:    CategoryG3,
+	DuplicateLocal:        CategoryG3,
+	DuplicateField:        CategoryG3,
+	DuplicateVariant:      CategoryG3,
+	DuplicateDiscriminant: CategoryG3,
+	UnusedLocal:           CategoryG3,
+	UnusedMustUse:         CategoryG3,
+
+	// G4：所有权错误（含 Drop 类型实现 Copy）
+	ImmutableAssignment:      CategoryG4,
+	ImmutableFieldAssignment: CategoryG4,
+	InvalidAssignmentTarget:  CategoryG4,
+	InvalidBorrowPlace:       CategoryG4,
+	ImmutableBorrow:          CategoryG4,
+	UseAfterMove:             CategoryG4,
+	InvalidMove:              CategoryG4,
+	BorrowConflict:           CategoryG4,
+	CopyDropConflict:         CategoryG4,
+
+	// G5：引用逃逸
+	ReferenceEscape: CategoryG5,
+
+	// G6：match 穷尽性与模式
+	VariantArgCount:       CategoryG6,
+	PatternArgCount:       CategoryG6,
+	InvalidPatternBinding: CategoryG6,
+	NonExhaustiveMatch:    CategoryG6,
+
+	// G7：控制流与返回
+	ReturnTypeMismatch:  CategoryG7,
+	TryMismatch:         CategoryG7,
+	MissingReturn:       CategoryG7,
+	MissingMain:         CategoryG7,
+	BreakOutsideLoop:    CategoryG7,
+	InvalidBreakValue:   CategoryG7,
+	ContinueOutsideLoop: CategoryG7,
+
+	// G8：结构体字段与可见性
+	PrivateItem:        CategoryG8,
+	PrivateField:       CategoryG8,
+	MissingField:       CategoryG8,
+	UnknownField:       CategoryG8,
+	InvalidFieldAccess: CategoryG8,
+	NotStruct:          CategoryG8,
+
+	// G9：零值
+	MissingZeroValue: CategoryG9,
+
+	// G10：trait/impl 违规
+	MissingTraitItem:           CategoryG10,
+	UnknownTraitItem:           CategoryG10,
+	TraitSignatureMismatch:     CategoryG10,
+	InherentImplForeign:        CategoryG10,
+	InvalidInherentItem:        CategoryG10,
+	DuplicateInherentItem:      CategoryG10,
+	UnknownAssociatedFunction:  CategoryG10,
+	MissingTraitImpl:           CategoryG10,
+	AssociatedFunctionAsMethod: CategoryG10,
+	InvalidReceiver:            CategoryG10,
+	MethodNotFound:             CategoryG10,
+	AmbiguousMethod:            CategoryG10,
+	UnknownAssociatedItem:      CategoryG10,
+	OrphanImpl:                 CategoryG10,
+	TraitImplConflict:          CategoryG10,
+	MissingSupertraitImpl:      CategoryG10,
+	NotCopy:                    CategoryG10,
+
+	// G11：递归类型
+	RecursiveType: CategoryG11,
+
+	// G12：编译期求值
+	ConstEvalError:          CategoryG12,
+	MissingConstInitializer: CategoryG12,
+
+	// G15：包、名字与属性
+	UnknownPath:              CategoryG15,
+	DependencyCycle:          CategoryG15,
+	ImportConflict:           CategoryG15,
+	UnknownType:              CategoryG15,
+	UnknownTrait:             CategoryG15,
+	CyclicTrait:              CategoryG15,
+	UnknownIdentifier:        CategoryG15,
+	UnknownVariant:           CategoryG15,
+	UnknownAttribute:         CategoryG15,
+	InvalidAttributeArgument: CategoryG15,
+	InvalidAttributeTarget:   CategoryG15,
+	ConflictingAttributes:    CategoryG15,
+}
+
+// KnownCategoryFor 返回错误码的登记类别，并报告该错误码是否已登记。
+func KnownCategoryFor(code Code) (Category, bool) {
+	category, ok := categoryByCode[code]
+	return category, ok
+}
+
+// CategoryFor 返回错误码所属的语言保证类别；未登记错误码回退到 FallbackCategory。
 func CategoryFor(code Code) Category {
-	switch code {
-	case InvalidUTF8, InvalidCharacter, UnterminatedBlockComment,
-		UnexpectedToken, ExpectedToken, ExpectedSeparator, UnclosedBlock,
-		ChainedComparison, UnsupportedForIn,
-		InvalidIntegerLiteral, InvalidFloatLiteral, InvalidCharLiteral,
-		UnterminatedChar, UnterminatedString, InvalidEscape,
-		MissingLetTypeOrValue, MissingFunctionBody, MissingTypeBody:
-		return CategoryG1
-	case TypeMismatch, ConditionTypeMismatch, OperatorTypeMismatch,
-		AssignmentTypeMismatch, ArgumentTypeMismatch, BreakTypeMismatch,
-		IndexTypeMismatch, IntegerLiteralOutOfRange, FloatLiteralOutOfRange,
-		InvalidCast, InvalidArrayLength, UnitNotReturnType, UnitNotStorable,
-		InvalidIndex, NotCallable, ArgumentCount, InvalidMainSignature,
-		InvalidVariantPayload, InvalidDiscriminant, DiscriminantOutOfRange, NotEnum,
-		PatternTypeMismatch, InvalidTypeArguments, TypeArgumentInference, NestedReference,
-		InvalidDeref, InvalidSelfReceiver, InvalidSelfContext, InvalidGlobalType, InvalidABIType:
-		return CategoryG2
-	case DuplicateFunction, DuplicateDeclaration, DuplicateParameter,
-		DuplicateLocal, DuplicateField, DuplicateVariant, DuplicateDiscriminant, UnusedLocal, UnusedMustUse:
-		return CategoryG3
-	case VariantArgCount, PatternArgCount, InvalidPatternBinding, NonExhaustiveMatch:
-		return CategoryG6
-	case ImmutableAssignment, ImmutableFieldAssignment, InvalidAssignmentTarget,
-		InvalidBorrowPlace, ImmutableBorrow, UseAfterMove, InvalidMove, BorrowConflict:
-		return CategoryG4
-	case ReturnTypeMismatch, TryMismatch, MissingReturn, MissingMain,
-		BreakOutsideLoop, InvalidBreakValue, ContinueOutsideLoop:
-		return CategoryG7
-	case PrivateItem, PrivateField, MissingField, UnknownField,
-		InvalidFieldAccess, NotStruct:
-		return CategoryG8
-	case MissingTraitItem, UnknownTraitItem, TraitSignatureMismatch, InherentImplForeign, InvalidInherentItem, DuplicateInherentItem, UnknownAssociatedFunction, MissingTraitImpl, AssociatedFunctionAsMethod, InvalidReceiver, MethodNotFound, AmbiguousMethod, UnknownAssociatedItem, OrphanImpl, TraitImplConflict, MissingSupertraitImpl, NotCopy, CopyDropConflict:
-		return CategoryG10
-	case MissingZeroValue:
-		return CategoryG9
-	case ReferenceEscape:
-		return CategoryG5
-	case RecursiveType:
-		return CategoryG11
-	case ConstEvalError, MissingConstInitializer:
-		return CategoryG12
-	case UnknownPath, DependencyCycle, ImportConflict,
-		UnknownType, UnknownTrait, CyclicTrait, UnknownIdentifier, UnknownVariant,
-		UnknownAttribute, InvalidAttributeArgument, InvalidAttributeTarget, ConflictingAttributes:
-		return CategoryG15
-	default:
-		return CategoryG1
+	if category, ok := KnownCategoryFor(code); ok {
+		return category
 	}
+	return FallbackCategory
 }

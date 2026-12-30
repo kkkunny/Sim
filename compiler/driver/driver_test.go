@@ -1,0 +1,151 @@
+package driver_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/kkkunny/Sim/compiler/compile"
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
+)
+
+func TestSessionOptionsAndReporter(t *testing.T) {
+	opts := config.Options{
+		ProjectRoot: "/project",
+		StdRoot:     "/std",
+		Prelude:     []string{"std/prelude"},
+		Target:      config.Target{Triple: "x86_64-unknown-linux-gnu", OptLevel: config.OptLess},
+	}
+	session := driver.New(opts)
+	if session.Reporter() == nil {
+		t.Fatal("Reporter is nil")
+	}
+	if len(session.Reporter().Diagnostics()) != 0 || session.Reporter().HasErrors() {
+		t.Fatalf("new reporter should be empty: %+v", session.Reporter().Diagnostics())
+	}
+	got := session.Options()
+	if got.ProjectRoot != opts.ProjectRoot || got.StdRoot != opts.StdRoot ||
+		len(got.Prelude) != 1 || got.Prelude[0] != opts.Prelude[0] || got.Target != opts.Target {
+		t.Fatalf("Options = %+v, want %+v", got, opts)
+	}
+}
+
+func TestParseSource(t *testing.T) {
+	session := driver.New(config.Options{})
+	file := session.ParseSource("test.sim", []byte("fn main() {}\n"))
+	if file == nil || len(file.Decls) != 1 {
+		t.Fatalf("ParseSource returned %+v", file)
+	}
+	if len(session.Reporter().Diagnostics()) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", session.Reporter().Diagnostics())
+	}
+
+	bad := driver.New(config.Options{})
+	bad.ParseSource("bad.sim", []byte("fn main( {\n"))
+	if !bad.Reporter().HasErrors() {
+		t.Fatal("ParseSource should report syntax errors")
+	}
+}
+
+func TestAnalyzeSource(t *testing.T) {
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("test.sim", []byte("fn main() {}\n"))
+	if program == nil {
+		t.Fatalf("AnalyzeSource failed: %+v", session.Reporter().Diagnostics())
+	}
+	if program.Main == nil {
+		t.Fatal("AnalyzeSource program has no Main")
+	}
+	if len(session.Reporter().Diagnostics()) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", session.Reporter().Diagnostics())
+	}
+
+	bad := driver.New(config.Options{})
+	program = bad.AnalyzeSource("bad.sim", []byte("fn main() { missing_name }\n"))
+	if program != nil {
+		t.Fatal("AnalyzeSource should return nil on errors")
+	}
+	if !bad.Reporter().HasErrors() {
+		t.Fatal("AnalyzeSource should report semantic errors")
+	}
+}
+
+func TestLoadProgramProjectRootAndOptions(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "lib", "lib.sim"), []byte("pub fn value() -> i32 { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.sim"), []byte("fn main() {\n    let x: i32 = lib::value()\n    x;\n    {}\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := driver.New(config.Options{ProjectRoot: root})
+	program := session.LoadProgram()
+	if program == nil {
+		t.Fatalf("LoadProgram failed: %+v", session.Reporter().Diagnostics())
+	}
+	if program.Main == nil {
+		t.Fatal("LoadProgram program has no Main")
+	}
+	seenLib := false
+	for _, pkg := range program.Packages {
+		if pkg.Path == "lib" {
+			seenLib = true
+		}
+	}
+	if !seenLib {
+		t.Fatalf("LoadProgram packages = %+v, missing lib package", program.Packages)
+	}
+
+	empty := driver.New(config.Options{ProjectRoot: t.TempDir()})
+	if program := empty.LoadProgram(); program != nil {
+		t.Fatal("LoadProgram should fail for empty project")
+	}
+	if !empty.Reporter().HasErrors() {
+		t.Fatal("LoadProgram should report diagnostics for empty project")
+	}
+}
+
+func TestLoadProgramUsesConfiguredStdRootAndPrelude(t *testing.T) {
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "main.sim"), []byte("use std::custom\nfn main() {\n    let x: i32 = custom::value()\n    x;\n    {}\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(stdRoot, "custom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stdRoot, "custom", "lib.sim"), []byte("pub fn value() -> i32 { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := driver.New(config.Options{
+		ProjectRoot: project,
+		StdRoot:     stdRoot,
+		Prelude:     []string{"std/custom"},
+	})
+	if program := session.LoadProgram(); program == nil {
+		t.Fatalf("LoadProgram failed: %+v", session.Reporter().Diagnostics())
+	}
+}
+
+func TestCompile(t *testing.T) {
+	if _, err := compile.LookupLinker(); err != nil {
+		t.Skip(err)
+	}
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("test.sim", []byte("fn main() {}\n"))
+	if program == nil {
+		t.Fatalf("AnalyzeSource failed: %+v", session.Reporter().Diagnostics())
+	}
+	output := filepath.Join(t.TempDir(), "main.out")
+	if err := session.Compile(program, output); err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if err := exec.Command(output).Run(); err != nil {
+		t.Fatalf("run compiled executable: %v", err)
+	}
+}

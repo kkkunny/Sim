@@ -1,0 +1,9 @@
+// 测试内容：std::io::println 保持输出顺序并为每次调用追加换行
+// 期望：每行输出按调用顺序且行尾换行
+//@ run
+//@ output "第一行\n\n第三行\n"
+fn main() {
+    std::io::println("第一行")
+    std::io::println("")
+    std::io::println("第三行")
+}
