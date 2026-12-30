@@ -1,0 +1,11 @@
+// 测试内容：泛型实参中的引用元组类型不会被误判为 const 表达式，引用实参报 reference-escape
+// 期望：编译错误 reference-escape，位置覆盖元组中的引用类型
+//@ error reference-escape
+type Pair<T, U> struct {
+    pub first: T,
+    pub second: U,
+}
+
+type X = Pair::<(⟦&i32⟧, &i32), i32>
+
+fn main() {}

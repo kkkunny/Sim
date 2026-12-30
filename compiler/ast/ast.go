@@ -190,11 +190,7 @@ func (d *UseDecl) DeclName() token.Token {
 func (d *UseDecl) Position() reader.Position {
 	end := d.Path[len(d.Path)-1].Pos
 	if d.As.Kind == token.As {
-		if d.Glob {
-			end = d.Alias.Pos
-		} else {
-			end = d.Alias.Pos
-		}
+		end = d.Alias.Pos
 	}
 	return reader.Mix(d.Use.Pos, end)
 }
@@ -812,11 +808,7 @@ type ForExpr struct {
 func (*ForExpr) exprNode() {}
 
 func (e *ForExpr) Position() reader.Position {
-	end := e.Body.Position()
-	if e.Cond != nil || e.Iter != nil {
-		end = e.Body.Position()
-	}
-	return reader.Mix(e.For.Pos, end)
+	return reader.Mix(e.For.Pos, e.Body.Position())
 }
 
 type MatchArm struct {
@@ -979,10 +971,11 @@ type StructFieldInit struct {
 }
 
 type StructLit struct {
-	Path   []token.Token
-	LBrace token.Token
-	Fields []*StructFieldInit
-	RBrace token.Token
+	Path     []token.Token
+	TypeArgs []TypeExpr
+	LBrace   token.Token
+	Fields   []*StructFieldInit
+	RBrace   token.Token
 }
 
 func (*StructLit) exprNode() {}

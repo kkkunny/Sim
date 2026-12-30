@@ -161,6 +161,84 @@ func TestUnterminatedBlockComment(t *testing.T) {
 	}
 }
 
+func TestUnterminatedBlockCommentScanTerminates(t *testing.T) {
+	source := "fn /* outer\nstill open"
+	src := reader.New("test.sim", []byte(source))
+	reporter := report.NewReporter()
+	lexer := lex.New(src, reporter)
+	var tokens []token.Token
+	for i := 0; i < 5; i++ {
+		tok := lexer.Scan()
+		tokens = append(tokens, tok)
+		if tok.Kind == token.Eof {
+			break
+		}
+	}
+	if len(tokens) != 3 || tokens[0].Kind != token.Fn ||
+		tokens[1].Kind != token.Illegal || tokens[2].Kind != token.Eof {
+		t.Fatalf("tokens = %+v, want fn, illegal, eof", tokens)
+	}
+	if tokens[1].Pos.Begin != 3 || tokens[1].Pos.End != len(source) {
+		t.Fatalf("illegal token span = [%d,%d), want [3,%d)", tokens[1].Pos.Begin, tokens[1].Pos.End, len(source))
+	}
+	diags := reporter.Diagnostics()
+	if len(diags) != 1 || diags[0].Code != report.UnterminatedBlockComment {
+		t.Fatalf("diagnostics = %+v", diags)
+	}
+	if eof := lexer.Scan(); eof.Kind != token.Eof {
+		t.Fatalf("scan after eof = %+v", eof)
+	}
+}
+
+func TestLineContinuationTokens(t *testing.T) {
+	continuations := []string{
+		"+", "-", "*", "/", "%", "&", "|", "^", "<<",
+		"==", "!=", "<", "<=", ">=", "&&", "||",
+		"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+		",", "::", "->", "=>", "!",
+	}
+	for _, op := range continuations {
+		source := "a " + op + "\nident"
+		tokens, diags := scan(source)
+		if len(diags) != 0 {
+			t.Fatalf("%q: unexpected diagnostics: %+v", source, diags)
+		}
+		for _, tok := range tokens {
+			if tok.Kind == token.Newline {
+				t.Fatalf("%q: emitted newline in tokens %+v", source, tokens)
+			}
+		}
+		if len(tokens) < 2 || tokens[len(tokens)-1].Kind != token.Ident {
+			t.Fatalf("%q: tokens = %+v, want trailing identifier", source, tokens)
+		}
+	}
+	questionContinuations := []string{"a?\n.b", "a?\n+ b", "a?\n::b", "a?\n[0]", "a?\n? b"}
+	for _, source := range questionContinuations {
+		tokens, diags := scan(source)
+		if len(diags) != 0 {
+			t.Fatalf("%q: unexpected diagnostics: %+v", source, diags)
+		}
+		for _, tok := range tokens {
+			if tok.Kind == token.Newline {
+				t.Fatalf("%q: emitted newline in tokens %+v", source, tokens)
+			}
+		}
+	}
+	tokens, diags := scan("a?\nreturn")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	foundNewline := false
+	for _, tok := range tokens {
+		if tok.Kind == token.Newline {
+			foundNewline = true
+		}
+	}
+	if !foundNewline {
+		t.Fatalf("`?` followed by statement keyword should keep newline: %+v", tokens)
+	}
+}
+
 func TestInvalidCharacters(t *testing.T) {
 	for _, source := range []string{"fn #", "fn 名称", "fn \x00"} {
 		tokens, diags := scan(source)

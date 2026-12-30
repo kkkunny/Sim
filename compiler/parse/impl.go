@@ -40,14 +40,11 @@ func (p *Parser) parseImpl() *ast.ImplDecl {
 	} else {
 		impl.Target = first
 	}
-	p.skipNewlinesIfNext(token.Where)
-	impl.Where = p.parseWhereClause()
-	if p.failed {
+	where, ok := p.parseWhereBeforeBody()
+	if !ok {
 		return nil
 	}
-	if len(impl.Where) > 0 {
-		p.skipNewlinesIfNext(token.LBrace)
-	}
+	impl.Where = where
 	lbrace := p.expect(token.LBrace, "`{`")
 	if p.failed {
 		return nil
@@ -131,17 +128,8 @@ func (p *Parser) parseImplAssocType() *ast.ImplAssocType {
 }
 
 func (p *Parser) parseImplConst() *ast.ImplConst {
-	constTok := p.expect(token.Const, "`const`")
-	name := p.expect(token.Ident, "associated constant name")
-	if p.failed {
-		return nil
-	}
-	colon := p.expect(token.Colon, "`:`")
-	if p.failed {
-		return nil
-	}
-	constType := p.parseType()
-	if p.failed {
+	constTok, name, colon, constType, ok := p.parseConstSignature("associated constant name")
+	if !ok {
 		return nil
 	}
 	assign := p.expect(token.Assign, "`=`")

@@ -1,0 +1,16 @@
+fn pick<T>() -> i32 {
+    return 5
+}
+
+fn compute() -> i32 {
+    return pick::<lib::Payload>()
+}
+
+fn main() {
+    let value: i32 = compute()
+    if value != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

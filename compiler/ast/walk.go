@@ -8,6 +8,9 @@ type Visitor struct {
 	Stmt     func(Stmt)
 	Expr     func(Expr)
 	TypeExpr func(TypeExpr)
+	Pattern  func(Pattern)
+	TraitRef func(*TraitRef)
+	Attr     func(*Attr)
 }
 
 // Walk 按前序遍历 file 中的全部声明与嵌套节点
@@ -32,55 +35,42 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d == nil {
 			return
 		}
-		for _, param := range d.Params {
-			if param != nil {
-				walkType(param.Type, visitor)
-			}
-		}
-		if d.Result != nil {
-			walkType(d.Result, visitor)
-		}
-		walkBlock(d.Body, visitor)
+		walkAttrs(d.Attrs, visitor)
+		walkFnDecl(d, visitor, false)
 	case *ConstDecl:
 		if d == nil {
 			return
 		}
+		walkAttrs(d.Attrs, visitor)
 		walkType(d.Type, visitor)
-		if d.Value != nil {
-			walkExpr(d.Value, visitor)
-		}
+		walkExpr(d.Value, visitor)
 	case *LetDecl:
 		if d == nil {
 			return
 		}
+		walkAttrs(d.Attrs, visitor)
 		walkType(d.Type, visitor)
-		if d.Value != nil {
-			walkExpr(d.Value, visitor)
-		}
+		walkExpr(d.Value, visitor)
 	case *UseDecl:
+		if d != nil {
+			walkAttrs(d.Attrs, visitor)
+		}
 	case *ImplDecl:
 		if d == nil {
 			return
 		}
-		if d.Trait != nil {
-			for _, arg := range d.Trait.Args {
-				walkType(arg, visitor)
-			}
-		}
+		walkAttrs(d.Attrs, visitor)
+		walkTypeParams(d.TypeParams, visitor)
+		walkTraitRef(d.Trait, visitor)
 		walkType(d.Target, visitor)
+		walkConstraints(d.Where, visitor)
 		for _, item := range d.Items {
 			switch it := item.(type) {
 			case *ImplFn:
 				if it == nil || it.Decl == nil {
 					continue
 				}
-				for _, param := range it.Decl.Params {
-					if param != nil {
-						walkType(param.Type, visitor)
-					}
-				}
-				walkType(it.Decl.Result, visitor)
-				walkBlock(it.Decl.Body, visitor)
+				walkFnDecl(it.Decl, visitor, true)
 			case *ImplAssocType:
 				if it != nil {
 					walkType(it.Value, visitor)
@@ -98,32 +88,25 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d == nil {
 			return
 		}
+		walkAttrs(d.Attrs, visitor)
+		walkTypeParams(d.TypeParams, visitor)
 		for _, bound := range d.Supertraits {
-			for _, arg := range bound.Args {
-				walkType(arg, visitor)
-			}
+			walkTraitRef(bound, visitor)
 		}
+		walkConstraints(d.Where, visitor)
 		for _, item := range d.Items {
 			switch it := item.(type) {
 			case *TraitMethod:
 				if it == nil || it.Decl == nil {
 					continue
 				}
-				for _, param := range it.Decl.Params {
-					if param != nil {
-						walkType(param.Type, visitor)
-					}
-				}
-				walkType(it.Decl.Result, visitor)
-				walkBlock(it.Decl.Body, visitor)
+				walkFnDecl(it.Decl, visitor, true)
 			case *TraitAssocType:
 				if it == nil {
 					continue
 				}
 				for _, bound := range it.Bounds {
-					for _, arg := range bound.Args {
-						walkType(arg, visitor)
-					}
+					walkTraitRef(bound, visitor)
 				}
 			case *TraitConst:
 				if it == nil {
@@ -139,6 +122,9 @@ func walkDecl(decl Decl, visitor Visitor) {
 		if d == nil {
 			return
 		}
+		walkAttrs(d.Attrs, visitor)
+		walkTypeParams(d.TypeParams, visitor)
+		walkConstraints(d.Where, visitor)
 		if d.Struct != nil {
 			for _, field := range d.Struct.Fields {
 				if field != nil {
@@ -156,6 +142,72 @@ func walkDecl(decl Decl, visitor Visitor) {
 		walkType(d.Underlying, visitor)
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported declaration %T", decl))
+	}
+}
+
+func walkFnDecl(d *FnDecl, visitor Visitor, emitDecl bool) {
+	if d == nil {
+		return
+	}
+	if emitDecl && visitor.Decl != nil {
+		visitor.Decl(d)
+	}
+	walkAttrs(d.Attrs, visitor)
+	walkTypeParams(d.TypeParams, visitor)
+	for _, param := range d.Params {
+		if param != nil {
+			walkType(param.Type, visitor)
+		}
+	}
+	walkType(d.Result, visitor)
+	walkConstraints(d.Where, visitor)
+	walkBlock(d.Body, visitor)
+}
+
+func walkAttrs(attrs []*Attr, visitor Visitor) {
+	for _, attr := range attrs {
+		if attr == nil {
+			continue
+		}
+		if visitor.Attr != nil {
+			visitor.Attr(attr)
+		}
+	}
+}
+
+func walkTypeParams(params []*TypeParam, visitor Visitor) {
+	for _, param := range params {
+		if param == nil {
+			continue
+		}
+		walkType(param.Type, visitor)
+		for _, bound := range param.Bounds {
+			walkTraitRef(bound, visitor)
+		}
+	}
+}
+
+func walkConstraints(constraints []*Constraint, visitor Visitor) {
+	for _, constraint := range constraints {
+		if constraint == nil {
+			continue
+		}
+		walkType(constraint.Type, visitor)
+		for _, bound := range constraint.Bounds {
+			walkTraitRef(bound, visitor)
+		}
+	}
+}
+
+func walkTraitRef(ref *TraitRef, visitor Visitor) {
+	if ref == nil {
+		return
+	}
+	if visitor.TraitRef != nil {
+		visitor.TraitRef(ref)
+	}
+	for _, arg := range ref.Args {
+		walkType(arg, visitor)
 	}
 }
 
@@ -184,23 +236,19 @@ func walkStmt(stmt Stmt, visitor Visitor) {
 		if s == nil {
 			return
 		}
-		if s.Type != nil {
-			walkType(s.Type, visitor)
-		}
-		if s.Value != nil {
-			walkExpr(s.Value, visitor)
-		}
+		walkType(s.Type, visitor)
+		walkExpr(s.Value, visitor)
 	case *BreakStmt:
-		if s != nil && s.Value != nil {
+		if s != nil {
 			walkExpr(s.Value, visitor)
 		}
 	case *ContinueStmt:
 	case *ReturnStmt:
-		if s != nil && s.Value != nil {
+		if s != nil {
 			walkExpr(s.Value, visitor)
 		}
 	case *ExprStmt:
-		if s != nil && s.Value != nil {
+		if s != nil {
 			walkExpr(s.Value, visitor)
 		}
 	default:
@@ -239,12 +287,8 @@ func walkType(t TypeExpr, visitor Visitor) {
 		if typ == nil {
 			return
 		}
-		if typ.Length != nil {
-			walkExpr(typ.Length, visitor)
-		}
-		if typ.Elem != nil {
-			walkType(typ.Elem, visitor)
-		}
+		walkExpr(typ.Length, visitor)
+		walkType(typ.Elem, visitor)
 	case *TupleType:
 		if typ == nil {
 			return
@@ -261,7 +305,7 @@ func walkType(t TypeExpr, visitor Visitor) {
 		}
 		walkType(typ.Result, visitor)
 	case *ConstArgExpr:
-		if typ != nil && typ.Value != nil {
+		if typ != nil {
 			walkExpr(typ.Value, visitor)
 		}
 	default:
@@ -279,6 +323,11 @@ func walkExpr(expr Expr, visitor Visitor) {
 	switch e := expr.(type) {
 	case *IdentExpr:
 	case *PathExpr:
+		if e != nil {
+			for _, arg := range e.TypeArgs {
+				walkType(arg, visitor)
+			}
+		}
 	case *IntegerLit:
 	case *FloatLit:
 	case *CharLit:
@@ -288,60 +337,39 @@ func walkExpr(expr Expr, visitor Visitor) {
 		if e == nil {
 			return
 		}
-		if e.Callee != nil {
-			walkExpr(e.Callee, visitor)
+		walkExpr(e.Callee, visitor)
+		for _, arg := range e.TypeArgs {
+			walkType(arg, visitor)
 		}
 		for _, arg := range e.Args {
-			if arg != nil {
-				walkExpr(arg, visitor)
-			}
+			walkExpr(arg, visitor)
 		}
 	case *AssignExpr:
 		if e == nil {
 			return
 		}
-		if e.Target != nil {
-			walkExpr(e.Target, visitor)
-		}
-		if e.Value != nil {
-			walkExpr(e.Value, visitor)
-		}
+		walkExpr(e.Target, visitor)
+		walkExpr(e.Value, visitor)
 	case *BinaryExpr:
 		if e == nil {
 			return
 		}
-		if e.Left != nil {
-			walkExpr(e.Left, visitor)
-		}
-		if e.Right != nil {
-			walkExpr(e.Right, visitor)
-		}
+		walkExpr(e.Left, visitor)
+		walkExpr(e.Right, visitor)
 	case *UnaryExpr:
-		if e == nil {
-			return
-		}
-		if e.Operand != nil {
+		if e != nil {
 			walkExpr(e.Operand, visitor)
 		}
 	case *ConstExpr:
-		if e == nil {
-			return
-		}
-		if e.Value != nil {
+		if e != nil {
 			walkExpr(e.Value, visitor)
 		}
 	case *BorrowExpr:
-		if e == nil {
-			return
-		}
-		if e.Value != nil {
+		if e != nil {
 			walkExpr(e.Value, visitor)
 		}
 	case *DerefExpr:
-		if e == nil {
-			return
-		}
-		if e.Value != nil {
+		if e != nil {
 			walkExpr(e.Value, visitor)
 		}
 	case *BlockExpr:
@@ -352,35 +380,27 @@ func walkExpr(expr Expr, visitor Visitor) {
 		if e == nil {
 			return
 		}
-		if e.Cond != nil {
-			walkExpr(e.Cond, visitor)
-		}
+		walkExpr(e.Cond, visitor)
 		walkBlock(e.Then, visitor)
-		if e.Else != nil {
-			walkExpr(e.Else, visitor)
-		}
+		walkExpr(e.Else, visitor)
 	case *ForExpr:
 		if e == nil {
 			return
 		}
-		if e.Cond != nil {
-			walkExpr(e.Cond, visitor)
-		}
-		if e.Iter != nil {
-			walkExpr(e.Iter, visitor)
-		}
+		walkExpr(e.Cond, visitor)
+		walkExpr(e.Iter, visitor)
 		walkBlock(e.Body, visitor)
 	case *MatchExpr:
 		if e == nil {
 			return
 		}
-		if e.Scrutinee != nil {
-			walkExpr(e.Scrutinee, visitor)
-		}
+		walkExpr(e.Scrutinee, visitor)
 		for _, arm := range e.Arms {
-			if arm != nil && arm.Value != nil {
-				walkExpr(arm.Value, visitor)
+			if arm == nil {
+				continue
 			}
+			walkPattern(arm.Pattern, visitor)
+			walkExpr(arm.Value, visitor)
 		}
 	case *FnExpr:
 		if e == nil {
@@ -391,73 +411,87 @@ func walkExpr(expr Expr, visitor Visitor) {
 				walkType(param.Type, visitor)
 			}
 		}
-		if e.Result != nil {
-			walkType(e.Result, visitor)
-		}
+		walkType(e.Result, visitor)
 		walkBlock(e.Body, visitor)
 	case *CastExpr:
 		if e == nil {
 			return
 		}
-		if e.Value != nil {
-			walkExpr(e.Value, visitor)
-		}
-		if e.Type != nil {
-			walkType(e.Type, visitor)
-		}
+		walkExpr(e.Value, visitor)
+		walkType(e.Type, visitor)
 	case *IndexExpr:
 		if e == nil {
 			return
 		}
-		if e.Base != nil {
-			walkExpr(e.Base, visitor)
-		}
-		if e.Index != nil {
-			walkExpr(e.Index, visitor)
-		}
+		walkExpr(e.Base, visitor)
+		walkExpr(e.Index, visitor)
 	case *ArrayLit:
 		if e == nil {
 			return
 		}
 		for _, elem := range e.Elems {
-			if elem != nil {
-				walkExpr(elem, visitor)
-			}
+			walkExpr(elem, visitor)
 		}
 	case *TupleLit:
 		if e == nil {
 			return
 		}
 		for _, elem := range e.Elems {
-			if elem != nil {
-				walkExpr(elem, visitor)
-			}
+			walkExpr(elem, visitor)
 		}
 	case *StructLit:
 		if e == nil {
 			return
 		}
+		for _, arg := range e.TypeArgs {
+			walkType(arg, visitor)
+		}
 		for _, field := range e.Fields {
-			if field != nil && field.Value != nil {
+			if field != nil {
 				walkExpr(field.Value, visitor)
 			}
 		}
 	case *FieldExpr:
-		if e == nil {
-			return
-		}
-		if e.Base != nil {
+		if e != nil {
 			walkExpr(e.Base, visitor)
 		}
 	case *GroupExpr:
-		if e != nil && e.Value != nil {
+		if e != nil {
 			walkExpr(e.Value, visitor)
 		}
 	case *TryExpr:
-		if e != nil && e.Value != nil {
+		if e != nil {
 			walkExpr(e.Value, visitor)
 		}
 	default:
 		panic(fmt.Sprintf("ast.Walk: unsupported expression %T", expr))
+	}
+}
+
+func walkPattern(pattern Pattern, visitor Visitor) {
+	if pattern == nil {
+		return
+	}
+	if visitor.Pattern != nil {
+		visitor.Pattern(pattern)
+	}
+	switch p := pattern.(type) {
+	case *WildcardPattern:
+	case *IdentPattern:
+	case *LiteralPattern:
+	case *TuplePattern:
+		if p != nil {
+			for _, elem := range p.Elems {
+				walkPattern(elem, visitor)
+			}
+		}
+	case *VariantPattern:
+		if p != nil {
+			for _, arg := range p.Args {
+				walkPattern(arg, visitor)
+			}
+		}
+	default:
+		panic(fmt.Sprintf("ast.Walk: unsupported pattern %T", pattern))
 	}
 }

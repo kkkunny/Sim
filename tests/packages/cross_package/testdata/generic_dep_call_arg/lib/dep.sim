@@ -1,0 +1,3 @@
+pub type Payload struct {
+    pub value: i32,
+}

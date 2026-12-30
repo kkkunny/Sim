@@ -8,14 +8,15 @@ import (
 )
 
 type Parser struct {
-	lexer       *lex.Lexer
-	reporter    *report.Reporter
-	current     token.Token
-	buffered    []token.Token
-	failed      bool
-	parenDepth  int
-	noStructLit bool
-	typeArgExpr int
+	lexer        *lex.Lexer
+	reporter     *report.Reporter
+	current      token.Token
+	buffered     []token.Token
+	failed       bool
+	parenDepth   int
+	noStructLit  bool
+	typeArgExpr  int
+	typeArgDepth int
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
@@ -51,6 +52,56 @@ func (p *Parser) advance() {
 	}
 }
 
+func once(fn func()) func() {
+	done := false
+	return func() {
+		if done {
+			return
+		}
+		done = true
+		fn()
+	}
+}
+
+// enterParen 进入分组上下文，组内换行按空白处理；返回的恢复函数幂等。
+func (p *Parser) enterParen() func() {
+	p.parenDepth++
+	return once(func() { p.parenDepth-- })
+}
+
+// enterBlock 进入块体，块内换行必须保留为语句分隔符；返回的恢复函数幂等。
+func (p *Parser) enterBlock() func() {
+	prev := p.parenDepth
+	p.parenDepth = 0
+	return once(func() { p.parenDepth = prev })
+}
+
+// enterNoStructLit 设置顶层 struct 字面量限制；返回的恢复函数幂等。
+func (p *Parser) enterNoStructLit(disabled bool) func() {
+	prev := p.noStructLit
+	p.noStructLit = disabled
+	return once(func() { p.noStructLit = prev })
+}
+
+// enterTypeArgExpr 标记正在解析泛型实参位置上的表达式（`>`/`>>` 可能结束实参列表）。
+func (p *Parser) enterTypeArgExpr() func() {
+	p.typeArgExpr++
+	return once(func() { p.typeArgExpr-- })
+}
+
+// resetTypeArgExpr 在括号分组内清除“处于泛型实参表达式”状态；返回的恢复函数幂等。
+func (p *Parser) resetTypeArgExpr() func() {
+	prev := p.typeArgExpr
+	p.typeArgExpr = 0
+	return once(func() { p.typeArgExpr = prev })
+}
+
+// enterTypeArgs 标记进入一层泛型实参列表；返回的恢复函数幂等。
+func (p *Parser) enterTypeArgs() func() {
+	p.typeArgDepth++
+	return once(func() { p.typeArgDepth-- })
+}
+
 func (p *Parser) Parse() *ast.File {
 	p.skipSeparators()
 	file := &ast.File{}
@@ -58,11 +109,6 @@ func (p *Parser) Parse() *ast.File {
 		if p.current.Kind == token.Illegal {
 			p.failed = true
 			break
-		}
-		if p.current.Kind == token.RBrace && p.reporter.HasErrors() {
-			p.advance()
-			p.skipSeparators()
-			continue
 		}
 		if p.failed {
 			if p.current.Kind == token.Eof {
@@ -274,7 +320,7 @@ func (p *Parser) recoverStatement() {
 
 func startsDeclaration(kind token.Kind) bool {
 	switch kind {
-	case token.Fn, token.Const, token.Type, token.Trait, token.Impl, token.Use, token.Pub, token.At:
+	case token.Fn, token.Const, token.Let, token.Type, token.Trait, token.Impl, token.Use, token.Pub, token.At:
 		return true
 	default:
 		return false
@@ -299,12 +345,12 @@ func (p *Parser) parseAttr() *ast.Attr {
 	}
 	if p.current.Kind == token.LParen {
 		attr.LParen = p.current
-		p.parenDepth++
+		restoreParen := p.enterParen()
+		defer restoreParen()
 		p.advance()
 		if p.current.Kind != token.Ident {
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
 				"expected attribute argument, found %s", describeToken(p.current))
-			p.parenDepth--
 			p.failed = true
 			return attr
 		}
@@ -314,12 +360,11 @@ func (p *Parser) parseAttr() *ast.Attr {
 		if p.current.Kind != token.RParen {
 			p.reporter.Error(p.current.Pos, report.ExpectedToken,
 				"expected `)`, found %s", describeToken(p.current))
-			p.parenDepth--
 			p.failed = true
 			return attr
 		}
 		attr.RParen = p.current
-		p.parenDepth--
+		restoreParen()
 		p.advance()
 	}
 	return attr

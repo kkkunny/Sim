@@ -1,0 +1,4 @@
+// 测试内容：仅在调用泛型实参类型中直接引用的跨包依赖会被加载
+// 期望：编译并运行成功
+//@ project testdata/generic_dep_call_arg
+//@ run

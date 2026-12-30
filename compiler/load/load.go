@@ -297,25 +297,12 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 	}
 	ast.Walk(file, ast.Visitor{
 		Decl: func(decl ast.Decl) {
-			switch d := decl.(type) {
-			case *ast.UseDecl:
-				addSegments(d.Path)
-			case *ast.ImplDecl:
-				if d.Trait != nil {
-					addPath(d.Trait.Segments)
-				}
-			case *ast.TraitDecl:
-				for _, bound := range d.Supertraits {
-					addPath(bound.Segments)
-				}
-				for _, item := range d.Items {
-					if assoc, ok := item.(*ast.TraitAssocType); ok {
-						for _, bound := range assoc.Bounds {
-							addPath(bound.Segments)
-						}
-					}
-				}
+			if use, ok := decl.(*ast.UseDecl); ok {
+				addSegments(use.Path)
 			}
+		},
+		TraitRef: func(ref *ast.TraitRef) {
+			addPath(ref.Segments)
 		},
 		Expr: func(expr ast.Expr) {
 			switch e := expr.(type) {
@@ -328,6 +315,11 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 		TypeExpr: func(t ast.TypeExpr) {
 			if path, ok := t.(*ast.TypePath); ok {
 				addPath(path.Segments)
+			}
+		},
+		Pattern: func(p ast.Pattern) {
+			if variant, ok := p.(*ast.VariantPattern); ok && len(variant.Path) >= 3 {
+				addSegments(variant.Path[:len(variant.Path)-2])
 			}
 		},
 	})

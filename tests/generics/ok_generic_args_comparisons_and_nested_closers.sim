@@ -1,0 +1,40 @@
+// 测试内容：泛型实参中的元组类型、const 比较/if 表达式与跨行嵌套泛型结束符
+// 期望：编译并运行成功
+//@ run
+type Pair<T, U> struct {
+    pub first: T,
+    pub second: U,
+}
+
+type Wrapper<T> struct {
+    pub value: T,
+}
+
+type FlagBuffer<const FLAG: bool> struct {
+    pub marker: i32,
+}
+
+type CountBuffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+type Nested = Wrapper::<Wrapper::<i32>
+>
+type TuplePair = Pair::<(i32, i64), i32>
+type Flag = FlagBuffer::<2 > 0>
+type Count = CountBuffer::<if 2 > 0 {1} else {2}>
+
+fn main() {
+    let nested: Nested = Wrapper { value: Wrapper { value: 7 } }
+    let tuple_pair: TuplePair = Pair { first: (3, 4), second: 5 }
+    let flag: Flag = FlagBuffer { marker: 1 }
+    let count: Count = CountBuffer { data: [9] }
+    let tuple_ok: bool = match tuple_pair.first {
+        (a, b) => a == 3 && b == 4,
+    }
+    if nested.value.value != 7 || !tuple_ok || tuple_pair.second != 5 || flag.marker != 1 || count.data[0] != 9 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

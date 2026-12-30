@@ -1,0 +1,68 @@
+// 测试内容：复合赋值、::、.、? 以及 >、>> 运算符后的换行续行
+// 期望：编译并运行成功
+//@ run
+type Color enum {
+    Red,
+    Blue,
+}
+
+type Pair struct {
+    pub a: i32,
+    pub b: i32,
+}
+
+fn get() -> Option::<i32> {
+    return Option::Some(7)
+}
+
+fn compute() -> Option::<i32> {
+    let v: i32 = get()?
+        + 1
+    return Option::Some(v)
+}
+
+fn main() {
+    let mut x: i32 = 1
+    x +=
+        2
+    x -=
+        1
+    x *=
+        6
+    x /=
+        3
+    x %=
+        3
+    x &=
+        3
+    x |=
+        4
+    x ^=
+        1
+    x <<=
+        1
+    x >>=
+        1
+    let c = Color::
+        Red
+    let p = Pair { a: 1, b: 2 }
+    let a = p.
+        a
+    let greater: bool = 2 >
+        1
+    let shifted: i32 = 8 >>
+        2
+    let sum: i32 = match compute() {
+        Option::Some(v) => v,
+        Option::None => 0,
+    }
+    let is_red: bool = match c {
+        Color::Red => true,
+        Color::Blue => false,
+    }
+    if x != 4 || a != 1 || p.b != 2 || !greater || shifted != 2 || sum != 8 || !is_red {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -1,0 +1,5 @@
+fn need<T>(x: &T) -> i32 where T: lib::Marker {
+    return x.marker()
+}
+
+fn main() {}

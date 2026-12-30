@@ -15,6 +15,7 @@ type Lexer struct {
 
 	invalidAt       int
 	invalidReturned bool
+	unterminated    bool
 	lastKind        token.Kind
 	buffered        []token.Token
 }
@@ -40,7 +41,12 @@ func (l *Lexer) nextRawToken() token.Token {
 	return l.scanToken()
 }
 
+// Scan 返回下一个 token。未闭合块注释只返回一次 Illegal 并消费到文件末尾，
+// 之后再次调用返回 Eof。
 func (l *Lexer) Scan() token.Token {
+	if l.unterminated {
+		return l.eof()
+	}
 	for {
 		tok := l.nextRawToken()
 		if tok.Kind == token.Newline && l.lastKind == token.Question {
@@ -83,12 +89,19 @@ func isQuestionContinuation(kind token.Kind) bool {
 	}
 }
 
+// isLineContinuation 判断行尾 token 是否使换行被忽略（见 docs/lexical.md 第 7 节）。
+// `>` 与 `>>` 同时是泛型实参的结束符，不能在词法层一概忽略其后的换行；
+// 它们作为表达式运算符时的续行由 parse 在消费运算符后处理。
+// `.` 同时出现在 `use ... as .` 末尾，其字段访问续行同样由 parse 处理。
 func isLineContinuation(kind token.Kind) bool {
 	switch kind {
 	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
-		token.BitAnd, token.BitOr, token.BitXor, token.Shl, token.Shr,
-		token.Eq, token.Ne, token.Lt, token.Le, token.Gt, token.Ge,
-		token.AndAnd, token.OrOr, token.Bang, token.Assign, token.FatArrow, token.Comma, token.Arrow, token.Question:
+		token.BitAnd, token.BitOr, token.BitXor, token.Shl,
+		token.Eq, token.Ne, token.Lt, token.Le, token.Ge,
+		token.AndAnd, token.OrOr, token.Bang, token.Assign,
+		token.PlusAssign, token.MinusAssign, token.StarAssign, token.SlashAssign, token.PercentAssign,
+		token.BitAndAssign, token.BitOrAssign, token.BitXorAssign, token.ShlAssign, token.ShrAssign,
+		token.FatArrow, token.Comma, token.ColonColon, token.Arrow, token.Question:
 		return true
 	default:
 		return false
@@ -126,8 +139,10 @@ func (l *Lexer) scanToken() token.Token {
 					l.scanLineComment()
 					continue
 				case '*':
+					commentStart := l.pos
 					if !l.scanBlockComment() {
-						return token.Token{Kind: token.Illegal, Pos: l.src.Position(l.pos, l.pos)}
+						l.unterminated = true
+						return token.Token{Kind: token.Illegal, Pos: l.src.Position(commentStart, l.pos)}
 					}
 					continue
 				case '=':
@@ -615,7 +630,7 @@ func (l *Lexer) scanLineComment() {
 	}
 }
 
-// scanBlockComment 扫描可嵌套块注释。失败时已报告未闭合错误。
+// scanBlockComment 扫描可嵌套块注释。失败时已报告未闭合错误并消费到文件末尾。
 func (l *Lexer) scanBlockComment() bool {
 	data := l.src.Bytes()
 	start := l.pos
@@ -646,7 +661,7 @@ func (l *Lexer) scanBlockComment() bool {
 		open, report.UnterminatedBlockComment,
 		"unterminated block comment",
 	).WithHelp("close this comment with `*/`"))
-	l.pos = start
+	// 已扫描到文件末尾；保留当前位置，使后续 Scan 返回 Eof，而不是反复回到注释开头。
 	return false
 }
 

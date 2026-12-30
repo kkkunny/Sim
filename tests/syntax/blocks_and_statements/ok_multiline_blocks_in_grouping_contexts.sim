@@ -1,0 +1,46 @@
+// 测试内容：调用实参、struct 字段、数组元素与括号表达式中的多行块/闭包按语句分隔换行
+// 期望：编译并运行成功
+//@ run
+type Holder struct {
+    pub value: i32,
+}
+
+fn apply(f: () -> i32) -> i32 {
+    return f()
+}
+
+fn main() {
+    let a: i32 = apply(fn() -> i32 {
+        let x: i32 = 1
+        return x + 1
+    })
+    let holder: Holder = Holder {
+        value: {
+            let y: i32 = 2
+            y + 1
+        },
+    }
+    let arr: [2]i32 = [
+        {
+            let z: i32 = 4
+            z
+        },
+        {
+            let w: i32 = 5
+            w
+        },
+    ]
+    let group: i32 = (
+        if true {
+            let q: i32 = 7
+            q
+        } else {
+            0
+        }
+    )
+    if a != 2 || holder.value != 3 || arr[0] != 4 || arr[1] != 5 || group != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
