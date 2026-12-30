@@ -386,7 +386,7 @@ func (f *funcLowerer) dropNodeAt(place lir.Place, node *dropNode, indices []drop
 }
 
 func (f *funcLowerer) dropMethodCall(method symbol.Key, place lir.Place, typ types.Type, pos reader.Position) {
-	refType := &types.Ref{Elem: typ, Mutable: true}
+	refType := f.l.tctx.Ref(typ, true)
 	f.dropMethodCallB(method, place, refType, pos)
 }
 
@@ -426,7 +426,7 @@ func (b *builder) dropGlueCall(l *lowerer, typ types.Type, place lir.Place, pos 
 }
 
 func (b *builder) dropMethodCallGenerated(l *lowerer, method symbol.Key, place lir.Place, typ types.Type, pos reader.Position) {
-	refType := &types.Ref{Elem: typ, Mutable: true}
+	refType := l.tctx.Ref(typ, true)
 	arg := b.materialize(&lir.Borrow{Pos: pos, Place: place, Type: refType}, refType, pos, "drop.this")
 	b.emit(&lir.Call{Pos: pos, Callee: method, Args: []lir.Operand{arg}, Result: types.UnitType})
 }

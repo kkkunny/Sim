@@ -337,11 +337,7 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			return nil
 		}
 		if param := constParamInExpr(t.Length, constParams); param != nil {
-			return &types.ArrayPattern{
-				LengthParam: param.Name.Text,
-				LengthType:  a.constParamType(param),
-				Elem:        elem,
-			}
+			return a.typeCtx.ArrayPattern(param.Name.Text, a.constParamType(param), elem)
 		}
 		length, ok := a.evalArrayLength(t.Length)
 		if !ok {
@@ -708,10 +704,7 @@ func resolveBoundPattern(ctx *types.Context, t types.Type, bindings map[string]t
 		if !changed {
 			return t
 		}
-		if ctx != nil {
-			return ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
-		}
-		return &types.Nominal{PackagePath: t.PackagePath, Name: t.Name, TypeArgs: args}
+		return ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
 	case *types.Tuple:
 		elems := make([]types.Type, len(t.Elems))
 		changed := false
@@ -724,34 +717,25 @@ func resolveBoundPattern(ctx *types.Context, t types.Type, bindings map[string]t
 		if !changed {
 			return t
 		}
-		if ctx != nil {
-			return ctx.Tuple(elems)
-		}
-		return &types.Tuple{Elems: elems}
+		return ctx.Tuple(elems)
 	case *types.Array:
 		elem := resolveBoundPattern(ctx, t.Elem, bindings)
 		if elem == t.Elem {
 			return t
 		}
-		if ctx != nil {
-			return ctx.Array(t.Length, elem)
-		}
-		return &types.Array{Length: t.Length, Elem: elem}
+		return ctx.Array(t.Length, elem)
 	case *types.ArrayPattern:
 		elem := resolveBoundPattern(ctx, t.Elem, bindings)
 		if elem == t.Elem {
 			return t
 		}
-		return &types.ArrayPattern{LengthParam: t.LengthParam, LengthType: t.LengthType, Elem: elem}
+		return ctx.ArrayPattern(t.LengthParam, t.LengthType, elem)
 	case *types.Ref:
 		elem := resolveBoundPattern(ctx, t.Elem, bindings)
 		if elem == t.Elem {
 			return t
 		}
-		if ctx != nil {
-			return ctx.Ref(elem, t.Mutable)
-		}
-		return &types.Ref{Elem: elem, Mutable: t.Mutable}
+		return ctx.Ref(elem, t.Mutable)
 	case *types.Function:
 		params := make([]types.Type, len(t.Params))
 		changed := false
@@ -768,10 +752,7 @@ func resolveBoundPattern(ctx *types.Context, t types.Type, bindings map[string]t
 		if !changed {
 			return t
 		}
-		if ctx != nil {
-			return ctx.Function(params, result)
-		}
-		return &types.Function{Params: params, Result: result}
+		return ctx.Function(params, result)
 	}
 	return t
 }

@@ -700,8 +700,7 @@ func (a *Analyzer) resolveTypeSymbol(sym *typeSymbol, refPos reader.Position) ty
 				return nil
 			}
 			fnType := resolved.(*types.Function)
-			placeholder.Params = fnType.Params
-			placeholder.Result = fnType.Result
+			a.typeCtx.FillFunctionPlaceholder(placeholder, fnType.Params, fnType.Result)
 			sym.hir.Underlying = placeholder
 			sym.resolved = placeholder
 			sym.hir.Type = placeholder

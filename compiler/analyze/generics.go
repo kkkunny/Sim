@@ -646,8 +646,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 				env.restore()
 				return nil
 			}
-			placeholder.Params = fnType.Params
-			placeholder.Result = fnType.Result
+			owner.typeCtx.FillFunctionPlaceholder(placeholder, fnType.Params, fnType.Result)
 			env.restore()
 			return placeholder
 		}
