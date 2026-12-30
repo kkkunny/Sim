@@ -1,0 +1,11 @@
+// 测试内容：通过引用自动解引用的下标访问不能提前释放被索引引用的借用而漏报子借用冲突
+// 期望：编译错误 borrow-conflict，位置覆盖冲突的下标写入
+//@ error borrow-conflict
+fn main() {
+    let mut arr: [2]i32 = [1, 2]
+    let r: &mut [2]i32 = &mut arr
+    let e: &mut i32 = &mut r[0]
+    ⟦r[0]⟧ = 5
+    *e = 6
+    {}
+}

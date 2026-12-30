@@ -203,6 +203,7 @@ type borrowChecker struct {
 	captureSiteLoan map[*hir.Capture]map[string]int
 	scopes          *lexicalScopes
 	constIdx        map[*hir.IndexExpr]constantIndexResult
+	protectedRefs   map[*hir.Local]bool
 }
 
 type borrowRefValue struct {
@@ -320,17 +321,40 @@ func (c *borrowChecker) newLoanInfoPlaces(places []borrowPlace, mutable bool, pa
 	return id
 }
 
-func loanSiteSignature(places []borrowPlace, mutable bool, parents map[int]bool) string {
+func (c *borrowChecker) loanStableIdentity(id int) string {
+	info := c.infos[id]
+	if info == nil {
+		return fmt.Sprintf("id:%d", id)
+	}
+	parts := make([]string, len(info.places))
+	for i, p := range info.places {
+		parts[i] = fmt.Sprintf("%p:%s", p.local, moveStepsKey(p.steps))
+	}
+	sort.Strings(parts)
+	mut := "0"
+	if info.mutable {
+		mut = "1"
+	}
+	return mut + ":" + strings.Join(parts, ",")
+}
+
+func (c *borrowChecker) loanSiteSignature(places []borrowPlace, mutable bool, parents map[int]bool) string {
 	parts := make([]string, len(places))
 	for i, p := range places {
 		parts[i] = fmt.Sprintf("%p:%s", p.local, moveStepsKey(p.steps))
 	}
 	sort.Strings(parts)
-	pids := make([]int, 0, len(parents))
+	seenParents := make(map[string]bool, len(parents))
+	parentKeys := make([]string, 0, len(parents))
 	for id := range parents {
-		pids = append(pids, id)
+		key := c.loanStableIdentity(id)
+		if seenParents[key] {
+			continue
+		}
+		seenParents[key] = true
+		parentKeys = append(parentKeys, key)
 	}
-	sort.Ints(pids)
+	sort.Strings(parentKeys)
 	var b strings.Builder
 	if mutable {
 		b.WriteByte('1')
@@ -340,12 +364,7 @@ func loanSiteSignature(places []borrowPlace, mutable bool, parents map[int]bool)
 	b.WriteByte('|')
 	b.WriteString(strings.Join(parts, ","))
 	b.WriteByte('|')
-	for i, id := range pids {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		fmt.Fprintf(&b, "%d", id)
-	}
+	b.WriteString(strings.Join(parentKeys, ";"))
 	return b.String()
 }
 
@@ -404,7 +423,7 @@ func (c *borrowChecker) releaseDeadRefs(s *borrowState, live liveSet) {
 		return
 	}
 	for local, loans := range s.refs {
-		if live[local] {
+		if live[local] || c.protectedRefs[local] {
 			continue
 		}
 		delete(s.refs, local)
@@ -775,6 +794,10 @@ func (c *borrowChecker) checkRefAccess(s *borrowState, loans map[int]bool, mode 
 			if otherID == id {
 				continue
 			}
+			if loans[otherID] && len(s.holders[otherID]) <= 1 {
+				// 同一引用值在循环合并后可能携带多个备选 loan；它们不是同时持有的别名。
+				continue
+			}
 			other := c.infos[otherID]
 			if other == nil || !placesOverlapLists(info.places, other.places) {
 				continue
@@ -817,6 +840,9 @@ func (c *borrowChecker) checkRefBorrowable(s *borrowState, parents map[int]bool,
 		}
 		for _, otherID := range c.sortedActive(s) {
 			if otherID == pid {
+				continue
+			}
+			if parents[otherID] && len(s.holders[otherID]) <= 1 {
 				continue
 			}
 			if !c.isAncestor(pid, otherID) {
@@ -912,7 +938,11 @@ func (c *borrowChecker) resolvePlace(expr hir.Expr, s *borrowState) borrowPlaceR
 			return borrowPlaceResult{}
 		}
 		if !e.IsTuple && e.Index != nil {
+			// 下标求值期间不能释放被索引 place 依赖的引用/loan，
+			// 否则后面的访问检查会漏掉与子借用的冲突。
+			protected := c.protectRefHolders(s, base.parents)
 			_ = c.evalExpr(e.Index, s)
+			c.protectedRefs = protected
 		}
 		var step *moveStep
 		if e.IsTuple {
@@ -1347,8 +1377,29 @@ func (c *borrowChecker) applyBorrowPattern(pattern hir.Pattern, typ types.Type, 
 	return false
 }
 
+func (c *borrowChecker) protectRefHolders(s *borrowState, loans map[int]bool) map[*hir.Local]bool {
+	prev := c.protectedRefs
+	if s == nil || len(loans) == 0 {
+		return prev
+	}
+	next := make(map[*hir.Local]bool, len(prev))
+	for local := range prev {
+		next[local] = true
+	}
+	for local, refLoans := range s.refs {
+		for id := range refLoans {
+			if loans[id] {
+				next[local] = true
+				break
+			}
+		}
+	}
+	c.protectedRefs = next
+	return prev
+}
+
 func (c *borrowChecker) loanForSite(expr *hir.BorrowExpr, places []borrowPlace, mutable bool, parents map[int]bool) int {
-	key := loanSiteSignature(places, mutable, parents)
+	key := c.loanSiteSignature(places, mutable, parents)
 	byKey := c.siteLoan[expr]
 	if byKey == nil {
 		byKey = make(map[string]int)
@@ -1505,7 +1556,7 @@ func (c *borrowChecker) siteLoanForCapture(s *borrowState, cap *hir.Capture, pla
 	if cap == nil || len(places) == 0 {
 		return 0, false
 	}
-	key := loanSiteSignature(places, mutable, parents)
+	key := c.loanSiteSignature(places, mutable, parents)
 	byKey := c.captureSiteLoan[cap]
 	if byKey == nil {
 		byKey = make(map[string]int)

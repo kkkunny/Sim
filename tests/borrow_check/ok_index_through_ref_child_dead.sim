@@ -1,0 +1,17 @@
+// 测试内容：通过引用自动解引用的子借用结束后可以再次通过该引用下标写入
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut arr: [2]i32 = [1, 2]
+    let r: &mut [2]i32 = &mut arr
+    let e: &mut i32 = &mut r[0]
+    *e = 6
+    r[0] = 5
+    let ok: bool = arr[0] == 5 && arr[1] == 2
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

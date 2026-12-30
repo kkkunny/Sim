@@ -445,7 +445,7 @@ func (lc *liveChecker) forExpr(e *hir.ForExpr, liveOut liveSet, ctx liveCtx) liv
 			return nil, []liveLoopState{next}
 		}
 		entry := liveLoopState{cond: cloneLive(after), body: cloneLive(after)}
-		result := dataflow.SolveLoop(liveLoopLattice, entry, true, maxAnalysisLoopIterations, step)
+		result := dataflow.SolveLoopBackward(liveLoopLattice, entry, maxAnalysisLoopIterations, step)
 		if !result.Converged {
 			// 保守回退：无法收敛时把所有已观测局部视为活跃，避免漏报借用冲突。
 			return lc.allSeenLive()
@@ -462,7 +462,7 @@ func (lc *liveChecker) forExpr(e *hir.ForExpr, liveOut liveSet, ctx liveCtx) liv
 		bodyIn := lc.block(e.Body, header, bodyCtx)
 		return nil, []liveSet{bodyIn}
 	}
-	result := dataflow.SolveLoop(liveLattice, after, true, maxAnalysisLoopIterations, step)
+	result := dataflow.SolveLoopBackward(liveLattice, after, maxAnalysisLoopIterations, step)
 	if !result.Converged {
 		return lc.allSeenLive()
 	}

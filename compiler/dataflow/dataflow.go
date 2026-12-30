@@ -51,12 +51,24 @@ type LoopResult[S any] struct {
 	Converged  bool
 }
 
-// SolveLoop 在结构化循环上迭代不动点：
+// SolveLoop 在结构化循环上迭代前向/通用不动点：
 // 每轮用当前 header 状态执行 step，返回循环退出状态 exits 与回边状态 backs；
-// 有限循环的下一轮 header 由入口状态与所有回边合并得到，无限循环只由回边合并得到。
-// 返回值包含所有退出路径合并后的状态、最后一次转移使用的 header 状态
-// （收敛时即不动点状态），以及是否收敛。
+// 下一轮 header 始终由入口状态与所有回边合并得到（无限循环也要保留入口，
+// 否则只有首轮可达的退出路径会丢失）。返回值包含最后一次转移的退出状态合并、
+// 最后一次转移使用的 header 状态（收敛时即不动点状态），以及是否收敛。
 func SolveLoop[S any](lat Lattice[S], entry S, infinite bool, maxIterations int, step func(header S) (exits []S, backs []S)) LoopResult[S] {
+	_ = infinite
+	return solveLoop(lat, entry, true, maxIterations, step)
+}
+
+// SolveLoopBackward 在结构化循环上求解后向不动点（如活跃性分析）：
+// 下一轮 header 只由回边合并得到，不把入口状态重新注入。入口只用于首轮迭代与
+// 初始化，避免将循环之后的状态持续当作循环体内的活跃状态。
+func SolveLoopBackward[S any](lat Lattice[S], entry S, maxIterations int, step func(header S) (exits []S, backs []S)) LoopResult[S] {
+	return solveLoop(lat, entry, false, maxIterations, step)
+}
+
+func solveLoop[S any](lat Lattice[S], entry S, includeEntry bool, maxIterations int, step func(header S) (exits []S, backs []S)) LoopResult[S] {
 	if maxIterations <= 0 {
 		maxIterations = 4096
 	}
@@ -69,15 +81,12 @@ func SolveLoop[S any](lat Lattice[S], entry S, infinite bool, maxIterations int,
 		iterations++
 		lastInput = header
 		exits, backs := step(lat.clone(header))
-		var next S
-		if !infinite {
-			inputs := make([]S, 0, len(backs)+1)
+		inputs := make([]S, 0, len(backs)+1)
+		if includeEntry {
 			inputs = append(inputs, lat.clone(entry))
-			inputs = append(inputs, backs...)
-			next = lat.join(inputs)
-		} else {
-			next = lat.join(backs)
 		}
+		inputs = append(inputs, backs...)
+		next := lat.join(inputs)
 		finalExits = exits
 		if lat.equal(next, header) {
 			header = next

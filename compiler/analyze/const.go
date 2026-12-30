@@ -50,6 +50,8 @@ func (a *Analyzer) analyzePendingFunction(decl *ast.FnDecl, fn *hir.Function) {
 }
 
 // constFunctionResolver 为 const 求值按需分析同包函数体并返回函数定义。
+// trait/impl 方法体在常量求值阶段尚未统一分析，这里按需补全并移出待处理队列，
+// 使用户运算符 trait 的二元/复合运算也能在 const 求值中调用。
 func (a *Analyzer) constFunctionResolver(key hir.SymbolKey) (*hir.Function, bool) {
 	fn, ok := a.symbols.Function(key)
 	if !ok || fn == nil {
@@ -62,6 +64,59 @@ func (a *Analyzer) constFunctionResolver(key hir.SymbolKey) (*hir.Function, bool
 		if a.fnBodyStates[fn] == fnBodyUnvisited {
 			a.analyzePendingFunction(decl, fn)
 		}
+		return fn, true
+	}
+	if a.fnBodyStates[fn] != fnBodyUnvisited {
+		return fn, true
+	}
+	for i, item := range a.pendingImplMethods {
+		if item.method == nil || item.method.Fn != fn {
+			continue
+		}
+		a.fnBodyStates[fn] = fnBodyAnalyzing
+		if a.currentFunction == nil {
+			a.pendingImplMethods = append(a.pendingImplMethods[:i], a.pendingImplMethods[i+1:]...)
+		}
+		prevImpl := a.currentImpl
+		prevSelf := a.implSelf
+		prevTrait := a.currentTrait
+		prevSubst := a.typeSubst
+		a.currentImpl = item.impl
+		a.implSelf = item.selfType
+		a.currentTrait = item.trait
+		a.typeSubst = item.subst
+		body := a.analyzeFunctionBody(item.decl, fn)
+		a.typeSubst = prevSubst
+		a.currentImpl = prevImpl
+		a.implSelf = prevSelf
+		a.currentTrait = prevTrait
+		if body == nil {
+			a.fnBodyStates[fn] = fnBodyFailed
+		} else {
+			fn.Body = body
+			a.fnBodyStates[fn] = fnBodyDone
+		}
+		return fn, true
+	}
+	for i, item := range a.pendingTraitMethods {
+		if item.method == nil || item.method.Fn != fn {
+			continue
+		}
+		a.fnBodyStates[fn] = fnBodyAnalyzing
+		if a.currentFunction == nil {
+			a.pendingTraitMethods = append(a.pendingTraitMethods[:i], a.pendingTraitMethods[i+1:]...)
+		}
+		prevTrait := a.currentTrait
+		a.currentTrait = item.trait
+		body := a.analyzeFunctionBody(item.decl, fn)
+		a.currentTrait = prevTrait
+		if body == nil {
+			a.fnBodyStates[fn] = fnBodyFailed
+		} else {
+			fn.Body = body
+			a.fnBodyStates[fn] = fnBodyDone
+		}
+		return fn, true
 	}
 	return fn, true
 }

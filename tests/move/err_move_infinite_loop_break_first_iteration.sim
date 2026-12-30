@@ -1,0 +1,18 @@
+// 测试内容：无限循环首轮 break 退出的已移动状态不能被回边重新初始化掩盖
+// 期望：编译错误 use-after-move，位置覆盖循环后对已移动变量的使用
+//@ error use-after-move
+fn main() {
+    let mut s: str = "a"
+    let t: str = s
+    let mut c: bool = true
+    for {
+        if c {
+            break
+        }
+        s = "b"
+    }
+    let u: str = ⟦s⟧
+    let _ = t
+    let _ = u
+    {}
+}
