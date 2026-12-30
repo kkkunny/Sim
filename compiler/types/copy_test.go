@@ -117,3 +117,17 @@ func TestIsCopySpecialCasesRemainStable(t *testing.T) {
 		t.Fatal("CopyIfArgs with non-Copy nested argument must not be Copy")
 	}
 }
+
+func TestIsCopyCycleAndMissingArgsSafe(t *testing.T) {
+	ctx := types.NewContext()
+	cyclic := &types.Tuple{}
+	cyclic.Elems = []types.Type{cyclic}
+	if ctx.IsCopy(cyclic) {
+		t.Fatal("cyclic raw structural type must not be Copy")
+	}
+	generic := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Box"})
+	ctx.SetNominalInfo(generic, types.NominalInfo{CopyIfArgs: true})
+	if ctx.IsCopy(generic) {
+		t.Fatal("CopyIfArgs nominal without type arguments must not be Copy")
+	}
+}

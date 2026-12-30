@@ -477,6 +477,10 @@ func (c *Context) IsOpaque(t Type) bool {
 
 // IsCopy 报告类型在上下文语义下是否具有 Copy 语义。
 func (c *Context) IsCopy(t Type) bool {
+	return c.isCopy(t, make(map[Type]bool))
+}
+
+func (c *Context) isCopy(t Type, visiting map[Type]bool) bool {
 	switch t := t.(type) {
 	case Bool, Int, Float, Unit, MetaType:
 		return true
@@ -485,20 +489,22 @@ func (c *Context) IsCopy(t Type) bool {
 	case *Ref:
 		return t != nil && !t.Mutable
 	case *Tuple:
-		if t == nil {
+		if t == nil || visiting[t] {
 			return false
 		}
+		visiting[t] = true
 		for _, elem := range t.Elems {
-			if !c.IsCopy(elem) {
+			if !c.isCopy(elem, visiting) {
 				return false
 			}
 		}
 		return true
 	case *Array:
-		if t == nil {
+		if t == nil || visiting[t] {
 			return false
 		}
-		return c.IsCopy(t.Elem)
+		visiting[t] = true
+		return c.isCopy(t.Elem, visiting)
 	case *Nominal:
 		if t == nil {
 			return false
@@ -508,8 +514,12 @@ func (c *Context) IsCopy(t Type) bool {
 			return true
 		}
 		if info.CopyIfArgs {
+			if len(t.TypeArgs) == 0 || visiting[t] {
+				return false
+			}
+			visiting[t] = true
 			for _, arg := range t.TypeArgs {
-				if !c.IsCopy(arg) {
+				if !c.isCopy(arg, visiting) {
 					return false
 				}
 			}
