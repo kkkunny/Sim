@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -12,77 +13,29 @@ func isABIFunction(fn *hir.Function) bool {
 	return fn != nil && (fn.External || fn.ExportSymbol != "")
 }
 
-func isABIScalarType(t types.Type) bool {
-	switch t.(type) {
-	case types.Bool, types.Int, types.Float:
-		return true
-	default:
-		return false
-	}
-}
+func isABIScalarType(t types.Type) bool { return abi.IsScalarType(t) }
 
-func isABIReprCStruct(ctx *types.Context, t types.Type) bool {
-	return ctx.IsReprC(t)
-}
+func isABIReprCStruct(ctx *types.Context, t types.Type) bool { return abi.IsReprCStructType(ctx, t) }
 
-func isABIOpaqueType(ctx *types.Context, t types.Type) bool {
-	return ctx.IsOpaque(t)
-}
+func isABIOpaqueType(ctx *types.Context, t types.Type) bool { return abi.IsOpaqueType(ctx, t) }
 
-func isABIValueType(ctx *types.Context, t types.Type) bool {
-	return isABIScalarType(t) || isABIReprCStruct(ctx, t) || isABIOpaqueType(ctx, t)
-}
+func isABIValueType(ctx *types.Context, t types.Type) bool { return abi.IsValueType(ctx, t) }
 
-func isABIFieldType(ctx *types.Context, t types.Type) bool {
-	return isABIValueType(ctx, t)
-}
+func isABIFieldType(ctx *types.Context, t types.Type) bool { return abi.IsFieldType(ctx, t) }
 
-func isABIRefParamType(t types.Type) bool {
-	_, ok := t.(*types.Ref)
-	return ok
-}
+func isABIRefParamType(t types.Type) bool { return abi.IsRefParamType(t) }
 
 func isABIFunctionPointerParamType(ctx *types.Context, t types.Type) bool {
-	if isABIValueType(ctx, t) {
-		return true
-	}
-	if _, ok := t.(types.Str); ok {
-		return true
-	}
-	return isABIRefParamType(t)
+	return abi.IsFunctionPointerParamType(ctx, t)
 }
 
 func isABIFunctionPointerType(ctx *types.Context, ft *types.Function) bool {
-	if ft == nil {
-		return false
-	}
-	for _, param := range ft.Params {
-		if !isABIFunctionPointerParamType(ctx, param) {
-			return false
-		}
-	}
-	return isABIValueType(ctx, ft.Result) || types.Equal(ft.Result, types.UnitType)
+	return abi.IsFunctionPointerType(ctx, ft)
 }
 
-func isABIParamType(ctx *types.Context, t types.Type) bool {
-	if isABIValueType(ctx, t) {
-		return true
-	}
-	if _, ok := t.(types.Str); ok {
-		return true
-	}
-	if isABIRefParamType(t) {
-		return true
-	}
-	if ft, ok := t.(*types.Function); ok {
-		return isABIFunctionPointerType(ctx, ft)
-	}
-	return false
-}
+func isABIParamType(ctx *types.Context, t types.Type) bool { return abi.IsParamType(ctx, t) }
 
-func isABIReturnType(ctx *types.Context, t types.Type) bool {
-	return isABIValueType(ctx, t) || types.Equal(t, types.UnitType)
-}
+func isABIReturnType(ctx *types.Context, t types.Type) bool { return abi.IsReturnType(ctx, t) }
 
 func (a *Analyzer) validateReprCStructFields(sym *typeSymbol, decl *ast.TypeDecl, underlying types.Type) {
 	st, ok := underlying.(*types.Struct)

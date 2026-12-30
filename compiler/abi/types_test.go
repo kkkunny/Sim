@@ -1,0 +1,40 @@
+package abi_test
+
+import (
+	"testing"
+
+	"github.com/kkkunny/Sim/compiler/abi"
+	"github.com/kkkunny/Sim/compiler/types"
+)
+
+func TestSharedABITypePredicates(t *testing.T) {
+	ctx := types.NewContext()
+	if !abi.IsScalarType(types.I32) || !abi.IsScalarType(types.BoolType) || abi.IsScalarType(types.StrType) {
+		t.Fatal("scalar predicate mismatch")
+	}
+	repr := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Point"})
+	ctx.SetNominalInfo(repr, types.NominalInfo{ReprC: true})
+	if !abi.IsReprCStructType(ctx, repr) || !abi.IsValueType(ctx, repr) || !abi.IsFieldType(ctx, repr) {
+		t.Fatal("repr(c) nominal predicates mismatch")
+	}
+	opaque := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Handle"})
+	ctx.SetNominalInfo(opaque, types.NominalInfo{Opaque: true})
+	if !abi.IsOpaqueType(ctx, opaque) || !abi.IsValueType(ctx, opaque) {
+		t.Fatal("opaque handle predicates mismatch")
+	}
+	ref := ctx.Ref(types.I32, false)
+	if !abi.IsRefParamType(ref) || !abi.IsParamType(ctx, ref) || abi.IsReturnType(ctx, ref) {
+		t.Fatal("reference ABI predicates mismatch")
+	}
+	if !abi.IsParamType(ctx, types.StrType) || abi.IsReturnType(ctx, types.StrType) {
+		t.Fatal("str ABI predicates mismatch")
+	}
+	fn := &types.Function{Params: []types.Type{types.StrType, ref}, Result: types.UnitType}
+	if !abi.IsFunctionPointerType(ctx, fn) || !abi.IsParamType(ctx, fn) || !abi.IsReturnType(ctx, types.UnitType) {
+		t.Fatal("function pointer predicates mismatch")
+	}
+	badFn := &types.Function{Params: []types.Type{types.StrType}, Result: types.StrType}
+	if abi.IsFunctionPointerType(ctx, badFn) {
+		t.Fatal("str return must not be ABI-compatible")
+	}
+}

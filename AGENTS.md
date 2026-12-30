@@ -118,20 +118,25 @@ clear, orthogonal language and avoid special cases in the compiler.
   newlines in grouping parentheses are ignored by the parser context, not by a
   global lexer filter. Unary prefix operators bind tighter than `* / %`,
   which bind tighter than `+ -`, which bind tighter than right-associative
-  assignment. The package splits top-level declarations, statements,
-  expressions, patterns, and impls into `decl.go`, `stmt.go`, `expr.go`,
-  `pattern.go`, and `impl.go`.
+  assignment. The package splits top-level declarations, signatures, types,
+  type arguments, values, traits/impls, expressions, postfix/control flow,
+  patterns, and statements across `parser.go`, `params.go`, `types.go`,
+  `type_args.go`, `values.go`, `traits.go`, `impl.go`, `expr.go`, `postfix.go`,
+  `control.go`, `pattern.go`, and `stmt.go`.
 - `compiler/ast` provides the `ast.Walk` visitor over declarations, statements,
-  expressions, and type expressions; package discovery and other tooling should
-  use it instead of hand-written traversals. Match patterns and attributes are
-  not separately visited, and new AST node kinds must be added to `Walk`.
+  expressions, type expressions, patterns, trait refs, and attributes; package
+  discovery and other tooling should use it instead of hand-written traversals.
+  `walk_exhaustive_test.go` checks that every AST child field is visited, and
+  new AST node kinds must be added to `Walk`.
 - `compiler/analyze` checks the function table, requires exactly one `main`,
   resolves local scopes, enforces mutability/type/zero-value rules, and reports
   duplicate or unused locals. Shadows are allowed only in nested scopes.
   `AnalyzePackages` builds per-package exports and returns a `hir.Program`.
   Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
   `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`, plus
-  generics, traits/impls, copy/move/borrow, stdlib, and ABI files).
+  `generics.go`, `generic_impl.go`, `generic_env.go`, `generic_validate.go`,
+  `assoc_bounds.go`, `prelude_exports.go`, traits/impls, copy/move/borrow,
+  stdlib, and ABI files).
 - `compiler/consteval` is an independent compile-time evaluator over HIR
   expressions: explicit `Evaluator` with step/depth limits, structured
   position-carrying `Error`, local scopes/block/if/cast support, checked
@@ -152,21 +157,26 @@ clear, orthogonal language and avoid special cases in the compiler.
   key identity, derived properties) without depending on LLVM.
 - `compiler/lir` is the target-independent execution IR: concrete functions,
   typed locals, basic blocks with explicit terminators, place-based operands,
-  explicit calls, heap/env operations and explicit drop/glue calls. It must
-  not import `hir`.
+  explicit calls, heap/env operations, string operations and explicit
+  drop/glue calls (including `StringDrop` for owned `str` storage). It must
+  not import `hir`. Its verifier checks operand/place/instruction/terminator
+  type contracts before codegen.
 - `compiler/lower` is the only layer that imports both `hir` and `lir`. It
   performs compile-time lowering: control-flow CFG construction, pattern
-  desugaring, closure conversion, explicit drop insertion/glue generation and
-  environment allocation/drop. It emits no user diagnostics (all user-visible
-  errors must already be reported by analysis) and verifies the LIR before
-  handing it to codegen.
+  desugaring, closure conversion, explicit drop insertion/glue generation
+  (uniform per-element array flags and temporary owners), owned-`str` release
+  and environment allocation/drop. It emits no user diagnostics (all
+  user-visible errors must already be reported by analysis) and verifies the
+  LIR before handing it to codegen.
 - `compiler/prelude` provides the compiler-built prelude declarations
   (`Option`/`Result`/`Ordering` and built-in traits such as `Copy`, `Drop`,
   operator traits, and `Try`) that bridge compiler builtins to the standard
   library boundary.
 - `compiler/stdlib` embeds the standard library source tree under `std/`
   (`prelude`, `io`, `meta`) and exposes it through `stdlib.FS()`; `compiler/load`
-  uses it when `Options.StdRoot` is empty.
+  uses it when `Options.StdRoot` is empty. `std/prelude` exports the builtin
+  `Option`/`Result`/`Ordering` types and builtin traits for qualified, alias,
+  and glob imports.
 - `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages.
 - `compiler/load` discovers packages under the project root, detects dependency
   cycles, merges per-directory `.sim` files, and returns parsed package inputs
@@ -176,11 +186,14 @@ clear, orthogonal language and avoid special cases in the compiler.
   pipeline used by `cmd/sim` and tests: `ParseSource`, `AnalyzeSource` (single
   in-memory file), `LoadProgram` (project), and `Compile`. `Session.Options()`
   carries `StdRoot`/`Prelude`/`Target` through to loading, analysis, and codegen.
+- `compiler/intrinsic` declares the names and fixed signatures shared by the
+  analyzer and lowering for `__sim_*` standard-library intrinsics.
 - `compiler/mangle` maps LIR symbol keys to internal LLVM symbol names.
 - `compiler/codegen` consumes only `lir.Program` (never imports `hir`), lowers
   basic blocks/instructions into a caller-owned go-llvm context/module and
   verifies the module. Files are split by domain (`types.go`, `function.go`,
-  `expr.go`, `operators.go`, `abi.go`, `arithmetic.go`). Target-specific
+  `expr.go`, `operators.go`, `abi.go`, `abi_call.go`, `abi_thunk.go`,
+  `constant.go`, `string_intrinsics.go`, `arithmetic.go`). Target-specific
   concerns (C ABI classification, sret/byval attributes, function-value
   adapters/thunks, LLVM types/intrinsics) live here; language-semantic lowering
   must stay in `lower`. Sim functions receive internal hex-encoded symbols
@@ -190,7 +203,8 @@ clear, orthogonal language and avoid special cases in the compiler.
   invalid division/remainder; unary `-` on the signed minimum or a nonzero
   unsigned also traps.
 - `compiler/abi` selects and validates the target ABI policy (currently only
-  x86-64 System V); unsupported targets fail before backend generation.
+  x86-64 System V; full triple validation and shared ABI type predicates);
+  unsupported targets fail before backend generation.
 - `compiler/runtime` centralizes external runtime support declarations
   (currently allocation/free symbols; lazily declared per module).
 - `compiler/compile` owns backend setup and linking. `Backend` resolves the

@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
@@ -68,10 +69,6 @@ type abiCallPlan struct {
 	sret       bool
 }
 
-func isReprCStructType(tctx *types.Context, t types.Type) bool {
-	return tctx.IsReprC(t)
-}
-
 type abiPieceState struct {
 	class     uint8 // 0 none, 1 SSE, 2 INTEGER
 	usedEnd   int
@@ -106,7 +103,7 @@ func (s *abiPieceState) mergeSSE(end int, isDouble bool) {
 }
 
 func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, t types.Type) (*abiStructInfo, error) {
-	if !isReprCStructType(tctx, t) {
+	if !abi.IsReprCStructType(tctx, t) {
 		return nil, nil
 	}
 	llvmType, err := llvmTypeOf(ctx, layout, tctx, t)
@@ -173,7 +170,7 @@ func classifyStruct(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Cont
 	}
 	for i, field := range st.Fields {
 		fieldOff := base + layout.OffsetOfElement(structLLVM, uint32(i))
-		if isReprCStructType(tctx, field.Type) {
+		if abi.IsReprCStructType(tctx, field.Type) {
 			if err := classifyStruct(ctx, layout, tctx, field.Type, fieldOff, states); err != nil {
 				return err
 			}

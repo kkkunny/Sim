@@ -6,39 +6,49 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/intrinsic"
 	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-const stdIntrinsicPrefix = "__sim_"
+const stdIntrinsicPrefix = intrinsic.Prefix
 
 // stdIntrinsicSignature 返回固定签名标准库内建函数的参数与结果类型。
 func (a *Analyzer) stdIntrinsicSignature(name string) ([]types.Type, types.Type, bool) {
-	strRef := a.typeCtx.Ref(types.StrType, false)
-	switch name {
-	case "__sim_str_len":
-		return []types.Type{strRef}, types.Usize, true
-	case "__sim_str_clone":
-		return []types.Type{strRef}, types.StrType, true
-	case "__sim_str_concat":
-		return []types.Type{strRef, strRef}, types.StrType, true
-	case "__sim_str_cmp":
-		return []types.Type{strRef, strRef}, types.I32, true
-	case "__sim_str_byte":
-		return []types.Type{strRef, types.Usize}, types.U8, true
-	case "__sim_byte_to_str":
-		return []types.Type{types.U8}, types.StrType, true
-	case "__sim_i64_to_str":
-		return []types.Type{types.I64}, types.StrType, true
-	case "__sim_u64_to_str":
-		return []types.Type{types.U64}, types.StrType, true
-	case "__sim_f64_to_str":
-		return []types.Type{types.F64}, types.StrType, true
-	default:
+	trimmed := strings.TrimPrefix(name, stdIntrinsicPrefix)
+	sig, ok := intrinsic.Lookup(trimmed)
+	if !ok {
 		return nil, nil, false
 	}
+	convert := func(kind intrinsic.TypeKind) types.Type {
+		switch kind {
+		case intrinsic.StrRef:
+			return a.typeCtx.Ref(types.StrType, false)
+		case intrinsic.Str:
+			return types.StrType
+		case intrinsic.Usize:
+			return types.Usize
+		case intrinsic.I32:
+			return types.I32
+		case intrinsic.U8:
+			return types.U8
+		case intrinsic.I64:
+			return types.I64
+		case intrinsic.U64:
+			return types.U64
+		case intrinsic.F64:
+			return types.F64
+		default:
+			return nil
+		}
+	}
+	params := make([]types.Type, len(sig.Params))
+	for i, kind := range sig.Params {
+		params[i] = convert(kind)
+	}
+	return params, convert(sig.Result), true
 }
 
 func intrinsicCacheKey(name string, params []types.Type, result types.Type) string {
@@ -86,13 +96,13 @@ func (a *Analyzer) tryAnalyzeStdIntrinsicCall(expr *ast.CallExpr, path []token.T
 		return nil, nil, false
 	}
 	name := path[0].Text
-	if name == "__sim_array_clone" {
+	if name == intrinsic.Prefix+intrinsic.ArrayClone {
 		return a.analyzeArrayCloneIntrinsic(expr, expected)
 	}
-	if name == "__sim_option_take" {
+	if name == intrinsic.Prefix+intrinsic.OptionTake {
 		return a.analyzeOptionTakeIntrinsic(expr)
 	}
-	if name == "__sim_array_wrap_options" {
+	if name == intrinsic.Prefix+intrinsic.ArrayWrapOptions {
 		return a.analyzeArrayWrapOptionsIntrinsic(expr)
 	}
 	params, result, ok := a.stdIntrinsicSignature(name)
@@ -264,7 +274,7 @@ func (a *Analyzer) analyzeOptionTakeIntrinsic(expr *ast.CallExpr) (hir.Expr, typ
 		))
 		return nil, nil, true
 	}
-	fn := a.intrinsicFunction("__sim_option_take", []types.Type{argType}, ref.Elem)
+	fn := a.intrinsicFunction(intrinsic.Prefix+intrinsic.OptionTake, []types.Type{argType}, ref.Elem)
 	call := &hir.CallExpr{
 		Pos:        expr.Position(),
 		Callee:     fn.Key(),
@@ -300,7 +310,7 @@ func (a *Analyzer) analyzeArrayWrapOptionsIntrinsic(expr *ast.CallExpr) (hir.Exp
 		return nil, nil, true
 	}
 	resultType := a.typeCtx.Array(arr.Length, optionType)
-	fn := a.intrinsicFunction("__sim_array_wrap_options", []types.Type{argType}, resultType)
+	fn := a.intrinsicFunction(intrinsic.Prefix+intrinsic.ArrayWrapOptions, []types.Type{argType}, resultType)
 	call := &hir.CallExpr{
 		Pos:        expr.Position(),
 		Callee:     fn.Key(),

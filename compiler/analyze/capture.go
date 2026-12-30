@@ -147,7 +147,7 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 		}
 	}
 	// 收集局部变量持有的闭包值，迭代到不动点。
-	for iter := 0; iter < 32; iter++ {
+	for iter := 0; ; iter++ {
 		changed := false
 		var visit func(fn *hir.Function)
 		visit = func(fn *hir.Function) {
@@ -761,7 +761,7 @@ func (a *Analyzer) finalizeRestrictedValues(pkg *hir.Package, closures []*hir.Fu
 	var functions []*hir.Function
 	functions = append(functions, pkg.Functions...)
 	functions = append(functions, pkg.HiddenFunctions...)
-	for iter := 0; iter < 32; iter++ {
+	for iter := 0; ; iter++ {
 		a.restrictedLocals = localRestricted
 		changed := false
 		for _, fn := range functions {
