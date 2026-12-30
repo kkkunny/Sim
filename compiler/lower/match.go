@@ -87,8 +87,38 @@ func (f *funcLowerer) clearMatchSource(src *matchSource) {
 	if src == nil || src.cleared || src.root == nil {
 		return
 	}
-	if node := findDropNode(src.root, src.steps); node != nil {
-		f.setNodeFlags(node, false)
+	if node, indices := findDropNode(src.root, src.steps); node != nil {
+		f.setNodeFlagsAt(node, false, indices)
+	}
+}
+
+type matchCommit struct {
+	bindings []*hir.Local
+	clears   []*matchSource
+}
+
+func (c *matchCommit) addBinding(local *hir.Local) {
+	if local != nil {
+		c.bindings = append(c.bindings, local)
+	}
+}
+
+func (c *matchCommit) addClear(src *matchSource) {
+	if src == nil || src.cleared || src.root == nil {
+		return
+	}
+	c.clears = append(c.clears, src)
+}
+
+func (f *funcLowerer) commitMatchArm(commit *matchCommit) {
+	if commit == nil {
+		return
+	}
+	for _, local := range commit.bindings {
+		f.initLocalDrop(local)
+	}
+	for _, src := range commit.clears {
+		f.clearMatchSource(src)
 	}
 }
 
@@ -99,6 +129,9 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 	var resultLocal lir.LocalID
 	if needValue {
 		resultLocal = f.newTemp(e.Type, "match.result")
+		if f.l.needsDrop(e.Type) {
+			f.freshTemps[resultLocal] = true
+		}
 	}
 
 	var basePlace lir.Place
@@ -110,10 +143,8 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 			f.fail("owned match scrutinee is not a place")
 		}
 		basePlace = place
-		if local, steps, ok := f.resolveLocalPlaceHIR(e.Scrutinee); ok {
-			if node := f.dropTrees[local]; node != nil {
-				source = &matchSource{root: node, steps: steps}
-			}
+		if root, steps, ok := f.placeDropRoot(place); ok && root != nil {
+			source = &matchSource{root: root, steps: steps}
 		}
 	} else {
 		op, has := f.lowerExpr(e.Scrutinee)
@@ -149,8 +180,10 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 		failBlock := f.newBlock("match.next")
 		successBlock := f.newBlock("match.arm")
 		f.pushScope()
-		f.matchPattern(arm.Pattern, basePlace, scrutineeType, source, failBlock, successBlock, pos)
+		commit := &matchCommit{}
+		f.matchPattern(arm.Pattern, basePlace, scrutineeType, source, commit, failBlock, successBlock, pos)
 		f.start(successBlock)
+		f.commitMatchArm(commit)
 		armOp, armHas := f.lowerExpr(arm.Value)
 		if !f.terminated {
 			if needValue {
@@ -194,7 +227,7 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 
 // matchPattern 从当前块开始生成模式测试，并把控制流终结到 success 或 fail。
 // 调用前当前块未终结；调用返回时当前块已被终结（f.terminated == true）。
-func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ types.Type, source *matchSource, fail, success lir.BlockID, pos reader.Position) {
+func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ types.Type, source *matchSource, commit *matchCommit, fail, success lir.BlockID, pos reader.Position) {
 	switch p := pattern.(type) {
 	case *hir.WildcardPattern:
 		f.jump(success, pos)
@@ -211,10 +244,10 @@ func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ typ
 		f.locals[local] = id
 		f.assign(lir.LocalPlace(id), &lir.Use{Pos: pos, Value: lir.PlaceOperand(place, typ)}, pos)
 		f.ensureLocalDrop(local)
-		f.initLocalDrop(local)
 		f.addLocalToScope(local)
+		commit.addBinding(local)
 		if !f.l.tctx.IsCopy(localType) {
-			f.clearMatchSource(source)
+			commit.addClear(source)
 		}
 		f.jump(success, pos)
 	case *hir.LiteralPattern:
@@ -280,7 +313,7 @@ func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ typ
 			if source != nil {
 				childSource = source.withStep(dropStep{kind: dropPathTuple, index: uint64(i)})
 			}
-			f.matchPattern(elem, childPlace, tuple.Elems[i], childSource, fail, nextSuccess, pos)
+			f.matchPattern(elem, childPlace, tuple.Elems[i], childSource, commit, fail, nextSuccess, pos)
 			if i < len(p.Elems)-1 {
 				f.start(nextSuccess)
 			}
@@ -304,11 +337,11 @@ func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ typ
 			}
 			childSource := source
 			if f.patternMovesValue(p.Payload, variant.Type) {
-				f.clearMatchSource(source)
+				commit.addClear(source)
 				childSource = source.clearedCopy()
 			}
 			childPlace := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: 0})
-			f.matchPattern(p.Payload, childPlace, variant.Type, childSource, fail, success, pos)
+			f.matchPattern(p.Payload, childPlace, variant.Type, childSource, commit, fail, success, pos)
 			return
 		}
 		tagType := types.Int{Bits: en.TagBits, Signed: false}
@@ -330,11 +363,11 @@ func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ typ
 		}
 		childSource := source
 		if f.patternMovesValue(p.Payload, variant.Type) {
-			f.clearMatchSource(source)
+			commit.addClear(source)
 			childSource = source.clearedCopy()
 		}
 		childPlace := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: uint64(p.VariantIndex)})
-		f.matchPattern(p.Payload, childPlace, variant.Type, childSource, fail, success, pos)
+		f.matchPattern(p.Payload, childPlace, variant.Type, childSource, commit, fail, success, pos)
 	default:
 		f.fail("unsupported pattern %T", pattern)
 	}

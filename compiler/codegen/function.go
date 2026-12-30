@@ -6,7 +6,24 @@ import (
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
+	"github.com/kkkunny/go-llvm/ir"
 )
+
+// entryAlloca 在函数入口块开头分配临时栈槽，避免在循环体内反复执行 alloca。
+func (g *functionGenerator) entryAlloca(t llvm.AnyType, name string) ir.Alloca {
+	entry, ok := g.fn.EntryBlock()
+	if !ok {
+		return g.builder.Alloca(t, name)
+	}
+	saved := g.builder.SaveInsertPoint()
+	defer g.builder.RestoreInsertPoint(saved)
+	if first, ok := entry.FirstInst(); ok {
+		g.builder.MoveBefore(first)
+	} else {
+		g.builder.MoveToEnd(entry)
+	}
+	return g.builder.Alloca(t, name)
+}
 
 func (g *functionGenerator) functionBody(fn *lir.Function) error {
 	if len(fn.Blocks) == 0 {
@@ -395,6 +412,8 @@ func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
 	var ptr llvm.Value[llvm.PtrT]
 	if len(s) == 0 {
 		ptr = g.ctx.ConstNull(ptrType)
+	} else if cached, ok := g.shared.stringLiterals[s]; ok {
+		ptr = cached
 	} else {
 		arr := g.ctx.ConstString(s, false)
 		id := g.shared.stringCounter
@@ -402,6 +421,7 @@ func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
 		glob := g.module.NewGlobalConst(fmt.Sprintf("_sim_str_%d", id), arr)
 		glob.SetLinkage(llvm.LinkageInternal)
 		ptr = glob.Value
+		g.shared.stringLiterals[s] = ptr
 	}
 	lenVal := g.ctx.ConstInt(i64, uint64(len(s)))
 	st := g.ctx.ConstStruct(false, ptr.Dyn(), lenVal.Dyn())

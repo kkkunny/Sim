@@ -207,12 +207,17 @@ func (g *functionGenerator) snprintfFunction() ir.Function {
 }
 
 func (g *functionGenerator) cStringConstant(s string) llvm.Value[llvm.PtrT] {
+	if cached, ok := g.shared.cStringLiterals[s]; ok {
+		return cached
+	}
 	arr := g.ctx.ConstString(s, true)
 	name := fmt.Sprintf("_sim_fmt_%d", g.shared.stringCounter)
 	g.shared.stringCounter++
 	glob := g.module.NewGlobalConst(name, arr)
 	glob.SetLinkage(llvm.LinkageInternal)
-	return glob.Value
+	ptr := glob.Value
+	g.shared.cStringLiterals[s] = ptr
+	return ptr
 }
 
 func (g *functionGenerator) formatToString(format string, arg llvm.AnyValue) (value, error) {

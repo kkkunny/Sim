@@ -58,6 +58,8 @@ type Program struct {
 	Types    *types.Context
 	Packages []*Package
 	Main     *Function
+
+	globalIndex map[symbol.Key]*Global
 }
 
 func (p *Program) Functions() []*Function {
@@ -71,18 +73,33 @@ func (p *Program) Functions() []*Function {
 	return result
 }
 
+// InvalidateGlobalIndex 清除全局变量查找索引；修改 Packages/Globals 后调用。
+func (p *Program) InvalidateGlobalIndex() {
+	if p != nil {
+		p.globalIndex = nil
+	}
+}
+
 func (p *Program) Global(key symbol.Key) (*Global, bool) {
 	if p == nil {
 		return nil, false
 	}
-	for _, pkg := range p.Packages {
-		for _, g := range pkg.Globals {
-			if g != nil && g.Symbol == key {
-				return g, true
+	if p.globalIndex == nil {
+		index := make(map[symbol.Key]*Global)
+		for _, pkg := range p.Packages {
+			if pkg == nil {
+				continue
+			}
+			for _, g := range pkg.Globals {
+				if g != nil {
+					index[g.Symbol] = g
+				}
 			}
 		}
+		p.globalIndex = index
 	}
-	return nil, false
+	g, ok := p.globalIndex[key]
+	return g, ok
 }
 
 type Global struct {

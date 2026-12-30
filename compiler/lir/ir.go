@@ -14,14 +14,20 @@ const (
 	ConstFloat
 	ConstStr
 	ConstNull
+	ConstArray
+	ConstTuple
+	ConstStruct
+	ConstEnum
 )
 
 type ConstValue struct {
-	Kind  ConstKind
-	Int   uint64
-	Bool  bool
-	Float float64
-	Str   string
+	Kind         ConstKind
+	Int          uint64
+	Bool         bool
+	Float        float64
+	Str          string
+	Elems        []ConstValue
+	VariantIndex int
 }
 
 type OperandKind uint8
@@ -163,6 +169,8 @@ type Borrow struct {
 func (*Borrow) rvalueNode()                 {}
 func (r *Borrow) Position() reader.Position { return r.Pos }
 
+// String/数值格式化内建 rvalue 与 analyze/stdlib_intrinsics.go 中的固定内建名集合对应；
+// 目前集中在此处声明并由 lower.Intrinsic 显式构造，后续可抽成声明式登记表统一维护。
 type StringEqual struct {
 	Pos   reader.Position
 	Left  Operand
@@ -189,7 +197,7 @@ func (*StringClone) rvalueNode()                 {}
 func (r *StringClone) Position() reader.Position { return r.Pos }
 
 type StringConcat struct {
-	Pos        reader.Position
+	Pos         reader.Position
 	Left, Right Operand
 }
 
@@ -197,7 +205,7 @@ func (*StringConcat) rvalueNode()                 {}
 func (r *StringConcat) Position() reader.Position { return r.Pos }
 
 type StringCompare struct {
-	Pos        reader.Position
+	Pos         reader.Position
 	Left, Right Operand
 }
 
@@ -237,24 +245,6 @@ type FloatToStr struct {
 
 func (*FloatToStr) rvalueNode()                 {}
 func (r *FloatToStr) Position() reader.Position { return r.Pos }
-
-type OptionTake struct {
-	Pos   reader.Position
-	Place Place
-	Type  types.Type
-}
-
-func (*OptionTake) rvalueNode()                 {}
-func (r *OptionTake) Position() reader.Position { return r.Pos }
-
-type ArrayWrapOptions struct {
-	Pos   reader.Position
-	Value Operand
-	Type  types.Type
-}
-
-func (*ArrayWrapOptions) rvalueNode()                 {}
-func (r *ArrayWrapOptions) Position() reader.Position { return r.Pos }
 
 type AddrOf struct {
 	Pos   reader.Position

@@ -1,0 +1,14 @@
+// 测试内容：边界：低于有符号整数最小可表示下界的浮点值转换必须 trap
+// 期望：编译成功，运行期触发 trap
+//@ trap
+fn f64_to_i64(x: f64) -> i64 {
+    return x as i64
+}
+
+fn main() {
+    let min64: f64 = -9223372036854775808.0
+    let below64: f64 = min64 - 2048.0
+    let bad: i64 = f64_to_i64(below64)
+    bad;
+    {}
+}

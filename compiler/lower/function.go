@@ -24,23 +24,29 @@ type loopContext struct {
 
 type funcLowerer struct {
 	*builder
-	l         *lowerer
-	hirFn     *hir.Function
-	locals    map[*hir.Local]lir.LocalID
-	dropTrees map[*hir.Local]*dropNode
-	scopes    []*scope
-	loops     []*loopContext
-	envParam  lir.LocalID
-	layout    *closureLayout
+	l          *lowerer
+	hirFn      *hir.Function
+	locals     map[*hir.Local]lir.LocalID
+	dropTrees  map[*hir.Local]*dropNode
+	dropRoots  map[lir.LocalID]*dropNode
+	tempOwners map[lir.LocalID]*hir.Local
+	freshTemps map[lir.LocalID]bool
+	scopes     []*scope
+	loops      []*loopContext
+	envParam   lir.LocalID
+	layout     *closureLayout
 }
 
 func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
 	fl := &funcLowerer{
-		builder:   newBuilder(l, lf),
-		l:         l,
-		hirFn:     fn,
-		locals:    make(map[*hir.Local]lir.LocalID),
-		dropTrees: make(map[*hir.Local]*dropNode),
+		builder:    newBuilder(l, lf),
+		l:          l,
+		hirFn:      fn,
+		locals:     make(map[*hir.Local]lir.LocalID),
+		dropTrees:  make(map[*hir.Local]*dropNode),
+		dropRoots:  make(map[lir.LocalID]*dropNode),
+		tempOwners: make(map[lir.LocalID]*hir.Local),
+		freshTemps: make(map[lir.LocalID]bool),
 	}
 	if fn.HiddenEnv {
 		lf.HasEnv = true

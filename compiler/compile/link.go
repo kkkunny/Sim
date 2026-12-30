@@ -5,6 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+
+	"github.com/kkkunny/go-llvm/target"
 )
 
 // LookupLinker 查找用于把目标文件链接为可执行文件的系统链接驱动
@@ -17,7 +20,33 @@ func LookupLinker() (string, error) {
 	return "", fmt.Errorf("no linker driver found (tried clang, cc, gcc)")
 }
 
-func link(objPaths []string, output string) error {
+func linkerIsClang(linker string) bool {
+	base := strings.ToLower(filepath.Base(linker))
+	if strings.Contains(base, "clang") {
+		return true
+	}
+	out, err := exec.Command(linker, "--version").CombinedOutput()
+	return err == nil && strings.Contains(strings.ToLower(string(out)), "clang")
+}
+
+func buildLinkerCommand(linker string, isClang bool, triple string, objPaths []string, output string) ([]string, error) {
+	args := append(append([]string(nil), objPaths...), "-o", output)
+	if triple == "" {
+		return args, nil
+	}
+	normalized := target.NormalizeTriple(triple)
+	native := target.NormalizeTriple(target.DefaultTriple())
+	if normalized == "" || normalized == native {
+		return args, nil
+	}
+	if !isClang {
+		return nil, fmt.Errorf("cannot link for target %q with linker driver %q: cross-target linking requires clang with --target support", triple, filepath.Base(linker))
+	}
+	args = append([]string{"--target=" + normalized}, args...)
+	return args, nil
+}
+
+func link(objPaths []string, output, triple string) error {
 	linker, err := LookupLinker()
 	if err != nil {
 		return err
@@ -32,7 +61,10 @@ func link(objPaths []string, output string) error {
 	defer os.RemoveAll(linkDir)
 
 	tmpOutput := filepath.Join(linkDir, filepath.Base(output))
-	args := append(append([]string(nil), objPaths...), "-o", tmpOutput)
+	args, err := buildLinkerCommand(linker, linkerIsClang(linker), triple, objPaths, tmpOutput)
+	if err != nil {
+		return err
+	}
 	cmd := exec.Command(linker, args...)
 	stderr, err := cmd.CombinedOutput()
 	if err != nil {

@@ -1,0 +1,45 @@
+// 测试内容：边界：浮点转有符号整数必须接受可精确表示的下界最小值（f64→i64、f32→i32）
+// 期望：编译并运行成功
+//@ run
+fn f64_to_i64(x: f64) -> i64 {
+    return x as i64
+}
+
+fn f32_to_i32(x: f32) -> i32 {
+    return x as i32
+}
+
+fn f64_to_i32(x: f64) -> i32 {
+    return x as i32
+}
+
+fn f64_to_i8(x: f64) -> i8 {
+    return x as i8
+}
+
+fn f32_to_i16(x: f32) -> i16 {
+    return x as i16
+}
+
+fn main() {
+    let min64: f64 = -9223372036854775808.0
+    let min32: f32 = -2147483648.0
+    let near32: f64 = -2147483648.9
+    let min8: f64 = -128.0
+    let min16: f32 = -32768.0
+    let a: i64 = f64_to_i64(min64)
+    let b: i32 = f32_to_i32(min32)
+    let c: i32 = f64_to_i32(near32)
+    let d: i8 = f64_to_i8(min8)
+    let e: i16 = f32_to_i16(min16)
+    let min_i64: i64 = -9223372036854775808
+    let min_i32: i32 = -2147483648
+    let ok: bool = a == min_i64 && b == min_i32 && c == min_i32 && d == -128 && e == -32768
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

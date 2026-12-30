@@ -58,6 +58,12 @@ func (g *functionGenerator) constOperandValue(op lir.Operand) (value, error) {
 		return v, err
 	case lir.ConstNull:
 		return g.ctx.ConstNull(g.ctx.Ptr(0)).Dyn(), nil
+	case lir.ConstArray, lir.ConstTuple, lir.ConstStruct, lir.ConstEnum:
+		constant, err := buildGlobalConstant(g.ctx, g.layout, g.shared.tctx, op.Type, op.Const)
+		if err != nil {
+			return value{}, err
+		}
+		return constant.Dyn(), nil
 	default:
 		return value{}, fmt.Errorf("unsupported constant kind %d", op.Const.Kind)
 	}
@@ -191,24 +197,6 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		return g.evalIntToStr(r)
 	case *lir.FloatToStr:
 		return g.evalFloatToStr(r)
-	case *lir.OptionTake:
-		addr, err := g.placeAddress(r.Place)
-		if err != nil {
-			return value{}, err
-		}
-		optType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.Type)
-		if err != nil {
-			return value{}, err
-		}
-		loaded := g.builder.Load[llvm.DynT](addr, optType.DynType(), "opt.old")
-		none, err := g.enumConstruct(&lir.EnumConstruct{Pos: r.Pos, Type: r.Type, VariantIndex: 0})
-		if err != nil {
-			return value{}, err
-		}
-		g.builder.Store(none, addr)
-		return loaded.Value, nil
-	case *lir.ArrayWrapOptions:
-		return value{}, fmt.Errorf("ArrayWrapOptions should be lowered in intrinsic body")
 	default:
 		return value{}, fmt.Errorf("unsupported LIR rvalue %T", rv)
 	}
@@ -252,7 +240,7 @@ func (g *functionGenerator) enumConstruct(r *lir.EnumConstruct) (value, error) {
 	if variant.Type != nil && !hasPayload {
 		return value{}, fmt.Errorf("enum variant %s requires a payload", variant.Name)
 	}
-	slot := g.builder.Alloca(info.llvmType, "enum.tmp")
+	slot := g.entryAlloca(info.llvmType, "enum.tmp")
 	g.builder.Store(g.ctx.ConstZero(info.llvmType.DynType()).Dyn(), slot)
 	zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
 	one := g.ctx.ConstInt(g.ctx.Int(32), 1).Value
@@ -501,9 +489,9 @@ func (g *functionGenerator) stringEqualValue(left, right value) (value, error) {
 	}
 	i64 := g.ctx.Int(64)
 	i8 := g.ctx.Int(8)
-	resultSlot := g.builder.Alloca(g.ctx.Int(1), "str.eq.result")
+	resultSlot := g.entryAlloca(g.ctx.Int(1), "str.eq.result")
 	g.builder.Store(g.ctx.ConstInt(g.ctx.Int(1), 0), resultSlot)
-	idxSlot := g.builder.Alloca(i64, "str.eq.idx")
+	idxSlot := g.entryAlloca(i64, "str.eq.idx")
 	g.builder.Store(g.ctx.ConstInt(i64, 0), idxSlot)
 
 	lenEqual := g.builder.ICmp(llvm.IntEQ, leftLen, rightLen, "")

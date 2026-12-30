@@ -1,0 +1,14 @@
+// 测试内容：边界：f32 低于 i32 最小值的下一个可表示浮点值转换必须 trap
+// 期望：编译成功，运行期触发 trap
+//@ trap
+fn f32_to_i32(x: f32) -> i32 {
+    return x as i32
+}
+
+fn main() {
+    let min32: f32 = -2147483648.0
+    let below32: f32 = min32 - 256.0
+    let bad: i32 = f32_to_i32(below32)
+    bad;
+    {}
+}

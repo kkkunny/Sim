@@ -82,6 +82,7 @@ func pruneUnusedStdCode(program *lir.Program) {
 		}
 		pkg.Globals = keptGlobals
 	}
+	program.InvalidateGlobalIndex()
 }
 
 func placeReferences(place lir.Place, outGlobals map[symbol.Key]bool) {
@@ -141,10 +142,6 @@ func rvalueReferences(rv lir.Rvalue, funcs map[symbol.Key]bool, globals map[symb
 	case *lir.IntToStr:
 		operandReferences(r.Value, funcs, globals)
 	case *lir.FloatToStr:
-		operandReferences(r.Value, funcs, globals)
-	case *lir.OptionTake:
-		placeReferences(r.Place, globals)
-	case *lir.ArrayWrapOptions:
 		operandReferences(r.Value, funcs, globals)
 	case *lir.AddrOf:
 		placeReferences(r.Place, globals)

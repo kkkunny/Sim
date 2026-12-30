@@ -1,0 +1,78 @@
+// 测试内容：元组、数组、结构体与 enum 全局变量支持递归编译期聚合常量初始化
+// 期望：编译并运行成功
+//@ run
+type Point struct {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Copy for Point {}
+
+type Color enum {
+    Red,
+    Green,
+    Blue,
+}
+
+impl Copy for Color {}
+
+type Val enum {
+    None,
+    Num: i32,
+}
+
+impl Copy for Val {}
+
+type Holder enum {
+    Item: Point,
+    Empty,
+}
+
+impl Copy for Holder {}
+
+type Mix struct {
+    pub a: i8,
+    pub b: i64,
+    pub f: f64,
+    pub c: bool,
+}
+
+impl Copy for Mix {}
+
+let PAIR: (i32, bool) = (7, true)
+let ARR: [3]i32 = [1, 2, 3]
+let PTS: [2]Point = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+let P: Point = Point { x: 5, y: 6 }
+let C: Color = Color::Green
+let V: Val = Val::Num(42)
+let H: Holder = Holder::Item(Point { x: 8, y: 9 })
+let M: Mix = Mix { a: -3, b: 123456789012, f: 1.5, c: true }
+
+fn main() {
+    let pair_ok: bool = PAIR[0] == 7 && PAIR[1]
+    let arr_ok: bool = ARR[0] == 1 && ARR[1] == 2 && ARR[2] == 3
+    let pts_ok: bool = PTS[0].x == 1 && PTS[0].y == 2 && PTS[1].x == 3 && PTS[1].y == 4
+    let point_ok: bool = P.x == 5 && P.y == 6
+    let color_ok: bool = match C {
+        Color::Red => false,
+        Color::Green => true,
+        Color::Blue => false,
+    }
+    let val_ok: bool = match V {
+        Val::None => false,
+        Val::Num(n) => n == 42,
+    }
+    let holder_ok: bool = match H {
+        Holder::Item(p) => p.x == 8 && p.y == 9,
+        Holder::Empty => false,
+    }
+    let mix_ok: bool = M.a == -3 && M.b == 123456789012 && M.f == 1.5 && M.c
+    let ok: bool = pair_ok && arr_ok && pts_ok && point_ok && color_ok && val_ok && holder_ok && mix_ok
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

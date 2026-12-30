@@ -1,0 +1,22 @@
+// 测试内容：通过运行期下标赋值时，已初始化的旧元素必须按 Drop 规则析构
+// 期望：编译成功，旧值的 Drop 检查触发 trap
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn main() {
+    let mut arr = [Guard { trap: false }, Guard { trap: true }]
+    let i: usize = 1
+    arr[i] = Guard { trap: false }
+    {}
+}

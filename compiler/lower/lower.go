@@ -42,14 +42,16 @@ type closureLayout struct {
 }
 
 type lowerer struct {
-	program     *hir.Program
-	out         *lir.Program
-	tctx        *types.Context
-	packages    map[string]*lir.Package
-	hirFuncs    map[symbol.Key]*hir.Function
-	lirFuncs    map[symbol.Key]*lir.Function
-	hirOrder    []*hir.Function
-	dropMethods []dropMethod
+	program         *hir.Program
+	out             *lir.Program
+	tctx            *types.Context
+	packages        map[string]*lir.Package
+	hirFuncs        map[symbol.Key]*hir.Function
+	lirFuncs        map[symbol.Key]*lir.Function
+	hirOrder        []*hir.Function
+	dropMethods     []dropMethod
+	dropMethodIndex map[string]symbol.Key
+	needsDropCache  map[types.Type]bool
 
 	glueEntries      []dropGlueEntry
 	glueProcessed    int
@@ -84,6 +86,7 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		hirFuncs:       make(map[symbol.Key]*hir.Function),
 		lirFuncs:       make(map[symbol.Key]*lir.Function),
 		closureLayouts: make(map[*hir.Function]*closureLayout),
+		needsDropCache: make(map[types.Type]bool),
 		rawPtrType:     &types.Ptr{},
 	}
 	l.out = &lir.Program{Types: l.tctx}
@@ -92,6 +95,7 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		{Name: "$consumed", Type: types.BoolType},
 	})
 	l.setup(program)
+	l.indexDropMethods()
 	l.lowerAll()
 	l.processGenerated()
 	if program.Main != nil {
@@ -122,6 +126,10 @@ func (l *lowerer) setup(program *hir.Program) {
 	for _, pkg := range program.Packages {
 		lp := l.packageFor(pkg.Path)
 		for _, g := range pkg.Globals {
+			var init lir.ConstValue
+			if g.HasInit {
+				init = convertConstValue(g.Init)
+			}
 			lp.Globals = append(lp.Globals, &lir.Global{
 				Symbol:       g.Key(),
 				Name:         g.Name,
@@ -130,7 +138,7 @@ func (l *lowerer) setup(program *hir.Program) {
 				External:     g.External,
 				ImportSymbol: g.ImportSymbol,
 				HasInit:      g.HasInit,
-				Init:         convertConstValue(g.Init),
+				Init:         init,
 				Pos:          g.Pos,
 			})
 		}
@@ -207,21 +215,35 @@ func (l *lowerer) processGenerated() {
 	}
 }
 
+func (l *lowerer) indexDropMethods() {
+	l.dropMethodIndex = make(map[string]symbol.Key, len(l.dropMethods))
+	for _, m := range l.dropMethods {
+		l.dropMethodIndex[types.Key(m.self)] = m.fn
+	}
+}
+
 // dropMethodFor 返回类型自身显式 Drop 实现的方法符号。
 func (l *lowerer) dropMethodFor(t types.Type) (symbol.Key, bool) {
 	if t == nil {
 		return symbol.Key{}, false
 	}
-	for _, m := range l.dropMethods {
-		if types.Equal(m.self, t) {
-			return m.fn, true
-		}
+	if l.dropMethodIndex == nil {
+		l.indexDropMethods()
 	}
-	return symbol.Key{}, false
+	method, ok := l.dropMethodIndex[types.Key(t)]
+	return method, ok
 }
 
 func (l *lowerer) needsDrop(t types.Type) bool {
-	return l.needsDropVisiting(t, make(map[types.Type]bool))
+	if t == nil {
+		return false
+	}
+	if cached, ok := l.needsDropCache[t]; ok {
+		return cached
+	}
+	result := l.needsDropVisiting(t, make(map[types.Type]bool))
+	l.needsDropCache[t] = result
+	return result
 }
 
 func (l *lowerer) needsDropVisiting(t types.Type, visiting map[types.Type]bool) bool {
@@ -290,6 +312,14 @@ func (l *lowerer) newGeneratedSymbol(prefix string) symbol.Key {
 	return symbol.Key{Name: fmt.Sprintf("$lir$%s$%d", prefix, l.genCounter)}
 }
 
+func convertConstAggregateElems(elems []hir.ConstValue) []lir.ConstValue {
+	out := make([]lir.ConstValue, len(elems))
+	for i, elem := range elems {
+		out[i] = convertConstValue(elem)
+	}
+	return out
+}
+
 func convertConstValue(v hir.ConstValue) lir.ConstValue {
 	switch v.Kind {
 	case hir.ConstInt:
@@ -300,7 +330,22 @@ func convertConstValue(v hir.ConstValue) lir.ConstValue {
 		return lir.ConstValue{Kind: lir.ConstFloat, Float: v.Float}
 	case hir.ConstStr:
 		return lir.ConstValue{Kind: lir.ConstStr, Str: v.Str}
+	case hir.ConstArray:
+		return lir.ConstValue{Kind: lir.ConstArray, Elems: convertConstAggregateElems(v.Elems)}
+	case hir.ConstTuple:
+		return lir.ConstValue{Kind: lir.ConstTuple, Elems: convertConstAggregateElems(v.Elems)}
+	case hir.ConstStruct:
+		return lir.ConstValue{Kind: lir.ConstStruct, Elems: convertConstAggregateElems(v.Elems)}
+	case hir.ConstEnum:
+		return lir.ConstValue{Kind: lir.ConstEnum, VariantIndex: v.VariantIndex, Elems: convertConstAggregateElems(v.Elems)}
+	case hir.ConstUnit:
+		fail("unit constant is not storable in a global initializer")
+		return lir.ConstValue{}
+	case hir.ConstType:
+		fail("type value constant is not storable in a global initializer")
+		return lir.ConstValue{}
 	default:
+		fail("unsupported constant value kind %d in global initializer", v.Kind)
 		return lir.ConstValue{}
 	}
 }

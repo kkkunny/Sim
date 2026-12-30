@@ -52,7 +52,7 @@ func Compile(program *hir.Program, output string, opts config.Options) error {
 		}
 		objects = append(objects, objPath)
 	}
-	if err := link(objects, output); err != nil {
+	if err := link(objects, output, backend.Triple()); err != nil {
 		return err
 	}
 	return nil

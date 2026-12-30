@@ -1,0 +1,25 @@
+// 测试内容：边界：数组元素移出后通过运行期下标重新赋值，不得 Drop 已移出的旧值
+// 期望：编译并运行成功
+//@ run
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn main() {
+    let mut arr = [Guard { trap: true }, Guard { trap: false }]
+    let mut moved = arr[0]
+    moved.trap = false
+    let i: usize = 0
+    arr[i] = Guard { trap: false }
+    let _ = moved
+    {}
+}

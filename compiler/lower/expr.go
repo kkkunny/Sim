@@ -41,7 +41,14 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 			f.fail("expression %T is not a place", expr)
 		}
 		op := f.loadSnapshot(place, typ, pos, "read")
-		f.clearMovedExpr(expr)
+		moved := exprMovesOut(expr)
+		if !moved && f.tempProjectionMovesValue(expr, place, typ) {
+			moved = true
+		}
+		if !moved {
+			f.unmarkFreshOperand(op)
+		}
+		f.clearMovedExpr(expr, place, moved)
 		return op, true
 	case *hir.FnExpr:
 		return f.lowerClosure(e)
@@ -303,6 +310,12 @@ func lowerUnaryOp(op hir.UnaryOp) lir.UnaryOp {
 	}
 }
 
+func (f *funcLowerer) materialize(rv lir.Rvalue, typ types.Type, pos reader.Position, prefix string) lir.Operand {
+	op := f.builder.materialize(rv, typ, pos, prefix)
+	f.markFreshOperand(op)
+	return op
+}
+
 func (f *funcLowerer) loadSnapshot(place lir.Place, typ types.Type, pos reader.Position, prefix string) lir.Operand {
 	return f.materialize(&lir.Use{Pos: pos, Value: lir.PlaceOperand(place, typ)}, typ, pos, prefix)
 }
@@ -327,6 +340,7 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		if !hasCallee {
 			f.fail("indirect callee has no value")
 		}
+		f.trackTempOperandOwner(callee, pos)
 		args, ok := f.lowerArgs(e.Args)
 		if !ok {
 			return lir.Operand{}, false
@@ -345,6 +359,9 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		destLocal := f.newTemp(resType, "call")
 		dest := lir.LocalPlace(destLocal)
 		f.emit(&lir.CallIndirect{Pos: pos, Callee: callee, CalleeType: e.CalleeType, Args: args, Dest: &dest, Result: resType})
+		if f.l.needsDrop(resType) {
+			f.freshTemps[destLocal] = true
+		}
 		return lir.PlaceOperand(dest, resType), true
 	}
 	if e.Callee.IsZero() {
@@ -365,6 +382,9 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	destLocal := f.newTemp(resType, "call")
 	dest := lir.LocalPlace(destLocal)
 	f.emit(&lir.Call{Pos: pos, Callee: e.Callee, Args: args, Dest: &dest, Result: resType})
+	if f.l.needsDrop(resType) {
+		f.freshTemps[destLocal] = true
+	}
 	return lir.PlaceOperand(dest, resType), true
 }
 
@@ -400,12 +420,12 @@ func (f *funcLowerer) lowerAssign(e *hir.AssignExpr) (lir.Operand, bool) {
 	if f.terminated {
 		return lir.Operand{}, false
 	}
-	f.dropPlaceOld(target, e.Target, targetType, pos)
+	f.dropPlaceOld(target, targetType, pos)
 	if f.terminated {
 		return lir.Operand{}, false
 	}
 	f.assign(target, &lir.Use{Pos: pos, Value: value}, pos)
-	f.initPlaceDrop(e.Target)
+	f.initPlaceDrop(target)
 	return lir.Operand{}, false
 }
 
@@ -460,6 +480,9 @@ func (f *funcLowerer) lowerIf(e *hir.IfExpr) (lir.Operand, bool) {
 	var resultLocal lir.LocalID
 	if needValue {
 		resultLocal = f.newTemp(e.Type, "if.result")
+		if f.l.needsDrop(e.Type) {
+			f.freshTemps[resultLocal] = true
+		}
 	}
 	thenBlock := f.newBlock("if.then")
 	mergeBlock := f.newBlock("if.merge")
@@ -546,6 +569,9 @@ func (f *funcLowerer) lowerFor(e *hir.ForExpr) (lir.Operand, bool) {
 	var resultLocal lir.LocalID
 	if needResult {
 		resultLocal = f.newTemp(e.Type, "for.result")
+		if f.l.needsDrop(e.Type) {
+			f.freshTemps[resultLocal] = true
+		}
 	}
 	f.jump(bodyBlock, pos)
 	f.start(bodyBlock)
@@ -666,15 +692,49 @@ func (f *funcLowerer) lowerPlaceOrTemp(expr hir.Expr) (lir.Place, types.Type, bo
 		return lir.Place{}, nil, false
 	}
 	if op.Kind == lir.OperandPlace {
+		f.trackTempOperandOwner(op, expr.Position())
 		return op.Place, op.Type, true
 	}
 	local := f.newTemp(op.Type, "base")
 	place := lir.LocalPlace(local)
 	f.assign(place, &lir.Use{Pos: expr.Position(), Value: op}, expr.Position())
+	if f.l.needsDrop(op.Type) {
+		f.ensureTempOwner(local, op.Type, expr.Position())
+	}
 	return place, op.Type, true
 }
 
-func (f *funcLowerer) clearMovedExpr(expr hir.Expr) {
+func exprMovesOut(expr hir.Expr) bool {
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		return e.Move
+	case *hir.CaptureRef:
+		return e.Move && e.Capture != nil && e.Capture.Mode == hir.CaptureMove
+	case *hir.FieldExpr:
+		return e.Move
+	case *hir.IndexExpr:
+		return e.Move
+	default:
+		return false
+	}
+}
+
+func (f *funcLowerer) tempProjectionMovesValue(expr hir.Expr, place lir.Place, typ types.Type) bool {
+	if typ == nil || place.IsGlobal || len(place.Projs) == 0 {
+		return false
+	}
+	if f.l.tctx.IsCopy(typ) || f.tempOwners[place.Local] == nil {
+		return false
+	}
+	switch expr.(type) {
+	case *hir.FieldExpr, *hir.IndexExpr:
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *funcLowerer) clearMovedExpr(expr hir.Expr, place lir.Place, moved bool) {
 	switch e := expr.(type) {
 	case *hir.LocalRef:
 		if e.Move {
@@ -685,9 +745,9 @@ func (f *funcLowerer) clearMovedExpr(expr hir.Expr) {
 			f.clearCaptureMoveFlag(e.Capture)
 		}
 	case *hir.FieldExpr:
-		if e.Move {
-			f.clearPlaceDrop(expr)
-			if e.AutoDeref {
+		if e.Move || moved {
+			f.clearPlaceDrop(place)
+			if !e.Move || e.AutoDeref {
 				return
 			}
 			if cap := captureRootOfHIR(e); cap != nil {
@@ -695,8 +755,11 @@ func (f *funcLowerer) clearMovedExpr(expr hir.Expr) {
 			}
 		}
 	case *hir.IndexExpr:
-		if e.Move {
-			f.clearPlaceDrop(expr)
+		if e.Move || moved {
+			f.clearPlaceDrop(place)
+			if !e.Move {
+				return
+			}
 			if cap := captureRootOfHIR(e); cap != nil {
 				f.clearCaptureMoveFlag(cap)
 			}

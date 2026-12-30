@@ -48,6 +48,8 @@ type enumLLVMInfo struct {
 	llvmType     llvm.AnyType
 	hasUnion     bool
 	payloadIndex uint32
+	unionElem    llvm.IntType
+	unionCount   uint64
 }
 
 func enumLLVMInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, e *types.Enum) (enumLLVMInfo, error) {
@@ -94,6 +96,8 @@ func enumLLVMInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Cont
 		count := (maxSize + uint64(maxAlign) - 1) / uint64(maxAlign)
 		fields = append(fields, ctx.Array(elemType, count))
 		info.hasUnion = true
+		info.unionElem = elemType
+		info.unionCount = count
 	}
 	info.llvmType = ctx.Struct(fields, false)
 	return info, nil

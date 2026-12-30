@@ -112,6 +112,8 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 		abiPlans:           make(map[symbol.Key]*abiCallPlan),
 		abiThunks:          make(map[symbol.Key]ir.Function),
 		abiWrappers:        make(map[string]ir.Function),
+		stringLiterals:     make(map[string]llvm.Value[llvm.PtrT]),
+		cStringLiterals:    make(map[string]llvm.Value[llvm.PtrT]),
 	}
 
 	if err := declareGlobals(ctx, module, layout, program.Types, localGlobals, shared); err != nil {
@@ -238,7 +240,9 @@ type sharedCodegen struct {
 	hasABINoopDrop     bool
 	pendingABINoopDrop bool
 
-	stringCounter int
+	stringCounter   int
+	stringLiterals  map[string]llvm.Value[llvm.PtrT]
+	cStringLiterals map[string]llvm.Value[llvm.PtrT]
 }
 
 func (s *sharedCodegen) functionSignature(fn *lir.Function) ([]llvm.AnyType, llvm.AnyType, *abiCallPlan, error) {
@@ -399,6 +403,7 @@ func (s *sharedCodegen) emitAdapter(job adapterJob) error {
 			ctx:     s.ctx,
 			builder: s.builder,
 			module:  s.module,
+			fn:      job.adapter,
 			shared:  s,
 			layout:  s.layout,
 		}
@@ -482,7 +487,7 @@ func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayou
 					gv.SetLinkage(llvm.LinkageInternal)
 				}
 				if global.HasInit {
-					init, err := globalInitializer(ctx, global.Type, global.Init)
+					init, err := buildGlobalConstant(ctx, layout, typeCtx, global.Type, global.Init)
 					if err != nil {
 						return fmt.Errorf("global %s initializer: %w", global.Name, err)
 					}
@@ -496,29 +501,4 @@ func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayou
 		shared.globals[global.Symbol] = gv.Value
 	}
 	return nil
-}
-
-func globalInitializer(ctx *llvm.Context, typ types.Type, value lir.ConstValue) (llvm.AnyValue, error) {
-	switch value.Kind {
-	case lir.ConstBool:
-		var n uint64
-		if value.Bool {
-			n = 1
-		}
-		return ctx.ConstInt(ctx.Int(1), n).Dyn(), nil
-	case lir.ConstInt:
-		intType, ok := types.Underlying(typ).(types.Int)
-		if !ok {
-			return nil, fmt.Errorf("integer initializer has non-integer type %s", typ)
-		}
-		return ctx.ConstInt(ctx.Int(intType.Bits), value.Int).Dyn(), nil
-	case lir.ConstFloat:
-		floatType, ok := types.Underlying(typ).(types.Float)
-		if !ok {
-			return nil, fmt.Errorf("float initializer has non-float type %s", typ)
-		}
-		return ctx.ConstFloat(floatLLVMType(ctx, floatType), value.Float).Dyn(), nil
-	default:
-		return nil, fmt.Errorf("unsupported global initializer kind %d", value.Kind)
-	}
 }

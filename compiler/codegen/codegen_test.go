@@ -258,6 +258,89 @@ fn main() {
 	}
 }
 
+func TestGenerateScratchAllocasStayInEntryBlockAndStringsDedup(t *testing.T) {
+	program := frontendProgram(t, `type E enum { A, B: i32 }
+@repr(c)
+type Big struct {
+    pub a: i64,
+    pub b: i64,
+    pub c: i64,
+}
+impl Copy for Big {}
+@export(cid)
+fn id(p: Big) -> Big { return p }
+fn main() {
+    let mut i: usize = 0
+    let mut ok: bool = true
+    for i < 3 {
+        let e = E::B(7)
+        let same: bool = "aa" == "aa"
+        let b = id(Big { a: 1, b: 2, c: 3 })
+        let eok: bool = match e {
+            E::A => false,
+            E::B(n) => n == 7,
+        }
+        ok = ok && same && eok && b.a == 1
+        i = i + 1
+    }
+    let _ = ok
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "scratch")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	if !strings.Contains(text, "alloca") {
+		t.Fatalf("expected stack allocas in generated module:\n%s", text)
+	}
+	inFunction := false
+	seenEntry := false
+	outsideEntry := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "define ") {
+			inFunction = true
+			seenEntry = false
+			outsideEntry = false
+			continue
+		}
+		if !inFunction {
+			continue
+		}
+		if trimmed == "}" {
+			inFunction = false
+			continue
+		}
+		if strings.HasSuffix(trimmed, ":") {
+			if trimmed == "entry:" && !seenEntry {
+				seenEntry = true
+			} else {
+				outsideEntry = true
+			}
+		}
+		if !outsideEntry && strings.Contains(trimmed, "alloca ") {
+			continue
+		}
+		if outsideEntry && strings.Contains(trimmed, "alloca ") {
+			t.Fatalf("scratch alloca emitted outside entry block: %s\n%s", trimmed, text)
+		}
+	}
+	stringGlobals := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "internal constant [") && strings.Contains(line, "_sim_str_") {
+			stringGlobals++
+		}
+	}
+	if stringGlobals != 1 {
+		t.Fatalf("identical string literal emitted %d globals, want 1:\n%s", stringGlobals, text)
+	}
+}
+
 func TestGenerateMoveWithoutRuntimeOwnershipHelpers(t *testing.T) {
 	program := frontendProgram(t, `type Pair struct { text: str, n: i32 }
 fn make() -> Pair {

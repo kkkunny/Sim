@@ -142,19 +142,31 @@ func (g *functionGenerator) castValue(sourceType, targetType types.Type, operand
 				return value{}, err
 			}
 			srcFloat := floatLLVMType(g.ctx, src)
-			lower := -math.Ldexp(1, int(dst.Bits-1)) - 1
-			if dst.Signed && dst.Bits == 64 {
-				lower = -math.Ldexp(1, 63)
+			var lowerOK, upperOK llvm.Value[llvm.IntT]
+			if dst.Signed {
+				// 有效区间为 x > -2^(B-1)-1 且 x < 2^(B-1)。
+				// 下界阈值需要 B 位有效精度：若源浮点可精确表示，使用严格大于；
+				// 否则它舍入为可表示的下界 -2^(B-1)，应改为大于等于。
+				threshold := -math.Ldexp(1, int(dst.Bits-1)) - 1
+				mantissaBits := 53
+				if src.Bits == 32 {
+					mantissaBits = 24
+				}
+				if int(dst.Bits) <= mantissaBits {
+					lowerConst := g.ctx.ConstFloat(srcFloat, threshold).Value
+					lowerOK = g.builder.FCmp(llvm.FloatOGT, v, lowerConst, "")
+				} else {
+					minConst := g.ctx.ConstFloat(srcFloat, -math.Ldexp(1, int(dst.Bits-1))).Value
+					lowerOK = g.builder.FCmp(llvm.FloatOGE, v, minConst, "")
+				}
+				upperConst := g.ctx.ConstFloat(srcFloat, math.Ldexp(1, int(dst.Bits-1))).Value
+				upperOK = g.builder.FCmp(llvm.FloatOLT, v, upperConst, "")
+			} else {
+				lowerConst := g.ctx.ConstFloat(srcFloat, -1).Value
+				lowerOK = g.builder.FCmp(llvm.FloatOGT, v, lowerConst, "")
+				upperConst := g.ctx.ConstFloat(srcFloat, math.Ldexp(1, int(dst.Bits))).Value
+				upperOK = g.builder.FCmp(llvm.FloatOLT, v, upperConst, "")
 			}
-			upper := math.Ldexp(1, int(dst.Bits)-1)
-			if !dst.Signed {
-				lower = -1
-				upper = math.Ldexp(1, int(dst.Bits))
-			}
-			lowerConst := g.ctx.ConstFloat(srcFloat, lower).Value
-			upperConst := g.ctx.ConstFloat(srcFloat, upper).Value
-			lowerOK := g.builder.FCmp(llvm.FloatOGT, v, lowerConst, "")
-			upperOK := g.builder.FCmp(llvm.FloatOLT, v, upperConst, "")
 			valid := g.builder.And(lowerOK, upperOK, "")
 			invalid := g.builder.Xor(valid, g.ctx.ConstBool(true), "")
 			if err := g.branchOnTrap(invalid); err != nil {

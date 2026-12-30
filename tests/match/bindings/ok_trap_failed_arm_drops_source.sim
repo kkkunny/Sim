@@ -1,0 +1,24 @@
+// 测试内容：失败的 match 分支中已创建的模式绑定不生效，且不会提前清除被匹配值的 Drop 状态
+// 期望：编译成功，后续分支匹配后 scrutinee 中被移动失败的值仍按原所有者 Drop 并 trap
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            let bad: i32 = 1 / 0
+            bad;
+        }
+    }
+}
+
+fn main() {
+    let n: i32 = match (Option::Some(Guard { trap: true }), 2) {
+        (Option::Some(g), 1) => if g.trap { 1 } else { 0 },
+        (_, _) => 0,
+    }
+    let _ = n
+    {}
+}

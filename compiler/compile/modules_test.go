@@ -100,9 +100,17 @@ func TestGenerateModulesPerPackageAndLink(t *testing.T) {
 }
 
 func TestNewBackendRejectsUnsupportedTargetABI(t *testing.T) {
-	_, err := compile.NewBackend(config.Options{Target: config.Target{Triple: "aarch64-unknown-linux-gnu"}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported ABI") {
-		t.Fatalf("NewBackend error = %v, want unsupported ABI", err)
+	for _, triple := range []string{
+		"aarch64-unknown-linux-gnu",
+		"x86_64-pc-windows-msvc",
+		"x86_64-apple-darwin",
+		"x86_64foo",
+		"x86_64foo-unknown-linux-gnu",
+	} {
+		_, err := compile.NewBackend(config.Options{Target: config.Target{Triple: triple}})
+		if err == nil || !strings.Contains(err.Error(), "unsupported ABI") {
+			t.Fatalf("NewBackend(%q) error = %v, want unsupported ABI", triple, err)
+		}
 	}
 }
 
