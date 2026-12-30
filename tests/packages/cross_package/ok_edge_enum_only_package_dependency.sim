@@ -1,0 +1,4 @@
+// 测试内容：边界：仅通过完整路径 enum 值/构造引用跨包时也能自动发现依赖包
+// 期望：编译并运行成功
+//@ project testdata/enum_only_dep
+//@ run

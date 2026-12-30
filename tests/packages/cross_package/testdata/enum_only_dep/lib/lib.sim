@@ -1,0 +1,4 @@
+pub type Color enum {
+    Red,
+    Blue: i32,
+}

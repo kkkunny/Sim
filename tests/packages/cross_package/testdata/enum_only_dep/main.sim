@@ -1,0 +1,17 @@
+fn main() {
+    let a = lib::Color::Red
+    let b = lib::Color::Blue(2)
+    let x: i32 = match a {
+        lib::Color::Red => 1,
+        lib::Color::Blue(v) => v,
+    }
+    let ok: bool = x == 1 && match b {
+        lib::Color::Blue(v) => v == 2,
+        _ => false,
+    }
+    if !ok {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

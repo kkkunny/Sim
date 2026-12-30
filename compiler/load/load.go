@@ -308,6 +308,10 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 			switch e := expr.(type) {
 			case *ast.PathExpr:
 				addPath(e.Path)
+				// 完整路径的 enum 值/构造（pkg::...::Type::Variant）最后两段不是包路径。
+				if len(e.Path) >= 3 {
+					addSegments(e.Path[:len(e.Path)-2])
+				}
 			case *ast.StructLit:
 				addPath(e.Path)
 			}
