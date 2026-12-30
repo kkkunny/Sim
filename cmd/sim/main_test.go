@@ -188,8 +188,8 @@ func TestRunMissingPathDoesNotLoadSiblingSource(t *testing.T) {
 	writeSim(t, dir, "main.sim", "fn main() {}\n")
 	missing := filepath.Join(dir, "does_not_exist.sim")
 	code, stdout, stderr := runCLI(t, "analyze", missing)
-	if code == exitOK {
-		t.Fatalf("analyze missing path exited 0\nstdout:\n%s", stdout)
+	if code != exitUsage {
+		t.Fatalf("analyze missing path exit = %d, want %d\nstderr:\n%s", code, exitUsage, stderr)
 	}
 	if stdout != "" {
 		t.Fatalf("missing path must not dump sibling HIR:\n%s", stdout)
@@ -259,7 +259,8 @@ func TestRunValidatesRegularSimFile(t *testing.T) {
 
 func TestRunJSONDiagnostics(t *testing.T) {
 	dir := t.TempDir()
-	path := writeSim(t, dir, "bad.sim", "fn main() {\n    let x: i32 = true\n}\n")
+	source := "fn main() {\n    let a: i32 = true\n    let b: bool = 1\n}\n"
+	path := writeSim(t, dir, "bad.sim", source)
 	code, stdout, stderr := runCLI(t, "--error-format=json", "analyze", path)
 	if code != exitFailure {
 		t.Fatalf("exit code = %d, want %d\nstderr:\n%s", code, exitFailure, stderr)
@@ -268,18 +269,53 @@ func TestRunJSONDiagnostics(t *testing.T) {
 		t.Fatalf("stdout should be empty on error, got %q", stdout)
 	}
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
-	if len(lines) == 0 || lines[0] == "" {
-		t.Fatalf("missing JSON diagnostics in stderr: %q", stderr)
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 JSON diagnostics, got %d:\n%s", len(lines), stderr)
 	}
-	var decoded map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &decoded); err != nil {
-		t.Fatalf("stderr is not JSON: %v\n%s", err, stderr)
+	wantRanges := []struct {
+		startOffset int
+		startLine   int
+		startCol    int
+		endOffset   int
+		endLine     int
+		endCol      int
+	}{
+		{29, 2, 18, 33, 2, 22},
+		{52, 3, 19, 53, 3, 20},
 	}
-	if decoded["severity"] != "error" || decoded["code"] != "type-mismatch" || decoded["category"] != "G2" {
-		t.Fatalf("unexpected JSON diagnostic: %+v", decoded)
-	}
-	if decoded["path"] != path {
-		t.Fatalf("JSON path = %v, want %s", decoded["path"], path)
+	for i, line := range lines {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+			t.Fatalf("diagnostic %d is not JSON: %v\n%s", i, err, line)
+		}
+		if decoded["severity"] != "error" || decoded["code"] != "type-mismatch" || decoded["category"] != "G2" {
+			t.Fatalf("diagnostic %d has unexpected metadata: %+v", i, decoded)
+		}
+		if decoded["path"] != path {
+			t.Fatalf("diagnostic %d path = %v, want %s", i, decoded["path"], path)
+		}
+		rangeMap := decoded["range"].(map[string]any)
+		start := rangeMap["start"].(map[string]any)
+		end := rangeMap["end"].(map[string]any)
+		want := wantRanges[i]
+		if start["offset"] != float64(want.startOffset) || start["line"] != float64(want.startLine) ||
+			start["column"] != float64(want.startCol) || end["offset"] != float64(want.endOffset) ||
+			end["line"] != float64(want.endLine) || end["column"] != float64(want.endCol) {
+			t.Fatalf("diagnostic %d range = %+v, want %+v", i, rangeMap, want)
+		}
+		labels, ok := decoded["labels"].([]any)
+		if !ok || len(labels) == 0 {
+			t.Fatalf("diagnostic %d missing labels: %+v", i, decoded["labels"])
+		}
+		for _, rawLabel := range labels {
+			label := rawLabel.(map[string]any)
+			if label["path"] != path {
+				t.Fatalf("diagnostic %d label path = %v, want %s", i, label["path"], path)
+			}
+			if _, ok := label["range"].(map[string]any); !ok {
+				t.Fatalf("diagnostic %d label missing range: %+v", i, label)
+			}
+		}
 	}
 }
 
@@ -322,6 +358,24 @@ func TestHandleDiagnosticsReturnsFailureOnWriteError(t *testing.T) {
 	c := &cli{stdout: &bytes.Buffer{}, stderr: failingWriter{}}
 	if code := c.handleDiagnostics(reporter, formatText); code != exitFailure {
 		t.Fatalf("exit code = %d, want %d", code, exitFailure)
+	}
+}
+
+func TestRunDumpWriteFailureExitsFailure(t *testing.T) {
+	dir := t.TempDir()
+	valid := writeSim(t, dir, "main.sim", "fn main() {}\n")
+	for _, stage := range []string{"parse", "analyze"} {
+		t.Run(stage, func(t *testing.T) {
+			var stderr bytes.Buffer
+			c := &cli{stdout: failingWriter{}, stderr: &stderr}
+			code := c.run([]string{stage, valid})
+			if code != exitFailure {
+				t.Fatalf("%s dump write failure exit = %d, want %d\nstderr:\n%s", stage, code, exitFailure, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "write failed") {
+				t.Fatalf("%s dump write failure stderr = %q, want writer error", stage, stderr.String())
+			}
+		})
 	}
 }
 

@@ -86,7 +86,7 @@ func printJSONDiagnostic(w io.Writer, d Diagnostic) error {
 }
 
 func makeJSONRange(pos reader.Position) jsonRange {
-	startOffset, endOffset := pos.Begin, pos.End
+	startOffset, endOffset := 0, 0
 	startLine, startCol := 1, 1
 	endLine, endCol := 1, 1
 	if pos.Source != nil {

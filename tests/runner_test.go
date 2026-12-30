@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	spanOpen    = "⟦"
-	spanClose   = "⟧"
-	execTimeout = 10 * time.Second
+	spanOpen      = "⟦"
+	spanClose     = "⟧"
+	execTimeout   = 10 * time.Second
+	execWaitDelay = time.Second
 )
 
 type sourceSpan struct {
@@ -223,8 +224,8 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 			if tc.hasOutput {
 				return testCase{}, fmt.Errorf("duplicate //@ output")
 			}
-			if rest == "" || !strings.HasPrefix(rest, "\"") {
-				return testCase{}, fmt.Errorf("//@ output requires a quoted string literal")
+			if rest == "" || (rest[0] != '"' && rest[0] != '`') {
+				return testCase{}, fmt.Errorf("//@ output requires a quoted string literal (double-quoted or raw backtick)")
 			}
 			value, err := strconv.Unquote(rest)
 			if err != nil {
@@ -376,6 +377,10 @@ func compileAndRun(t *testing.T, session *driver.Session, program *hir.Program, 
 	if err != nil {
 		return fmt.Errorf("run executable: %w\n%s", err, formatOutput(stdout, stderr))
 	}
+	return checkRunOutput(stdout, tc)
+}
+
+func checkRunOutput(stdout []byte, tc testCase) error {
 	if tc.hasOutput && string(stdout) != tc.output {
 		return fmt.Errorf("stdout mismatch:\ngot:  %q\nwant: %q", string(stdout), tc.output)
 	}
@@ -383,15 +388,35 @@ func compileAndRun(t *testing.T, session *driver.Session, program *hir.Program, 
 }
 
 func runExecutable(path string) (stdout, stderr []byte, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	return runExecutableWithTimeout(path, execTimeout)
+}
+
+func runExecutableWithTimeout(path string, timeout time.Duration) (stdout, stderr []byte, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
+	// Put the child in its own process group so a timeout kills the entire
+	// process tree; descendants inheriting stdout/stderr cannot keep Wait blocked.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = execWaitDelay
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		return nil
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return outBuf.Bytes(), errBuf.Bytes(), fmt.Errorf("executable timed out after %s", execTimeout)
+		return outBuf.Bytes(), errBuf.Bytes(), fmt.Errorf("executable timed out after %s", timeout)
 	}
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
@@ -403,6 +428,10 @@ func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Pr
 		return err
 	}
 	stdout, stderr, err := runExecutable(output)
+	return validateTrapResult(stdout, stderr, err)
+}
+
+func validateTrapResult(stdout, stderr []byte, err error) error {
 	if err == nil {
 		return fmt.Errorf("expected trap, but executable exited successfully\n%s", formatOutput(stdout, stderr))
 	}
@@ -420,6 +449,10 @@ func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Pr
 		return fmt.Errorf("expected deliberate trap signal (SIGILL or SIGABRT), got %s\n%s",
 			signal, formatOutput(stdout, stderr))
 	}
+	if signal == syscall.SIGABRT && !isDeliberatePanicStderr(stderr) {
+		return fmt.Errorf("expected SIGABRT from standard library panic with newline-terminated stderr message, got stderr %q\n%s",
+			stderr, formatOutput(stdout, stderr))
+	}
 	return nil
 }
 
@@ -428,6 +461,13 @@ func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Pr
 // Crashes such as SIGSEGV/SIGBUS/SIGFPE are test failures, not valid traps.
 func isDeliberateTrapSignal(signal syscall.Signal) bool {
 	return signal == syscall.SIGILL || signal == syscall.SIGABRT
+}
+
+// isDeliberatePanicStderr is a heuristic for SIGABRT: std.prelude::panic writes
+// the newline-terminated message to stderr before calling abort. SIGABRT alone
+// is not proof of a deliberate panic (assertions/heap corruption also abort).
+func isDeliberatePanicStderr(stderr []byte) bool {
+	return len(stderr) > 0 && stderr[len(stderr)-1] == '\n'
 }
 
 func formatOutput(stdout, stderr []byte) string {
@@ -632,5 +672,90 @@ func TestIsDeliberateTrapSignal(t *testing.T) {
 		if isDeliberateTrapSignal(sig) {
 			t.Errorf("%s must be rejected as non-deliberate crash", sig)
 		}
+	}
+}
+
+func TestParseTestCaseOutputRawStringDirective(t *testing.T) {
+	raw := []byte("// 测试内容：raw output\n// 期望：raw string keeps backslashes\n//@ run\n//@ output `line1\\n\"quoted\"`\nfn main() {}\n")
+	tc, err := parseTestCase("ok_output.sim", raw)
+	if err != nil {
+		t.Fatalf("parseTestCase: %v", err)
+	}
+	want := "line1\\n\"quoted\""
+	if !tc.hasOutput || tc.output != want {
+		t.Fatalf("output directive = (%v, %q), want (true, %q)", tc.hasOutput, tc.output, want)
+	}
+	bad := []byte("// 测试内容：x\n// 期望：y\n//@ run\n//@ output 'x'\nfn main() {}\n")
+	if _, err := parseTestCase("ok_output.sim", bad); err == nil || !strings.Contains(err.Error(), "quoted string literal") {
+		t.Fatalf("single-quoted output error = %v, want quoted string literal", err)
+	}
+}
+
+func TestCheckRunOutputMismatch(t *testing.T) {
+	tc := testCase{hasOutput: true, output: "want\n"}
+	if err := checkRunOutput([]byte("got\n"), tc); err == nil || !strings.Contains(err.Error(), "stdout mismatch") {
+		t.Fatalf("mismatch error = %v, want stdout mismatch", err)
+	}
+	if err := checkRunOutput([]byte("want\n"), tc); err != nil {
+		t.Fatalf("matching output rejected: %v", err)
+	}
+	if err := checkRunOutput([]byte("anything"), testCase{}); err != nil {
+		t.Fatalf("unchecked output rejected: %v", err)
+	}
+}
+
+func writeExecutableScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "script.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	script := writeExecutableScript(t, "sleep 30 &\necho started\nwait\n")
+	start := time.Now()
+	_, _, err := runExecutableWithTimeout(script, 200*time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("timeout error = %v, want timed out", err)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("timeout took %s, descendants may have kept Wait blocked", elapsed)
+	}
+}
+
+func TestValidateTrapResultRuntimeSignals(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	cases := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{name: "segv rejected", body: "kill -SEGV $$\n", wantErr: "segmentation fault"},
+		{name: "abrt without panic message rejected", body: "kill -ABRT $$\n", wantErr: "stderr"},
+		{name: "panic-shaped abrt accepted", body: "printf 'boom\\n' >&2\nkill -ABRT $$\n"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			script := writeExecutableScript(t, tt.body)
+			stdout, stderr, err := runExecutable(script)
+			got := validateTrapResult(stdout, stderr, err)
+			if tt.wantErr == "" {
+				if got != nil {
+					t.Fatalf("validateTrapResult error = %v, want nil", got)
+				}
+				return
+			}
+			if got == nil || !strings.Contains(got.Error(), tt.wantErr) {
+				t.Fatalf("validateTrapResult error = %v, want substring %q", got, tt.wantErr)
+			}
+		})
 	}
 }

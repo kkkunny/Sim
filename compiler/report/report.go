@@ -211,9 +211,11 @@ func sortedDiagnostics(diags []Diagnostic) []Diagnostic {
 	return result
 }
 
+const unknownSourcePath = "<unknown>"
+
 func sourcePath(src *reader.Source) string {
 	if src == nil {
-		return ""
+		return unknownSourcePath
 	}
 	return src.Path()
 }

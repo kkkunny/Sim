@@ -102,7 +102,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   source position; `Print` renders text with Unicode/tab-aware snippets and
   returns writer errors, and `PrintJSON` emits one JSON object per diagnostic
   (`--error-format=json`). Every `Code` maps explicitly to a `CategoryFor`
-  category; unknown codes fall back to the documented `FallbackCategory`.
+  category; unknown codes fall back to the documented `FallbackCategory`
+  (`G1`, defined in `docs/guarantees.md`). Diagnostics without a source
+  position normalize to `<unknown>:1:1` (JSON path `<unknown>`, zero offsets).
 - `compiler/config` holds compiler constants and `Options`: project root,
   embedded/overridable standard-library root (`StdRoot`), automatic prelude
   package paths (`Prelude`), and target/optimization configuration
@@ -177,7 +179,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   uses it when `Options.StdRoot` is empty. `std/prelude` exports the builtin
   `Option`/`Result`/`Ordering` types and builtin traits for qualified, alias,
   and glob imports.
-- `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages.
+- `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages;
+  `AST`/`HIR` return writer errors (and treat a nil AST/program as empty) so
+  the CLI reports output failures with exit 1.
 - `compiler/load` discovers packages under the project root, detects dependency
   cycles, merges per-directory `.sim` files, and returns parsed package inputs
   in dependency order; dependency collection uses `ast.Walk`. `Options` keeps
@@ -233,12 +237,16 @@ with LLVM 23 installed.
 - Every `.sim` test starts with `// 测试内容：...` and `// 期望：...` comments
   explaining what it checks, followed by `//@` directives:
   - `//@ run` — compilation must succeed and the executable must exit 0.
-  - `//@ output "<Go string literal>"` — with `//@ run` (including project
+  - `//@ output <Go string literal>` — with `//@ run` (including project
     fixtures), require the executable's complete stdout to equal the decoded
-    string literal exactly (for example `//@ output "hello\n"`).
+    string literal exactly; both double-quoted interpreted and backtick raw
+    Go string literals are accepted (for example `//@ output "hello\n"`).
   - `//@ trap` — compilation must succeed and the executable must terminate
     via a deliberate trap signal: `SIGILL` from `llvm.trap` or `SIGABRT` from
     the standard library `panic`; crashes such as `SIGSEGV` are rejected.
+    `SIGABRT` is accepted only when stderr carries the newline-terminated panic
+    message written by `std.prelude::panic` (a heuristic: bare `SIGABRT` from
+    assertions/heap corruption is rejected).
   - `//@ error <code>` — compilation must fail with exactly the listed
     diagnostics in order. Use one directive per expected diagnostic.
   - `//@ project <dir>` — compile the project fixture directory `<dir>`
@@ -250,7 +258,9 @@ with LLVM 23 installed.
   - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips
     them before compilation and checks the exact source span. Use `⟦⟧` for a
     zero-width position such as EOF.
-  - Executed tests are killed after a 10 second timeout.
+  - Executed tests run in their own process group and are killed as a group
+    after a 10 second timeout, with `WaitDelay` bounding pipe close so
+    descendants cannot keep the runner blocked.
 - `tests/runner_test.go` auto-discovers `.sim` files and enforces headers,
   filename prefixes, directive/prefix agreement, and per-directory positive,
   negative, and boundary coverage. Extend the runner when a new runtime

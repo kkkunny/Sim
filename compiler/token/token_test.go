@@ -1,6 +1,10 @@
 package token_test
 
 import (
+	"fmt"
+	goast "go/ast"
+	goparser "go/parser"
+	gotoken "go/token"
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/token"
@@ -29,12 +33,55 @@ func TestLookupIdentKeywords(t *testing.T) {
 	}
 }
 
-func TestKindStringNotEmpty(t *testing.T) {
-	// Kind 当前定义为连续枚举；确保每个已定义 kind 都有稳定的非空描述。
-	for k := token.Eof; k <= token.Question; k++ {
-		if text := k.String(); text == "" {
+func TestKindStringCoversAllDeclaredKinds(t *testing.T) {
+	// 从 kind.go 推导连续枚举的完整范围，避免新增 Kind 后测试漏检。
+	fset := gotoken.NewFileSet()
+	file, err := goparser.ParseFile(fset, "kind.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse kind.go: %v", err)
+	}
+	count := -1
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*goast.GenDecl)
+		if !ok || gen.Tok != gotoken.CONST || count >= 0 {
+			continue
+		}
+		var names []string
+		isKindBlock := false
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*goast.ValueSpec)
+			if !ok {
+				continue
+			}
+			if len(names) == 0 && len(vs.Names) > 0 {
+				if ident, ok := vs.Type.(*goast.Ident); ok && ident.Name == "Kind" {
+					isKindBlock = true
+				}
+			}
+			for _, name := range vs.Names {
+				names = append(names, name.Name)
+			}
+		}
+		if isKindBlock {
+			count = len(names)
+		}
+	}
+	if count <= 0 {
+		t.Fatal("could not determine declared Kind count from kind.go")
+	}
+	for i := 0; i < count; i++ {
+		k := token.Kind(i)
+		text := k.String()
+		if text == "" {
 			t.Fatalf("Kind(%d).String() is empty", k)
 		}
+		if fallback := fmt.Sprintf("token(%d)", k); text == fallback {
+			t.Fatalf("Kind(%d).String() fell back to %q for declared kind", k, fallback)
+		}
+	}
+	unknown := token.Kind(count)
+	if got := unknown.String(); got != fmt.Sprintf("token(%d)", unknown) {
+		t.Fatalf("unknown Kind(%d).String() = %q, want fallback", count, got)
 	}
 }
 

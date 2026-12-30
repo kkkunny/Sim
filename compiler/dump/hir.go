@@ -9,7 +9,12 @@ import (
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-func HIR(w io.Writer, program *hir.Program) {
+// HIR renders the checked HIR program to w and returns any writer error.
+// A nil program is treated as empty and produces no output.
+func HIR(w io.Writer, program *hir.Program) error {
+	if program == nil {
+		return nil
+	}
 	var b strings.Builder
 	for i, pkg := range program.Packages {
 		if i > 0 {
@@ -20,7 +25,8 @@ func HIR(w io.Writer, program *hir.Program) {
 		}
 		printPackage(&b, pkg)
 	}
-	io.WriteString(w, b.String())
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func printPackage(b *strings.Builder, pkg *hir.Package) {

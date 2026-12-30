@@ -9,9 +9,10 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
-func AST(w io.Writer, file *ast.File) {
+// AST renders the parsed AST to w and returns any writer error.
+func AST(w io.Writer, file *ast.File) error {
 	if file == nil {
-		return
+		return nil
 	}
 	var b strings.Builder
 	for i, decl := range file.Decls {
@@ -20,7 +21,8 @@ func AST(w io.Writer, file *ast.File) {
 		}
 		printASTDecl(&b, decl)
 	}
-	io.WriteString(w, b.String())
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 func printASTDecl(b *strings.Builder, decl ast.Decl) {

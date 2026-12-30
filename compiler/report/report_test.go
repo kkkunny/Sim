@@ -272,6 +272,9 @@ func TestCategoryForAllCodes(t *testing.T) {
 	if !strings.Contains(string(doc), "| G4 |") || !strings.Contains(string(doc), "`Drop` 类型实现 `Copy`") {
 		t.Error("docs/guarantees.md G4 must describe the Drop/Copy conflict")
 	}
+	if !strings.Contains(string(doc), "FallbackCategory") || !strings.Contains(string(doc), "`G1`") {
+		t.Error("docs/guarantees.md must document FallbackCategory fallback G1")
+	}
 
 	if _, ok := KnownCategoryFor(Code("not-a-real-code")); ok {
 		t.Error("unknown code must not be reported as known")
@@ -421,6 +424,58 @@ func TestPrintJSONNormalizesCategoryAndRange(t *testing.T) {
 	end := location["end"].(map[string]any)
 	if end["offset"] != float64(src.Len()) {
 		t.Fatalf("end offset = %v, want clamped %d", end["offset"], src.Len())
+	}
+}
+
+func TestNilSourceDiagnosticNormalizesLocation(t *testing.T) {
+	diag := NewError(reader.Position{}, TypeMismatch, "no source").
+		WithLabel(reader.Position{}, "synthetic label").
+		WithFix(reader.Position{Begin: 5, End: 7}, "x", "synthetic fix")
+	reporter := NewReporter()
+	reporter.Report(diag)
+
+	var text bytes.Buffer
+	if err := reporter.Print(&text); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	got := text.String()
+	if !strings.HasPrefix(got, "<unknown>:1:1: error[type-mismatch]: no source\n") {
+		t.Fatalf("nil-source text header mismatch:\n%s", got)
+	}
+	if strings.Contains(got, "\n:1:1:") {
+		t.Fatalf("nil-source text contains empty path location:\n%s", got)
+	}
+	if !strings.Contains(got, "  = fix: at <unknown>:1:1 replace with \"x\"\n") {
+		t.Fatalf("nil-source fix location missing:\n%s", got)
+	}
+
+	var jsonOut bytes.Buffer
+	if err := reporter.PrintJSON(&jsonOut); err != nil {
+		t.Fatalf("PrintJSON: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, jsonOut.String())
+	}
+	if decoded["path"] != "<unknown>" {
+		t.Fatalf("JSON path = %v, want <unknown>", decoded["path"])
+	}
+	location := decoded["range"].(map[string]any)
+	start := location["start"].(map[string]any)
+	end := location["end"].(map[string]any)
+	if start["offset"] != float64(0) || start["line"] != float64(1) || start["column"] != float64(1) ||
+		end["offset"] != float64(0) || end["line"] != float64(1) || end["column"] != float64(1) {
+		t.Fatalf("unexpected nil-source range: %+v", location)
+	}
+	labels := decoded["labels"].([]any)
+	label := labels[0].(map[string]any)
+	if label["path"] != "<unknown>" {
+		t.Fatalf("JSON label path = %v, want <unknown>", label["path"])
+	}
+	fixes := decoded["fixes"].([]any)
+	fix := fixes[0].(map[string]any)
+	if fix["path"] != "<unknown>" {
+		t.Fatalf("JSON fix path = %v, want <unknown>", fix["path"])
 	}
 }
 

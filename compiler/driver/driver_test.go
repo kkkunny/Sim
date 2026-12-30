@@ -32,6 +32,21 @@ func TestSessionOptionsAndReporter(t *testing.T) {
 	}
 }
 
+func TestSessionOptionsPreludeIsolation(t *testing.T) {
+	opts := config.Options{Prelude: []string{"std/prelude"}}
+	session := driver.New(opts)
+	opts.Prelude[0] = "caller-mutated"
+	got := session.Options()
+	if len(got.Prelude) != 1 || got.Prelude[0] != "std/prelude" {
+		t.Fatalf("caller mutation leaked into session: %+v", got.Prelude)
+	}
+	got.Prelude[0] = "caller-mutated-returned"
+	again := session.Options()
+	if len(again.Prelude) != 1 || again.Prelude[0] != "std/prelude" {
+		t.Fatalf("returned Prelude aliases session state: %+v", again.Prelude)
+	}
+}
+
 func TestParseSource(t *testing.T) {
 	session := driver.New(config.Options{})
 	file := session.ParseSource("test.sim", []byte("fn main() {}\n"))

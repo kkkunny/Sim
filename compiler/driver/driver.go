@@ -2,6 +2,8 @@
 package driver
 
 import (
+	"slices"
+
 	"github.com/kkkunny/Sim/compiler/analyze"
 	"github.com/kkkunny/Sim/compiler/ast"
 	compiler "github.com/kkkunny/Sim/compiler/compile"
@@ -21,14 +23,19 @@ type Session struct {
 }
 
 func New(opts config.Options) *Session {
-	return &Session{opts: opts, reporter: report.NewReporter()}
+	return &Session{opts: cloneOptions(opts), reporter: report.NewReporter()}
 }
 
 // Reporter 返回本次会话的诊断收集器
 func (s *Session) Reporter() *report.Reporter { return s.reporter }
 
-// Options 返回本次编译会话的配置
-func (s *Session) Options() config.Options { return s.opts }
+// Options 返回本次编译会话的配置副本；修改返回值的切片字段不会影响会话。
+func (s *Session) Options() config.Options { return cloneOptions(s.opts) }
+
+func cloneOptions(opts config.Options) config.Options {
+	opts.Prelude = slices.Clone(opts.Prelude)
+	return opts
+}
 
 // ParseSource 解析内存中的单个源文件，诊断写入会话 reporter
 func (s *Session) ParseSource(path string, data []byte) *ast.File {

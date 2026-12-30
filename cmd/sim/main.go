@@ -364,7 +364,9 @@ func (c *cli) parseSource(path string, opts cliOptions) int {
 	if code := c.handleDiagnostics(session.Reporter(), opts.format); code != exitOK {
 		return code
 	}
-	dump.AST(c.stdout, file)
+	if err := dump.AST(c.stdout, file); err != nil {
+		return c.errorf(exitFailure, "write AST: %v", err)
+	}
 	return exitOK
 }
 
@@ -381,7 +383,9 @@ func (c *cli) analyzeSource(path string, opts cliOptions) int {
 	if program == nil {
 		return c.errorf(exitFailure, "analysis produced no program")
 	}
-	dump.HIR(c.stdout, program)
+	if err := dump.HIR(c.stdout, program); err != nil {
+		return c.errorf(exitFailure, "write HIR: %v", err)
+	}
 	return exitOK
 }
 

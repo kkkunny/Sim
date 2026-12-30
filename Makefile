@@ -25,13 +25,18 @@ debug:
 	$(SIM) debug $(FILE)
 
 fmt:
-	gofmt -w cmd compiler tests
+	gofmt -w .
 
 fmt-check:
-	@files=$$(gofmt -l cmd compiler tests); \
-	if [ -n "$$files" ]; then \
+	@out=$$(gofmt -l . 2>&1); \
+	status=$$?; \
+	if [ $$status -ne 0 ]; then \
+		echo "$$out"; \
+		exit $$status; \
+	fi; \
+	if [ -n "$$out" ]; then \
 		echo "unformatted files:"; \
-		echo "$$files"; \
+		echo "$$out"; \
 		exit 1; \
 	fi
 

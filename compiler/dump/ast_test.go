@@ -2,6 +2,7 @@ package dump_test
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -138,7 +139,9 @@ func TestDumpASTGolden(t *testing.T) {
 		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
 	}
 	var got bytes.Buffer
-	dump.AST(&got, file)
+	if err := dump.AST(&got, file); err != nil {
+		t.Fatalf("dump.AST: %v", err)
+	}
 	if got.String() != dumpGoldenWant {
 		t.Fatalf("dump mismatch\n--- got ---\n%s\n--- want ---\n%s", got.String(), dumpGoldenWant)
 	}
@@ -156,8 +159,29 @@ func TestDumpASTGolden(t *testing.T) {
 
 func TestDumpASTNilFile(t *testing.T) {
 	var got bytes.Buffer
-	dump.AST(&got, nil)
+	if err := dump.AST(&got, nil); err != nil {
+		t.Fatalf("dump.AST(nil): %v", err)
+	}
 	if got.Len() != 0 {
 		t.Fatalf("nil file dump = %q, want empty", got.String())
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestDumpASTReturnsWriterError(t *testing.T) {
+	src := reader.New("golden.sim", []byte("fn main() {}\n"))
+	reporter := report.NewReporter()
+	file := parse.New(lex.New(src, reporter), reporter).Parse()
+	if reporter.HasErrors() {
+		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
+	}
+	if err := dump.AST(failingWriter{}, file); err == nil {
+		t.Fatal("dump.AST should return writer errors")
+	}
+	if err := dump.AST(failingWriter{}, nil); err != nil {
+		t.Fatalf("dump.AST(nil) should not write or fail: %v", err)
 	}
 }

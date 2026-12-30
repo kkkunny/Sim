@@ -143,7 +143,8 @@ const (
 	CategoryG15 Category = "G15"
 )
 
-// FallbackCategory 是未登记诊断码的显式兜底类别；新增诊断码时必须同时登记到 categoryByCode。
+// FallbackCategory 是未登记诊断码的显式兜底类别（docs/guarantees.md 记录其值为 G1）；
+// 新增诊断码时必须同时登记到 categoryByCode。
 const FallbackCategory = CategoryG1
 
 // categoryByCode 是每个诊断码到语言保证类别的唯一映射；G13/G14 尚无对应诊断码。
