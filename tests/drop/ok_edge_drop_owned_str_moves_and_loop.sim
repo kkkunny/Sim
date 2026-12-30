@@ -1,0 +1,59 @@
+// 测试内容：拥有所有权的 str 在覆盖、移动、克隆、字段与循环中恰好释放一次，静态字面量不释放
+// 期望：编译并运行成功
+//@ run
+type Holder struct {
+    mut name: str,
+    mut n: i32,
+}
+
+fn make_str() -> str {
+    return "owned" + "-value"
+}
+
+fn consume(s: str) -> usize {
+    return s.len()
+}
+
+fn main() {
+    let mut current: str = "seed"
+    let mut i: i32 = 0
+    let bang: str = "!"
+    for i < 32 {
+        let next: str = current.concat(&bang)
+        current = next
+        i = i + 1
+    }
+    let total: usize = consume(current)
+
+    let temp: str = make_str()
+    let cloned: str = temp.clone()
+    let moved: str = cloned
+    let cloned_len: usize = consume(moved)
+
+    let mut h: Holder = Holder { name: "first" + "-field", n: 1 }
+    h = Holder { name: "second" + "-field", n: 2 }
+
+    let a: str = "left" + "-arr"
+    let b: str = "right" + "-arr"
+    let arr: [2]str = [a, b]
+    let arr_ok: bool = match arr[0] {
+        "left-arr" => match arr[1] {
+            "right-arr" => true,
+            _ => false,
+        },
+        _ => false,
+    }
+    let holder_ok: bool = match h.name {
+        "second-field" => true,
+        _ => false,
+    }
+    let ok: bool = total == 36 && cloned_len == 11 && holder_ok && arr_ok
+    if ok {
+        {}
+    } else {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

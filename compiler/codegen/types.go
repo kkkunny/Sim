@@ -112,7 +112,7 @@ func llvmTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context,
 	case types.Float:
 		return floatLLVMType(ctx, t), nil
 	case types.Str:
-		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}, false), nil
+		return ctx.Struct([]llvm.AnyType{ctx.Ptr(0), ctx.Int(64), ctx.Int(8)}, false), nil
 	case *types.Tuple:
 		elems := make([]llvm.AnyType, len(t.Elems))
 		for i, elem := range t.Elems {

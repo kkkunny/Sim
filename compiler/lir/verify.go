@@ -826,6 +826,17 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				if _, ok := types.Underlying(i.Pointer.Type).(*types.Ptr); !ok {
 					return fmt.Errorf("block %s: heap free operand type %s is not a pointer", block.Name, i.Pointer.Type)
 				}
+			case *StringDrop:
+				if err := checkPlace(i.Place); err != nil {
+					return fmt.Errorf("block %s: %w", block.Name, err)
+				}
+				placeType, err := program.PlaceType(fn, i.Place)
+				if err != nil {
+					return fmt.Errorf("block %s: %w", block.Name, err)
+				}
+				if _, ok := types.Underlying(placeType).(types.Str); !ok {
+					return fmt.Errorf("block %s: string drop place type %s is not str", block.Name, placeType)
+				}
 			default:
 				return fmt.Errorf("block %s: unsupported instruction %T", block.Name, inst)
 			}

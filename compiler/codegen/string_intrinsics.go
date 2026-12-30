@@ -21,7 +21,46 @@ func (g *functionGenerator) makeString(ptr llvm.Value[llvm.PtrT], length llvm.Va
 	agg := g.ctx.ConstZero(strType.DynType()).Dyn()
 	agg = g.builder.InsertValue[llvm.DynT](agg, ptr.Dyn(), []uint32{0}, "str.ptr")
 	agg = g.builder.InsertValue[llvm.DynT](agg, length.Dyn(), []uint32{1}, "str.len")
+	owned := g.ctx.ConstInt(g.ctx.Int(8), 1)
+	agg = g.builder.InsertValue[llvm.DynT](agg, owned.Dyn(), []uint32{2}, "str.owned")
 	return agg, nil
+}
+
+// evalStringDrop 释放拥有所有权的 str 存储；静态字面量与 ABI 视图不释放。
+func (g *functionGenerator) evalStringDrop(r *lir.StringDrop) error {
+	strType, err := g.strLLVMType()
+	if err != nil {
+		return err
+	}
+	ptr, err := g.placeAddress(r.Place)
+	if err != nil {
+		return err
+	}
+	i8 := g.ctx.Int(8)
+	zero32 := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
+	two32 := g.ctx.ConstInt(g.ctx.Int(32), 2).Value
+	ownedAddr := g.builder.GEP(strType, ptr, []llvm.ValueRef[llvm.IntT]{zero32, two32}, "str.owned.addr")
+	ownedDyn := g.builder.Load[llvm.DynT](ownedAddr, i8.DynType(), "str.owned").Value
+	owned, err := ownedDyn.As[llvm.IntT]()
+	if err != nil {
+		return err
+	}
+	unowned := g.builder.ICmp(llvm.IntEQ, owned, g.ctx.ConstInt(i8, 0), "")
+	freeBlock := g.fn.NewBlock("str.drop.free")
+	endBlock := g.fn.NewBlock("str.drop.end")
+	g.builder.CondBr(unowned, endBlock, freeBlock)
+	g.builder.MoveToEnd(freeBlock)
+	ptrAddr := g.builder.GEP(strType, ptr, []llvm.ValueRef[llvm.IntT]{zero32, zero32}, "str.ptr.addr")
+	ptrDyn := g.builder.Load[llvm.DynT](ptrAddr, g.ctx.Ptr(0).DynType(), "str.ptr").Value
+	data, err := ptrDyn.As[llvm.PtrT]()
+	if err != nil {
+		return err
+	}
+	g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{data.Dyn()}, "")
+	g.builder.Store(g.ctx.ConstInt(i8, 0), ownedAddr)
+	g.builder.Br(endBlock)
+	g.builder.MoveToEnd(endBlock)
+	return nil
 }
 
 // loadStringRef 从 &str 指针值加载 (ptr, len)。

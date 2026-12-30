@@ -53,6 +53,7 @@ type dropNode struct {
 	hasMethod   bool
 	enumPayload bool
 	funcValue   bool
+	strValue    bool
 	flag        dropFlag
 	hasFlag     bool
 	children    []dropChild
@@ -166,6 +167,10 @@ func (f *funcLowerer) buildDropNode(typ types.Type, name string, dims []uint64) 
 		node.flag = f.newDropFlag(name, dims)
 		node.hasFlag = true
 		node.funcValue = true
+	case types.Str:
+		node.flag = f.newDropFlag(name, dims)
+		node.hasFlag = true
+		node.strValue = true
 	}
 	if !node.hasFlag && len(node.children) == 0 && node.array == nil && !node.hasMethod {
 		return nil
@@ -346,7 +351,7 @@ func (f *funcLowerer) dropNodeAt(place lir.Place, node *dropNode, indices []drop
 				f.emitDropGlueCall(en, place, pos)
 			}
 		}
-		if node.funcValue {
+		if node.funcValue || node.strValue {
 			f.emitDropGlueCall(node.typ, place, pos)
 		}
 		if !f.terminated {
@@ -547,6 +552,10 @@ func (b *builder) emitDropGlueBody(l *lowerer, typ types.Type, place lir.Place) 
 		}
 		b.jump(endBlock, pos)
 		b.start(endBlock)
+	case types.Str:
+		if !b.terminated {
+			b.emit(&lir.StringDrop{Pos: pos, Place: place})
+		}
 	case *types.Function:
 		if b.terminated {
 			return

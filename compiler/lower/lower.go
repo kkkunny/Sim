@@ -286,6 +286,8 @@ func (l *lowerer) needsDropVisiting(t types.Type, visiting map[types.Type]bool) 
 		return t.Length > 0 && l.needsDropVisiting(t.Elem, visiting)
 	case *types.Function:
 		return true
+	case types.Str:
+		return true
 	default:
 		return false
 	}

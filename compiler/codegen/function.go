@@ -117,6 +117,8 @@ func (g *functionGenerator) emitInst(inst lir.Inst) error {
 		}
 		g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{ptr.Dyn()}, "")
 		return nil
+	case *lir.StringDrop:
+		return g.evalStringDrop(i)
 	default:
 		return fmt.Errorf("unsupported LIR instruction %T", inst)
 	}
@@ -424,6 +426,7 @@ func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
 		g.shared.stringLiterals[s] = ptr
 	}
 	lenVal := g.ctx.ConstInt(i64, uint64(len(s)))
-	st := g.ctx.ConstStruct(false, ptr.Dyn(), lenVal.Dyn())
+	owned := g.ctx.ConstInt(g.ctx.Int(8), 0)
+	st := g.ctx.ConstStruct(false, ptr.Dyn(), lenVal.Dyn(), owned.Dyn())
 	return st.Dyn(), true, nil
 }

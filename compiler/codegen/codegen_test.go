@@ -373,9 +373,13 @@ fn main() {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
-	for _, forbidden := range []string{"malloc", "free", "drop", "clone"} {
+	for _, forbidden := range []string{"malloc", "clone"} {
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("move lowering emitted unexpected runtime helper %q:\n%s", forbidden, text)
 		}
+	}
+	// str 是拥有所有权的值：生成的 drop glue 必须检查 owned 标志并对堆分配串调用 free。
+	if !strings.Contains(text, "str.owned") || !strings.Contains(text, "@free") {
+		t.Fatalf("str drop glue must release owned heap storage:\n%s", text)
 	}
 }

@@ -341,6 +341,16 @@ type HeapFree struct {
 func (*HeapFree) instNode()                   {}
 func (i *HeapFree) Position() reader.Position { return i.Pos }
 
+// StringDrop 释放 place 中拥有的堆分配字符串存储。
+// 静态字面量与 C ABI 只读视图的 owned 标志为 0，不会调用 free。
+type StringDrop struct {
+	Pos   reader.Position
+	Place Place
+}
+
+func (*StringDrop) instNode()                   {}
+func (i *StringDrop) Position() reader.Position { return i.Pos }
+
 type Terminator interface {
 	termNode()
 	Position() reader.Position
