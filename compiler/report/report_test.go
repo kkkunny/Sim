@@ -448,6 +448,9 @@ func TestNilSourceDiagnosticNormalizesLocation(t *testing.T) {
 	if !strings.Contains(got, "  = fix: at <unknown>:1:1 replace with \"x\"\n") {
 		t.Fatalf("nil-source fix location missing:\n%s", got)
 	}
+	if !strings.Contains(got, "  = label: <unknown>:1:1: synthetic label\n") {
+		t.Fatalf("nil-source label message missing:\n%s", got)
+	}
 
 	var jsonOut bytes.Buffer
 	if err := reporter.PrintJSON(&jsonOut); err != nil {
@@ -472,10 +475,49 @@ func TestNilSourceDiagnosticNormalizesLocation(t *testing.T) {
 	if label["path"] != "<unknown>" {
 		t.Fatalf("JSON label path = %v, want <unknown>", label["path"])
 	}
+	if label["message"] != "synthetic label" {
+		t.Fatalf("JSON label message = %v, want synthetic label", label["message"])
+	}
 	fixes := decoded["fixes"].([]any)
 	fix := fixes[0].(map[string]any)
 	if fix["path"] != "<unknown>" {
 		t.Fatalf("JSON fix path = %v, want <unknown>", fix["path"])
+	}
+}
+
+func TestNilSourceLabelOnSourcedDiagnosticRenders(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\n"))
+	diag := NewError(sourceRange(t, src, "a"), TypeMismatch, "bad").
+		WithLabel(reader.Position{}, "synthetic label")
+	reporter := NewReporter()
+	reporter.Report(diag)
+
+	var text bytes.Buffer
+	if err := reporter.Print(&text); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	if !strings.Contains(text.String(), "  = label: <unknown>:1:1: synthetic label\n") {
+		t.Fatalf("nil-source label message missing from text output:\n%s", text.String())
+	}
+	if strings.Contains(text.String(), "--> <unknown>") {
+		t.Fatalf("synthetic label should not emit an empty snippet header:\n%s", text.String())
+	}
+
+	var jsonOut bytes.Buffer
+	if err := reporter.PrintJSON(&jsonOut); err != nil {
+		t.Fatalf("PrintJSON: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, jsonOut.String())
+	}
+	labels := decoded["labels"].([]any)
+	if len(labels) != 1 {
+		t.Fatalf("labels = %#v, want one", decoded["labels"])
+	}
+	label := labels[0].(map[string]any)
+	if label["path"] != "<unknown>" || label["message"] != "synthetic label" {
+		t.Fatalf("unexpected JSON label: %+v", label)
 	}
 }
 

@@ -37,14 +37,25 @@ type sourceSpan struct {
 }
 
 type testCase struct {
-	source     []byte
-	spans      []sourceSpan
-	run        bool
-	trap       bool
-	codes      []report.Code
-	projectDir string
-	hasOutput  bool
-	output     string
+	source        []byte
+	spans         []sourceSpan
+	run           bool
+	trap          bool
+	hasTrapStderr bool
+	trapStderr    string
+	codes         []report.Code
+	projectDir    string
+	hasOutput     bool
+	output        string
+}
+
+type trapExpectation struct {
+	hasStderr bool
+	stderr    string
+}
+
+func (tc testCase) trapExpectation() trapExpectation {
+	return trapExpectation{hasStderr: tc.hasTrapStderr, stderr: tc.trapStderr}
 }
 
 func TestSpec(t *testing.T) {
@@ -70,7 +81,7 @@ func TestSpec(t *testing.T) {
 					t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
 				}
 				if tc.trap {
-					if err := compileAndExpectTrap(t, session, program); err != nil {
+					if err := compileAndExpectTrap(t, session, program, tc.trapExpectation()); err != nil {
 						t.Fatal(err)
 					}
 					return
@@ -198,13 +209,21 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 			}
 			tc.run = true
 		case "trap":
-			if rest != "" {
-				return testCase{}, fmt.Errorf("//@ trap does not take arguments")
-			}
 			if tc.trap {
 				return testCase{}, fmt.Errorf("duplicate //@ trap")
 			}
 			tc.trap = true
+			if rest != "" {
+				if rest[0] != '"' && rest[0] != '`' {
+					return testCase{}, fmt.Errorf("//@ trap optional argument must be a quoted string literal (double-quoted or raw backtick)")
+				}
+				value, err := strconv.Unquote(rest)
+				if err != nil {
+					return testCase{}, fmt.Errorf("invalid //@ trap string literal: %v", err)
+				}
+				tc.hasTrapStderr = true
+				tc.trapStderr = value
+			}
 		case "error":
 			args := strings.Fields(rest)
 			if len(args) != 1 {
@@ -293,10 +312,31 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 
 func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, directives []string, err error) {
 	lines := strings.Split(string(raw), "\n")
-	for _, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSuffix(lines[i], "\r")
 		if strings.HasPrefix(line, "//@") {
-			directives = append(directives, strings.TrimSpace(strings.TrimPrefix(line, "//@")))
+			directive := strings.TrimSpace(strings.TrimPrefix(line, "//@"))
+			rest := directiveArgument(directive)
+			if strings.HasPrefix(rest, "`") && !strings.Contains(rest[1:], "`") {
+				var b strings.Builder
+				b.WriteString(directive)
+				closed := false
+				for i+1 < len(lines) {
+					i++
+					next := strings.TrimSuffix(lines[i], "\r")
+					b.WriteByte('\n')
+					b.WriteString(next)
+					if strings.Contains(next, "`") {
+						closed = true
+						break
+					}
+				}
+				if !closed {
+					return false, false, nil, fmt.Errorf("%s: unterminated raw string literal in //@ directive", path)
+				}
+				directive = b.String()
+			}
+			directives = append(directives, directive)
 			continue
 		}
 		if strings.HasPrefix(line, "// 测试内容：") {
@@ -316,6 +356,14 @@ func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, dire
 		return false, false, nil, fmt.Errorf("%s: missing //@ directive in header", path)
 	}
 	return hasContent, hasExpectation, directives, nil
+}
+
+func directiveArgument(directive string) string {
+	fields := strings.Fields(directive)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(directive), fields[0]))
 }
 
 func stripSpans(raw []byte) ([]byte, []sourceSpan, error) {
@@ -421,17 +469,19 @@ func runExecutableWithTimeout(path string, timeout time.Duration) (stdout, stder
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
-func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Program) error {
+func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Program, expect trapExpectation) error {
 	t.Helper()
 	output, err := compileTestExecutable(t, session, program)
 	if err != nil {
 		return err
 	}
 	stdout, stderr, err := runExecutable(output)
-	return validateTrapResult(stdout, stderr, err)
+	return validateTrapResult(stdout, stderr, err, expect)
 }
 
-func validateTrapResult(stdout, stderr []byte, err error) error {
+const panicStderrPrefix = "panic: "
+
+func validateTrapResult(stdout, stderr []byte, err error, expect trapExpectation) error {
 	if err == nil {
 		return fmt.Errorf("expected trap, but executable exited successfully\n%s", formatOutput(stdout, stderr))
 	}
@@ -450,8 +500,12 @@ func validateTrapResult(stdout, stderr []byte, err error) error {
 			signal, formatOutput(stdout, stderr))
 	}
 	if signal == syscall.SIGABRT && !isDeliberatePanicStderr(stderr) {
-		return fmt.Errorf("expected SIGABRT from standard library panic with newline-terminated stderr message, got stderr %q\n%s",
-			stderr, formatOutput(stdout, stderr))
+		return fmt.Errorf("expected SIGABRT from standard library panic with stderr format %q, got stderr %q\n%s",
+			panicStderrPrefix+"<msg>\n", stderr, formatOutput(stdout, stderr))
+	}
+	if expect.hasStderr && string(stderr) != expect.stderr {
+		return fmt.Errorf("stderr mismatch:\ngot:  %q\nwant: %q\n%s",
+			string(stderr), expect.stderr, formatOutput(stdout, stderr))
 	}
 	return nil
 }
@@ -463,11 +517,32 @@ func isDeliberateTrapSignal(signal syscall.Signal) bool {
 	return signal == syscall.SIGILL || signal == syscall.SIGABRT
 }
 
-// isDeliberatePanicStderr is a heuristic for SIGABRT: std.prelude::panic writes
-// the newline-terminated message to stderr before calling abort. SIGABRT alone
-// is not proof of a deliberate panic (assertions/heap corruption also abort).
+// libcAbortPrefixes are common glibc/assertion abort messages that must not be
+// mistaken for the standard library panic format.
+var libcAbortPrefixes = [][]byte{
+	[]byte("Assertion failed"),
+	[]byte("assertion failed"),
+	[]byte("malloc(): "),
+	[]byte("free(): "),
+	[]byte("munmap_chunk(): "),
+	[]byte("corrupted "),
+	[]byte("double free"),
+	[]byte("Aborted"),
+}
+
+// isDeliberatePanicStderr requires the standard library panic format
+// `panic: <msg>\n`; SIGABRT alone is not proof of a deliberate panic
+// (assertions/heap corruption also abort).
 func isDeliberatePanicStderr(stderr []byte) bool {
-	return len(stderr) > 0 && stderr[len(stderr)-1] == '\n'
+	if len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
+		return false
+	}
+	for _, prefix := range libcAbortPrefixes {
+		if bytes.HasPrefix(stderr, prefix) {
+			return false
+		}
+	}
+	return bytes.HasPrefix(stderr, []byte(panicStderrPrefix))
 }
 
 func formatOutput(stdout, stderr []byte) string {
@@ -537,7 +612,7 @@ func runProjectTest(t *testing.T, testPath string, tc testCase) {
 			t.Fatalf("expected successful compilation, got diagnostics:\n%s", formatDiagnostics(diags))
 		}
 		if tc.trap {
-			if err := compileAndExpectTrap(t, session, program); err != nil {
+			if err := compileAndExpectTrap(t, session, program, tc.trapExpectation()); err != nil {
 				t.Fatal(err)
 			}
 			return
@@ -691,6 +766,73 @@ func TestParseTestCaseOutputRawStringDirective(t *testing.T) {
 	}
 }
 
+func TestParseTestCaseMultilineRawOutputDirective(t *testing.T) {
+	raw := []byte("// 测试内容：multiline raw output\n// 期望：raw string spans lines\n//@ run\n//@ output `line1\nline2\n`\nfn main() {}\n")
+	tc, err := parseTestCase("ok_output.sim", raw)
+	if err != nil {
+		t.Fatalf("parseTestCase: %v", err)
+	}
+	want := "line1\nline2\n"
+	if !tc.hasOutput || tc.output != want {
+		t.Fatalf("output directive = (%v, %q), want (true, %q)", tc.hasOutput, tc.output, want)
+	}
+
+	unclosed := []byte("// 测试内容：x\n// 期望：y\n//@ run\n//@ output `line1\nfn main() {}\n")
+	if _, err := parseTestCase("ok_output.sim", unclosed); err == nil || !strings.Contains(err.Error(), "unterminated raw string") {
+		t.Fatalf("unclosed raw output error = %v, want unterminated raw string", err)
+	}
+}
+
+func TestParseTestCaseTrapDirective(t *testing.T) {
+	raw := []byte("// 测试内容：trap\n// 期望：panic message\n//@ trap \"panic: boom\\n\"\nfn main() {}\n")
+	tc, err := parseTestCase("ok_panic.sim", raw)
+	if err != nil {
+		t.Fatalf("parseTestCase: %v", err)
+	}
+	if !tc.trap || !tc.hasTrapStderr || tc.trapStderr != "panic: boom\n" {
+		t.Fatalf("trap directive = (%v, %v, %q), want (true, true, %q)", tc.trap, tc.hasTrapStderr, tc.trapStderr, "panic: boom\n")
+	}
+
+	rawMultiline := []byte("// 测试内容：trap\n// 期望：raw panic message\n//@ trap `panic: boom\n`\nfn main() {}\n")
+	tc, err = parseTestCase("ok_panic.sim", rawMultiline)
+	if err != nil {
+		t.Fatalf("parseTestCase raw trap: %v", err)
+	}
+	if !tc.trap || !tc.hasTrapStderr || tc.trapStderr != "panic: boom\n" {
+		t.Fatalf("raw trap directive = (%v, %v, %q), want (true, true, %q)", tc.trap, tc.hasTrapStderr, tc.trapStderr, "panic: boom\n")
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "unquoted trap message",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ trap boom\nfn main() {}\n",
+			want: "quoted string literal",
+		},
+		{
+			name: "duplicate trap",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ trap\n//@ trap\nfn main() {}\n",
+			want: "duplicate //@ trap",
+		},
+		{
+			name: "invalid trap string",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ trap \"unterminated\nfn main() {}\n",
+			want: "invalid //@ trap string literal",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseTestCase("ok_panic.sim", []byte(tt.raw))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("parseTestCase error = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestCheckRunOutputMismatch(t *testing.T) {
 	tc := testCase{hasOutput: true, output: "want\n"}
 	if err := checkRunOutput([]byte("got\n"), tc); err == nil || !strings.Contains(err.Error(), "stdout mismatch") {
@@ -713,19 +855,143 @@ func writeExecutableScript(t *testing.T, body string) string {
 	return path
 }
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil && len(data) > 0 && data[len(data)-1] == '\n' {
+			text := strings.TrimSpace(string(data))
+			pid, parseErr := strconv.Atoi(text)
+			if parseErr != nil || pid <= 0 {
+				t.Fatalf("invalid pid file %s contents %q: %v", path, text, parseErr)
+			}
+			return pid
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read pid file %s: %v", path, err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for pid file %s", path)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func processTerminated(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	// A zombie has terminated even if its parent has not reaped it yet.
+	data, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if readErr != nil {
+		return false
+	}
+	closeParen := strings.LastIndexByte(string(data), ')')
+	return closeParen >= 0 && closeParen+2 < len(data) && data[closeParen+2] == 'Z'
+}
+
+func waitProcessTerminated(t *testing.T, pid int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !processTerminated(pid) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("descendant process %d is still alive after timeout", pid)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
-	script := writeExecutableScript(t, "sleep 30 &\necho started\nwait\n")
+	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
+	script := writeExecutableScript(t, fmt.Sprintf(
+		"sleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
+		shellQuote(pidFile),
+	))
+	type runResult struct {
+		stdout []byte
+		stderr []byte
+		err    error
+	}
+	resultCh := make(chan runResult, 1)
 	start := time.Now()
-	_, _, err := runExecutableWithTimeout(script, 200*time.Millisecond)
+	go func() {
+		stdout, stderr, err := runExecutableWithTimeout(script, time.Second)
+		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
+	}()
+	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	watchdog := time.AfterFunc(5*time.Second, func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+	res := <-resultCh
+	watchdog.Stop()
 	elapsed := time.Since(start)
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("timeout error = %v, want timed out", err)
+	if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
+		t.Fatalf("timeout error = %v, want timed out", res.err)
 	}
 	if elapsed > 5*time.Second {
 		t.Fatalf("timeout took %s, descendants may have kept Wait blocked", elapsed)
+	}
+	waitProcessTerminated(t, pid, 2*time.Second)
+}
+
+func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	pidFile := filepath.Join(t.TempDir(), "escaped.pid")
+	script := writeExecutableScript(t, fmt.Sprintf(
+		"setsid sleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
+		shellQuote(pidFile),
+	))
+	type runResult struct {
+		stdout []byte
+		stderr []byte
+		err    error
+	}
+	resultCh := make(chan runResult, 1)
+	timeout := 500 * time.Millisecond
+	start := time.Now()
+	go func() {
+		stdout, stderr, err := runExecutableWithTimeout(script, timeout)
+		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
+	}()
+	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+	watchdog := time.AfterFunc(5*time.Second, func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+	res := <-resultCh
+	watchdog.Stop()
+	elapsed := time.Since(start)
+	if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
+		t.Fatalf("timeout error = %v, want timed out", res.err)
+	}
+	if elapsed < timeout+execWaitDelay/2 {
+		t.Fatalf("timeout returned after %s; WaitDelay should have bounded pipe wait to ~%s", elapsed, timeout+execWaitDelay)
+	}
+	if elapsed > timeout+execWaitDelay+3*time.Second {
+		t.Fatalf("timeout took %s, WaitDelay did not bound escaped descendant pipe", elapsed)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("escaped descendant %d should still be alive before cleanup: %v", pid, err)
 	}
 }
 
@@ -733,20 +999,30 @@ func TestValidateTrapResultRuntimeSignals(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
+	panicExpect := trapExpectation{hasStderr: true, stderr: "panic: boom\n"}
 	cases := []struct {
 		name    string
 		body    string
+		expect  trapExpectation
 		wantErr string
 	}{
 		{name: "segv rejected", body: "kill -SEGV $$\n", wantErr: "segmentation fault"},
 		{name: "abrt without panic message rejected", body: "kill -ABRT $$\n", wantErr: "stderr"},
-		{name: "panic-shaped abrt accepted", body: "printf 'boom\\n' >&2\nkill -ABRT $$\n"},
+		{name: "ordinary abort message rejected", body: "printf 'boom\\n' >&2\nkill -ABRT $$\n", wantErr: "stderr"},
+		{name: "libc assertion abort rejected", body: "printf 'Assertion failed: x\\n' >&2\nkill -ABRT $$\n", wantErr: "stderr"},
+		{name: "libc allocator abort rejected", body: "printf 'malloc(): corrupted top size\\n' >&2\nkill -ABRT $$\n", wantErr: "stderr"},
+		{name: "panic-shaped abrt accepted", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n"},
+		{name: "expected panic message accepted", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n", expect: panicExpect},
+		{name: "panic message mismatch rejected", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n", expect: trapExpectation{hasStderr: true, stderr: "panic: other\n"}, wantErr: "stderr mismatch"},
+		{name: "sigill accepted", body: "kill -ILL $$\n"},
+		{name: "sigill with expected stderr accepted", body: "kill -ILL $$\n", expect: trapExpectation{hasStderr: true, stderr: ""}},
+		{name: "sigill with unexpected stderr rejected", body: "kill -ILL $$\n", expect: trapExpectation{hasStderr: true, stderr: "unexpected\n"}, wantErr: "stderr mismatch"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			script := writeExecutableScript(t, tt.body)
 			stdout, stderr, err := runExecutable(script)
-			got := validateTrapResult(stdout, stderr, err)
+			got := validateTrapResult(stdout, stderr, err, tt.expect)
 			if tt.wantErr == "" {
 				if got != nil {
 					t.Fatalf("validateTrapResult error = %v, want nil", got)

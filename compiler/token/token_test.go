@@ -3,8 +3,12 @@ package token_test
 import (
 	"fmt"
 	goast "go/ast"
+	"go/constant"
+	"go/importer"
 	goparser "go/parser"
 	gotoken "go/token"
+	"go/types"
+	"sort"
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/token"
@@ -34,43 +38,52 @@ func TestLookupIdentKeywords(t *testing.T) {
 }
 
 func TestKindStringCoversAllDeclaredKinds(t *testing.T) {
-	// 从 kind.go 推导连续枚举的完整范围，避免新增 Kind 后测试漏检。
+	// 用 go/types 求值 kind.go 中的常量，避免依赖枚举块的源码形状。
 	fset := gotoken.NewFileSet()
 	file, err := goparser.ParseFile(fset, "kind.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse kind.go: %v", err)
 	}
-	count := -1
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*goast.GenDecl)
-		if !ok || gen.Tok != gotoken.CONST || count >= 0 {
+	info := &types.Info{Defs: make(map[*goast.Ident]types.Object)}
+	conf := types.Config{Importer: importer.Default()}
+	pkg, err := conf.Check("token", fset, []*goast.File{file}, info)
+	if err != nil {
+		t.Fatalf("type-check kind.go: %v", err)
+	}
+	kindObj := pkg.Scope().Lookup("Kind")
+	if kindObj == nil {
+		t.Fatal("kind.go does not declare Kind")
+	}
+	kindType := kindObj.Type()
+	declared := make(map[token.Kind]bool)
+	for ident, obj := range info.Defs {
+		if ident == nil || obj == nil {
 			continue
 		}
-		var names []string
-		isKindBlock := false
-		for _, spec := range gen.Specs {
-			vs, ok := spec.(*goast.ValueSpec)
-			if !ok {
-				continue
-			}
-			if len(names) == 0 && len(vs.Names) > 0 {
-				if ident, ok := vs.Type.(*goast.Ident); ok && ident.Name == "Kind" {
-					isKindBlock = true
-				}
-			}
-			for _, name := range vs.Names {
-				names = append(names, name.Name)
-			}
+		c, ok := obj.(*types.Const)
+		if !ok || !types.Identical(c.Type(), kindType) {
+			continue
 		}
-		if isKindBlock {
-			count = len(names)
+		value, ok := constant.Uint64Val(c.Val())
+		if !ok || value > uint64(^uint8(0)) {
+			t.Fatalf("Kind constant %s has invalid value %v", c.Name(), c.Val())
 		}
+		k := token.Kind(value)
+		if declared[k] {
+			t.Fatalf("Kind constant %s duplicates Kind(%d)", c.Name(), value)
+		}
+		declared[k] = true
 	}
-	if count <= 0 {
-		t.Fatal("could not determine declared Kind count from kind.go")
+	if len(declared) == 0 {
+		t.Fatal("could not determine declared Kind constants from kind.go")
 	}
-	for i := 0; i < count; i++ {
-		k := token.Kind(i)
+	kinds := make([]token.Kind, 0, len(declared))
+	for k := range declared {
+		kinds = append(kinds, k)
+	}
+	sort.Slice(kinds, func(i, j int) bool { return kinds[i] < kinds[j] })
+	descriptions := make(map[string]token.Kind, len(kinds))
+	for _, k := range kinds {
 		text := k.String()
 		if text == "" {
 			t.Fatalf("Kind(%d).String() is empty", k)
@@ -78,10 +91,24 @@ func TestKindStringCoversAllDeclaredKinds(t *testing.T) {
 		if fallback := fmt.Sprintf("token(%d)", k); text == fallback {
 			t.Fatalf("Kind(%d).String() fell back to %q for declared kind", k, fallback)
 		}
+		if previous, ok := descriptions[text]; ok {
+			t.Fatalf("Kind(%d).String() and Kind(%d).String() share description %q", previous, k, text)
+		}
+		descriptions[text] = k
 	}
-	unknown := token.Kind(count)
-	if got := unknown.String(); got != fmt.Sprintf("token(%d)", unknown) {
-		t.Fatalf("unknown Kind(%d).String() = %q, want fallback", count, got)
+	unknown := -1
+	for i := 0; i <= 255; i++ {
+		if !declared[token.Kind(i)] {
+			unknown = i
+			break
+		}
+	}
+	if unknown < 0 {
+		t.Fatal("no undeclared Kind value available for fallback check")
+	}
+	unknownKind := token.Kind(unknown)
+	if got := unknownKind.String(); got != fmt.Sprintf("token(%d)", unknownKind) {
+		t.Fatalf("unknown Kind(%d).String() = %q, want fallback", unknown, got)
 	}
 }
 

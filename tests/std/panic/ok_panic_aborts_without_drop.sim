@@ -1,6 +1,6 @@
 // 测试内容：panic 立即终止且不展开栈、不执行任何 Drop
-// 期望：编译成功并因 panic 终止（trap 信号）
-//@ trap
+// 期望：编译成功并因 panic 终止（trap 信号），stderr 输出标准 panic 消息
+//@ trap "panic: boom\n"
 @import(_exit)
 fn c_exit(code: i32) -> unit
 

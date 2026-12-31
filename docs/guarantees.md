@@ -25,7 +25,8 @@
 诊断要求：每个错误必须包含源码范围（位置）与类别原因；对"缺失 trait 实现""借用冲突"
 "不穷尽 match"必须指出缺失/冲突的具体项。编译器不得依赖未指定的求值顺序产生不同错误。
 缺失源码位置（没有 `Source` 的合成位置）统一显示为 `<unknown>:1:1`（JSON 路径为
-`<unknown>`，偏移归一化为 0）。
+`<unknown>`，偏移归一化为 0）；无源码标签在文本输出中以相同位置和消息渲染，JSON 同样
+保留该标签。
 
 未登记诊断码的兜底：每个诊断码都必须在 `compiler/report/code.go` 的 `categoryByCode` 中
 显式登记；`KnownCategoryFor` 对未登记码返回 `ok == false`，`CategoryFor` 回退到显式常量

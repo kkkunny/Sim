@@ -104,7 +104,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   (`--error-format=json`). Every `Code` maps explicitly to a `CategoryFor`
   category; unknown codes fall back to the documented `FallbackCategory`
   (`G1`, defined in `docs/guarantees.md`). Diagnostics without a source
-  position normalize to `<unknown>:1:1` (JSON path `<unknown>`, zero offsets).
+  position normalize to `<unknown>:1:1` (JSON path `<unknown>`, zero offsets);
+  nil-source labels are rendered in text at `<unknown>:1:1` with their message
+  and kept in JSON with the same path and range.
 - `compiler/config` holds compiler constants and `Options`: project root,
   embedded/overridable standard-library root (`StdRoot`), automatic prelude
   package paths (`Prelude`), and target/optimization configuration
@@ -137,8 +139,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
   `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`, plus
   `generics.go`, `generic_impl.go`, `generic_env.go`, `generic_validate.go`,
-  `assoc_bounds.go`, `prelude_exports.go`, traits/impls, copy/move/borrow,
-  stdlib, and ABI files).
+  `generic_impl_validate.go` (generic impl template signature, associated
+  bound, and Copy validation), `assoc_bounds.go`, `prelude_exports.go`,
+  traits/impls, copy/move/borrow, stdlib, and ABI files).
 - `compiler/consteval` is an independent compile-time evaluator over HIR
   expressions: explicit `Evaluator` with step/depth limits, structured
   position-carrying `Error`, local scopes/block/if/cast support, checked
@@ -240,13 +243,17 @@ with LLVM 23 installed.
   - `//@ output <Go string literal>` — with `//@ run` (including project
     fixtures), require the executable's complete stdout to equal the decoded
     string literal exactly; both double-quoted interpreted and backtick raw
-    Go string literals are accepted (for example `//@ output "hello\n"`).
-  - `//@ trap` — compilation must succeed and the executable must terminate
-    via a deliberate trap signal: `SIGILL` from `llvm.trap` or `SIGABRT` from
-    the standard library `panic`; crashes such as `SIGSEGV` are rejected.
-    `SIGABRT` is accepted only when stderr carries the newline-terminated panic
-    message written by `std.prelude::panic` (a heuristic: bare `SIGABRT` from
-    assertions/heap corruption is rejected).
+    Go string literals are accepted (for example `//@ output "hello\n"`), and
+    raw backtick literals may span multiple lines.
+  - `//@ trap [<Go string literal>]` — compilation must succeed and the
+    executable must terminate via a deliberate trap signal: `SIGILL` from
+    `llvm.trap` or `SIGABRT` from the standard library `panic`; crashes such as
+    `SIGSEGV` are rejected. `SIGABRT` is accepted only when stderr has the
+    standard library panic format `panic: <msg>\n`; bare aborts, libc
+    assertion/allocator aborts, and arbitrary `printf ...; kill -ABRT` output
+    are rejected. An optional Go string literal (double-quoted interpreted or
+    backtick raw, raw may span lines) requires stderr to equal the decoded
+    message exactly.
   - `//@ error <code>` — compilation must fail with exactly the listed
     diagnostics in order. Use one directive per expected diagnostic.
   - `//@ project <dir>` — compile the project fixture directory `<dir>`

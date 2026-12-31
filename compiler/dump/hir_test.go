@@ -8,6 +8,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/dump"
+	"github.com/kkkunny/Sim/compiler/hir"
 )
 
 const dumpHIRSource = `fn main() {
@@ -17,29 +18,24 @@ const dumpHIRSource = `fn main() {
 }
 `
 
-const dumpHIRGoldenWant = `// package std/prelude
-type File
-trait Clone { fn clone(self: &Self) -> Self }
-trait Show { fn show(self: &Self) -> str }
-trait Debug { fn debug(self: &Self) -> str }
-trait Iterator { fn next(self: &mut Self) -> Option<Self::Item> type Item }
-trait IntoIterator { fn into_iter(self: Self) -> Self::Iter type Iter }
-let STDERR: File @import(stderr)
-fn __panic_write(s: str, nmemb: usize, stream: File) {
-}
-fn __panic_abort() {
-}
-fn panic(msg: str) {
-    let _ = __panic_write(msg, 1, STDERR)
-    let _ = __panic_write("\n", 1, STDERR)
-    __panic_abort()
-}
-fn main() {
+const dumpHIRGoldenWant = `fn main() {
     let x: i32 = 1
     x
     {
     }
 }`
+
+// userOnlyProgram keeps the main package so the golden dump does not depend on
+// the embedded standard library prelude.
+func userOnlyProgram(program *hir.Program) *hir.Program {
+	filtered := &hir.Program{Main: program.Main, Types: program.Types, Symbols: program.Symbols}
+	for _, pkg := range program.Packages {
+		if pkg.Path == "" {
+			filtered.Packages = append(filtered.Packages, pkg)
+		}
+	}
+	return filtered
+}
 
 func TestDumpHIRGolden(t *testing.T) {
 	session := driver.New(config.Options{})
@@ -48,16 +44,30 @@ func TestDumpHIRGolden(t *testing.T) {
 		t.Fatalf("analyze failed: %+v", session.Reporter().Diagnostics())
 	}
 	var got bytes.Buffer
-	if err := dump.HIR(&got, program); err != nil {
+	if err := dump.HIR(&got, userOnlyProgram(program)); err != nil {
 		t.Fatalf("dump.HIR: %v", err)
 	}
 	if got.String() != dumpHIRGoldenWant {
 		t.Fatalf("HIR dump mismatch\n--- got ---\n%s\n--- want ---\n%s", got.String(), dumpHIRGoldenWant)
 	}
-	for _, want := range []string{"fn main()", "let x: i32 = 1", "// package std/prelude"} {
+	for _, want := range []string{"fn main()", "let x: i32 = 1"} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("HIR dump output missing %q", want)
 		}
+	}
+	if strings.Contains(got.String(), "// package std/prelude") {
+		t.Errorf("HIR dump golden should not include the embedded prelude:\n%s", got.String())
+	}
+}
+
+func TestDumpHIRPackageHeader(t *testing.T) {
+	program := &hir.Program{Packages: []*hir.Package{{Path: "demo"}}}
+	var got bytes.Buffer
+	if err := dump.HIR(&got, program); err != nil {
+		t.Fatalf("dump.HIR: %v", err)
+	}
+	if got.String() != "// package demo\n" {
+		t.Fatalf("HIR package header = %q, want %q", got.String(), "// package demo\n")
 	}
 }
 

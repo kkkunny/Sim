@@ -13,6 +13,7 @@ fn __panic_write(s: str, nmemb: usize, stream: File) -> usize
 fn __panic_abort() -> unit
 
 pub fn panic(msg: str) {
+    let _ = __panic_write("panic: ", 1, STDERR)
     let _ = __panic_write(msg, 1, STDERR)
     let _ = __panic_write("\n", 1, STDERR)
     __panic_abort()

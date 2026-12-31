@@ -40,9 +40,9 @@ func printDiagnostic(w io.Writer, d Diagnostic) error {
 
 	groups := collectRenderGroups(d)
 	for i, group := range groups {
-		if i > 0 || group.src != d.Position.Source {
+		if group.src != nil && (i > 0 || group.src != d.Position.Source) {
 			line, col := group.spans[0].pos.LineCol()
-			fmt.Fprintf(&b, "  --> %s:%d:%d\n", group.src.Path(), line, col)
+			fmt.Fprintf(&b, "  --> %s:%d:%d\n", sourcePath(group.src), line, col)
 		}
 		printRenderGroup(&b, group)
 	}
@@ -76,9 +76,6 @@ func collectRenderGroups(d Diagnostic) []*renderGroup {
 		spans = append(spans, renderSpan{pos: d.Position, primary: true})
 	}
 	for _, label := range d.Labels {
-		if label.Position.Source == nil {
-			continue
-		}
 		spans = append(spans, renderSpan{pos: label.Position, message: label.Message})
 	}
 	if len(spans) == 0 {
@@ -106,13 +103,23 @@ func collectRenderGroups(d Diagnostic) []*renderGroup {
 		if groups[j].src == primary {
 			return false
 		}
-		return groups[i].src.Path() < groups[j].src.Path()
+		return sourcePath(groups[i].src) < sourcePath(groups[j].src)
 	})
 	return groups
 }
 
 func printRenderGroup(w io.Writer, group *renderGroup) {
 	src := group.src
+	if src == nil {
+		for _, span := range group.spans {
+			if span.message == "" {
+				fmt.Fprintf(w, "  = label: %s:1:1\n", unknownSourcePath)
+				continue
+			}
+			fmt.Fprintf(w, "  = label: %s:1:1: %s\n", unknownSourcePath, span.message)
+		}
+		return
+	}
 	markersByLine := make(map[int][]lineMarker)
 	var multiRanges [][2]int
 

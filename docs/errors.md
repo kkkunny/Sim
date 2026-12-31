@@ -91,8 +91,9 @@ fn parse_all(s: str) -> Result::<i32, MyErr> {
 
 ## 4. panic、trap 与编译开关
 
-- `panic(msg: str)` 是标准库函数（`std::prelude` 可见）；调用后程序立即终止，**不展开栈、
-  不执行任何 `Drop`**，没有可捕获/恢复的语义。
+- `panic(msg: str)` 是标准库函数（`std::prelude` 可见）；调用后先向 stderr 写出
+  `panic: <msg>\n`，再调用 `abort` 立即终止：**不展开栈、不执行任何 `Drop`**，没有可捕获/
+  恢复的语义。
 - `--no-panic` 编译开关：该开关下任何对 `panic` 的调用是**编译错误**（包括通过函数指针
   可达的调用无法静态证明时，按可达性分析报错）。
 - trap 是运行期确定性立即终止（同样不执行 `Drop`）：数组/元组下标越界、整数溢出/除零、
