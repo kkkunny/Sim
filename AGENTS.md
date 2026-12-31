@@ -61,9 +61,11 @@ sub-bullets, and a feature is only checked after its acceptance tests pass.
 Model new features and compiler extensions on Go's approach: prefer a small,
 clear, orthogonal language and avoid special cases in the compiler.
 
-- **No ambiguity**: syntax must have a single parse without backtracking or
-  context-sensitive guessing; precedence/associativity, line continuation,
-  scoping, name resolution, inference and diagnostics must be deterministic.
+- **No ambiguity**: syntax must have a single accepted parse; precedence/
+  associativity, line continuation, scoping, name resolution, inference and
+  diagnostics must be deterministic. Any local ambiguity resolution (such as
+  `TypeArg = Type | Expr` in generic argument lists) must be documented,
+  bounded, context-free where possible, and must never cause exponential work.
 - **Match user expectations**: reuse existing Sim concepts, keywords and
   semantics; prefer explicit behavior over magic, implicit conversions or
   hidden control flow; diagnostics should explain the concrete missing or
@@ -122,7 +124,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   newlines in grouping parentheses are ignored by the parser context, not by a
   global lexer filter. Unary prefix operators bind tighter than `* / %`,
   which bind tighter than `+ -`, which bind tighter than right-associative
-  assignment. The package splits top-level declarations, signatures, types,
+  assignment. Generic `TypeArg` type-vs-const-expression ambiguity uses a
+  bounded whole-list candidate parse (`type_args.go`) rather than unlimited
+  backtracking. The package splits top-level declarations, signatures, types,
   type arguments, values, traits/impls, expressions, postfix/control flow,
   patterns, and statements across `parser.go`, `params.go`, `types.go`,
   `type_args.go`, `values.go`, `traits.go`, `impl.go`, `expr.go`, `postfix.go`,
