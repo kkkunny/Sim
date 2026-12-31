@@ -42,6 +42,11 @@ func pruneUnusedStdCode(program *lir.Program) {
 	reachableFuncs := make(map[symbol.Key]bool)
 	reachableGlobals := make(map[symbol.Key]bool)
 	queue := append([]symbol.Key(nil), roots...)
+	for _, sym := range program.DropGlues {
+		if !reachableFuncs[sym] {
+			queue = append(queue, sym)
+		}
+	}
 	for len(queue) > 0 {
 		key := queue[0]
 		queue = queue[1:]

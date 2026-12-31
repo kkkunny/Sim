@@ -99,6 +99,41 @@ fn main() {
 	}
 }
 
+func TestGenerateABIStrParameterOwnedDeepCopy(t *testing.T) {
+	program := frontendProgram(t, `@export(sim_take_str)
+fn take_str(s: str) -> usize {
+    return s.len()
+}
+@import(c_take_str)
+fn c_take_str(s: str) -> usize
+fn main() {
+    let n: usize = c_take_str("abc")
+    n;
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "abi-str-param")
+	defer module.Close()
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	exported := llvmFunctionDefinition(t, text, "sim_take_str")
+	for _, want := range []string{"@malloc", "%str.owned = insertvalue", "i8 1, 2"} {
+		if !strings.Contains(exported, want) {
+			t.Errorf("exported str parameter function missing %q (deep copy + owned flag):\n%s", want, exported)
+		}
+	}
+	if !strings.Contains(text, "call void @free(ptr %str.ptr)") {
+		t.Errorf("module does not release the owned str copy:\n%s", text)
+	}
+	mainFn := llvmFunctionDefinition(t, text, "_sim_fn_6d61696e")
+	if strings.Contains(mainFn, "@malloc") {
+		t.Errorf("@import str call must pass a view without allocating a deep copy:\n%s", mainFn)
+	}
+}
+
 func llvmFunctionDefinition(t *testing.T, moduleText, prefix string) string {
 	t.Helper()
 	lines := strings.Split(moduleText, "\n")

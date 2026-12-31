@@ -1,6 +1,7 @@
 package lower
 
 import (
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -339,9 +340,13 @@ func isABIFunctionHIR(fn *hir.Function) bool {
 
 func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	pos := e.Position()
+	// 调用表达式拥有独立的临时作用域：实参求值产生的临时所有者（例如字段/借用基址
+	// 与 ABI 调用方保留的按值实参）在调用返回后立即释放，而不是拖到外层语句结束。
+	f.pushScope()
 	if e.CalleeValue != nil {
 		callee, hasCallee := f.lowerExpr(e.CalleeValue)
 		if f.terminated {
+			f.popScope()
 			return lir.Operand{}, false
 		}
 		if !hasCallee {
@@ -350,6 +355,7 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		f.trackTempOperandOwner(callee, pos)
 		args, ok := f.lowerArgs(e.Args)
 		if !ok {
+			f.popScope()
 			return lir.Operand{}, false
 		}
 		if e.CalleeType == nil {
@@ -361,6 +367,8 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		}
 		if isUnitOrNever(resType) {
 			f.emit(&lir.CallIndirect{Pos: pos, Callee: callee, CalleeType: e.CalleeType, Args: args, Result: types.UnitType})
+			f.emitScopeDrops(f.currentScope())
+			f.popScope()
 			return lir.Operand{}, false
 		}
 		destLocal := f.newTemp(resType, "call")
@@ -369,6 +377,8 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		if f.l.needsDrop(resType) {
 			f.freshTemps[destLocal] = true
 		}
+		f.emitScopeDrops(f.currentScope())
+		f.popScope()
 		return lir.PlaceOperand(dest, resType), true
 	}
 	if e.Callee.IsZero() {
@@ -376,12 +386,20 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	}
 	args, ok := f.lowerArgs(e.Args)
 	if !ok {
+		f.popScope()
 		return lir.Operand{}, false
 	}
-	// C ABI 函数的参数（包括 @export 与 @import）只接收调用期间有效的视图，
-	// 不接管所有权；作为实参传出的临时所有权值仍由调用方释放。
+	// ABI 边界的所有权规则：@import C 目标只接收视图，调用方保留所有按值实参；
+	// @export 目标接管并析构非 str 按值实参，而 str 在进入 Sim 侧时深拷贝，
+	// 调用方仍保留并释放原始 str。
 	if callee, found := f.l.hirFuncs[e.Callee]; found && isABIFunctionHIR(callee) {
-		for _, arg := range args {
+		isExport := callee.ExportSymbol != ""
+		for i, arg := range args {
+			if i < len(callee.Params) && callee.Params[i] != nil && callee.Params[i].Local != nil {
+				if !abi.CallerRetainsByValueParam(isExport, callee.Params[i].Local.Type) {
+					continue
+				}
+			}
 			f.trackTempOperandOwner(arg, pos)
 		}
 	}
@@ -391,6 +409,8 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	}
 	if isUnitOrNever(resType) {
 		f.emit(&lir.Call{Pos: pos, Callee: e.Callee, Args: args, Result: types.UnitType})
+		f.emitScopeDrops(f.currentScope())
+		f.popScope()
 		return lir.Operand{}, false
 	}
 	destLocal := f.newTemp(resType, "call")
@@ -399,6 +419,8 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 	if f.l.needsDrop(resType) {
 		f.freshTemps[destLocal] = true
 	}
+	f.emitScopeDrops(f.currentScope())
+	f.popScope()
 	return lir.PlaceOperand(dest, resType), true
 }
 

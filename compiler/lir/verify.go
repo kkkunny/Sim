@@ -107,6 +107,8 @@ func verifyTypeVisiting(tctx *types.Context, t types.Type, allowUnit bool, visit
 	switch t := t.(type) {
 	case types.Self, *types.Projection:
 		return fmt.Errorf("abstract type %s in LIR", t)
+	case types.MetaType:
+		return fmt.Errorf("compile-time type %s in LIR", t)
 	case *types.Nominal:
 		if t.PackagePath == "" && t.Name == "" {
 			return fmt.Errorf("nominal type without identity")
@@ -116,7 +118,11 @@ func verifyTypeVisiting(tctx *types.Context, t types.Type, allowUnit bool, visit
 				return err
 			}
 		}
-		if t.Underlying != nil && !tctx.IsOpaque(t) {
+		if t.Underlying == nil {
+			if !tctx.IsOpaque(t) {
+				return fmt.Errorf("nominal type %s has no underlying type", t)
+			}
+		} else if !tctx.IsOpaque(t) {
 			if err := verifyTypeVisiting(tctx, t.Underlying, allowUnit, visiting); err != nil {
 				return err
 			}
@@ -1004,21 +1010,22 @@ func validCastDomain(from, to types.Type) bool {
 	if isNumericLIRType(src) && isNumericLIRType(dst) {
 		return true
 	}
-	return isPointerLikeLIRType(src) && isPointerLikeLIRType(dst)
+	srcPtr, srcIsPtr := src.(*types.Ptr)
+	dstPtr, dstIsPtr := dst.(*types.Ptr)
+	if !srcIsPtr || !dstIsPtr {
+		return false
+	}
+	// 仅允许无类型原始指针与带类型指针互转，或指向同一底层表示的指针转换
+	// （例如 drop glue 将 *Nominal 转为 *Underlying）；禁止任意指针/引用互转。
+	if srcPtr.Elem == nil || dstPtr.Elem == nil {
+		return true
+	}
+	return types.Equal(types.Underlying(srcPtr.Elem), types.Underlying(dstPtr.Elem))
 }
 
 func isNumericLIRType(t types.Type) bool {
 	switch t.(type) {
 	case types.Int, types.Float:
-		return true
-	default:
-		return false
-	}
-}
-
-func isPointerLikeLIRType(t types.Type) bool {
-	switch t.(type) {
-	case *types.Ptr, *types.Ref:
 		return true
 	default:
 		return false

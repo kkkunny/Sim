@@ -1,0 +1,36 @@
+// 测试内容：边界：match 的非 place 临时 scrutinee 基址在 match 表达式结束时立即 Drop，而非拖延到外层作用域
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Counter struct {
+    mut id: i32,
+}
+
+impl Drop for Counter {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+fn make_counter(id: i32) -> Counter {
+    return Counter { id: id }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let v: i32 = match make_counter(1).id {
+        1 => 10,
+        _ => 20,
+    }
+    check(v == 10 && DROPS == 1)
+    {}
+}

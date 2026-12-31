@@ -587,6 +587,101 @@ func TestVerifyNegativeCases(t *testing.T) {
 			want: "cast from",
 		},
 		{
+			name: "cast pointer to mutable reference",
+			make: func() (*lir.Program, error) {
+				ptr := &types.Ptr{Elem: types.I32}
+				dst := tctx.Ref(types.U8, true)
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "p", Type: ptr},
+						{ID: 1, Name: "r", Type: dst},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.Cast{
+								Value:      lir.PlaceOperand(lir.LocalPlace(0), ptr),
+								SourceType: ptr,
+								Type:       dst,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "cast from",
+		},
+		{
+			name: "cast shared reference to mutable reference",
+			make: func() (*lir.Program, error) {
+				src := tctx.Ref(types.I32, false)
+				dst := tctx.Ref(types.I32, true)
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "r", Type: src},
+						{ID: 1, Name: "m", Type: dst},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.Cast{
+								Value:      lir.PlaceOperand(lir.LocalPlace(0), src),
+								SourceType: src,
+								Type:       dst,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "cast from",
+		},
+		{
+			name: "cast pointer to different pointee",
+			make: func() (*lir.Program, error) {
+				src := &types.Ptr{Elem: types.I32}
+				dst := &types.Ptr{Elem: types.U8}
+				fn := newFn(types.UnitType,
+					[]lir.Local{
+						{ID: 0, Name: "p", Type: src},
+						{ID: 1, Name: "q", Type: dst},
+					},
+					&lir.Block{ID: 0, Name: "entry",
+						Insts: []lir.Inst{&lir.Assign{
+							Pos:  reader.Position{},
+							Dest: lir.LocalPlace(1),
+							Value: &lir.Cast{
+								Value:      lir.PlaceOperand(lir.LocalPlace(0), src),
+								SourceType: src,
+								Type:       dst,
+							},
+						}},
+						Term: &lir.Return{},
+					})
+				return validMainProgram(fn), nil
+			},
+			want: "cast from",
+		},
+		{
+			name: "meta type local",
+			make: func() (*lir.Program, error) {
+				fn := newFn(types.UnitType, []lir.Local{{ID: 0, Name: "t", Type: types.MetaType{}}}, nil)
+				return validMainProgram(fn), nil
+			},
+			want: "compile-time type",
+		},
+		{
+			name: "nominal without underlying type",
+			make: func() (*lir.Program, error) {
+				nominal := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Broken"})
+				fn := newFn(types.UnitType, []lir.Local{{ID: 0, Name: "x", Type: nominal}}, nil)
+				return validMainProgram(fn), nil
+			},
+			want: "no underlying type",
+		},
+		{
 			name: "unit local",
 			make: func() (*lir.Program, error) {
 				fn := newFn(types.UnitType, []lir.Local{{ID: 0, Name: "u", Type: types.UnitType}}, nil)
@@ -722,5 +817,49 @@ func TestPlaceTypeFollowsProjections(t *testing.T) {
 	}
 	if !types.Equal(typ, types.I32) {
 		t.Fatalf("PlaceType = %s, want i32", typ)
+	}
+}
+
+func TestVerifyAcceptsSupportedPointerCasts(t *testing.T) {
+	tctx := types.NewContext()
+	nominal := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Wrap"})
+	tctx.SetNominalUnderlying(nominal, types.I32)
+	opaque := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Handle"})
+	tctx.SetNominalInfo(opaque, types.NominalInfo{Opaque: true})
+	raw := &types.Ptr{}
+	typed := &types.Ptr{Elem: types.I32}
+	nominalPtr := &types.Ptr{Elem: nominal}
+	underlyingPtr := &types.Ptr{Elem: types.I32}
+	fn := &lir.Function{
+		Symbol: symbol.Key{Name: "main"},
+		Result: types.UnitType,
+		Locals: []lir.Local{
+			{ID: 0, Name: "raw", Type: raw},
+			{ID: 1, Name: "typed", Type: typed},
+			{ID: 2, Name: "np", Type: nominalPtr},
+			{ID: 3, Name: "up", Type: underlyingPtr},
+			{ID: 4, Name: "h", Type: opaque},
+		},
+		Blocks: []*lir.Block{{
+			ID:   0,
+			Name: "entry",
+			Insts: []lir.Inst{
+				&lir.Assign{Pos: reader.Position{}, Dest: lir.LocalPlace(1), Value: &lir.Cast{
+					Value: lir.PlaceOperand(lir.LocalPlace(0), raw), SourceType: raw, Type: typed,
+				}},
+				&lir.Assign{Pos: reader.Position{}, Dest: lir.LocalPlace(3), Value: &lir.Cast{
+					Value: lir.PlaceOperand(lir.LocalPlace(2), nominalPtr), SourceType: nominalPtr, Type: underlyingPtr,
+				}},
+			},
+			Term: &lir.Return{},
+		}},
+	}
+	program := &lir.Program{
+		Types:    tctx,
+		Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{fn}}},
+		Main:     fn,
+	}
+	if err := lir.Verify(program); err != nil {
+		t.Fatalf("Verify supported casts: %v", err)
 	}
 }

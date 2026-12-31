@@ -173,16 +173,19 @@ func (g *functionGenerator) loadABIParameter(plan abiParamPlan) (value, error) {
 		}
 		return g.abiRawFunctionPointerToValue(raw, ft)
 	case abiValueStr:
-		ptrPart := g.fn.Param(uint(plan.start)).Dyn()
-		lenPart := g.fn.Param(uint(plan.start + 1)).Dyn()
-		strType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, types.StrType)
+		ptrDyn := g.fn.Param(uint(plan.start)).Dyn()
+		ptrPart, err := ptrDyn.As[llvm.PtrT]()
 		if err != nil {
 			return value{}, err
 		}
-		agg := g.ctx.ConstZero(strType.DynType()).Dyn()
-		agg = g.builder.InsertValue[llvm.DynT](agg, ptrPart, []uint32{0}, "str.view.ptr")
-		agg = g.builder.InsertValue[llvm.DynT](agg, lenPart, []uint32{1}, "str.view.len")
-		return agg, nil
+		lenDyn := g.fn.Param(uint(plan.start + 1)).Dyn()
+		lenPart, err := lenDyn.As[llvm.IntT]()
+		if err != nil {
+			return value{}, err
+		}
+		// Sim 侧进入的 ABI str 参数是独立拥有的深拷贝，可安全存储、移动与析构；
+		// @import C 调用方向仍只传只读视图，不在此处克隆。
+		return g.cloneStringView(ptrPart, lenPart)
 	default:
 		return g.fn.Param(uint(plan.start)).Dyn(), nil
 	}

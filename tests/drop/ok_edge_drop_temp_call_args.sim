@@ -1,0 +1,40 @@
+// 测试内容：边界：调用实参求值产生的临时所有者在调用返回后立即 Drop，而非拖延到外层作用域
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Counter struct {
+    mut id: i32,
+}
+
+impl Drop for Counter {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+fn make_counter(id: i32) -> Counter {
+    return Counter { id: id }
+}
+
+fn consume(x: i32) -> i32 {
+    return x
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let v: i32 = consume(make_counter(2).id)
+    check(v == 2 && DROPS == 1)
+
+    let w: i32 = consume(make_counter(3).id + make_counter(4).id)
+    check(w == 7 && DROPS == 3)
+    {}
+}

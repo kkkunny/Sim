@@ -59,7 +59,19 @@ type Program struct {
 	Packages []*Package
 	Main     *Function
 
+	// DropGlues 按类型键登记可供后端 ABI 适配层调用的析构胶水函数。
+	DropGlues map[string]symbol.Key
+
 	globalIndex map[symbol.Key]*Global
+}
+
+// DropGlue 返回类型对应的显式析构胶水函数符号。
+func (p *Program) DropGlue(t types.Type) (symbol.Key, bool) {
+	if p == nil || t == nil || p.DropGlues == nil {
+		return symbol.Key{}, false
+	}
+	key, ok := p.DropGlues[types.Key(t)]
+	return key, ok
 }
 
 func (p *Program) Functions() []*Function {

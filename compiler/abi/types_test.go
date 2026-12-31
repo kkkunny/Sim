@@ -38,3 +38,18 @@ func TestSharedABITypePredicates(t *testing.T) {
 		t.Fatal("str return must not be ABI-compatible")
 	}
 }
+
+func TestABIByValueParamOwnership(t *testing.T) {
+	if !abi.IsStrParamType(types.StrType) || abi.IsStrParamType(types.I32) {
+		t.Fatal("str param predicate mismatch")
+	}
+	if !abi.CallerRetainsByValueParam(false, types.I32) || !abi.CallerRetainsByValueParam(false, types.StrType) {
+		t.Fatal("@import C target must leave all by-value args to the caller")
+	}
+	if abi.CallerRetainsByValueParam(true, types.I32) {
+		t.Fatal("@export target must own non-str by-value params")
+	}
+	if !abi.CallerRetainsByValueParam(true, types.StrType) {
+		t.Fatal("@export str param is cloned on entry; caller still owns the original")
+	}
+}

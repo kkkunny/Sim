@@ -2,6 +2,22 @@ package abi
 
 import "github.com/kkkunny/Sim/compiler/types"
 
+// IsStrParamType 报告类型是否为 ABI str 只读视图参数类型。
+func IsStrParamType(t types.Type) bool {
+	_, ok := t.(types.Str)
+	return ok
+}
+
+// CallerRetainsByValueParam 报告 Sim 调用方在 ABI 边界调用后是否仍保留按值参数的所有权。
+// @import C 目标只读取视图，调用方始终释放；@export 目标自己释放非 str 按值参数，
+// 而 str 在进入 Sim 侧时深拷贝，调用方仍释放原始值。
+func CallerRetainsByValueParam(targetIsExport bool, t types.Type) bool {
+	if !targetIsExport {
+		return true
+	}
+	return IsStrParamType(t)
+}
+
 // IsScalarType 报告类型是否为 C ABI 标量（bool/整数/浮点）。
 func IsScalarType(t types.Type) bool {
 	switch t.(type) {

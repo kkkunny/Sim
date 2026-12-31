@@ -95,6 +95,7 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 	}()
 	shared := &sharedCodegen{
 		ctx:                ctx,
+		program:            program,
 		module:             module,
 		builder:            builder,
 		layout:             layout,
@@ -212,6 +213,7 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 
 type sharedCodegen struct {
 	ctx                *llvm.Context
+	program            *lir.Program
 	module             *ir.Module
 	builder            *ir.Builder
 	layout             *llvm.DataLayout
@@ -231,6 +233,7 @@ type sharedCodegen struct {
 
 	abiPlans           map[symbol.Key]*abiCallPlan
 	abiThunks          map[symbol.Key]ir.Function
+	abiThunkFunctions  []abiThunkInfo
 	pendingABIThunks   []abiThunkJob
 	abiThunkCounter    int
 	abiWrappers        map[string]ir.Function
@@ -419,7 +422,7 @@ func (s *sharedCodegen) emitAdapter(job adapterJob) error {
 		for i, paramID := range job.target.Params {
 			paramTypes[i] = job.target.LocalType(paramID)
 		}
-		if err := gen.releaseABIStrArguments(paramTypes, argVals); err != nil {
+		if err := gen.releaseABIParams(paramTypes, argVals, job.target.ExportSymbol != ""); err != nil {
 			return err
 		}
 		if hasValue {

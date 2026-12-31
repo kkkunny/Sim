@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
@@ -19,6 +20,11 @@ type abiThunkJob struct {
 	fn     ir.Function
 	target *lir.Function
 	plan   *abiCallPlan
+}
+
+type abiThunkInfo struct {
+	fn  ir.Function
+	sig *types.Function
 }
 
 func (s *sharedCodegen) ensureABIThunk(target *lir.Function) (ir.Function, error) {
@@ -39,6 +45,10 @@ func (s *sharedCodegen) ensureABIThunk(target *lir.Function) (ir.Function, error
 	fn.SetLinkage(llvm.LinkageInternal)
 	applyABIFunctionAttrs(s.ctx, fn, plan)
 	s.abiThunks[target.Symbol] = fn
+	s.abiThunkFunctions = append(s.abiThunkFunctions, abiThunkInfo{
+		fn:  fn,
+		sig: s.tctx.Function(params, functionResult(target)),
+	})
 	s.pendingABIThunks = append(s.pendingABIThunks, abiThunkJob{fn: fn, target: target, plan: plan})
 	return fn, nil
 }
@@ -174,7 +184,7 @@ func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 		if err != nil {
 			return err
 		}
-		if err := gen.releaseABIStrArguments(job.sig.Params, argVals); err != nil {
+		if err := gen.releaseABIWrapperParams(job.sig, argVals, raw); err != nil {
 			return err
 		}
 		if hasResult {
@@ -193,27 +203,157 @@ func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 	if !hasResult {
 		return fmt.Errorf("ABI callback wrapper result is missing")
 	}
-	if err := gen.releaseABIStrArguments(job.sig.Params, argVals); err != nil {
+	if err := gen.releaseABIWrapperParams(job.sig, argVals, raw); err != nil {
 		return err
 	}
 	s.builder.Ret(result)
 	return nil
 }
 
-// releaseABIStrArguments 释放 Sim 调用方移交给 ABI 包装层的 owned str 实参。
-// ABI 目标只读取视图本身，所有权由包装层在转发返回后回收。
-func (g *functionGenerator) releaseABIStrArguments(params []types.Type, args []value) error {
-	for i, param := range params {
-		if _, ok := param.(types.Str); !ok {
+// releaseABIWrapperParams 释放 Sim 调用方移交给原始 C 回调包装层的按值实参。
+// 原始指针若指向编译器生成的 Sim ABI 目标（@export 函数或 Sim 函数指针 thunk），
+// 非 str 按值参数由该目标自己析构，包装层只回收原始 str；指向外部 C 函数时包装层
+// 负责释放所有 Sim 拥有的按值实参。
+func (g *functionGenerator) releaseABIWrapperParams(sig *types.Function, args []value, raw llvm.Value[llvm.PtrT]) error {
+	if !g.abiWrapperNeedsTargetOwnershipCheck(sig.Params) {
+		return g.releaseABIParams(sig.Params, args, false)
+	}
+	ownsNonStr, checked, err := g.abiRawTargetOwnsNonStr(raw, sig)
+	if err != nil {
+		return err
+	}
+	if !checked {
+		return g.releaseABIParams(sig.Params, args, false)
+	}
+	ownsBlock := g.fn.NewBlock("abi.release.owned")
+	releaseBlock := g.fn.NewBlock("abi.release")
+	endBlock := g.fn.NewBlock("abi.release.end")
+	g.builder.CondBr(ownsNonStr, ownsBlock, releaseBlock)
+	g.builder.MoveToEnd(ownsBlock)
+	if err := g.releaseABIParams(sig.Params, args, true); err != nil {
+		return err
+	}
+	g.builder.Br(endBlock)
+	g.builder.MoveToEnd(releaseBlock)
+	if err := g.releaseABIParams(sig.Params, args, false); err != nil {
+		return err
+	}
+	g.builder.Br(endBlock)
+	g.builder.MoveToEnd(endBlock)
+	return nil
+}
+
+func (g *functionGenerator) abiWrapperNeedsTargetOwnershipCheck(params []types.Type) bool {
+	for _, param := range params {
+		if abi.IsStrParamType(param) {
 			continue
 		}
+		if _, ok := g.shared.program.DropGlue(param); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *functionGenerator) abiRawTargetOwnsNonStr(raw llvm.Value[llvm.PtrT], sig *types.Function) (llvm.Value[llvm.IntT], bool, error) {
+	if sig == nil {
+		return llvm.Value[llvm.IntT]{}, false, nil
+	}
+	var candidates []llvm.Value[llvm.PtrT]
+	for _, fn := range g.shared.program.Functions() {
+		if fn == nil || fn.External || fn.ExportSymbol == "" || fn.HasEnv {
+			continue
+		}
+		if !abiFunctionSignatureEqual(fn, sig) {
+			continue
+		}
+		llvmFn, _, err := g.shared.functionLLVM(fn.Symbol)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		ptr, err := functionPointer(llvmFn)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		candidates = append(candidates, ptr)
+	}
+	for _, thunk := range g.shared.abiThunkFunctions {
+		if thunk.sig == nil || !types.Equal(thunk.sig, sig) {
+			continue
+		}
+		ptr, err := functionPointer(thunk.fn)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		candidates = append(candidates, ptr)
+	}
+	if len(candidates) == 0 {
+		return llvm.Value[llvm.IntT]{}, false, nil
+	}
+	var owns llvm.Value[llvm.IntT]
+	first := true
+	for _, candidate := range candidates {
+		match := g.builder.ICmp(llvm.IntEQ, raw.Dyn(), candidate.Dyn(), "")
+		if first {
+			owns = match
+			first = false
+		} else {
+			owns = g.builder.Or(owns, match, "")
+		}
+	}
+	return owns, true, nil
+}
+
+func abiFunctionSignatureEqual(fn *lir.Function, sig *types.Function) bool {
+	if fn == nil || sig == nil || len(fn.Params) != len(sig.Params) {
+		return false
+	}
+	for i, id := range fn.Params {
+		if !types.Equal(fn.LocalType(id), sig.Params[i]) {
+			return false
+		}
+	}
+	return types.Equal(functionResult(fn), sig.Result)
+}
+
+// releaseABIParams 在 ABI 适配/包装层转发返回后释放仍由 Sim 调用方拥有的按值实参。
+// @import C 目标与原始 C 回调不接管所有权；@export 目标自己释放非 str 按值参数，
+// 而 str 目标只接收并析构深拷贝，原始值仍由调用方释放。
+func (g *functionGenerator) releaseABIParams(params []types.Type, args []value, targetIsExport bool) error {
+	for i := len(params) - 1; i >= 0; i-- {
 		if i >= len(args) {
 			continue
 		}
-		if err := g.releaseOwnedStringValue(args[i], fmt.Sprintf("abi.str.arg%d", i)); err != nil {
+		param := params[i]
+		if !abi.CallerRetainsByValueParam(targetIsExport, param) {
+			continue
+		}
+		if err := g.releaseABIParamValue(param, args[i], fmt.Sprintf("abi.arg%d", i)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (g *functionGenerator) releaseABIParamValue(param types.Type, v value, name string) error {
+	if abi.IsStrParamType(param) {
+		return g.releaseOwnedStringValue(v, name)
+	}
+	sym, ok := g.shared.program.DropGlue(param)
+	if !ok {
+		return nil
+	}
+	dropFn, _, err := g.shared.functionLLVM(sym)
+	if err != nil {
+		return err
+	}
+	llvmType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, param)
+	if err != nil {
+		return err
+	}
+	slot := g.entryAlloca(llvmType, name+".slot")
+	g.builder.Store(v, slot)
+	g.builder.Call[llvm.VoidT](dropFn, []llvm.AnyValue{slot.Dyn()}, "")
 	return nil
 }
 

@@ -1,0 +1,66 @@
+// 测试内容：@export 按值传递实现 Drop 的 @repr(c) struct 时由导出目标恰好析构一次（直接调用与函数值适配器均不重复 Drop）
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+@repr(c)
+type Payload struct {
+    pub x: i64,
+}
+
+impl Drop for Payload {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+@export(c_take_payload)
+fn take_payload(p: Payload) -> i64 {
+    return p.x
+}
+
+@export(sim_apply_payload)
+fn apply_payload(cb: (Payload) -> i64, p: Payload) -> i64 {
+    return cb(p)
+}
+
+fn local_inc_payload(p: Payload) -> i64 {
+    return p.x + 10
+}
+
+@export(c_export_inc_payload)
+fn export_inc_payload(p: Payload) -> i64 {
+    return p.x + 20
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let r1: i64 = take_payload(Payload { x: 1 })
+    check(r1 == 1 && DROPS == 1)
+
+    {
+        let p = Payload { x: 2 }
+        let r2: i64 = take_payload(p)
+        check(r2 == 2 && DROPS == 2)
+    }
+    check(DROPS == 2)
+
+    let f: (Payload) -> i64 = take_payload
+    let r3: i64 = f(Payload { x: 3 })
+    check(r3 == 3 && DROPS == 3)
+
+    let r4: i64 = apply_payload(local_inc_payload, Payload { x: 4 })
+    check(r4 == 14 && DROPS == 4)
+
+    let r5: i64 = apply_payload(export_inc_payload, Payload { x: 5 })
+    check(r5 == 25 && DROPS == 5)
+    {}
+}

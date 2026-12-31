@@ -6,6 +6,7 @@ package lower
 import (
 	"fmt"
 
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/symbol"
@@ -90,13 +91,14 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		needsDropCache: make(map[types.Type]bool),
 		rawPtrType:     &types.Ptr{},
 	}
-	l.out = &lir.Program{Types: l.tctx}
+	l.out = &lir.Program{Types: l.tctx, DropGlues: make(map[string]symbol.Key)}
 	l.headerStruct = l.tctx.NewStruct("", []types.StructField{
 		{Name: "$drop", Type: l.rawPtrType},
 		{Name: "$consumed", Type: types.BoolType},
 	})
 	l.setup(program)
 	l.indexDropMethods()
+	l.prepareABICleanupGlues()
 	l.lowerAll()
 	l.processGenerated()
 	if program.Main != nil {
@@ -308,6 +310,60 @@ func (l *lowerer) ensureDropGlue(pkgPath string, t types.Type) (symbol.Key, bool
 	entry := dropGlueEntry{pkgPath: pkgPath, typ: t, sym: sym}
 	l.glueEntries = append(l.glueEntries, entry)
 	return sym, true
+}
+
+func (l *lowerer) recordDropGlue(t types.Type, sym symbol.Key) {
+	if l.out.DropGlues == nil {
+		l.out.DropGlues = make(map[string]symbol.Key)
+	}
+	key := types.Key(t)
+	if _, exists := l.out.DropGlues[key]; !exists {
+		l.out.DropGlues[key] = sym
+	}
+}
+
+// prepareABICleanupGlues 为 ABI 边界可能由适配层释放的按值类型预生成析构胶水。
+// @import 目标与 C 回调包装层不释放按值参数，需要按类型调用胶水；@export 非 str
+// 参数由导出目标自己析构，无需额外胶水。
+func (l *lowerer) prepareABICleanupGlues() {
+	for _, fn := range l.hirOrder {
+		if fn == nil || !(fn.External || fn.ExportSymbol != "") {
+			continue
+		}
+		pkgPath := fn.Key().PackagePath
+		for _, param := range fn.Params {
+			if param == nil || param.Local == nil {
+				continue
+			}
+			t := param.Local.Type
+			if fn.External && l.abiCallerCleanupNeedsGlue(t) {
+				if sym, ok := l.ensureDropGlue(pkgPath, t); ok {
+					l.recordDropGlue(t, sym)
+				}
+			}
+			ft, ok := t.(*types.Function)
+			if !ok || ft == nil {
+				continue
+			}
+			for _, callbackParam := range ft.Params {
+				if l.abiCallerCleanupNeedsGlue(callbackParam) {
+					if sym, ok := l.ensureDropGlue(pkgPath, callbackParam); ok {
+						l.recordDropGlue(callbackParam, sym)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (l *lowerer) abiCallerCleanupNeedsGlue(t types.Type) bool {
+	if t == nil || abi.IsStrParamType(t) {
+		return false
+	}
+	if _, ok := t.(*types.Function); ok {
+		return false
+	}
+	return l.needsDrop(t)
 }
 
 func (l *lowerer) newGeneratedSymbol(prefix string) symbol.Key {

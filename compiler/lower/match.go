@@ -134,6 +134,9 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 		}
 	}
 
+	// match 表达式拥有独立的临时作用域：scrutinee 求值产生的临时所有者与
+	// 临时 scrutinee 本身都在匹配结束后释放，而不是拖到外层作用域退出。
+	f.pushScope()
 	var basePlace lir.Place
 	var source *matchSource
 	var tempLocal *hir.Local
@@ -142,6 +145,10 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 		if !ok {
 			f.fail("owned match scrutinee is not a place")
 		}
+		if f.terminated {
+			f.popScope()
+			return lir.Operand{}, false
+		}
 		basePlace = place
 		if root, steps, ok := f.placeDropRoot(place); ok && root != nil {
 			source = &matchSource{root: root, steps: steps}
@@ -149,6 +156,7 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 	} else {
 		op, has := f.lowerExpr(e.Scrutinee)
 		if f.terminated {
+			f.popScope()
 			return lir.Operand{}, false
 		}
 		if !has {
@@ -164,14 +172,8 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 			f.ensureLocalDrop(tempLocal)
 			f.initLocalDrop(tempLocal)
 			source = &matchSource{root: f.dropTrees[tempLocal]}
+			f.addLocalToScope(tempLocal)
 		}
-	}
-
-	tempScopePushed := false
-	if tempLocal != nil {
-		f.pushScope()
-		f.addLocalToScope(tempLocal)
-		tempScopePushed = true
 	}
 
 	endBlock := f.newBlock("match.end")
@@ -208,17 +210,11 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 	f.start(endBlock)
 	if !anyFallthrough {
 		f.unreachable(pos)
-		if tempScopePushed {
-			f.popScope()
-		}
+		f.popScope()
 		return lir.Operand{}, false
 	}
-	if tempLocal != nil {
-		f.dropLocal(tempLocal)
-	}
-	if tempScopePushed {
-		f.popScope()
-	}
+	f.emitScopeDrops(f.currentScope())
+	f.popScope()
 	if needValue {
 		return lir.PlaceOperand(lir.LocalPlace(resultLocal), e.Type), true
 	}

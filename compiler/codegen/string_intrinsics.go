@@ -125,6 +125,16 @@ func (g *functionGenerator) evalStringLen(r *lir.StringLen) (value, error) {
 	return length.Dyn(), nil
 }
 
+func (g *functionGenerator) cloneStringView(srcPtr llvm.Value[llvm.PtrT], length llvm.Value[llvm.IntT]) (value, error) {
+	dst := g.allocBytes(length)
+	i64 := g.ctx.Int(64)
+	empty := g.builder.ICmp(llvm.IntEQ, length, g.ctx.ConstInt(i64, 0), "")
+	safeSrc := g.builder.Select[llvm.PtrT](empty, dst, srcPtr, "")
+	g.builder.MemCpy(dst, 1, safeSrc, 1, length)
+	g.storeNul(dst, length)
+	return g.makeString(dst, length)
+}
+
 func (g *functionGenerator) evalStringClone(r *lir.StringClone) (value, error) {
 	v, err := g.evalOperand(r.Value)
 	if err != nil {
@@ -134,10 +144,7 @@ func (g *functionGenerator) evalStringClone(r *lir.StringClone) (value, error) {
 	if err != nil {
 		return value{}, err
 	}
-	dst := g.allocBytes(length)
-	g.builder.MemCpy(dst, 1, srcPtr, 1, length)
-	g.storeNul(dst, length)
-	return g.makeString(dst, length)
+	return g.cloneStringView(srcPtr, length)
 }
 
 func (g *functionGenerator) evalStringConcat(r *lir.StringConcat) (value, error) {
