@@ -423,17 +423,11 @@ func startsExprOperand(kind token.Kind) bool {
 	}
 }
 
-// startsExprComparisonOperand 报告 kind 是否常作为关系/移位比较的右操作数起始；
-// 刻意不含 `{`、`&`、`[` 等，因为泛型实参 `>` 后可能紧跟块、约束 `&` 或索引。
+// startsExprComparisonOperand 报告 kind 是否可作为关系/移位比较的右操作数起始。
+// 块、借用、数组、match/for/fn 等表达式开头都允许出现在 `>` 右侧；实参列表
+// 结束符歧义由 parseTypeArgs 的整表尝试与后继校验统一消解。
 func startsExprComparisonOperand(kind token.Kind) bool {
-	switch kind {
-	case token.Ident, token.Self, token.SelfType,
-		token.Integer, token.Float, token.Char, token.String, token.True, token.False,
-		token.Plus, token.Minus, token.Bang, token.Star, token.Const, token.If, token.LParen:
-		return true
-	default:
-		return false
-	}
+	return startsExprOperand(kind)
 }
 
 // pathContinuesExpr 报告路径之后紧跟的 token 是否使该实参成为表达式而不是类型。

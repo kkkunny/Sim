@@ -1,0 +1,8 @@
+// 测试内容：混合引用类型与表达式的元组实参按表达式解析并给出 invalid-type-arguments 诊断
+// 期望：编译错误 invalid-type-arguments，位置覆盖泛型类型名
+//@ error invalid-type-arguments
+type Pair<A, B> = A
+
+type P = ⟦Pair⟧::<(&T, 1)>
+
+fn main() {}

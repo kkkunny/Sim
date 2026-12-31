@@ -261,3 +261,112 @@ func TestParseProjectDependencyOrderingAndMultiFileMerge(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectReferencedPackagesPathFallbackOrder(t *testing.T) {
+	source := `fn main() {
+    a::b::foo()
+    a::b::c::bar()
+}
+`
+	src := reader.New("test.sim", []byte(source))
+	reporter := report.NewReporter()
+	file := parse.New(lex.New(src, reporter), reporter).Parse()
+	if reporter.HasErrors() {
+		t.Fatalf("parse diagnostics: %+v", reporter.Diagnostics())
+	}
+	refs := collectReferencedPackages(file)
+	if len(refs) != 2 {
+		t.Fatalf("refs = %+v, want 2 path references", refs)
+	}
+	if refs[0].pkgPath != "a/b" || len(refs[0].fallbacks) != 1 || refs[0].fallbacks[0] != "a" {
+		t.Fatalf("3-segment candidates = %+v, want a/b then a", refs[0])
+	}
+	if refs[1].pkgPath != "a/b/c" || len(refs[1].fallbacks) != 1 || refs[1].fallbacks[0] != "a/b" {
+		t.Fatalf("4-segment candidates = %+v, want a/b/c then a/b", refs[1])
+	}
+}
+
+func TestParseProjectPrefersLongestExistingPackagePrefix(t *testing.T) {
+	t.Run("3 segment path ignores malformed parent", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { a::b::foo() }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/b/lib.sim", "pub fn foo() {}\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "fn broken(\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a/b"] || paths["a"] {
+			t.Fatalf("loaded packages = %+v, want a/b without parent a", paths)
+		}
+	})
+
+	t.Run("4 segment path ignores malformed parents", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { a::b::c::foo() }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/b/c/lib.sim", "pub fn foo() {}\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/b/lib.sim", "fn broken(\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "fn also_broken(\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a/b/c"] || paths["a/b"] || paths["a"] {
+			t.Fatalf("loaded packages = %+v, want only a/b/c among a hierarchy", paths)
+		}
+	})
+
+	t.Run("falls back to shorter prefix when longer missing", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { a::b::foo() }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub fn foo() {}\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a"] || paths["a/b"] {
+			t.Fatalf("loaded packages = %+v, want fallback parent a without a/b", paths)
+		}
+	})
+
+	t.Run("std nested path does not load project parent std", func(t *testing.T) {
+		project := t.TempDir()
+		stdRoot := t.TempDir()
+		writeLoadFile(t, project, "main.sim", "fn main() { std::io::print() }\n")
+		writeLoadFile(t, project, "std/lib.sim", "fn broken(\n")
+		writeLoadFile(t, stdRoot, "prelude/lib.sim", "pub const PRELUDE_OK: i32 = 1\n")
+		writeLoadFile(t, stdRoot, "io/lib.sim", "pub fn print() {}\n")
+		opts := Options{
+			ProjectRoot: project,
+			StdRoot:     stdRoot,
+			Prelude:     []string{"std/prelude"},
+		}
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["std/io"] || paths["std"] {
+			t.Fatalf("loaded packages = %+v, want std/io without parent std", paths)
+		}
+	})
+}

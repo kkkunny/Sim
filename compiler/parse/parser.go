@@ -8,29 +8,31 @@ import (
 )
 
 type Parser struct {
-	lexer       *lex.Lexer
-	reporter    *report.Reporter
-	current     token.Token
-	tokens      []token.Token
-	cursor      int
-	failed      bool
-	parenDepth  int
-	noStructLit bool
-	typeArgExpr int
-	typeArgStop bool
+	lexer                     *lex.Lexer
+	reporter                  *report.Reporter
+	current                   token.Token
+	tokens                    []token.Token
+	cursor                    int
+	failed                    bool
+	parenDepth                int
+	noStructLit               bool
+	typeArgExpr               int
+	typeArgStop               bool
+	typeArgPreferConservative bool
 }
 
 // parserState 是可供类型实参消歧回退的解析器状态。
 // 已扫描的 token 缓存在 Parser.tokens 中，因此回退只移动 cursor。
 type parserState struct {
-	reporter    *report.Reporter
-	current     token.Token
-	cursor      int
-	failed      bool
-	parenDepth  int
-	noStructLit bool
-	typeArgExpr int
-	typeArgStop bool
+	reporter                  *report.Reporter
+	current                   token.Token
+	cursor                    int
+	failed                    bool
+	parenDepth                int
+	noStructLit               bool
+	typeArgExpr               int
+	typeArgStop               bool
+	typeArgPreferConservative bool
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
@@ -58,14 +60,15 @@ func (p *Parser) peekToken(n int) token.Token {
 
 func (p *Parser) saveState() parserState {
 	return parserState{
-		reporter:    p.reporter,
-		current:     p.current,
-		cursor:      p.cursor,
-		failed:      p.failed,
-		parenDepth:  p.parenDepth,
-		noStructLit: p.noStructLit,
-		typeArgExpr: p.typeArgExpr,
-		typeArgStop: p.typeArgStop,
+		reporter:                  p.reporter,
+		current:                   p.current,
+		cursor:                    p.cursor,
+		failed:                    p.failed,
+		parenDepth:                p.parenDepth,
+		noStructLit:               p.noStructLit,
+		typeArgExpr:               p.typeArgExpr,
+		typeArgStop:               p.typeArgStop,
+		typeArgPreferConservative: p.typeArgPreferConservative,
 	}
 }
 
@@ -78,6 +81,7 @@ func (p *Parser) restoreState(state parserState) {
 	p.noStructLit = state.noStructLit
 	p.typeArgExpr = state.typeArgExpr
 	p.typeArgStop = state.typeArgStop
+	p.typeArgPreferConservative = state.typeArgPreferConservative
 }
 
 func (p *Parser) advance() {
@@ -123,8 +127,8 @@ func (p *Parser) enterNoStructLit(disabled bool) func() {
 
 // enterTypeArgExprMode 标记正在解析泛型实参位置顶层的表达式。
 // stop 为 true 时 `>`/`>>` 一律视为实参列表结束符（保守解析）；否则将其视为
-// 可后接操作数的运算符（贪婪解析）。具体选择由 parseTypeArgExprWithFallback
-// 根据能否在实参列表边界收束来决定。
+// 可后接操作数的运算符（贪婪解析）。具体选择由 parseTypeArgs 对完整实参列表
+// 进行候选解析并结合后继 token 校验来决定。
 func (p *Parser) enterTypeArgExprMode(stop bool) func() {
 	prevExpr := p.typeArgExpr
 	prevStop := p.typeArgStop
@@ -140,11 +144,14 @@ func (p *Parser) enterTypeArgExprMode(stop bool) func() {
 func (p *Parser) resetTypeArgExpr() func() {
 	prevExpr := p.typeArgExpr
 	prevStop := p.typeArgStop
+	prevPrefer := p.typeArgPreferConservative
 	p.typeArgExpr = 0
 	p.typeArgStop = false
+	p.typeArgPreferConservative = false
 	return once(func() {
 		p.typeArgExpr = prevExpr
 		p.typeArgStop = prevStop
+		p.typeArgPreferConservative = prevPrefer
 	})
 }
 

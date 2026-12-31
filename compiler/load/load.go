@@ -33,8 +33,9 @@ type sourcePackage struct {
 }
 
 type pathRef struct {
-	pkgPath string
-	pos     reader.Position
+	pkgPath   string
+	fallbacks []string
+	pos       reader.Position
 }
 
 // Options 描述包加载时的目录配置：项目根、标准库根与自动导入的 prelude 路径相互独立。
@@ -135,24 +136,36 @@ func (l *loader) loadDependencies(node *sourcePackage) {
 	refs := collectReferencedPackages(node.file)
 	seen := make(map[string]bool)
 	for _, ref := range refs {
-		if ref.pkgPath == "" || seen[ref.pkgPath] {
+		pkgPath := l.resolvePackagePath(ref)
+		if pkgPath == "" || seen[pkgPath] {
 			continue
 		}
-		seen[ref.pkgPath] = true
-		if !l.hasPackage(ref.pkgPath) {
-			continue
-		}
-		if dep, exists := l.nodes[ref.pkgPath]; exists {
+		seen[pkgPath] = true
+		if dep, exists := l.nodes[pkgPath]; exists {
 			if dep.state == pkgLoading {
 				l.reporter.Report(report.NewError(
 					ref.pos, report.DependencyCycle,
-					"package dependency cycle involving `%s`", ref.pkgPath,
+					"package dependency cycle involving `%s`", pkgPath,
 				).WithHelp("remove one of the `use` edges so package dependencies form a DAG"))
 			}
 			continue
 		}
-		l.loadPackage(ref.pkgPath)
+		l.loadPackage(pkgPath)
 	}
+}
+
+// resolvePackagePath 优先采用最长的已存在包前缀，只有更长前缀不存在时才回退到
+// 较短候选，避免把无关的父目录包当作依赖加载。
+func (l *loader) resolvePackagePath(ref pathRef) string {
+	if ref.pkgPath != "" && l.hasPackage(ref.pkgPath) {
+		return ref.pkgPath
+	}
+	for _, candidate := range ref.fallbacks {
+		if candidate != "" && l.hasPackage(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func (l *loader) hasPackage(pkgPath string) bool {
@@ -307,11 +320,25 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 		Expr: func(expr ast.Expr) {
 			switch e := expr.(type) {
 			case *ast.PathExpr:
-				addPath(e.Path)
-				// 完整路径的 enum 值/构造（pkg::...::Type::Variant）最后两段不是包路径。
 				if len(e.Path) >= 3 {
-					addSegments(e.Path[:len(e.Path)-2])
+					// 完整路径可能是 `pkg::...::func`，也可能以 enum 值/关联项
+					// `pkg::...::Type::item` 结尾；按最长到最短顺序解析候选包路径。
+					parts := make([]string, len(e.Path)-1)
+					for i := range parts {
+						parts[i] = e.Path[i].Text
+					}
+					fallbackParts := make([]string, len(e.Path)-2)
+					for i := range fallbackParts {
+						fallbackParts[i] = e.Path[i].Text
+					}
+					refs = append(refs, pathRef{
+						pkgPath:   strings.Join(parts, "/"),
+						fallbacks: []string{strings.Join(fallbackParts, "/")},
+						pos:       reader.Mix(e.Path[0].Pos, e.Path[len(e.Path)-1].Pos),
+					})
+					return
 				}
+				addPath(e.Path)
 			case *ast.StructLit:
 				addPath(e.Path)
 			}

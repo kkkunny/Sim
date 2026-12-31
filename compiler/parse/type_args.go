@@ -14,18 +14,88 @@ type parsedTypeArg struct {
 }
 
 // parseTypeArgs 解析 turbofish 或 trait 约束中的 `<TypeArg, ...>` 实参列表。
-// 每个实参由可见 token 上下文确定地解析为类型或编译期值表达式。
+// 每个实参在完整列表可以闭合的前提下，尝试将 `>`/`>>` 解释为比较/移位运算符
+// （贪婪）或实参列表结束符（保守）；候选解析只有在其后继 token 能继续外层语法时
+// 才被接受，从而避免吞掉外层调用/列表的闭合符。
 func (p *Parser) parseTypeArgs() []ast.TypeExpr {
+	start := p.saveState()
+	outerReporter := p.reporter
+	outerExpr := p.typeArgExpr
+	outerStop := p.typeArgStop
+	outerPrefer := p.typeArgPreferConservative
+
+	order := [2]bool{false, true}
+	if outerPrefer {
+		order = [2]bool{true, false}
+	}
+	var fallbackDiags []report.Diagnostic
+	var haveFallbackDiags bool
+
+	for _, stop := range order {
+		p.restoreState(start)
+		p.reporter = report.NewReporter()
+		p.typeArgExpr = 0
+		p.typeArgStop = stop
+		p.typeArgPreferConservative = stop
+
+		args, ok := p.parseTypeArgsAttemptBody()
+		if ok && p.typeArgContinuationPlausible() {
+			diags := p.reporter.Diagnostics()
+			p.reporter = outerReporter
+			p.typeArgExpr = outerExpr
+			p.typeArgStop = outerStop
+			p.typeArgPreferConservative = outerPrefer
+			for _, d := range diags {
+				dd := d
+				outerReporter.Report(&dd)
+			}
+			return args
+		}
+
+		diags := p.reporter.Diagnostics()
+		if !stop && len(diags) > 0 {
+			fallbackDiags = diags
+			haveFallbackDiags = true
+		} else if !haveFallbackDiags && len(diags) > 0 {
+			fallbackDiags = diags
+			haveFallbackDiags = true
+		}
+	}
+
+	p.reporter = outerReporter
+	p.typeArgExpr = outerExpr
+	p.typeArgStop = outerStop
+	p.typeArgPreferConservative = outerPrefer
+	if haveFallbackDiags {
+		for _, d := range fallbackDiags {
+			dd := d
+			outerReporter.Report(&dd)
+		}
+	} else {
+		p.reporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `>` to close type arguments, found %s", describeToken(p.current))
+	}
+	p.failed = true
+	return nil
+}
+
+func (p *Parser) parseTypeArgsAttemptBody() ([]ast.TypeExpr, bool) {
 	p.expect(token.Lt, "`<`")
 	if p.failed {
-		return nil
+		return nil, false
 	}
 	p.skipNewlines()
 	var args []ast.TypeExpr
 	for {
 		arg := p.parseTypeArg()
 		if p.failed {
-			return nil
+			return nil, false
+		}
+		if arg == nil {
+			p.reporter.Error(p.current.Pos, report.ExpectedToken,
+				"expected a type or const expression argument, found %s", describeToken(p.current))
+			p.failed = true
+			return nil, false
 		}
 		args = append(args, arg)
 		if p.current.Kind == token.Assign {
@@ -34,7 +104,7 @@ func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 				"associated type equality constraints are not supported",
 			).WithHelp("use a generic method with an associated type projection instead of `Trait::<Item = T>`"))
 			p.failed = true
-			return nil
+			return nil, false
 		}
 		p.skipNewlines()
 		if p.current.Kind == token.Comma {
@@ -52,17 +122,39 @@ func (p *Parser) parseTypeArgs() []ast.TypeExpr {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
 			"expected `>`, found %s", describeToken(p.current))
 		p.failed = true
-		return nil
+		return nil, false
 	}
-	return args
+	return args, true
+}
+
+// typeArgContinuationPlausible 判断闭合实参列表后的 token 是否还能继续外层语法。
+// 字面量、裸标识符等操作数不能直接紧跟在完整类型/表达式之后；若保守解析留下
+// 这类 token，说明它把本应属于外层表达式的 `>` 误当成了列表结束符。
+func (p *Parser) typeArgContinuationPlausible() bool {
+	switch p.current.Kind {
+	case token.Integer, token.Float, token.Char, token.String, token.True, token.False,
+		token.Ident, token.Self, token.SelfType, token.Illegal:
+		return false
+	default:
+		return true
+	}
 }
 
 func (p *Parser) parseTypeArg() ast.TypeExpr {
 	node := p.parseTypeArgNode(false)
+	if p.failed {
+		return nil
+	}
 	if node.expr != nil {
 		return &ast.ConstArgExpr{Value: node.expr}
 	}
-	return node.typ
+	if node.typ != nil {
+		return node.typ
+	}
+	p.reporter.Error(p.current.Pos, report.ExpectedToken,
+		"expected a type or const expression argument, found %s", describeToken(p.current))
+	p.failed = true
+	return nil
 }
 
 func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
@@ -98,82 +190,33 @@ func (p *Parser) parseTypeArgExpr(inParen bool) ast.Expr {
 	if inParen {
 		return p.parseExpr()
 	}
-	return p.parseTypeArgExprWithFallback(func() ast.Expr {
-		return p.parseExpr()
-	})
+	restore := p.enterTypeArgExprMode(p.typeArgStop)
+	defer restore()
+	return p.parseExpr()
 }
 
 func (p *Parser) parseTypeArgExprFrom(primary ast.Expr, inParen bool) ast.Expr {
 	if inParen {
 		return p.parseExprFrom(primary)
 	}
-	return p.parseTypeArgExprWithFallback(func() ast.Expr {
-		return p.parseExprFrom(primary)
-	})
-}
-
-// parseTypeArgExprWithFallback 在不加括号的 const 实参中解析表达式。
-// 先按贪婪规则把后接操作数的 `>`/`>>` 当作运算符尝试解析，只有解析结果停在
-// 实参列表边界（逗号或结束符）时才采用；否则回退为在 `>`/`>>` 前停止的保守解析。
-// 这样 `Buffer::<N > 0>` 中的 `>` 是比较运算符，而 `f::<i32> (1)` 中的 `>` 是结束符。
-func (p *Parser) parseTypeArgExprWithFallback(parse func() ast.Expr) ast.Expr {
-	start := p.saveState()
-	if expr, ok := p.tryTypeArgExprGreedy(start, parse); ok {
-		return expr
-	}
-	p.restoreState(start)
-	restore := p.enterTypeArgExprMode(true)
+	restore := p.enterTypeArgExprMode(p.typeArgStop)
 	defer restore()
-	return parse()
-}
-
-func (p *Parser) tryTypeArgExprGreedy(start parserState, parse func() ast.Expr) (ast.Expr, bool) {
-	p.reporter = report.NewReporter()
-	restore := p.enterTypeArgExprMode(false)
-	expr := parse()
-	consumed := p.cursor != start.cursor || p.current != start.current
-	ok := !p.failed && expr != nil && consumed && p.atTypeArgBoundary()
-	restore()
-	if !ok {
-		p.restoreState(start)
-		return nil, false
-	}
-	p.restoreState(start)
-	restore = p.enterTypeArgExprMode(false)
-	defer restore()
-	expr = parse()
-	if p.failed || expr == nil {
-		p.restoreState(start)
-		return nil, false
-	}
-	return expr, true
-}
-
-// atTypeArgBoundary 报告当前 token 是否可能位于显式实参列表的边界。
-func (p *Parser) atTypeArgBoundary() bool {
-	switch p.current.Kind {
-	case token.Gt, token.Shr, token.Comma:
-		return true
-	case token.Newline:
-		n := 1
-		for p.peekToken(n).Kind == token.Newline {
-			n++
-		}
-		switch p.peekToken(n).Kind {
-		case token.Gt, token.Shr, token.Comma:
-			return true
-		}
-	}
-	return false
+	return p.parseExprFrom(primary)
 }
 
 // typeArgCloserFollowedByOperand 报告当前位置的 `>`/`>>` 后（跳过可续行的换行）
-// 是否跟着可作为比较/移位右操作数的 token。
+// 是否跟着可作为比较/移位右操作数的 token。跨行后紧跟声明关键字时按下一声明处理，
+// 避免把类型别名结尾的 `>` 当成与后续 `type`/`fn` 声明比较。
 func (p *Parser) typeArgCloserFollowedByOperand() bool {
+	skippedNewline := false
 	for n := 1; ; n++ {
 		tok := p.peekToken(n)
 		if tok.Kind == token.Newline {
+			skippedNewline = true
 			continue
+		}
+		if skippedNewline && startsDeclaration(tok.Kind) {
+			return false
 		}
 		return startsExprComparisonOperand(tok.Kind)
 	}
@@ -184,7 +227,10 @@ func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTy
 		return node
 	}
 	if node.expr == nil {
-		return parsedTypeArg{typ: node.typ, final: true}
+		if node.typ != nil {
+			return parsedTypeArg{typ: node.typ, final: true}
+		}
+		return node
 	}
 	kind := p.current.Kind
 	if inParen {
@@ -201,6 +247,12 @@ func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTy
 		return parsedTypeArg{expr: node.expr}
 	}
 	if kind == token.Gt || kind == token.Shr {
+		if p.typeArgStop {
+			if node.typ != nil {
+				return parsedTypeArg{typ: node.typ, final: true}
+			}
+			return parsedTypeArg{expr: node.expr, final: true}
+		}
 		if node.typ == nil {
 			if p.typeArgCloserFollowedByOperand() {
 				expr := p.parseTypeArgExprFrom(node.expr, false)
@@ -212,12 +264,11 @@ func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTy
 			return parsedTypeArg{expr: node.expr, final: true}
 		}
 		if p.typeArgCloserFollowedByOperand() {
-			start := p.saveState()
-			if expr, ok := p.tryTypeArgExprGreedy(start, func() ast.Expr {
-				return p.parseExprFrom(node.expr)
-			}); ok {
-				return parsedTypeArg{expr: expr, final: true}
+			expr := p.parseTypeArgExprFrom(node.expr, false)
+			if p.failed {
+				return parsedTypeArg{}
 			}
+			return parsedTypeArg{expr: expr, final: true}
 		}
 		return parsedTypeArg{typ: node.typ, final: true}
 	}
@@ -344,6 +395,7 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 
 func (p *Parser) parseParenTypeArg() parsedTypeArg {
 	lparen := p.current
+	start := p.saveState()
 	restoreParen := p.enterParen()
 	defer restoreParen()
 	restoreTypeArg := p.resetTypeArgExpr()
@@ -428,9 +480,6 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		return parsedTypeArg{}
 	}
 	rparen := p.current
-	restoreParen()
-	restoreTypeArg()
-	p.advance()
 	canType := true
 	canExpr := true
 	for _, elem := range elems {
@@ -441,6 +490,21 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 			canExpr = false
 		}
 	}
+	if !canType && !canExpr {
+		// 混合元素（例如 `(1, &T)` / `(&T, 1)`）不是合法元组类型或类型元素；
+		// 按表达式重新解析，使后续语义分析给出明确诊断而不是留下空实参。
+		restoreParen()
+		restoreTypeArg()
+		p.restoreState(start)
+		expr := p.parseGroup()
+		if p.failed || expr == nil {
+			return parsedTypeArg{}
+		}
+		return parsedTypeArg{expr: expr}
+	}
+	restoreParen()
+	restoreTypeArg()
+	p.advance()
 	if p.current.Kind == token.Arrow && canType {
 		typElems := make([]ast.TypeExpr, len(elems))
 		for i, elem := range elems {
