@@ -251,6 +251,11 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			))
 			return nil
 		}
+		if prelude.IsGenericName(name) && (pkg == prelude.PackagePath || pkg == "std") {
+			if n, ok := prelude.Instantiate(a.typeCtx, name, args); ok {
+				return n
+			}
+		}
 		return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: pkg, Name: name}, args)
 	case *ast.TypePath:
 		exp, nameTok, ok := a.resolveExternalPackage(t.Segments)
@@ -321,6 +326,9 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 					"generic type `%s` expects %d type argument(s), found %d", nameTok.Text, want, len(args),
 				))
 				return nil
+			}
+			if n, ok := prelude.Instantiate(a.typeCtx, nameTok.Text, args); ok {
+				return n
 			}
 			return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: prelude.PackagePath, Name: nameTok.Text}, args)
 		}
@@ -1949,6 +1957,216 @@ func (a *Analyzer) genericImplHasSupertraitImpl(gi *genericImpl, parent *hir.Tra
 	return false
 }
 
+const implAssocProbePackagePath = "$implprobe"
+
+// buildGenericImplAssocProbes 为泛型 impl 的每个类型参数构造唯一探针，并把参数上
+// 声明的 trait 约束登记为探针的临时实现；这样关联类型约束中的模式变量既能被
+// 视为满足已声明约束，也能用于匹配 blanket 泛型 impl。
+func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]types.Type, []*hir.TraitImpl) {
+	if gi == nil || gi.owner == nil {
+		return nil, nil
+	}
+	probes := make(map[string]types.Type, len(gi.params))
+	probeByParam := make(map[int]*types.Nominal, len(gi.params))
+	probeSubst := make(map[string]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		if p == nil {
+			continue
+		}
+		pv, ok := gi.subst[p.Name.Text]
+		if !ok {
+			continue
+		}
+		pn, ok := isPatternVar(pv)
+		if !ok {
+			continue
+		}
+		if p.IsConst {
+			declared := gi.owner.constParamType(p)
+			if declared == nil {
+				declared = types.Usize
+			}
+			probe := &types.ConstArg{Value: zeroConstValue(declared), ValueType: declared}
+			probes[pn.Name] = probe
+			probeSubst[p.Name.Text] = probe
+			continue
+		}
+		name := fmt.Sprintf("$implprobe:%s:%d", gi.uid, i)
+		probe := a.typeCtx.Nominal(types.NominalKey{PackagePath: implAssocProbePackagePath, Name: name})
+		a.typeCtx.SetNominalInfo(probe, types.NominalInfo{})
+		probes[pn.Name] = probe
+		probeByParam[i] = probe
+		probeSubst[p.Name.Text] = probe
+	}
+	if len(probes) == 0 {
+		return probes, nil
+	}
+
+	owner := gi.owner
+	savedSubst := owner.typeSubst
+	savedReporter := owner.reporter
+	savedTrait := owner.currentTrait
+	savedImpl := owner.currentImpl
+	savedSelf := owner.implSelf
+	owner.typeSubst = probeSubst
+	owner.reporter = report.NewReporter()
+	owner.currentTrait = nil
+	owner.currentImpl = nil
+	owner.implSelf = nil
+	defer func() {
+		owner.typeSubst = savedSubst
+		owner.reporter = savedReporter
+		owner.currentTrait = savedTrait
+		owner.currentImpl = savedImpl
+		owner.implSelf = savedSelf
+	}()
+
+	var synthetic []*hir.TraitImpl
+	seenImpl := make(map[string]bool)
+	for i, p := range gi.params {
+		probe := probeByParam[i]
+		if probe == nil || p == nil {
+			continue
+		}
+		var refs []*ast.TraitRef
+		refs = append(refs, p.Bounds...)
+		for _, constraint := range gi.where {
+			if constraint == nil || !typeExprIsNamedParam(constraint.Type, p.Name.Text) {
+				continue
+			}
+			refs = append(refs, constraint.Bounds...)
+		}
+		for _, ref := range refs {
+			if ref == nil {
+				continue
+			}
+			trait := owner.resolveTraitRef(ref)
+			if trait == nil {
+				continue
+			}
+			if isCopyTrait(trait.Key()) || a.traitIsOrExtendsCopy(trait) {
+				info := a.typeCtx.NominalInfo(probe)
+				if !info.Copy {
+					info.Copy = true
+					a.typeCtx.SetNominalInfo(probe, info)
+				}
+			}
+			if isCopyTrait(trait.Key()) {
+				continue
+			}
+			key := trait.Key().String() + "|" + types.Key(probe)
+			if seenImpl[key] {
+				continue
+			}
+			seenImpl[key] = true
+			synthetic = append(synthetic, &hir.TraitImpl{
+				PackagePath: implAssocProbePackagePath,
+				Trait:       trait.Key(),
+				SelfType:    probe,
+			})
+		}
+	}
+	return probes, synthetic
+}
+
+func typeReferencesAssocProbe(t types.Type, visiting map[types.Type]bool) bool {
+	if t == nil || visiting[t] {
+		return false
+	}
+	visiting[t] = true
+	switch t := t.(type) {
+	case *types.Nominal:
+		if t.PackagePath == implAssocProbePackagePath {
+			return true
+		}
+		for _, arg := range t.TypeArgs {
+			if typeReferencesAssocProbe(arg, visiting) {
+				return true
+			}
+		}
+	case *types.Tuple:
+		for _, elem := range t.Elems {
+			if typeReferencesAssocProbe(elem, visiting) {
+				return true
+			}
+		}
+	case *types.Array:
+		return typeReferencesAssocProbe(t.Elem, visiting)
+	case *types.ArrayPattern:
+		return typeReferencesAssocProbe(t.Elem, visiting)
+	case *types.Ref:
+		return typeReferencesAssocProbe(t.Elem, visiting)
+	case *types.Function:
+		for _, param := range t.Params {
+			if typeReferencesAssocProbe(param, visiting) {
+				return true
+			}
+		}
+		return typeReferencesAssocProbe(t.Result, visiting)
+	}
+	return false
+}
+
+func (a *Analyzer) removeSyntheticTraitImpls(impls []*hir.TraitImpl) {
+	drop := make(map[*hir.TraitImpl]bool, len(impls))
+	for _, impl := range impls {
+		if impl != nil {
+			drop[impl] = true
+		}
+	}
+	isProbeImpl := func(impl *hir.TraitImpl) bool {
+		if impl == nil {
+			return false
+		}
+		if drop[impl] {
+			return true
+		}
+		if strings.Contains(impl.Trait.TypeArgs, implAssocProbePackagePath) {
+			return true
+		}
+		return typeReferencesAssocProbe(impl.SelfType, make(map[types.Type]bool))
+	}
+	filtered := a.globalImpls[:0]
+	for _, impl := range a.globalImpls {
+		if isProbeImpl(impl) {
+			continue
+		}
+		filtered = append(filtered, impl)
+	}
+	a.globalImpls = filtered
+	if a.pkg != nil {
+		pkgImpls := a.pkg.Impls[:0]
+		for _, impl := range a.pkg.Impls {
+			if isProbeImpl(impl) {
+				continue
+			}
+			pkgImpls = append(pkgImpls, impl)
+		}
+		a.pkg.Impls = pkgImpls
+	}
+}
+
+func substituteTraitPatternProxies(ctx *types.Context, trait *hir.Trait, proxies map[string]types.Type) *hir.Trait {
+	if trait == nil || len(trait.GenericArgs) == 0 || len(proxies) == 0 {
+		return trait
+	}
+	args := make([]types.Type, len(trait.GenericArgs))
+	changed := false
+	for i, arg := range trait.GenericArgs {
+		args[i] = substituteCopyPatternProxies(ctx, arg, proxies)
+		if args[i] != arg {
+			changed = true
+		}
+	}
+	if !changed {
+		return trait
+	}
+	cp := *trait
+	cp.GenericArgs = args
+	cp.TypeArgs = typeArgKey(args)
+	return &cp
+}
+
 func (a *Analyzer) checkGenericImplAssocBounds() {
 	if a.genericImplStore == nil {
 		return
@@ -1961,6 +2179,10 @@ func (a *Analyzer) checkGenericImplAssocBounds() {
 		if len(assocBy) == 0 {
 			continue
 		}
+		probes, synthetic := a.buildGenericImplAssocProbes(gi)
+		if len(synthetic) > 0 {
+			a.globalImpls = append(a.globalImpls, synthetic...)
+		}
 		for _, item := range gi.decl.Items {
 			it, ok := item.(*ast.ImplAssocType)
 			if !ok {
@@ -1971,21 +2193,28 @@ func (a *Analyzer) checkGenericImplAssocBounds() {
 				continue
 			}
 			value := a.buildTypePatternQuiet(gi, it.Value)
-			if value == nil || patternContainsVar(value, map[string]types.Type{}) {
+			if value == nil {
 				continue
 			}
+			display := formatGenericPatternType(value, gi.patternNames)
+			probedValue := substituteCopyPatternProxies(a.typeCtx, value, probes)
 			for _, boundKey := range bounds {
 				bound := a.traitByKey(boundKey)
-				if bound == nil || a.typeImplementsTrait(bound, value) {
+				if bound == nil {
+					continue
+				}
+				bound = substituteTraitPatternProxies(a.typeCtx, bound, probes)
+				if a.typeImplementsTrait(bound, probedValue) {
 					continue
 				}
 				a.reporter.Report(report.NewError(
 					it.Value.Position(), report.MissingTraitImpl,
 					"type `%s` does not implement trait `%s` required by associated type `%s`",
-					value, bound.Name, it.Name.Text,
-				).WithHelp("implement `%s` for `%s` or change the associated type", bound.Name, value))
+					display, bound.Name, it.Name.Text,
+				).WithHelp("implement `%s` for `%s` or change the associated type", bound.Name, display))
 			}
 		}
+		a.removeSyntheticTraitImpls(synthetic)
 	}
 }
 

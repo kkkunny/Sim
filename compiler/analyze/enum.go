@@ -245,6 +245,10 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 			return enumVariantRef{}, false
 		}
 		if enumType == nil {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.NotEnum,
+				"type `%s` is not an enum", path[0].Text,
+			).WithHelp("enum constructors use `Enum::Variant` on an enum type"))
 			return enumVariantRef{}, false
 		}
 		variantTok = path[1]
@@ -266,6 +270,10 @@ func (a *Analyzer) resolveEnumVariantPath(path []token.Token, pos reader.Positio
 				return enumVariantRef{}, false
 			}
 			// 泛型枚举路径由 genericEnumTemplateForPath 处理；到此处说明它不是枚举模板。
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.NotEnum,
+				"type `%s` is not an enum", genericTypeTemplateDisplayName(tmpl),
+			).WithHelp("enum constructors use `Enum::Variant` on an enum type"))
 			return enumVariantRef{}, false
 		}
 		decl, ok := exp.Types[typeTok.Text]
@@ -336,6 +344,10 @@ func (a *Analyzer) resolveExternalEnumVariantRef(exp *packageExports, typeTok, v
 			return enumVariantRef{}, false
 		}
 		if tmpl.decl.Enum == nil {
+			a.reporter.Report(report.NewError(
+				pathPosition([]token.Token{typeTok}), report.NotEnum,
+				"type `%s` is not an enum", genericTypeTemplateDisplayName(tmpl),
+			).WithHelp("enum constructors use `Enum::Variant` on an enum type"))
 			return enumVariantRef{}, false
 		}
 		return enumVariantRef{genericTemplate: tmpl}, true

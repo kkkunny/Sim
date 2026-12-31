@@ -213,6 +213,15 @@ func (a *Analyzer) resolveSelfAssociatedType(t *ast.TypePath) types.Type {
 		if typ, ok := a.currentImpl.AssocTypes[name]; ok {
 			return typ
 		}
+		// 临时校验 impl 可能尚未包含缺失的关联类型；此时回退到 trait 声明投影，
+		// 由 missing-trait-item 报告缺失，而不是在 trait 声明或方法签名处级联报错。
+		if a.currentTrait != nil {
+			for _, assoc := range a.currentTrait.AssocTypes {
+				if assoc.Name == name {
+					return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
+				}
+			}
+		}
 		a.reporter.Report(report.NewError(
 			t.Position(), report.UnknownAssociatedItem,
 			"trait `%s` has no associated type `%s`", a.currentTrait.Name, name,

@@ -24,6 +24,12 @@ type genericFn struct {
 	attrs  declAttrInfo
 }
 
+// genericTypeActive 记录正在展开的泛型类型实例，用于区分合法递归与发散变换。
+type genericTypeActive struct {
+	key  string
+	args []types.Type
+}
+
 // genericType 是泛型类型（struct/enum/别名/新类型）模板。
 type genericType struct {
 	owner   *Analyzer
@@ -33,6 +39,7 @@ type genericType struct {
 	params  []*ast.TypeParam
 	attrs   declAttrInfo
 	builtin bool
+	active  []genericTypeActive
 }
 
 func genericTypeTemplatePackagePath(tmpl *genericType) string {
@@ -45,6 +52,12 @@ func genericTypeTemplatePackagePath(tmpl *genericType) string {
 	return ""
 }
 
+// genericTraitActive 记录正在实例化的泛型 trait 实例，用于检测变换实参的递归。
+type genericTraitActive struct {
+	key  string
+	args []types.Type
+}
+
 // genericTrait 是泛型 trait 模板（在 todo 101 中扩展）。
 type genericTrait struct {
 	owner       *Analyzer
@@ -55,6 +68,7 @@ type genericTrait struct {
 	where       []*ast.Constraint
 	packagePath string
 	builtin     bool
+	active      []genericTraitActive
 }
 
 func (a *Analyzer) validateGenericParams(params []*ast.TypeParam) bool {
@@ -79,6 +93,71 @@ func typeArgKey(args []types.Type) string {
 		parts[i] = types.Key(arg)
 	}
 	return strings.Join(parts, ",")
+}
+
+const maxGenericRecursiveInstantiations = 64
+
+// typeContainsSubterm 报告 container 是否在结构上包含 target（含相等）。
+func typeContainsSubterm(container, target types.Type, visiting map[types.Type]bool) bool {
+	if container == nil || target == nil {
+		return false
+	}
+	if types.Equal(container, target) {
+		return true
+	}
+	if visiting[container] {
+		return false
+	}
+	visiting[container] = true
+	defer delete(visiting, container)
+	switch t := container.(type) {
+	case *types.Nominal:
+		for _, arg := range t.TypeArgs {
+			if typeContainsSubterm(arg, target, visiting) {
+				return true
+			}
+		}
+	case *types.Tuple:
+		for _, elem := range t.Elems {
+			if typeContainsSubterm(elem, target, visiting) {
+				return true
+			}
+		}
+	case *types.Array:
+		return typeContainsSubterm(t.Elem, target, visiting)
+	case *types.ArrayPattern:
+		return typeContainsSubterm(t.Elem, target, visiting)
+	case *types.Ref:
+		return typeContainsSubterm(t.Elem, target, visiting)
+	case *types.Function:
+		for _, param := range t.Params {
+			if typeContainsSubterm(param, target, visiting) {
+				return true
+			}
+		}
+		return typeContainsSubterm(t.Result, target, visiting)
+	}
+	return false
+}
+
+// typeArgsGrow 报告 newArgs 是否通过类型构造器严格包裹了某个 activeArgs 中的实参
+// （例如 T -> Option<T>）。这种变换会无限生成新实参，属于发散递归；
+// 不相关的具体实参变化（例如 List<str> 引用 List<i32>）不属于增长。
+func typeArgsGrow(newArgs, activeArgs []types.Type) bool {
+	for _, newArg := range newArgs {
+		if newArg == nil {
+			continue
+		}
+		for _, activeArg := range activeArgs {
+			if activeArg == nil || types.Equal(newArg, activeArg) {
+				continue
+			}
+			if typeContainsSubterm(newArg, activeArg, make(map[types.Type]bool)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func typeListString(args []types.Type) string {
@@ -332,10 +411,31 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 	if trait == nil || t == nil {
 		return false
 	}
+	if a.inGenericCopyValidation {
+		if n, ok := t.(*types.Nominal); ok && n != nil && n.PackagePath == copyProbePackagePath {
+			return true
+		}
+	}
 	a.ensurePendingImplsProcessed(a.pkg)
 	if isCopyTrait(trait.Key()) {
 		if a.typeCtx.IsCopy(t) {
 			return true
+		}
+		if n, ok := t.(*types.Nominal); ok && n != nil && n.Underlying == nil {
+			if tmpl := a.findGenericTypeTemplateForNominal(a, n); tmpl != nil {
+				pos := reader.Position{}
+				if tmpl.decl != nil {
+					pos = tmpl.decl.Name.Pos
+				}
+				if resolved := a.instantiateGenericTypeQuietly(tmpl, n.TypeArgs, pos); resolved != nil && a.typeCtx.IsCopy(resolved) {
+					return true
+				}
+			}
+			if n.PackagePath == prelude.PackagePath && prelude.IsGenericName(n.Name) {
+				if resolved, ok := prelude.Instantiate(a.typeCtx, n.Name, n.TypeArgs); ok && a.typeCtx.IsCopy(resolved) {
+					return true
+				}
+			}
 		}
 		for _, impl := range a.pendingCopyChecks {
 			if impl == nil || !types.Equal(impl.SelfType, t) {
@@ -626,21 +726,37 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		return nil
 	}
 
-	// 递归展开按模板（而非具体实参）跟踪：合法递归只能保持相同实参并通过函数类型间接引用。
-	// 改变实参的递归会无限展开（例如 Loop<T> = Loop<Option<T>>），必须在此处确定性拒绝，
-	// 包括函数类型别名的占位符路径。
-	if activeArgs, active := owner.genericTypeStates[tmpl]; active {
-		if activeArgs == key && owner.indirectDepth > 0 && decl.Assign.Kind != token.Assign {
-			return owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
+	// 递归展开按模板跟踪活动实例：相同实参可通过函数类型间接递归；
+	// 变换实参的递归只有在确实增长（如 Loop<T> = Loop<Option<T>>）时拒绝，
+	// 让 List<T> 引用 List<i32> 这类有限递归与声明顺序无关。
+	for _, active := range tmpl.active {
+		if active.key == key {
+			if owner.indirectDepth > 0 && decl.Assign.Kind != token.Assign {
+				return owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
+			}
+			owner.reporter.Report(report.NewError(
+				pos, report.RecursiveType,
+				"type `%s` is defined recursively", tmpl.name,
+			).WithHelp("remove the recursive reference or keep the same type arguments; recursive generic expansion has infinite size"))
+			return nil
 		}
+	}
+	grows := false
+	for _, active := range tmpl.active {
+		if typeArgsGrow(args, active.args) {
+			grows = true
+			break
+		}
+	}
+	if grows || len(tmpl.active) >= maxGenericRecursiveInstantiations {
 		owner.reporter.Report(report.NewError(
 			pos, report.RecursiveType,
 			"type `%s` is defined recursively", tmpl.name,
 		).WithHelp("remove the recursive reference or keep the same type arguments; recursive generic expansion has infinite size"))
 		return nil
 	}
-	owner.genericTypeStates[tmpl] = key
-	defer delete(owner.genericTypeStates, tmpl)
+	tmpl.active = append(tmpl.active, genericTypeActive{key: key, args: append([]types.Type(nil), args...)})
+	defer func() { tmpl.active = tmpl.active[:len(tmpl.active)-1] }()
 
 	// 直接函数类型别名需要先发布占位符，使函数类型内部对自身的引用
 	// 指向同一个递归函数类型，而不是 nil Underlying 的名义占位类型。
@@ -1071,8 +1187,24 @@ func (a *Analyzer) resolveStructLitType(expr *ast.StructLit, expected types.Type
 	return typ, st, pre, true
 }
 
+func genericTypeTemplateDisplayName(tmpl *genericType) string {
+	if tmpl == nil {
+		return "<nil>"
+	}
+	if len(tmpl.params) == 0 {
+		return tmpl.name
+	}
+	params := make([]string, len(tmpl.params))
+	for i, param := range tmpl.params {
+		if param != nil {
+			params[i] = param.Name.Text
+		}
+	}
+	return tmpl.name + "<" + strings.Join(params, ", ") + ">"
+}
+
 // genericEnumTemplateForPath 解析泛型枚举模板路径；matched 表示路径指向了泛型类型模板
-// （包括因私有访问已报告诊断而返回 nil 的情况），调用方据此停止回退到普通枚举解析。
+// （包括因私有访问或非枚举已报告诊断而返回 nil 的情况），调用方据此停止回退到普通枚举解析。
 func (a *Analyzer) genericEnumTemplateForPath(path []token.Token) (*genericType, bool) {
 	var tmpl *genericType
 	switch {
@@ -1097,8 +1229,15 @@ func (a *Analyzer) genericEnumTemplateForPath(path []token.Token) (*genericType,
 	default:
 		return nil, false
 	}
-	if tmpl == nil || tmpl.decl == nil || tmpl.decl.Enum == nil {
+	if tmpl == nil {
 		return nil, false
+	}
+	if tmpl.decl == nil || tmpl.decl.Enum == nil {
+		a.reporter.Report(report.NewError(
+			pathPosition(path[:len(path)-1]), report.NotEnum,
+			"type `%s` is not an enum", genericTypeTemplateDisplayName(tmpl),
+		).WithHelp("enum constructors use `Enum::Variant` on an enum type"))
+		return nil, true
 	}
 	return tmpl, true
 }
@@ -1405,6 +1544,40 @@ func (a *Analyzer) lookupGenericTraitTemplate(ref *ast.TraitRef) *genericTrait {
 	return tmpl
 }
 
+// genericTraitSupertraitGraphCyclic 报告从 tmpl 出发的泛型父 trait 图是否成环。
+// 成环时 checkTraitCycles 已报告 cyclic-trait，实例化只需确定性停止，避免重复诊断。
+func genericTraitSupertraitGraphCyclic(tmpl *genericTrait) bool {
+	if tmpl == nil || tmpl.decl == nil || tmpl.owner == nil {
+		return false
+	}
+	state := make(map[*genericTrait]int)
+	var visit func(*genericTrait) bool
+	visit = func(cur *genericTrait) bool {
+		if cur == nil {
+			return false
+		}
+		switch state[cur] {
+		case 1:
+			return true
+		case 2:
+			return false
+		}
+		state[cur] = 1
+		for _, ref := range cur.decl.Supertraits {
+			if ref == nil {
+				continue
+			}
+			parent, _ := cur.owner.resolveGenericTraitTemplate(ref, false)
+			if parent != nil && !parent.builtin && visit(parent) {
+				return true
+			}
+		}
+		state[cur] = 2
+		return false
+	}
+	return visit(tmpl)
+}
+
 func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type, requester *Analyzer, pos reader.Position) *hir.Trait {
 	if tmpl == nil || len(args) != len(tmpl.params) {
 		a.reporter.Report(report.NewError(
@@ -1437,12 +1610,29 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	if !okBounds {
 		return nil
 	}
-	stateKey := fmt.Sprintf("%s::%s:%s", tmpl.packagePath, tmpl.name, key)
-	if owner.genericTraitStates[stateKey] == 1 {
+	for _, active := range tmpl.active {
+		if active.key == key {
+			return nil
+		}
+	}
+	transformed := false
+	for _, active := range tmpl.active {
+		if typeArgsGrow(args, active.args) {
+			transformed = true
+			break
+		}
+	}
+	if transformed || len(tmpl.active) >= maxGenericRecursiveInstantiations {
+		if !genericTraitSupertraitGraphCyclic(tmpl) {
+			owner.reporter.Report(report.NewError(
+				pos, report.RecursiveType,
+				"trait `%s` is recursively instantiated with transformed type arguments", tmpl.name,
+			).WithHelp("remove the recursive trait reference or keep the same type arguments"))
+		}
 		return nil
 	}
-	owner.genericTraitStates[stateKey] = 1
-	defer delete(owner.genericTraitStates, stateKey)
+	tmpl.active = append(tmpl.active, genericTraitActive{key: key, args: append([]types.Type(nil), args...)})
+	defer func() { tmpl.active = tmpl.active[:len(tmpl.active)-1] }()
 
 	trait := &hir.Trait{
 		Name:        tmpl.name,

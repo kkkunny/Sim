@@ -1,0 +1,16 @@
+// 测试内容：泛型 Copy 探针不跨 impl 共享，声明顺序不会让无 Copy 约束的参数被误判为 Copy
+// 期望：编译错误 not-copy，位置覆盖无效 Copy impl 目标类型
+//@ error not-copy
+type Good<T> struct {
+    v: T,
+}
+
+type Bad<U> struct {
+    v: U,
+}
+
+impl<T: Copy> Copy for Good::<T> {}
+
+impl<U> Copy for ⟦Bad⟧::<U> {}
+
+fn main() {}

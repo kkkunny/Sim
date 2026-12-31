@@ -1,0 +1,12 @@
+// 测试内容：泛型结构体路径用于变体构造时报告 not-enum，而不是静默丢弃表达式
+// 期望：编译错误 not-enum，位置覆盖非枚举类型路径
+//@ error not-enum
+type Box<T> struct {
+    pub v: T,
+}
+
+fn main() {
+    let x = ⟦Box⟧::Something;
+    x;
+    {}
+}

@@ -1,0 +1,14 @@
+// 测试内容：关联类型取值含泛型参数但 impl 未声明所需约束时报告 missing-trait-impl
+// 期望：编译错误 missing-trait-impl，位置覆盖关联类型取值
+//@ error missing-trait-impl
+trait Foo<T> {
+    type A: Copy
+}
+
+type Marker struct {}
+
+impl<T> Foo::<T> for Marker {
+    type A = ⟦T⟧
+}
+
+fn main() {}

@@ -10,7 +10,7 @@ import (
 // checkCopyImpls 验证 `impl Copy for T {}` 的结构条件，并把通过检查的名义类型标记为
 // Copy。检查按不动点迭代：嵌套类型的 Copy 实现可以后出现，但一个不合法的 Copy
 // 实现不会让引用它的外层类型被误判为 Copy。
-func (a *Analyzer) checkCopyImpls() {
+func (a *Analyzer) resetLocalCopyMarkers() {
 	// 本包声明的名义类型先恢复为非 Copy；从依赖包导入的类型已在各自分析阶段完成验证。
 	for _, sym := range a.typeOrder {
 		if sym != nil && sym.nominal != nil {
@@ -19,7 +19,9 @@ func (a *Analyzer) checkCopyImpls() {
 			a.typeCtx.SetNominalInfo(sym.nominal, info)
 		}
 	}
+}
 
+func (a *Analyzer) markConcreteCopyImpls() {
 	candidates := make([]*types.Nominal, 0, len(a.pendingCopyChecks))
 	seen := make(map[*types.Nominal]bool, len(a.pendingCopyChecks))
 	for _, impl := range a.pendingCopyChecks {
@@ -47,6 +49,18 @@ func (a *Analyzer) checkCopyImpls() {
 			changed = true
 		}
 	}
+}
+
+// premarkConcreteCopyImpls 在泛型 Copy impl 校验前先标记满足结构条件的本包具体
+// Copy 实现，使泛型字段引用稍后声明的具体 Copy 类型时不受阶段顺序影响。
+func (a *Analyzer) premarkConcreteCopyImpls() {
+	a.resetLocalCopyMarkers()
+	a.markConcreteCopyImpls()
+}
+
+func (a *Analyzer) checkCopyImpls() {
+	a.resetLocalCopyMarkers()
+	a.markConcreteCopyImpls()
 
 	for _, impl := range a.pendingCopyChecks {
 		if impl == nil {

@@ -1,0 +1,17 @@
+// 测试内容：泛型 impl 缺失关联类型时只报告 missing-trait-item，不在 trait 声明处级联报未知关联类型
+// 期望：编译错误 missing-trait-item，位置覆盖 impl 目标类型
+//@ error missing-trait-item
+trait Tr<T> {
+    type Item;
+    fn get(self: &Self) -> Self::Item;
+}
+
+type X struct {}
+
+impl<T> Tr::<T> for ⟦X⟧ {
+    fn get(self: &Self) -> Self::Item {
+        return self.get()
+    }
+}
+
+fn main() {}

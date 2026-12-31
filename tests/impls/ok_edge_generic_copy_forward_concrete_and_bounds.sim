@@ -1,0 +1,35 @@
+// 测试内容：泛型 Copy impl 可引用后声明的具体 Copy 类型，且探针满足 trait 约束与父 trait Copy
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+trait Base: Copy {}
+
+type Inner struct {
+    pub x: i32,
+}
+
+impl Copy for Inner {}
+
+type Box<T> struct {
+    pub inner: Inner,
+    pub value: T,
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+type Bounded<T: Show> struct {
+    pub value: T,
+}
+
+impl<T: Show & Copy> Copy for Bounded::<T> {}
+
+type Derived<T> struct {
+    pub value: T,
+}
+
+impl<T: Base> Copy for Derived::<T> {}
+
+fn main() {}

@@ -1,0 +1,20 @@
+// 测试内容：关联类型约束中的模式变量可由 blanket 泛型 impl 与已声明参数约束满足
+// 期望：编译并运行成功
+//@ run
+trait Has<T> {}
+
+type Marker struct {}
+
+impl<T> Has::<Option::<T>> for Marker {}
+
+trait Foo<T> {
+    type A: Has::<Option::<T>>
+    type B: Copy
+}
+
+impl<T: Copy> Foo::<T> for Marker {
+    type A = Marker
+    type B = Option::<T>
+}
+
+fn main() {}
