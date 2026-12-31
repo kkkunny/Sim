@@ -59,12 +59,14 @@ type liveCtx struct {
 type liveChecker struct {
 	stmtLiveOut map[hir.Stmt]liveSet
 	exprLiveOut map[hir.Expr]liveSet
+	exprLiveIn  map[hir.Expr]liveSet
 }
 
 func newLiveChecker() *liveChecker {
 	return &liveChecker{
 		stmtLiveOut: make(map[hir.Stmt]liveSet),
 		exprLiveOut: make(map[hir.Expr]liveSet),
+		exprLiveIn:  make(map[hir.Expr]liveSet),
 	}
 }
 
@@ -86,6 +88,7 @@ func (lc *liveChecker) computeFunction(fn *hir.Function) {
 	}
 	lc.stmtLiveOut = make(map[hir.Stmt]liveSet)
 	lc.exprLiveOut = make(map[hir.Expr]liveSet)
+	lc.exprLiveIn = make(map[hir.Expr]liveSet)
 	ctx := liveCtx{breakLive: newLiveSet(), continueLive: newLiveSet()}
 	lc.block(fn.Body, newLiveSet(), ctx)
 }
@@ -175,6 +178,14 @@ func (lc *liveChecker) stmt(stmt hir.Stmt, liveOut liveSet, ctx liveCtx) liveSet
 }
 
 func (lc *liveChecker) expr(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
+	in := lc.exprInner(expr, liveOut, ctx)
+	if expr != nil {
+		lc.exprLiveIn[expr] = cloneLive(in)
+	}
+	return in
+}
+
+func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
 	if expr == nil {
 		return cloneLive(liveOut)
 	}

@@ -416,10 +416,6 @@ func (a *Analyzer) evalConstPatternArg(arg ast.TypeExpr, declared types.Type) (*
 	prevScope := a.scope
 	a.constMode = true
 	a.scope = nil
-	defer func() {
-		a.constMode = prevMode
-		a.scope = prevScope
-	}()
 	mark := a.reporter.Mark()
 	value, actual := a.analyzeExprWith(expr, expectation{
 		typ:    declared,
@@ -427,6 +423,8 @@ func (a *Analyzer) evalConstPatternArg(arg ast.TypeExpr, declared types.Type) (*
 		reason: fmt.Sprintf("const generic pattern argument has type `%s` here", declared),
 		code:   report.InvalidTypeArguments,
 	})
+	a.constMode = prevMode
+	a.scope = prevScope
 	if mark.Changed() || value == nil || actual == nil || !types.Equal(actual, declared) {
 		return nil, false
 	}

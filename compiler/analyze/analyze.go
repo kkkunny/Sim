@@ -544,27 +544,16 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 	}
 
-	for _, item := range a.pendingTraitMethods {
-		prevTrait := a.currentTrait
-		a.currentTrait = item.trait
-		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
-		a.currentTrait = prevTrait
+	for len(a.pendingTraitMethods) > 0 {
+		item := a.pendingTraitMethods[0]
+		a.pendingTraitMethods = a.pendingTraitMethods[1:]
+		a.analyzePendingTraitMethod(item)
 	}
 
-	for _, item := range a.pendingImplMethods {
-		prevImpl := a.currentImpl
-		prevSelf := a.implSelf
-		prevTrait := a.currentTrait
-		a.currentImpl = item.impl
-		a.implSelf = item.selfType
-		a.currentTrait = item.trait
-		prevSubst := a.typeSubst
-		a.typeSubst = item.subst
-		item.method.Fn.Body = a.analyzeFunctionBody(item.decl, item.method.Fn)
-		a.typeSubst = prevSubst
-		a.currentImpl = prevImpl
-		a.implSelf = prevSelf
-		a.currentTrait = prevTrait
+	for len(a.pendingImplMethods) > 0 {
+		item := a.pendingImplMethods[0]
+		a.pendingImplMethods = a.pendingImplMethods[1:]
+		a.analyzePendingImplMethod(item)
 	}
 
 	for _, item := range pendingFns {

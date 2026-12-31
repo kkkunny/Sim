@@ -1,0 +1,12 @@
+// 测试内容：边界：通过引用进行运行期下标借用保守覆盖整个数组，阻塞其他元素写入
+// 期望：编译错误 borrow-conflict，位置覆盖被阻塞的引用下标写入
+//@ error borrow-conflict
+fn main() {
+    let mut arr: [2]i32 = [1, 2]
+    let r: &mut [2]i32 = &mut arr
+    let i: usize = 1
+    let e: &mut i32 = &mut r[i]
+    ⟦r[0]⟧ = 5
+    *e = 6
+    {}
+}

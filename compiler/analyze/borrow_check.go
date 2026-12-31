@@ -204,6 +204,7 @@ type borrowChecker struct {
 	scopes          *lexicalScopes
 	constIdx        map[*hir.IndexExpr]constantIndexResult
 	protectedRefs   map[*hir.Local]bool
+	deferConflicts  bool
 }
 
 type borrowRefValue struct {
@@ -715,6 +716,9 @@ func (c *borrowChecker) checkOwnerAccess(s *borrowState, places []borrowPlace, m
 				conflict = true
 			}
 			if conflict {
+				if c.deferConflicts {
+					continue
+				}
 				c.reportOwnerConflict(pos, place, mode, info)
 				return false
 			}
@@ -761,6 +765,9 @@ func (c *borrowChecker) checkNewLoanConflicts(s *borrowState, places []borrowPla
 				continue
 			}
 			if mutable || info.mutable {
+				if c.deferConflicts {
+					continue
+				}
 				mode := accessBorrowShared
 				if mutable {
 					mode = accessBorrowMut
@@ -807,12 +814,18 @@ func (c *borrowChecker) checkRefAccess(s *borrowState, loans map[int]bool, mode 
 			}
 			if c.isAncestor(id, otherID) {
 				if write || info.mutable || other.mutable {
+					if c.deferConflicts {
+						continue
+					}
 					c.reportRefConflict(pos, info.places[0], other, write)
 					return false
 				}
 				continue
 			}
 			if mode == accessRead && !info.mutable && !other.mutable {
+				continue
+			}
+			if c.deferConflicts {
 				continue
 			}
 			c.reportRefConflict(pos, info.places[0], other, write)
@@ -856,6 +869,9 @@ func (c *borrowChecker) checkRefBorrowable(s *borrowState, parents map[int]bool,
 				continue
 			}
 			if mutable || child.mutable {
+				if c.deferConflicts {
+					continue
+				}
 				c.reportOwnerConflict(pos, parent.places[0], func() borrowAccessMode {
 					if mutable {
 						return accessBorrowMut
@@ -1398,6 +1414,29 @@ func (c *borrowChecker) protectRefHolders(s *borrowState, loans map[int]bool) ma
 	return prev
 }
 
+func (c *borrowChecker) mergeLoanParents(id int, parents map[int]bool) {
+	info := c.infos[id]
+	if info == nil || len(parents) == 0 {
+		return
+	}
+	seen := make(map[int]bool, len(info.parents)+len(parents))
+	for _, parent := range info.parents {
+		seen[parent] = true
+	}
+	changed := false
+	for parent := range parents {
+		if parent == 0 || seen[parent] {
+			continue
+		}
+		seen[parent] = true
+		info.parents = append(info.parents, parent)
+		changed = true
+	}
+	if changed {
+		sort.Ints(info.parents)
+	}
+}
+
 func (c *borrowChecker) loanForSite(expr *hir.BorrowExpr, places []borrowPlace, mutable bool, parents map[int]bool) int {
 	key := c.loanSiteSignature(places, mutable, parents)
 	byKey := c.siteLoan[expr]
@@ -1406,6 +1445,7 @@ func (c *borrowChecker) loanForSite(expr *hir.BorrowExpr, places []borrowPlace, 
 		c.siteLoan[expr] = byKey
 	}
 	if id, ok := byKey[key]; ok {
+		c.mergeLoanParents(id, parents)
 		return id
 	}
 	pids := make([]int, 0, len(parents))
@@ -1571,28 +1611,32 @@ func (c *borrowChecker) siteLoanForCapture(s *borrowState, cap *hir.Capture, pla
 		sort.Ints(pids)
 		id = c.newLoanInfoPlaces(places, mutable, pids, pos)
 		byKey[key] = id
+	} else {
+		c.mergeLoanParents(id, parents)
 	}
-	lineage := c.loanLineage(parents)
-	lineage[id] = true
-	for _, otherID := range c.sortedActive(s) {
-		if lineage[otherID] {
-			continue
-		}
-		other := c.infos[otherID]
-		if other == nil {
-			continue
-		}
-		for _, place := range places {
-			if !placeOverlapsAny(other.places, place) {
+	if !c.deferConflicts {
+		lineage := c.loanLineage(parents)
+		lineage[id] = true
+		for _, otherID := range c.sortedActive(s) {
+			if lineage[otherID] {
 				continue
 			}
-			if mutable || other.mutable {
-				mode := accessBorrowShared
-				if mutable {
-					mode = accessBorrowMut
+			other := c.infos[otherID]
+			if other == nil {
+				continue
+			}
+			for _, place := range places {
+				if !placeOverlapsAny(other.places, place) {
+					continue
 				}
-				c.reportOwnerConflict(pos, place, mode, other)
-				return 0, false
+				if mutable || other.mutable {
+					mode := accessBorrowShared
+					if mutable {
+						mode = accessBorrowMut
+					}
+					c.reportOwnerConflict(pos, place, mode, other)
+					return 0, false
+				}
 			}
 		}
 	}
@@ -1688,6 +1732,9 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 		c.pushTempScope(s)
 		val := borrowRefValue{}
 		if st.Init != nil {
+			if liveIn, ok := c.live.exprLiveIn[st.Init]; ok {
+				c.releaseDeadRefs(s, liveIn)
+			}
 			val = c.evalExpr(st.Init, s)
 		}
 		if s.reachable && st.Local != nil {
@@ -1774,8 +1821,11 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 		return exits, backs
 	}
 	prevReporter := c.reporter
+	prevDefer := c.deferConflicts
 	c.reporter = report.NewReporter()
+	c.deferConflicts = true
 	result := dataflow.SolveLoop(borrowLattice, s, expr.Infinite, maxAnalysisLoopIterations, step)
+	c.deferConflicts = prevDefer
 	c.reporter = prevReporter
 	if !result.Converged {
 		c.reporter.Report(report.NewError(

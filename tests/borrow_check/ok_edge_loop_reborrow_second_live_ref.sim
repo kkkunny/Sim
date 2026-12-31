@@ -1,0 +1,24 @@
+// 测试内容：边界：循环中带第二个活跃引用重借用并赋回时借用分析收敛且结果正确
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    let r: &mut i32 = &mut x
+    let mut prev: &mut i32 = &mut y
+    let mut i: i32 = 0
+    for i < 3 {
+        let s: &mut i32 = &mut *r
+        *s = 1
+        prev = s
+        i = i + 1
+    }
+    *prev = 2
+    let ok: bool = x == 2
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

@@ -1,0 +1,17 @@
+// 测试内容：边界：通过引用嵌套常量下标取得的子借用结束后可以再次写入其他嵌套元素
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut arr: [2][2]i32 = [[1, 2], [3, 4]]
+    let r: &mut [2][2]i32 = &mut arr
+    let e: &mut i32 = &mut r[0][1]
+    *e = 6
+    r[0][0] = 5
+    let ok: bool = arr[0][0] == 5 && arr[0][1] == 6
+    if ok {
+    } else {
+        let boom: i32 = 1 / 0
+        let _ = boom
+    }
+    {}
+}

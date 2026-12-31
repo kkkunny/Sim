@@ -29,6 +29,32 @@ const (
 	fnBodyFailed
 )
 
+type compileTimeContext struct {
+	constMode        bool
+	compileTimeDepth int
+	scope            *localScope
+}
+
+// enterRuntimeBodyContext 在按需分析待处理方法体前保存并清除调用方的编译期上下文，
+// 避免 const 求值期间分析运行期方法体时泄漏 constMode / 编译期深度。
+func (a *Analyzer) enterRuntimeBodyContext() compileTimeContext {
+	ctx := compileTimeContext{
+		constMode:        a.constMode,
+		compileTimeDepth: a.compileTimeDepth,
+		scope:            a.scope,
+	}
+	a.constMode = false
+	a.compileTimeDepth = 0
+	a.scope = nil
+	return ctx
+}
+
+func (a *Analyzer) restoreCompileTimeContext(ctx compileTimeContext) {
+	a.constMode = ctx.constMode
+	a.compileTimeDepth = ctx.compileTimeDepth
+	a.scope = ctx.scope
+}
+
 func (a *Analyzer) analyzePendingFunction(decl *ast.FnDecl, fn *hir.Function) {
 	if decl == nil || fn == nil {
 		return
@@ -40,13 +66,96 @@ func (a *Analyzer) analyzePendingFunction(decl *ast.FnDecl, fn *hir.Function) {
 		return
 	}
 	a.fnBodyStates[fn] = fnBodyAnalyzing
+	ctx := a.enterRuntimeBodyContext()
 	body := a.analyzeFunctionBody(decl, fn)
+	a.restoreCompileTimeContext(ctx)
 	if body == nil {
 		a.fnBodyStates[fn] = fnBodyFailed
 		return
 	}
 	fn.Body = body
 	a.fnBodyStates[fn] = fnBodyDone
+}
+
+func (a *Analyzer) analyzePendingTraitMethod(item pendingTraitMethod) {
+	if item.method == nil || item.method.Fn == nil {
+		return
+	}
+	fn := item.method.Fn
+	if fn.Body != nil || a.fnBodyStates[fn] != fnBodyUnvisited {
+		return
+	}
+	a.fnBodyStates[fn] = fnBodyAnalyzing
+	prevTrait := a.currentTrait
+	a.currentTrait = item.trait
+	ctx := a.enterRuntimeBodyContext()
+	body := a.analyzeFunctionBody(item.decl, fn)
+	a.restoreCompileTimeContext(ctx)
+	a.currentTrait = prevTrait
+	if body == nil {
+		a.fnBodyStates[fn] = fnBodyFailed
+		return
+	}
+	fn.Body = body
+	a.fnBodyStates[fn] = fnBodyDone
+}
+
+func (a *Analyzer) analyzePendingImplMethod(item pendingImplMethod) {
+	if item.method == nil || item.method.Fn == nil {
+		return
+	}
+	fn := item.method.Fn
+	if fn.Body != nil || a.fnBodyStates[fn] != fnBodyUnvisited {
+		return
+	}
+	a.fnBodyStates[fn] = fnBodyAnalyzing
+	prevImpl := a.currentImpl
+	prevSelf := a.implSelf
+	prevTrait := a.currentTrait
+	prevSubst := a.typeSubst
+	a.currentImpl = item.impl
+	a.implSelf = item.selfType
+	a.currentTrait = item.trait
+	a.typeSubst = item.subst
+	ctx := a.enterRuntimeBodyContext()
+	body := a.analyzeFunctionBody(item.decl, fn)
+	a.restoreCompileTimeContext(ctx)
+	a.typeSubst = prevSubst
+	a.currentImpl = prevImpl
+	a.implSelf = prevSelf
+	a.currentTrait = prevTrait
+	if body == nil {
+		a.fnBodyStates[fn] = fnBodyFailed
+		return
+	}
+	fn.Body = body
+	a.fnBodyStates[fn] = fnBodyDone
+}
+
+func (a *Analyzer) takePendingImplMethod(fn *hir.Function) (pendingImplMethod, bool) {
+	for i, item := range a.pendingImplMethods {
+		if item.method == nil || item.method.Fn != fn {
+			continue
+		}
+		copy(a.pendingImplMethods[i:], a.pendingImplMethods[i+1:])
+		a.pendingImplMethods[len(a.pendingImplMethods)-1] = pendingImplMethod{}
+		a.pendingImplMethods = a.pendingImplMethods[:len(a.pendingImplMethods)-1]
+		return item, true
+	}
+	return pendingImplMethod{}, false
+}
+
+func (a *Analyzer) takePendingTraitMethod(fn *hir.Function) (pendingTraitMethod, bool) {
+	for i, item := range a.pendingTraitMethods {
+		if item.method == nil || item.method.Fn != fn {
+			continue
+		}
+		copy(a.pendingTraitMethods[i:], a.pendingTraitMethods[i+1:])
+		a.pendingTraitMethods[len(a.pendingTraitMethods)-1] = pendingTraitMethod{}
+		a.pendingTraitMethods = a.pendingTraitMethods[:len(a.pendingTraitMethods)-1]
+		return item, true
+	}
+	return pendingTraitMethod{}, false
 }
 
 // constFunctionResolver 为 const 求值按需分析同包函数体并返回函数定义。
@@ -69,53 +178,12 @@ func (a *Analyzer) constFunctionResolver(key hir.SymbolKey) (*hir.Function, bool
 	if a.fnBodyStates[fn] != fnBodyUnvisited {
 		return fn, true
 	}
-	for i, item := range a.pendingImplMethods {
-		if item.method == nil || item.method.Fn != fn {
-			continue
-		}
-		a.fnBodyStates[fn] = fnBodyAnalyzing
-		if a.currentFunction == nil {
-			a.pendingImplMethods = append(a.pendingImplMethods[:i], a.pendingImplMethods[i+1:]...)
-		}
-		prevImpl := a.currentImpl
-		prevSelf := a.implSelf
-		prevTrait := a.currentTrait
-		prevSubst := a.typeSubst
-		a.currentImpl = item.impl
-		a.implSelf = item.selfType
-		a.currentTrait = item.trait
-		a.typeSubst = item.subst
-		body := a.analyzeFunctionBody(item.decl, fn)
-		a.typeSubst = prevSubst
-		a.currentImpl = prevImpl
-		a.implSelf = prevSelf
-		a.currentTrait = prevTrait
-		if body == nil {
-			a.fnBodyStates[fn] = fnBodyFailed
-		} else {
-			fn.Body = body
-			a.fnBodyStates[fn] = fnBodyDone
-		}
+	if item, ok := a.takePendingImplMethod(fn); ok {
+		a.analyzePendingImplMethod(item)
 		return fn, true
 	}
-	for i, item := range a.pendingTraitMethods {
-		if item.method == nil || item.method.Fn != fn {
-			continue
-		}
-		a.fnBodyStates[fn] = fnBodyAnalyzing
-		if a.currentFunction == nil {
-			a.pendingTraitMethods = append(a.pendingTraitMethods[:i], a.pendingTraitMethods[i+1:]...)
-		}
-		prevTrait := a.currentTrait
-		a.currentTrait = item.trait
-		body := a.analyzeFunctionBody(item.decl, fn)
-		a.currentTrait = prevTrait
-		if body == nil {
-			a.fnBodyStates[fn] = fnBodyFailed
-		} else {
-			fn.Body = body
-			a.fnBodyStates[fn] = fnBodyDone
-		}
+	if item, ok := a.takePendingTraitMethod(fn); ok {
+		a.analyzePendingTraitMethod(item)
 		return fn, true
 	}
 	return fn, true

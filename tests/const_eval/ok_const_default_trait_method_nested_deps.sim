@@ -1,0 +1,41 @@
+// 测试内容：const 求值可按需分析默认 trait 方法及其嵌套 const 函数依赖且只分析一次
+// 期望：编译并运行成功
+//@ run
+type Num struct {
+    value: i32,
+}
+
+trait Twice {
+    fn twice(self: Self) -> i32 {
+        if BASE < 0 {
+            let unused = fn() -> i32 { return 0 }
+            let _ = unused
+        }
+        return helper(BASE + 2)
+    }
+}
+
+impl Twice for Num {}
+
+fn helper(v: i32) -> i32 {
+    return double(v)
+}
+
+fn double(v: i32) -> i32 {
+    return v * 2
+}
+
+const BASE: i32 = 3
+const N: i32 = {
+    let n: Num = Num { value: 1 }
+    n.twice()
+}
+
+fn main() {
+    let v: i32 = N
+    if v != 10 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
