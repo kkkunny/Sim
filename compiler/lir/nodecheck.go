@@ -24,23 +24,48 @@ func isNilInterface(v any) bool {
 	return v == nil || isTypedNilInterface(v)
 }
 
-func validateOperandInterfaces(op Operand) error {
-	if isNilLIRType(op.Type) {
-		return fmt.Errorf("operand has nil type")
+// validateTypeNonNilChildren 递归检查类型图中每个节点的直接子类型都不是 nil/typed-nil。
+// types.Walk 会跳过 nil/typed-nil 子节点，因此必须在访问每个非空父节点时调用
+// verifyTypeChildrenNonNil，才能拒绝嵌套的 typed-nil 类型（数组元素、struct 字段、
+// 函数参数/返回值、名义底层类型、enum 负载、const 实参值类型等）。
+func validateTypeNonNilChildren(typ types.Type) error {
+	if isNilLIRType(typ) {
+		return fmt.Errorf("nil type")
+	}
+	var err error
+	types.Walk(typ, types.WalkVisitor{
+		Visit: func(node types.WalkNode) types.WalkAction {
+			if err != nil {
+				return types.WalkStop
+			}
+			if err = verifyTypeChildrenNonNil(node.Type); err != nil {
+				return types.WalkStop
+			}
+			return types.WalkContinue
+		},
+	})
+	return err
+}
+
+func validateTypeSlot(what string, typ types.Type) error {
+	if isNilLIRType(typ) {
+		return fmt.Errorf("%s has nil type", what)
+	}
+	if err := validateTypeNonNilChildren(typ); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
+}
+
+func validateOperandInterfaces(op Operand) error {
+	return validateTypeSlot("operand", op.Type)
 }
 
 func validateRvalueInterfaces(rv Rvalue) error {
 	if isNilInterface(rv) {
 		return fmt.Errorf("nil rvalue")
 	}
-	checkType := func(what string, typ types.Type) error {
-		if isNilLIRType(typ) {
-			return fmt.Errorf("%s has nil type", what)
-		}
-		return nil
-	}
+	checkType := validateTypeSlot
 	switch r := rv.(type) {
 	case *Use:
 		return validateOperandInterfaces(r.Value)
@@ -91,8 +116,11 @@ func validateRvalueInterfaces(rv Rvalue) error {
 	case *FnAddr:
 		return checkType("function address type", r.Type)
 	case *ClosureValue:
-		if r.Type == nil {
+		if isNilLIRType(r.Type) {
 			return fmt.Errorf("closure value has nil function type")
+		}
+		if err := validateTypeNonNilChildren(r.Type); err != nil {
+			return fmt.Errorf("closure value function type: %w", err)
 		}
 		return validateOperandInterfaces(r.Env)
 	case *HeapAlloc:
@@ -141,12 +169,7 @@ func validateInstInterfaces(inst Inst) error {
 	if isNilInterface(inst) {
 		return fmt.Errorf("nil instruction")
 	}
-	checkType := func(what string, typ types.Type) error {
-		if isNilLIRType(typ) {
-			return fmt.Errorf("%s has nil type", what)
-		}
-		return nil
-	}
+	checkType := validateTypeSlot
 	switch i := inst.(type) {
 	case *Assign:
 		return validateRvalueInterfaces(i.Value)
@@ -161,8 +184,11 @@ func validateInstInterfaces(inst Inst) error {
 		if err := validateOperandInterfaces(i.Callee); err != nil {
 			return err
 		}
-		if i.CalleeType == nil {
+		if isNilLIRType(i.CalleeType) {
 			return fmt.Errorf("indirect call has nil signature")
+		}
+		if err := validateTypeNonNilChildren(i.CalleeType); err != nil {
+			return fmt.Errorf("indirect call signature: %w", err)
 		}
 		for _, arg := range i.Args {
 			if err := validateOperandInterfaces(arg); err != nil {
@@ -225,17 +251,28 @@ func ValidateNodeInterfaces(program *Program) error {
 			if isNilLIRType(g.Type) {
 				return fmt.Errorf("LIR package %q global %d has nil type", pkg.Path, i)
 			}
+			if err := validateTypeNonNilChildren(g.Type); err != nil {
+				return fmt.Errorf("LIR package %q global %d type: %w", pkg.Path, i, err)
+			}
 		}
 		for _, fn := range pkg.Functions {
 			if fn == nil {
 				continue
 			}
-			if fn.Result != nil && isNilLIRType(fn.Result) {
-				return fmt.Errorf("function %s result has typed-nil type", fn.Symbol)
+			if fn.Result != nil {
+				if isNilLIRType(fn.Result) {
+					return fmt.Errorf("function %s result has typed-nil type", fn.Symbol)
+				}
+				if err := validateTypeNonNilChildren(fn.Result); err != nil {
+					return fmt.Errorf("function %s result type: %w", fn.Symbol, err)
+				}
 			}
 			for i, local := range fn.Locals {
 				if isNilLIRType(local.Type) {
 					return fmt.Errorf("function %s local %d has nil type", fn.Symbol, i)
+				}
+				if err := validateTypeNonNilChildren(local.Type); err != nil {
+					return fmt.Errorf("function %s local %d type: %w", fn.Symbol, i, err)
 				}
 			}
 			for blockIdx, block := range fn.Blocks {

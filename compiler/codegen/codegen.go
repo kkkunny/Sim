@@ -44,11 +44,19 @@ func GeneratePackageWithOptions(ctx *llvm.Context, module *ir.Module, program *l
 	return prepared.GeneratePackage(ctx, module, pkg, opts)
 }
 
+// preparedPackageSnapshot 记录准备阶段某个 LIR 包的路径与函数/全局条目快照，
+// 用于在 GeneratePackage 时检测准备后发生的删除、新增、跨包移动或路径修改。
+type preparedPackageSnapshot struct {
+	path      string
+	functions []*lir.Function
+	globals   []*lir.Global
+}
+
 // PreparedProgram 缓存整个 LIR 程序的函数/全局索引、ABI 回调目标扫描结果等
 // 全程序分析数据，供单模块生成或 Backend 按包生成多个模块时复用。
 type PreparedProgram struct {
 	program            *lir.Program
-	packages           map[*lir.Package]bool
+	packages           map[*lir.Package]*preparedPackageSnapshot
 	allFunctions       []*lir.Function
 	allGlobals         []*lir.Global
 	lirFunctions       map[symbol.Key]*lir.Function
@@ -73,12 +81,16 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 	var allGlobals []*lir.Global
 	seenGlobalSymbols := make(map[symbol.Key]bool)
 	lirGlobals := make(map[symbol.Key]*lir.Global)
-	memberPackages := make(map[*lir.Package]bool, len(program.Packages))
+	packageSnapshots := make(map[*lir.Package]*preparedPackageSnapshot, len(program.Packages))
 	for i, pkg := range program.Packages {
 		if pkg == nil {
 			return nil, fmt.Errorf("LIR program package %d is nil", i)
 		}
-		memberPackages[pkg] = true
+		packageSnapshots[pkg] = &preparedPackageSnapshot{
+			path:      pkg.Path,
+			functions: append([]*lir.Function(nil), pkg.Functions...),
+			globals:   append([]*lir.Global(nil), pkg.Globals...),
+		}
 		for j, fn := range pkg.Functions {
 			if fn == nil {
 				return nil, fmt.Errorf("LIR package %q function %d is nil", pkg.Path, j)
@@ -107,7 +119,7 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 	}
 	return &PreparedProgram{
 		program:            program,
-		packages:           memberPackages,
+		packages:           packageSnapshots,
 		allFunctions:       allFunctions,
 		allGlobals:         allGlobals,
 		lirFunctions:       lirFunctions,
@@ -132,14 +144,90 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 	if pkg == nil {
 		return fmt.Errorf("missing LIR package")
 	}
-	if !p.packages[pkg] {
+	snapshot, ok := p.packages[pkg]
+	if !ok {
 		return fmt.Errorf("LIR package %q is not part of the prepared program (foreign package)", pkg.Path)
+	}
+	if pkg.Path != snapshot.path {
+		return fmt.Errorf("LIR package path changed after prepare: prepared %q, found %q", snapshot.path, pkg.Path)
 	}
 	fns, globals, err := p.preparedPackageEntries(pkg)
 	if err != nil {
 		return err
 	}
+	if err := validatePreparedPackageEntries(snapshot, fns, globals); err != nil {
+		return fmt.Errorf("LIR package %q changed after prepare: %w", snapshot.path, err)
+	}
 	return generate(ctx, module, p.program, p, fns, globals, pkg.Path == "", true, opts)
+}
+
+// validatePreparedPackageEntries 双向校验当前包的函数/全局条目与准备阶段快照一致：
+// 既拒绝删除已有条目，也拒绝新增或从其他包移入的条目，并要求顺序保持不变。
+func validatePreparedPackageEntries(snapshot *preparedPackageSnapshot, fns []*lir.Function, globals []*lir.Global) error {
+	if err := validatePreparedFunctions(snapshot.functions, fns); err != nil {
+		return err
+	}
+	return validatePreparedGlobals(snapshot.globals, globals)
+}
+
+func validatePreparedFunctions(prepared, current []*lir.Function) error {
+	preparedSet := make(map[*lir.Function]bool, len(prepared))
+	for _, fn := range prepared {
+		preparedSet[fn] = true
+	}
+	currentSet := make(map[*lir.Function]bool, len(current))
+	for _, fn := range current {
+		currentSet[fn] = true
+	}
+	for _, fn := range prepared {
+		if !currentSet[fn] {
+			return fmt.Errorf("missing prepared function %s", fn.Symbol)
+		}
+	}
+	for _, fn := range current {
+		if !preparedSet[fn] {
+			return fmt.Errorf("unexpected function %s (added or moved after prepare)", fn.Symbol)
+		}
+	}
+	if len(prepared) != len(current) {
+		return fmt.Errorf("function entry count changed from %d to %d", len(prepared), len(current))
+	}
+	for i := range prepared {
+		if current[i] != prepared[i] {
+			return fmt.Errorf("function entry %d reordered after prepare: found %s, want %s", i, current[i].Symbol, prepared[i].Symbol)
+		}
+	}
+	return nil
+}
+
+func validatePreparedGlobals(prepared, current []*lir.Global) error {
+	preparedSet := make(map[*lir.Global]bool, len(prepared))
+	for _, g := range prepared {
+		preparedSet[g] = true
+	}
+	currentSet := make(map[*lir.Global]bool, len(current))
+	for _, g := range current {
+		currentSet[g] = true
+	}
+	for _, g := range prepared {
+		if !currentSet[g] {
+			return fmt.Errorf("missing prepared global %s", g.Symbol)
+		}
+	}
+	for _, g := range current {
+		if !preparedSet[g] {
+			return fmt.Errorf("unexpected global %s (added or moved after prepare)", g.Symbol)
+		}
+	}
+	if len(prepared) != len(current) {
+		return fmt.Errorf("global entry count changed from %d to %d", len(prepared), len(current))
+	}
+	for i := range prepared {
+		if current[i] != prepared[i] {
+			return fmt.Errorf("global entry %d reordered after prepare: found %s, want %s", i, current[i].Symbol, prepared[i].Symbol)
+		}
+	}
+	return nil
 }
 
 // preparedPackageEntries 校验包内条目与准备阶段索引一致，拒绝 nil、重复符号

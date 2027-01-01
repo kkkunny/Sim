@@ -60,6 +60,14 @@ func containsLargeBoolArray(typ types.Type) bool {
 			return walk(typ.Result)
 		case *types.ArrayPattern:
 			return walk(typ.Elem)
+		case *types.Enum:
+			for _, variant := range typ.Variants {
+				if variant.Type != nil && walk(variant.Type) {
+					return true
+				}
+			}
+		case *types.ConstArg:
+			return walk(typ.ValueType)
 		}
 		return false
 	}
@@ -102,6 +110,60 @@ func TestBoolArrayLocalsDetectNestedLargeBoolMasks(t *testing.T) {
 		if local.ID != lir.LocalID(i) {
 			t.Fatalf("boolArrayLocals[%d].ID = %d, want %d", i, local.ID, i)
 		}
+	}
+}
+
+func TestBoolArrayLocalsDetectContainerWrappers(t *testing.T) {
+	tctx := types.NewContext()
+	nestedBool := tctx.Array(1000, tctx.Array(1000, types.BoolType))
+	tests := []struct {
+		name string
+		typ  types.Type
+		want bool
+	}{
+		{name: "ref", typ: tctx.Ref(nestedBool, false), want: true},
+		{name: "ptr", typ: &types.Ptr{Elem: nestedBool}, want: true},
+		{name: "function parameter", typ: tctx.Function([]types.Type{nestedBool}, types.UnitType), want: true},
+		{name: "function result", typ: tctx.Function(nil, nestedBool), want: true},
+		{name: "array pattern", typ: tctx.ArrayPattern("N", types.Usize, nestedBool), want: true},
+		{
+			name: "enum variant payload",
+			typ: &types.Enum{TagBits: 8, Variants: []types.EnumVariant{
+				{Name: "Unit", Discriminant: 0},
+				{Name: "Nested", Discriminant: 1, Type: nestedBool},
+			}},
+			want: true,
+		},
+		{
+			name: "const arg value type",
+			typ: &types.ConstArg{
+				Value:     types.ConstValue{Kind: types.ConstInt, Int: 2},
+				ValueType: nestedBool,
+			},
+			want: true,
+		},
+		{
+			name: "enum unit variants",
+			typ: &types.Enum{TagBits: 8, Variants: []types.EnumVariant{
+				{Name: "Unit", Discriminant: 0},
+			}},
+			want: false,
+		},
+		{
+			name: "const arg scalar value type",
+			typ: &types.ConstArg{
+				Value:     types.ConstValue{Kind: types.ConstInt, Int: 2},
+				ValueType: types.I32,
+			},
+			want: false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := containsLargeBoolArray(tc.typ); got != tc.want {
+				t.Fatalf("containsLargeBoolArray(%s) = %v, want %v", tc.typ, got, tc.want)
+			}
+		})
 	}
 }
 

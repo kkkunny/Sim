@@ -39,6 +39,28 @@ func TestSharedABITypePredicates(t *testing.T) {
 	}
 }
 
+func TestABIRejectsNeverSignatures(t *testing.T) {
+	ctx := types.NewContext()
+	if abi.IsValueType(ctx, types.NeverType) {
+		t.Fatal("Never must not be an ABI value type")
+	}
+	if abi.IsReturnType(ctx, types.NeverType) {
+		t.Fatal("Never must not be an ABI return type")
+	}
+	neverResult := &types.Function{Params: []types.Type{types.I32}, Result: types.NeverType}
+	if abi.IsFunctionPointerType(ctx, neverResult) || abi.IsParamType(ctx, neverResult) {
+		t.Fatal("function pointer with Never result must not be ABI-compatible")
+	}
+	neverParam := &types.Function{Params: []types.Type{types.NeverType}, Result: types.I32}
+	if abi.IsFunctionPointerType(ctx, neverParam) || abi.IsParamType(ctx, neverParam) {
+		t.Fatal("function pointer with Never parameter must not be ABI-compatible")
+	}
+	neverUnitResult := &types.Function{Params: nil, Result: types.NeverType}
+	if abi.IsFunctionPointerType(ctx, neverUnitResult) || abi.IsParamType(ctx, neverUnitResult) {
+		t.Fatal("zero-parameter function pointer with Never result must not be ABI-compatible")
+	}
+}
+
 func TestABIByValueParamOwnership(t *testing.T) {
 	if !abi.IsStrParamType(types.StrType) || abi.IsStrParamType(types.I32) {
 		t.Fatal("str param predicate mismatch")

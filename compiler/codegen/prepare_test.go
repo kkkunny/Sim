@@ -321,6 +321,111 @@ func TestPrepareProgramAndGenerateRejectTypedNilNodes(t *testing.T) {
 			},
 			want: "operand has nil type",
 		},
+		{
+			name: "nested array element typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Locals[0].Type = &types.Array{
+					Length: 2,
+					Elem:   (*types.Struct)(nil),
+				}
+			},
+			want: "array element has nil type",
+		},
+		{
+			name: "nested struct field typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Locals[0].Type = &types.Struct{
+					Fields: []types.StructField{
+						{Name: "ok", Type: types.I32},
+						{Name: "bad", Type: (*types.Enum)(nil)},
+					},
+				}
+			},
+			want: `struct field "bad" has nil type`,
+		},
+		{
+			name: "nested function parameter typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Locals[0].Type = &types.Function{
+					Params: []types.Type{types.I32, (*types.Struct)(nil)},
+					Result: types.UnitType,
+				}
+			},
+			want: "function parameter 1 has nil type",
+		},
+		{
+			name: "nested function result typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Locals[0].Type = &types.Function{
+					Params: []types.Type{types.I32},
+					Result: (*types.Struct)(nil),
+				}
+			},
+			want: "function result type is nil",
+		},
+		{
+			name: "nested nominal underlying typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Locals[0].Type = &types.Nominal{
+					PackagePath: "main",
+					Name:        "BadUnderlying",
+					Underlying:  (*types.Struct)(nil),
+				}
+			},
+			want: "nil underlying type",
+		},
+		{
+			name: "nested function result slot typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Result = &types.Array{
+					Length: 1,
+					Elem:   (*types.Struct)(nil),
+				}
+			},
+			want: "array element has nil type",
+		},
+		{
+			name: "nested global type typed nil",
+			mutate: func(program *lir.Program) {
+				program.Packages[0].Globals = append(program.Packages[0].Globals, &lir.Global{
+					Symbol: symbol.Key{Name: "G"},
+					Type: &types.Struct{
+						Fields: []types.StructField{{Name: "bad", Type: (*types.Struct)(nil)}},
+					},
+				})
+			},
+			want: `struct field "bad" has nil type`,
+		},
+		{
+			name: "nested indirect call signature typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Blocks[0].Insts = append(program.Main.Blocks[0].Insts, &lir.CallIndirect{
+					Callee: lir.PlaceOperand(lir.LocalPlace(0), types.I32),
+					CalleeType: &types.Function{
+						Params: []types.Type{(*types.Struct)(nil)},
+						Result: types.UnitType,
+					},
+					Result: types.UnitType,
+				})
+			},
+			want: "function parameter 0 has nil type",
+		},
+		{
+			name: "nested closure value type typed nil",
+			mutate: func(program *lir.Program) {
+				program.Main.Blocks[0].Insts = append(program.Main.Blocks[0].Insts, &lir.Assign{
+					Dest: lir.LocalPlace(0),
+					Value: &lir.ClosureValue{
+						Type: &types.Function{
+							Params: []types.Type{types.I32},
+							Result: (*types.Struct)(nil),
+						},
+						Env: lir.PlaceOperand(lir.LocalPlace(0), &types.Ptr{}),
+					},
+				})
+			},
+			want: "function result type is nil",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -336,6 +441,165 @@ func TestPrepareProgramAndGenerateRejectTypedNilNodes(t *testing.T) {
 			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
 			if err := codegen.Generate(ctx, module, program); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreparedProgramGeneratePackageRejectsPostPrepareEntryChanges(t *testing.T) {
+	type fixture struct {
+		program *lir.Program
+		mainPkg *lir.Package
+		libPkg  *lir.Package
+		mainFn  *lir.Function
+		helper  *lir.Function
+		libFn   *lir.Function
+		global  *lir.Global
+	}
+	newFixture := func() *fixture {
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		helper := &lir.Function{
+			Symbol: symbol.Key{Name: "helper"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		libFn := &lir.Function{
+			Symbol: symbol.Key{Name: "lib_fn"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		global := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn, helper}}
+		libPkg := &lir.Package{
+			Path:      "lib",
+			Functions: []*lir.Function{libFn},
+			Globals:   []*lir.Global{global},
+		}
+		program := &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{mainPkg, libPkg},
+			Main:     mainFn,
+		}
+		return &fixture{
+			program: program,
+			mainPkg: mainPkg,
+			libPkg:  libPkg,
+			mainFn:  mainFn,
+			helper:  helper,
+			libFn:   libFn,
+			global:  global,
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		target func(*fixture) *lir.Package
+		want   string
+	}{
+		{
+			name: "removed main function",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = []*lir.Function{f.helper}
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "missing prepared function main",
+		},
+		{
+			name: "removed helper function",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = []*lir.Function{f.mainFn}
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "missing prepared function helper",
+		},
+		{
+			name: "removed global",
+			mutate: func(f *fixture) {
+				f.libPkg.Globals = nil
+			},
+			target: func(f *fixture) *lir.Package { return f.libPkg },
+			want:   "missing prepared global G",
+		},
+		{
+			name: "changed package path",
+			mutate: func(f *fixture) {
+				f.mainPkg.Path = "renamed"
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "path changed",
+		},
+		{
+			name: "moved function removed from source package",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = []*lir.Function{f.mainFn}
+				f.libPkg.Functions = []*lir.Function{f.libFn, f.helper}
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "missing prepared function helper",
+		},
+		{
+			name: "moved function added to destination package",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = []*lir.Function{f.mainFn}
+				f.libPkg.Functions = []*lir.Function{f.libFn, f.helper}
+			},
+			target: func(f *fixture) *lir.Package { return f.libPkg },
+			want:   "unexpected function helper",
+		},
+		{
+			name: "moved global removed from source package",
+			mutate: func(f *fixture) {
+				f.libPkg.Globals = nil
+				f.mainPkg.Globals = []*lir.Global{f.global}
+			},
+			target: func(f *fixture) *lir.Package { return f.libPkg },
+			want:   "missing prepared global G",
+		},
+		{
+			name: "moved global added to destination package",
+			mutate: func(f *fixture) {
+				f.libPkg.Globals = nil
+				f.mainPkg.Globals = []*lir.Global{f.global}
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "unexpected global G",
+		},
+		{
+			name: "added function from another package",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = append(f.mainPkg.Functions, f.libFn)
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "unexpected function lib_fn",
+		},
+		{
+			name: "reordered functions",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = []*lir.Function{f.helper, f.mainFn}
+			},
+			target: func(f *fixture) *lir.Package { return f.mainPkg },
+			want:   "reordered",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			prepared, err := codegen.PrepareProgram(f.program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			tc.mutate(f)
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "post-prepare")
+			defer module.Close()
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := prepared.GeneratePackage(ctx, module, tc.target(f), codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
 			}
 		})
 	}

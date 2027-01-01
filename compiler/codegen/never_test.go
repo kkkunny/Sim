@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/codegen"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -84,9 +85,16 @@ func TestGenerateNeverCallResultsUseVoid(t *testing.T) {
 	}
 }
 
+// TestGenerateNeverABICallbackWrapperAndThunkUseVoid 是内部防御性 codegen 测试：
+// 它直接构造带 Never 返回的 ABI 回调签名，验证后端适配层不会因非 void 返回而生成
+// 非法 IR。该签名本身违反 ABI 策略（abi.IsFunctionPointerType 拒绝 Never 返回），
+// 正常经 analyzer 校验的源码不会产生它。
 func TestGenerateNeverABICallbackWrapperAndThunkUseVoid(t *testing.T) {
 	tctx := types.NewContext()
 	cbSig := tctx.Function(nil, types.NeverType)
+	if abi.IsFunctionPointerType(tctx, cbSig) || abi.IsParamType(tctx, cbSig) || abi.IsReturnType(tctx, types.NeverType) {
+		t.Fatal("ABI policy must reject Never-returning signatures; this test covers internal defensive codegen only")
+	}
 	neverSym := symbol.Key{Name: "never_cb"}
 	target := &lir.Function{
 		Symbol: neverSym,
