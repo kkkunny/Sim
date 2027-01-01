@@ -28,7 +28,7 @@ func (p *Parser) parsePostfixTail(expr ast.Expr) ast.Expr {
 		case token.Dot:
 			dot := p.current
 			p.advance()
-			p.skipNewlines()
+			p.skipImmediateNewline()
 			field := p.expect(token.Ident, "field name")
 			if p.failed {
 				return nil
@@ -380,6 +380,7 @@ func (p *Parser) parseGroup() ast.Expr {
 			cursor:      p.cursor,
 			parenDepth:  p.parenDepth,
 			noStructLit: p.noStructLit,
+			depth:       p.typeArgDepth,
 		}
 		if res, ok := p.groupFailMemo[key]; ok {
 			p.restoreStatePreservingReporter(res.state)
@@ -387,6 +388,7 @@ func (p *Parser) parseGroup() ast.Expr {
 			p.failed = true
 			return nil
 		}
+		limitBefore := p.typeArgLimitCount
 		caller := p.reporter
 		local := report.NewReporter()
 		p.reporter = local
@@ -395,12 +397,14 @@ func (p *Parser) parseGroup() ast.Expr {
 		diags := local.Diagnostics()
 		p.copyDiagnostics(diags)
 		if expr == nil || p.failed {
-			if p.groupFailMemo == nil {
-				p.groupFailMemo = make(map[groupMemoKey]groupFailResult)
+			if p.typeArgLimitCount == limitBefore {
+				if p.groupFailMemo == nil {
+					p.groupFailMemo = make(map[groupMemoKey]groupFailResult)
+				}
+				state := p.saveState()
+				state.reporter = nil
+				p.groupFailMemo[key] = groupFailResult{state: state, diags: append([]report.Diagnostic(nil), diags...)}
 			}
-			state := p.saveState()
-			state.reporter = nil
-			p.groupFailMemo[key] = groupFailResult{state: state, diags: append([]report.Diagnostic(nil), diags...)}
 			p.failed = true
 			return nil
 		}

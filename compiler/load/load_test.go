@@ -541,3 +541,52 @@ func TestParseProjectRepeatedAmbiguousReferencesUseCachedProbe(t *testing.T) {
 		t.Fatalf("loaded packages = %+v, want a without unused a/Color", paths)
 	}
 }
+
+func TestParseProjectPreludeAliasFallbackRecognizesBuiltinTypes(t *testing.T) {
+	cases := []struct {
+		name    string
+		source  string
+		broken  []string
+		notLoad string
+	}{
+		{
+			name:    "option",
+			source:  "use std::prelude as p\nfn main() {\n    let x: p::Option::<i32> = p::Option::Some(1)\n}\n",
+			broken:  []string{"p/Option/lib.sim"},
+			notLoad: "p/Option",
+		},
+		{
+			name:    "ordering",
+			source:  "use std::prelude as p\nfn main() {\n    let o: p::Ordering = p::Ordering::Equal\n}\n",
+			broken:  []string{"p/Ordering/lib.sim"},
+			notLoad: "p/Ordering",
+		},
+		{
+			name:    "result",
+			source:  "use std::prelude as p\nfn main() {\n    let r: p::Result::<i32, i32> = p::Result::Ok(1)\n}\n",
+			broken:  []string{"p/Result/lib.sim"},
+			notLoad: "p/Result",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := loadTestOptions(t)
+			writeLoadFile(t, opts.ProjectRoot, "main.sim", tc.source)
+			for _, rel := range tc.broken {
+				writeLoadFile(t, opts.ProjectRoot, rel, "fn broken(\n")
+			}
+			reporter := report.NewReporter()
+			inputs := ParseProjectWithOptions(opts, reporter)
+			if diags := reporter.Diagnostics(); len(diags) != 0 {
+				t.Fatalf("unexpected diagnostics: %+v", diags)
+			}
+			paths := make(map[string]bool)
+			for _, input := range inputs {
+				paths[input.Path] = true
+			}
+			if !paths[""] || !paths["std/prelude"] || paths[tc.notLoad] {
+				t.Fatalf("loaded packages = %+v, want main and std/prelude without %s", paths, tc.notLoad)
+			}
+		})
+	}
+}

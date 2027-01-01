@@ -1,0 +1,20 @@
+use std::prelude as p
+
+fn main() {
+    let x: p::Option::<i32> = p::Option::Some(1)
+    let o: p::Ordering = p::Ordering::Equal
+    let n: i32 = match x {
+        p::Option::None => 0,
+        p::Option::Some(v) => v,
+    }
+    let m: i32 = match o {
+        p::Ordering::Less => 1,
+        p::Ordering::Equal => 2,
+        p::Ordering::Greater => 3,
+    }
+    if n != 1 || m != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

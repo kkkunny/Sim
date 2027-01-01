@@ -277,6 +277,13 @@ func (l *loader) packageProbe(pkgPath string) *packageProbe {
 	}
 	if probe.valid {
 		probe.typeNames = declaredTypeNames(parsed.file)
+		if prelude.IsPreludePath(pkgPath) {
+			// Option/Result/Ordering 等预导入类型由编译器合成进 std/prelude，
+			// 不会出现在 AST 的 TypeDecl 中；回退选择时需将其视为已声明。
+			for _, name := range prelude.BuiltinTypeNames() {
+				probe.typeNames[name] = true
+			}
+		}
 	}
 	l.probes[pkgPath] = probe
 	return probe

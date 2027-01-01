@@ -1,0 +1,4 @@
+// 测试内容：边界：std::prelude 别名访问编译器合成类型时，不误加载同名的损坏项目目录包
+// 期望：编译并运行成功
+//@ project testdata/prelude_alias_unrelated
+//@ run

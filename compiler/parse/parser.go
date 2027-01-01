@@ -27,16 +27,17 @@ type Parser struct {
 	typeArgDepth              int
 	typeArgLists              int
 	typeArgBudget             *typeArgBudget
+	typeArgLimitCount         int
 	groupFailMemo             map[groupMemoKey]groupFailResult
 	parenFailMemo             map[parenMemoKey]parenFailResult
-	tokensComplete            bool
-	gtSuffix                  []int
+	tokenNesting              []int
 }
 
 type groupMemoKey struct {
 	cursor      int
 	parenDepth  int
 	noStructLit bool
+	depth       int
 }
 
 type groupFailResult struct {
@@ -48,6 +49,7 @@ type parenMemoKey struct {
 	cursor      int
 	parenDepth  int
 	noStructLit bool
+	depth       int
 }
 
 type parenFailResult struct {
@@ -73,15 +75,31 @@ type parserState struct {
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
-	p := &Parser{lexer: lexer, reporter: reporter, cursor: -1}
+	p := &Parser{lexer: lexer, reporter: reporter, cursor: -1, tokenNesting: []int{0}}
 	p.current = p.nextToken()
 	return p
+}
+
+func (p *Parser) scanToken() token.Token {
+	tok := p.lexer.Scan()
+	p.tokens = append(p.tokens, tok)
+	depth := p.tokenNesting[len(p.tokenNesting)-1]
+	switch tok.Kind {
+	case token.LBrace, token.LBracket, token.LParen:
+		depth++
+	case token.RBrace, token.RBracket, token.RParen:
+		if depth > 0 {
+			depth--
+		}
+	}
+	p.tokenNesting = append(p.tokenNesting, depth)
+	return tok
 }
 
 func (p *Parser) nextToken() token.Token {
 	p.cursor++
 	for len(p.tokens) <= p.cursor {
-		p.tokens = append(p.tokens, p.lexer.Scan())
+		p.scanToken()
 	}
 	return p.tokens[p.cursor]
 }
@@ -90,7 +108,7 @@ func (p *Parser) nextToken() token.Token {
 func (p *Parser) peekToken(n int) token.Token {
 	idx := p.cursor + n
 	for len(p.tokens) <= idx {
-		p.tokens = append(p.tokens, p.lexer.Scan())
+		p.scanToken()
 	}
 	return p.tokens[idx]
 }
@@ -166,49 +184,49 @@ func closerRuneCount(tok token.Token) int {
 	}
 }
 
-func (p *Parser) finishTokenScan() {
-	if p.tokensComplete {
-		return
+// hasRemainingGtClosers 按需向前查看 token 流，报告从当前逻辑 token（包含
+// 可能的合成闭合符切片）开始是否还有至少 need 个 `>` 闭合符可用，用于校验
+// 嵌套泛型实参能否逐层闭合。只有在括号/方括号/花括号之外的顶层换行后紧跟
+// 声明起始 token 时才提前停止，嵌套块内的语句换行不会截断闭合符计数。
+// 查看是惰性的：找到足够的闭合符后立即停止，不会扫描文件剩余部分。
+func (p *Parser) hasRemainingGtClosers(need int) bool {
+	if need <= 0 {
+		return true
 	}
-	for {
-		last := p.tokens[len(p.tokens)-1]
-		if last.Kind == token.Eof {
-			break
+	if p.cursor < 0 {
+		return false
+	}
+	count := closerRuneCount(p.current)
+	if count >= need {
+		return true
+	}
+	for n := 1; ; n++ {
+		idx := p.cursor + n
+		tok := p.peekToken(n)
+		if tok.Kind == token.Eof || tok.Kind == token.Illegal {
+			return false
 		}
-		p.tokens = append(p.tokens, p.lexer.Scan())
-	}
-	p.tokensComplete = true
-	p.gtSuffix = make([]int, len(p.tokens)+1)
-	var nextKind token.Kind
-	haveNext := false
-	for i := len(p.tokens) - 1; i >= 0; i-- {
-		tok := p.tokens[i]
 		if tok.Kind == token.Newline {
-			p.gtSuffix[i] = 0
-			if haveNext && startsDeclaration(nextKind) {
-				continue
+			if p.tokenNesting[idx] == 0 && p.newlineStartsDeclaration(n) {
+				return false
 			}
+			continue
 		}
-		p.gtSuffix[i] = p.gtSuffix[i+1] + closerRuneCount(tok)
-		if tok.Kind != token.Newline {
-			nextKind = tok.Kind
-			haveNext = true
+		count += closerRuneCount(tok)
+		if count >= need {
+			return true
 		}
 	}
 }
 
-// remainingGtCount 报告从当前逻辑 token（包含可能的合成闭合符切片）开始
-// 之后仍可用的 `>` 字符数量，用于校验嵌套泛型实参是否能逐层闭合。
-func (p *Parser) remainingGtCount() int {
-	if p.cursor < 0 {
-		return 0
+func (p *Parser) newlineStartsDeclaration(newlineOffset int) bool {
+	for k := newlineOffset + 1; ; k++ {
+		tok := p.peekToken(k)
+		if tok.Kind == token.Newline {
+			continue
+		}
+		return startsDeclaration(tok.Kind)
 	}
-	p.finishTokenScan()
-	count := closerRuneCount(p.current)
-	if next := p.cursor + 1; next < len(p.tokens) {
-		count += p.gtSuffix[next]
-	}
-	return count
 }
 
 func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
@@ -217,12 +235,16 @@ func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
 	}
 	p.typeArgBudget.attempts++
 	if p.typeArgBudget.attempts > maxTypeArgAttempts {
-		p.reporter.Error(pos, report.InvalidTypeArguments,
-			"type argument disambiguation exceeds parser attempt limit")
-		p.failed = true
+		p.typeArgLimitError(pos, "type argument disambiguation exceeds parser attempt limit")
 		return false
 	}
 	return true
+}
+
+func (p *Parser) typeArgLimitError(pos reader.Position, message string) {
+	p.typeArgLimitCount++
+	p.reporter.Error(pos, report.InvalidTypeArguments, "%s", message)
+	p.failed = true
 }
 
 func (p *Parser) advance() {

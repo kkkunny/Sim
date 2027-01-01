@@ -29,6 +29,7 @@ type typeArgMemoKey struct {
 	bound       bool
 	prefer      bool
 	listDepth   int
+	depth       int
 }
 
 type typeArgMemoResult struct {
@@ -57,6 +58,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 		bound:       bound,
 		prefer:      preferConservative,
 		listDepth:   p.typeArgLists,
+		depth:       p.typeArgDepth,
 	}
 	if p.typeArgMemo != nil {
 		if res, ok := p.typeArgMemo[key]; ok {
@@ -71,19 +73,16 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 		}
 	}
 	if p.typeArgDepth >= maxTypeArgDepth {
-		p.reporter.Error(p.current.Pos, report.InvalidTypeArguments,
-			"type argument nesting exceeds parser limit")
-		p.failed = true
+		p.typeArgLimitError(p.current.Pos, "type argument nesting exceeds parser limit")
 		return nil
 	}
 	if p.typeArgBudget == nil {
 		p.typeArgBudget = &typeArgBudget{}
 	}
+	limitBefore := p.typeArgLimitCount
 	p.typeArgBudget.attempts++
 	if p.typeArgBudget.attempts > maxTypeArgAttempts {
-		p.reporter.Error(p.current.Pos, report.InvalidTypeArguments,
-			"type argument disambiguation exceeds parser attempt limit")
-		p.failed = true
+		p.typeArgLimitError(p.current.Pos, "type argument disambiguation exceeds parser attempt limit")
 		return nil
 	}
 	p.typeArgDepth++
@@ -142,9 +141,6 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 	p.current = endCurrent
 	p.failed = endFailed
 
-	if p.typeArgMemo == nil {
-		p.typeArgMemo = make(map[typeArgMemoKey]typeArgMemoResult)
-	}
 	res := typeArgMemoResult{
 		cursor:  endCursor,
 		current: endCurrent,
@@ -154,7 +150,12 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 	if ok {
 		res.args = args
 	}
-	p.typeArgMemo[key] = res
+	if p.typeArgLimitCount == limitBefore {
+		if p.typeArgMemo == nil {
+			p.typeArgMemo = make(map[typeArgMemoKey]typeArgMemoResult)
+		}
+		p.typeArgMemo[key] = res
+	}
 	for i := range diags {
 		d := diags[i]
 		outerReporter.Report(&d)
@@ -240,9 +241,7 @@ func (p *Parser) parseTypeArgCandidate(argStart parserState, stop bool) typeArgC
 	if p.typeArgBudget != nil {
 		p.typeArgBudget.attempts++
 		if p.typeArgBudget.attempts > maxTypeArgAttempts {
-			reporter.Error(p.current.Pos, report.InvalidTypeArguments,
-				"type argument disambiguation exceeds parser attempt limit")
-			p.failed = true
+			p.typeArgLimitError(p.current.Pos, "type argument disambiguation exceeds parser attempt limit")
 		}
 	}
 	if !p.failed {
@@ -296,10 +295,12 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 		bound:       p.typeArgBoundContext,
 		prefer:      s.prefer,
 		listDepth:   p.typeArgLists,
+		depth:       p.typeArgDepth,
 	}
 	if res, ok := s.failed[key]; ok {
 		return res
 	}
+	limitBefore := p.typeArgLimitCount
 	argStart := p.saveState()
 	greedy := p.parseTypeArgCandidate(argStart, false)
 	conservative := p.parseTypeArgCandidate(argStart, true)
@@ -405,7 +406,9 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 	if !haveFail {
 		bestFail = typeArgSearchResult{ok: false, failState: p.saveState()}
 	}
-	s.failed[key] = bestFail
+	if p.typeArgLimitCount == limitBefore {
+		s.failed[key] = bestFail
+	}
 	return bestFail
 }
 
@@ -417,7 +420,7 @@ func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand t
 	if !p.typeArgContinuationPlausible() {
 		return typeArgSearchResult{}, false
 	}
-	if p.remainingGtCount() < p.typeArgLists-1 {
+	if !p.hasRemainingGtClosers(p.typeArgLists - 1) {
 		return typeArgSearchResult{}, false
 	}
 	return typeArgSearchResult{
@@ -516,9 +519,7 @@ func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
 
 func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
 	if p.typeArgDepth >= maxTypeArgDepth {
-		p.reporter.Error(p.current.Pos, report.InvalidTypeArguments,
-			"type argument nesting exceeds parser limit")
-		p.failed = true
+		p.typeArgLimitError(p.current.Pos, "type argument nesting exceeds parser limit")
 		return parsedTypeArg{}
 	}
 	if !p.consumeTypeArgAttempt(p.current.Pos) {
@@ -529,6 +530,7 @@ func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
 
 	outerReporter := p.reporter
 	start := p.saveState()
+	limitBefore := p.typeArgLimitCount
 
 	p.reporter = report.NewReporter()
 	typeReporter := p.reporter
@@ -537,6 +539,16 @@ func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
 	typeEnd := p.saveState()
 	typeOK := !p.failed && typ != nil && p.typeArgNodeTypeBoundary(inParen)
 	typeDiags := append([]report.Diagnostic(nil), typeReporter.Diagnostics()...)
+	if !typeOK && p.typeArgLimitCount != limitBefore {
+		p.restoreState(typeEnd)
+		p.reporter = outerReporter
+		p.failed = true
+		for i := range typeDiags {
+			d := typeDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{}
+	}
 
 	p.restoreState(start)
 	p.reporter = report.NewReporter()
@@ -834,6 +846,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		cursor:      p.cursor,
 		parenDepth:  p.parenDepth,
 		noStructLit: p.noStructLit,
+		depth:       p.typeArgDepth,
 	}
 	if res, ok := p.parenFailMemo[key]; ok {
 		p.restoreStatePreservingReporter(res.state)
@@ -841,14 +854,13 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		p.failed = true
 		return parsedTypeArg{}
 	}
+	limitBefore := p.typeArgLimitCount
 	caller := p.reporter
 	local := report.NewReporter()
 	p.reporter = local
 	okDepth := p.typeArgDepth < maxTypeArgDepth
 	if !okDepth {
-		local.Error(p.current.Pos, report.InvalidTypeArguments,
-			"type argument nesting exceeds parser limit")
-		p.failed = true
+		p.typeArgLimitError(p.current.Pos, "type argument nesting exceeds parser limit")
 	}
 	if okDepth && !p.consumeTypeArgAttempt(p.current.Pos) {
 		okDepth = false
@@ -863,14 +875,16 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 	diags := local.Diagnostics()
 	p.copyDiagnostics(diags)
 	if !okDepth || p.failed || (node.typ == nil && node.expr == nil) {
-		if p.parenFailMemo == nil {
-			p.parenFailMemo = make(map[parenMemoKey]parenFailResult)
-		}
-		state := p.saveState()
-		state.reporter = nil
-		p.parenFailMemo[key] = parenFailResult{
-			state: state,
-			diags: append([]report.Diagnostic(nil), diags...),
+		if p.typeArgLimitCount == limitBefore {
+			if p.parenFailMemo == nil {
+				p.parenFailMemo = make(map[parenMemoKey]parenFailResult)
+			}
+			state := p.saveState()
+			state.reporter = nil
+			p.parenFailMemo[key] = parenFailResult{
+				state: state,
+				diags: append([]report.Diagnostic(nil), diags...),
+			}
 		}
 		p.failed = true
 		return parsedTypeArg{}
@@ -881,6 +895,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 func (p *Parser) parseParenTypeArgImpl() parsedTypeArg {
 	outerReporter := p.reporter
 	start := p.saveState()
+	limitBefore := p.typeArgLimitCount
 
 	p.reporter = report.NewReporter()
 	typeReporter := p.reporter
@@ -895,6 +910,16 @@ func (p *Parser) parseParenTypeArgImpl() parsedTypeArg {
 			outerReporter.Report(&d)
 		}
 		return node
+	}
+	if p.typeArgLimitCount != limitBefore {
+		p.restoreState(typeEnd)
+		p.reporter = outerReporter
+		p.failed = true
+		for i := range typeDiags {
+			d := typeDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{}
 	}
 
 	p.restoreState(start)
