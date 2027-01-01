@@ -31,18 +31,20 @@ const (
 )
 
 type compileTimeContext struct {
-	constMode        bool
-	compileTimeDepth int
-	resolution       typeResolutionState
+	constMode           bool
+	compileTimeDepth    int
+	validationOnlyDepth int
+	resolution          typeResolutionState
 }
 
 // enterRuntimeBodyContext 在按需分析待处理方法体前保存并清除调用方的编译期与泛型上下文，
 // 避免 const 求值期间分析运行期方法体时泄漏 constMode / 编译期深度 / 类型替换 / trait/impl 信息。
 func (a *Analyzer) enterRuntimeBodyContext() compileTimeContext {
 	ctx := compileTimeContext{
-		constMode:        a.constMode,
-		compileTimeDepth: a.compileTimeDepth,
-		resolution:       a.captureTypeResolution(),
+		constMode:           a.constMode,
+		compileTimeDepth:    a.compileTimeDepth,
+		validationOnlyDepth: a.validationOnlyDepth,
+		resolution:          a.captureTypeResolution(),
 	}
 	a.constMode = false
 	a.compileTimeDepth = 0
@@ -53,6 +55,7 @@ func (a *Analyzer) enterRuntimeBodyContext() compileTimeContext {
 func (a *Analyzer) restoreCompileTimeContext(ctx compileTimeContext) {
 	a.constMode = ctx.constMode
 	a.compileTimeDepth = ctx.compileTimeDepth
+	a.validationOnlyDepth = ctx.validationOnlyDepth
 	a.restoreTypeResolution(ctx.resolution)
 }
 

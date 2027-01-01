@@ -806,8 +806,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 	if owner.genericTypeInstances != nil {
 		for tmpl, instances := range owner.genericTypeInstances {
 			for key, instance := range instances {
-				if strings.Contains(key, copyProbePackagePath) || typeReferencesCopyProbe(instance) ||
-					typeReferencesSyntheticProbe(instance) {
+				if keyReferencesSyntheticProbe(key) || typeReferencesSyntheticProbe(instance) {
 					delete(instances, key)
 				}
 			}

@@ -1,0 +1,33 @@
+// 测试内容：trait/impl 的 where 约束与默认方法使用 Self::Item 作为泛型 trait 实参时，不触发脱离声明上下文的推测解析诊断
+// 期望：编译并运行成功
+//@ run
+trait Consume<T> {
+    fn take(self: &Self, x: T);
+}
+
+trait Caller {
+    type Item;
+    fn keep(self: &Self, x: Self::Item) -> Self::Item {
+        return x
+    }
+    fn go(self: &Self) where Self: Consume::<Self::Item>;
+}
+
+type S struct {}
+
+impl Consume::<i32> for S {
+    fn take(self: &Self, x: i32) {
+        let _ = x
+    }
+}
+
+impl Caller for S {
+    type Item = i32;
+    fn go(self: &Self) where Self: Consume::<Self::Item> {
+        self.take(1);
+    }
+}
+
+fn require<U: Caller>() {}
+
+fn main() {}

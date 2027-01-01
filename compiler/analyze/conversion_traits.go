@@ -255,6 +255,10 @@ func (a *Analyzer) registerBuiltinTraitImpl(trait *hir.Trait, selfType types.Typ
 		AssocTypes:  assocTypes,
 		AssocConsts: make(map[string]*hir.Const),
 	}
+	for _, method := range methods {
+		a.markValidationMethod(method)
+	}
+	a.markValidationImpl(impl)
 	a.globalImpls = append(a.globalImpls, impl)
 	if a.pkg != nil {
 		a.pkg.Impls = append(a.pkg.Impls, impl)

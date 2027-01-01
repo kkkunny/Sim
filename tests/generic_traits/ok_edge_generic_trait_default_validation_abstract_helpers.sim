@@ -1,0 +1,29 @@
+// 测试内容：泛型 trait 默认方法体在验证期调用泛型辅助函数（实参含 Self 或 Self::Item）时，辅助函数不泄漏到代码生成
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> {
+    fn run(self: &Self) -> i32 {
+        return helper_self::<Self>()
+    }
+}
+
+fn helper_self<U>() -> i32 {
+    let _: Option::<U> = Option::None
+    return 1
+}
+
+trait Keep<T> {
+    type Item;
+    fn keep(self: &Self, x: Self::Item) -> Self::Item {
+        return helper_item(x)
+    }
+}
+
+fn helper_item<U>(u: U) -> U {
+    return u
+}
+
+fn require1<U: Wrapper::<i32>>() {}
+fn require2<U: Keep::<i32>>() {}
+
+fn main() {}

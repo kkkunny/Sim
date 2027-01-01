@@ -1,0 +1,24 @@
+// 测试内容：const 泛型 impl 参数被方法体内局部变量、闭包参数与模式绑定遮蔽时，不再误判为在目标/约束外被引用
+// 期望：编译并运行成功
+//@ run
+trait Has {
+    type A
+    fn f(self: &Self);
+}
+
+type X struct {}
+
+impl<const N: usize> Has for X {
+    type A = i32
+    fn f(self: &Self) {
+        let N: i32 = 1
+        let _ = N
+        let g = fn(N: i32) -> i32 { return N }
+        let _ = g
+        match (1, 2) {
+            (N, _) => { let _ = N }
+        }
+    }
+}
+
+fn main() {}

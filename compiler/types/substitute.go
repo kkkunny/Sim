@@ -390,16 +390,17 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 		Underlying:  x.Underlying,
 		variant:     x.variant,
 	}
+	underlyingFromRebuilt := false
 	if rebuilt != nil {
 		cp.PackagePath = rebuilt.PackagePath
 		cp.Name = rebuilt.Name
 		cp.TypeArgs = append([]Type(nil), rebuilt.TypeArgs...)
-		if x.variant {
-			// 保留原变体的底层类型；仅当回调显式返回带底层类型的新变体时采用新值。
-			if rebuilt.variant && !isNilType(rebuilt.Underlying) {
-				cp.Underlying = rebuilt.Underlying
-			}
-		} else {
+		// 回调显式提供底层类型时采用它（即使返回的是普通名义类型）；
+		// 仅当回调未提供底层类型时保留原变体的底层类型。
+		if !isNilType(rebuilt.Underlying) {
+			cp.Underlying = rebuilt.Underlying
+			underlyingFromRebuilt = true
+		} else if !x.variant {
 			cp.Underlying = rebuilt.Underlying
 		}
 		cp.variant = rebuilt.variant || x.variant
@@ -416,7 +417,7 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 	s.nominalOrigin[cp] = x
 	s.setMemo(x, cp)
 	underlyingChanged := false
-	if allowUnderlying {
+	if !underlyingFromRebuilt && allowUnderlying {
 		rewritten := s.rewrite(x.Underlying)
 		if rewritten != x.Underlying {
 			cp.Underlying = rewritten

@@ -19,24 +19,30 @@ type instantiationEnv struct {
 	boundTraits map[hir.TraitKey]bool
 	globImpls   []*hir.TraitImpl
 	globMethods []*hir.Method
+
+	validationOnlyDepth int
 }
 
 func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 	env := &instantiationEnv{
-		owner:       a,
-		requester:   requester,
-		resolution:  a.captureTypeResolution(),
-		fn:          a.currentFunction,
-		loops:       a.loops,
-		constMode:   a.constMode,
-		boundTraits: a.boundTraits,
-		globImpls:   a.globalImpls,
-		globMethods: a.globalMethods,
+		owner:               a,
+		requester:           requester,
+		resolution:          a.captureTypeResolution(),
+		fn:                  a.currentFunction,
+		loops:               a.loops,
+		constMode:           a.constMode,
+		boundTraits:         a.boundTraits,
+		globImpls:           a.globalImpls,
+		globMethods:         a.globalMethods,
+		validationOnlyDepth: a.validationOnlyDepth,
 	}
 	a.restoreTypeResolution(typeResolutionState{})
 	a.currentFunction = nil
 	a.loops = nil
 	a.constMode = false
+	if requester != nil && requester.validationOnlyDepth > a.validationOnlyDepth {
+		a.validationOnlyDepth = requester.validationOnlyDepth
+	}
 	if requester != nil && requester != a {
 		env.cross = true
 		a.globalImpls = requester.globalImpls
@@ -58,6 +64,7 @@ func (env *instantiationEnv) restore() {
 	a.loops = env.loops
 	a.constMode = env.constMode
 	a.boundTraits = env.boundTraits
+	a.validationOnlyDepth = env.validationOnlyDepth
 }
 
 func mergeTraitImpls(dst, src []*hir.TraitImpl) []*hir.TraitImpl {

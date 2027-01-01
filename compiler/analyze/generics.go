@@ -560,6 +560,10 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 		owner.genericFnInstances[tmpl] = make(map[string]*hir.Function)
 	}
 	if existing := owner.genericFnInstances[tmpl][key]; existing != nil {
+		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) &&
+			owner.validationOnlyActive[existing] {
+			owner.promoteValidationFunctionGraph(existing)
+		}
 		return existing
 	}
 	for _, active := range tmpl.active {
@@ -2009,6 +2013,14 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 		owner.genericMethodInstances[gm] = make(map[string]*hir.Method)
 	}
 	if existing := owner.genericMethodInstances[gm][key]; existing != nil {
+		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) {
+			if owner.isValidationOnlyMethod(existing) {
+				owner.clearValidationMethodMarker(existing)
+			}
+			if existing.Fn != nil && owner.validationOnlyActive[existing.Fn] {
+				owner.promoteValidationFunctionGraph(existing.Fn)
+			}
+		}
 		return existing
 	}
 	for _, active := range gm.active {
@@ -2088,6 +2100,7 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	owner.symbols.AddFunction(fn)
 	owner.hasNewFunctions = true
 	owner.registerHiddenFunction(fn)
+	owner.markValidationMethod(method)
 	if owner.pkg != nil {
 		owner.pkg.Methods = append(owner.pkg.Methods, method)
 	}

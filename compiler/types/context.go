@@ -269,6 +269,10 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			return mapped
 		}
 		if v.variant {
+			if _, canonical := c.canonicalNominals[v]; !canonical {
+				// 结构副本的 cachedKey 可能来自修改前的原变体；按当前字段重算身份。
+				v.setCachedTypeKey("")
+			}
 			rawKey := Key(v)
 			if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
 				visiting[t] = existing
@@ -593,12 +597,20 @@ func (c *Context) nominalInstance(key NominalKey, args []Type) *Nominal {
 //
 // 变体名义类型（Substitute 生成）的键包含 Underlying；修改其底层类型会改变身份。
 // 若新身份与上下文中已有变体冲突，则保持原值不变，避免破坏驻留映射唯一性。
+// 传入非规范变体副本时先清除可能过期的 cachedKey，并在任何路径结束后把副本
+// 的字段与 cachedKey 同步为规范实例，确保旧键重用后副本仍解析到同一变体。
 func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	if n == nil {
 		return
 	}
 	c.ensure()
 	c.syncPlaceholders()
+	if n.variant {
+		if _, canonical := c.canonicalNominals[n]; !canonical {
+			// 结构副本可能携带旧身份的 cachedKey（或已修改字段），必须按当前字段重算身份。
+			n.setCachedTypeKey("")
+		}
+	}
 	canonical, _ := c.internalize(n, make(map[Type]Type)).(*Nominal)
 	if canonical == nil {
 		canonical = n
@@ -606,13 +618,13 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	if !canonical.variant {
 		canonical.Underlying = underlying
 		if n != canonical {
-			n.Underlying = underlying
+			syncNominalState(n, canonical)
 		}
 		return
 	}
 	if canonical.Underlying == underlying {
 		if n != canonical {
-			n.Underlying = underlying
+			syncNominalState(n, canonical)
 		}
 		return
 	}
@@ -624,12 +636,29 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	if existing, ok := c.nominals[newKey]; ok && existing != nil && existing != canonical && Key(existing) == newKey {
 		canonical.Underlying = oldUnderlying
 		canonical.setCachedTypeKey(oldKey)
+		if n != canonical {
+			syncNominalState(n, canonical)
+		}
 		return
 	}
 	if n != canonical {
-		n.Underlying = underlying
+		syncNominalState(n, canonical)
 	}
 	c.reindexCaches()
+}
+
+// syncNominalState 把非规范副本同步到规范名义实例的身份、底层与缓存键。
+// 仅在副本指针与规范实例不同且调用方持有可写副本时使用；规范实例本身不换指针。
+func syncNominalState(dst, src *Nominal) {
+	if dst == nil || src == nil || dst == src {
+		return
+	}
+	dst.PackagePath = src.PackagePath
+	dst.Name = src.Name
+	dst.TypeArgs = src.TypeArgs
+	dst.Underlying = src.Underlying
+	dst.variant = src.variant
+	dst.cachedKey = src.cachedKey
 }
 
 // NominalInfo 查询名义类型的语义属性。规范实例按指针直接命中；手工副本回退到

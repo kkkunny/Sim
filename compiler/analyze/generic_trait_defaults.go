@@ -6,6 +6,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
@@ -53,6 +54,13 @@ func (a *Analyzer) instantiateConcreteGenericTraitRefs(file *ast.File) {
 		for _, ref := range refs {
 			concrete := true
 			for _, arg := range ref.Args {
+				// Self / Self::Assoc 只在声明处（trait/impl 方法）上下文中可解析，
+				// 预扫描阶段没有该上下文；含 Self 的实参留待真正声明/实例化时解析，
+				// 避免推测实例化产生 invalid-self-context 噪声诊断。
+				if typeExprReferencesSelfContext(arg) {
+					concrete = false
+					break
+				}
 				refsFound := make(map[string]bool)
 				a.scanTypeExprParamReferences(arg, params, refsFound)
 				if len(refsFound) > 0 {
@@ -94,6 +102,51 @@ func (a *Analyzer) instantiateConcreteGenericTraitRefs(file *ast.File) {
 			}
 		}
 	}
+}
+
+// typeExprReferencesSelfContext 报告类型表达式是否引用声明上下文的 `Self` 或 `Self::Assoc`。
+// 这些表达式不能在 trait 引用的推测具体化预扫描中脱离声明上下文解析。
+func typeExprReferencesSelfContext(expr ast.TypeExpr) bool {
+	if expr == nil {
+		return false
+	}
+	found := false
+	isSelfToken := func(tok token.Token) bool {
+		return tok.Kind == token.SelfType || tok.Kind == token.Self
+	}
+	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.TypeDecl{Underlying: expr}}}, ast.Visitor{
+		TypeExpr: func(t ast.TypeExpr) {
+			if found || t == nil {
+				return
+			}
+			switch x := t.(type) {
+			case *ast.TypeName:
+				if isSelfToken(x.Name) {
+					found = true
+				}
+			case *ast.TypePath:
+				if len(x.Segments) > 0 && isSelfToken(x.Segments[0]) {
+					found = true
+				}
+			}
+		},
+		Expr: func(e ast.Expr) {
+			if found || e == nil {
+				return
+			}
+			switch x := e.(type) {
+			case *ast.IdentExpr:
+				if isSelfToken(x.Name) {
+					found = true
+				}
+			case *ast.PathExpr:
+				if len(x.Path) > 0 && isSelfToken(x.Path[0]) {
+					found = true
+				}
+			}
+		},
+	})
+	return found
 }
 
 type defaultValidationTask struct {
@@ -280,11 +333,8 @@ func (a *Analyzer) analyzeDefaultValidationTask(task *defaultValidationTask) boo
 	if a.fnBodyStates[fn] == fnBodyAnalyzing {
 		return false
 	}
-	if a.validationOnlyActive == nil {
-		a.validationOnlyActive = make(map[*hir.Function]bool)
-	}
-	a.validationOnlyActive[fn] = true
-	defer delete(a.validationOnlyActive, fn)
+	restoreValidation := a.enterValidationOnlyContext()
+	defer restoreValidation()
 
 	savedBounds := a.boundTraits
 	if stored := store.traitBounds[task.trait]; stored != nil {

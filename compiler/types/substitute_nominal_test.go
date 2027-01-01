@@ -400,3 +400,61 @@ func TestSetNominalUnderlyingOnVariantIsCollisionSafe(t *testing.T) {
 		t.Fatal("variant keys must remain distinct from declaration nominal key")
 	}
 }
+
+func TestSubstituteRebuildNominalVariantAdoptsPlainCallbackUnderlying(t *testing.T) {
+	ctx := types.NewContext()
+	node := ctx.GenericNominal(types.NominalKey{PackagePath: "pkg", Name: "Box"}, []types.Type{types.SelfType})
+	ctx.SetNominalUnderlying(node, ctx.Tuple([]types.Type{types.SelfType, types.I32}))
+	ctx.SetNominalInfo(node, types.NominalInfo{MustUse: true})
+
+	variant, ok := types.Substitute(ctx, node, replaceSelfWithI32, types.SubstituteOptions{}).(*types.Nominal)
+	if !ok {
+		t.Fatal("expected initial variant")
+	}
+	if len(variant.TypeArgs) != 1 || variant.TypeArgs[0] != types.I32 {
+		t.Fatalf("initial variant args = %v, want [i32]", variant.TypeArgs)
+	}
+	oldUnderlying := variant.Underlying
+	newUnderlying := ctx.Tuple([]types.Type{types.I64, types.BoolType})
+	got, ok := types.Substitute(ctx, variant, func(current types.Type) types.Type {
+		if types.Equal(current, types.I32) {
+			return types.BoolType
+		}
+		return nil
+	}, types.SubstituteOptions{
+		Edges: types.StructuralEdges,
+		RebuildNominal: func(original *types.Nominal, args []types.Type) types.Type {
+			// 回调返回普通（非 variant）名义类型，但显式提供新的底层类型。
+			return &types.Nominal{
+				PackagePath: original.PackagePath,
+				Name:        original.Name,
+				TypeArgs:    args,
+				Underlying:  newUnderlying,
+			}
+		},
+	}).(*types.Nominal)
+	if !ok {
+		t.Fatalf("rebuilt variant = %T, want *types.Nominal", types.Substitute(ctx, variant, func(current types.Type) types.Type { return nil }, types.SubstituteOptions{}))
+	}
+	if got == variant {
+		t.Fatal("rebuilt variant must be distinct from original")
+	}
+	if len(got.TypeArgs) != 1 || got.TypeArgs[0] != types.BoolType {
+		t.Fatalf("rebuilt variant args = %v, want [bool]", got.TypeArgs)
+	}
+	if got.Underlying != newUnderlying {
+		t.Fatalf("rebuilt variant underlying = %v, want callback-provided %v", got.Underlying, newUnderlying)
+	}
+	if got.Underlying == oldUnderlying {
+		t.Fatal("rebuilt variant kept stale original underlying")
+	}
+	if ctx.Canonical(got) != got {
+		t.Fatal("Context.Canonical must preserve rebuilt variant with callback underlying")
+	}
+	if info := ctx.NominalInfo(got); !info.MustUse {
+		t.Fatalf("rebuilt variant metadata = %+v, want original metadata", info)
+	}
+	if variant.Underlying != oldUnderlying || variant.TypeArgs[0] != types.I32 {
+		t.Fatal("rebuilding mutated original variant")
+	}
+}

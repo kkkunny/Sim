@@ -15,10 +15,12 @@ import (
 )
 
 type genericImplStore struct {
-	impls           []*genericImpl
-	probeMode       bool
-	probeTraits     map[hir.TraitKey]*hir.Trait
-	copyProbeTraits map[string]map[hir.TraitKey]bool
+	impls             []*genericImpl
+	probeMode         bool
+	probeTraits       map[hir.TraitKey]*hir.Trait
+	copyProbeTraits   map[string]map[hir.TraitKey]bool
+	validationImpls   map[*hir.TraitImpl]bool
+	validationMethods map[*hir.Method]bool
 }
 
 func (s *genericImplStore) add(gi *genericImpl) {
@@ -467,6 +469,7 @@ type paramRefCollector struct {
 	params    map[string]*ast.TypeParam
 	refs      map[string]bool
 	namespace func([]token.Token) bool
+	scopes    []map[string]bool
 }
 
 func newParamRefCollector(params map[string]*ast.TypeParam, refs map[string]bool, namespace func([]token.Token) bool) *paramRefCollector {
@@ -477,6 +480,56 @@ func newParamRefCollector(params map[string]*ast.TypeParam, refs map[string]bool
 		refs = make(map[string]bool)
 	}
 	return &paramRefCollector{params: params, refs: refs, namespace: namespace}
+}
+
+func (c *paramRefCollector) pushScope() {
+	c.scopes = append(c.scopes, make(map[string]bool))
+}
+
+func (c *paramRefCollector) popScope() {
+	if len(c.scopes) > 0 {
+		c.scopes = c.scopes[:len(c.scopes)-1]
+	}
+}
+
+func (c *paramRefCollector) bindLocal(name string) {
+	if name == "" || name == "_" || len(c.scopes) == 0 {
+		return
+	}
+	c.scopes[len(c.scopes)-1][name] = true
+}
+
+func (c *paramRefCollector) isShadowed(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := len(c.scopes) - 1; i >= 0; i-- {
+		if c.scopes[i][name] {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *paramRefCollector) bindPattern(pattern ast.Pattern) {
+	switch p := pattern.(type) {
+	case *ast.IdentPattern:
+		if p != nil {
+			c.bindLocal(p.Name.Text)
+		}
+	case *ast.TuplePattern:
+		if p != nil {
+			for _, elem := range p.Elems {
+				c.bindPattern(elem)
+			}
+		}
+	case *ast.VariantPattern:
+		if p != nil {
+			for _, arg := range p.Args {
+				c.bindPattern(arg)
+			}
+		}
+	}
 }
 
 func (c *paramRefCollector) isSelfPrefix(tok token.Token) bool {
@@ -527,11 +580,14 @@ func (c *paramRefCollector) visitType(t ast.TypeExpr) {
 func (c *paramRefCollector) visitExpr(e ast.Expr) {
 	switch x := e.(type) {
 	case *ast.IdentExpr:
+		if c.isShadowed(x.Name.Text) {
+			return
+		}
 		if p, ok := c.params[x.Name.Text]; ok && p.IsConst {
 			c.refs[x.Name.Text] = true
 		}
 	case *ast.PathExpr:
-		if len(x.Path) == 0 || c.isSelfPrefix(x.Path[0]) {
+		if len(x.Path) == 0 || c.isSelfPrefix(x.Path[0]) || c.isShadowed(x.Path[0].Text) {
 			return
 		}
 		p, ok := c.params[x.Path[0].Text]
@@ -554,6 +610,10 @@ func (c *paramRefCollector) walkType(expr ast.TypeExpr) {
 	if expr == nil {
 		return
 	}
+	// 类型表达式中的 const 实参在编译期上下文中求值，局部值不遮蔽泛型参数。
+	savedScopes := c.scopes
+	c.scopes = nil
+	defer func() { c.scopes = savedScopes }()
 	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.TypeDecl{Underlying: expr}}}, ast.Visitor{
 		TypeExpr: c.visitType,
 		Expr:     c.visitExpr,
@@ -561,23 +621,209 @@ func (c *paramRefCollector) walkType(expr ast.TypeExpr) {
 }
 
 func (c *paramRefCollector) walkExpr(expr ast.Expr) {
-	if expr == nil {
-		return
-	}
-	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.LetDecl{Value: expr}}}, ast.Visitor{
-		TypeExpr: c.visitType,
-		Expr:     c.visitExpr,
-	})
+	c.walkExprScoped(expr)
 }
 
 func (c *paramRefCollector) walkBlock(body *ast.Block) {
 	if body == nil {
 		return
 	}
-	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.FnDecl{Body: body}}}, ast.Visitor{
-		TypeExpr: c.visitType,
-		Expr:     c.visitExpr,
-	})
+	c.pushScope()
+	defer c.popScope()
+	for _, stmt := range body.Stmts {
+		c.walkStmtScoped(stmt)
+	}
+}
+
+func (c *paramRefCollector) walkFunctionBody(decl *ast.FnDecl) {
+	if decl == nil || decl.Body == nil {
+		return
+	}
+	c.pushScope()
+	for _, param := range decl.Params {
+		if param != nil {
+			c.bindLocal(param.Name.Text)
+		}
+	}
+	c.walkBlock(decl.Body)
+	c.popScope()
+}
+
+func (c *paramRefCollector) walkStmtScoped(stmt ast.Stmt) {
+	switch s := stmt.(type) {
+	case nil:
+		return
+	case *ast.BlockStmt:
+		if s != nil {
+			c.walkBlock(s.Block)
+		}
+	case *ast.LetStmt:
+		if s == nil {
+			return
+		}
+		c.walkType(s.Type)
+		c.walkExprScoped(s.Value)
+		c.bindLocal(s.Name.Text)
+	case *ast.BreakStmt:
+		if s != nil {
+			c.walkExprScoped(s.Value)
+		}
+	case *ast.ContinueStmt:
+	case *ast.ReturnStmt:
+		if s != nil {
+			c.walkExprScoped(s.Value)
+		}
+	case *ast.ExprStmt:
+		if s != nil {
+			c.walkExprScoped(s.Value)
+		}
+	}
+}
+
+func (c *paramRefCollector) walkExprScoped(expr ast.Expr) {
+	if expr == nil {
+		return
+	}
+	c.visitExpr(expr)
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+	case *ast.PathExpr:
+		if e != nil {
+			for _, arg := range e.TypeArgs {
+				c.walkType(arg)
+			}
+		}
+	case *ast.CallExpr:
+		if e != nil {
+			c.walkExprScoped(e.Callee)
+			for _, arg := range e.TypeArgs {
+				c.walkType(arg)
+			}
+			for _, arg := range e.Args {
+				c.walkExprScoped(arg)
+			}
+		}
+	case *ast.AssignExpr:
+		if e != nil {
+			c.walkExprScoped(e.Target)
+			c.walkExprScoped(e.Value)
+		}
+	case *ast.BinaryExpr:
+		if e != nil {
+			c.walkExprScoped(e.Left)
+			c.walkExprScoped(e.Right)
+		}
+	case *ast.UnaryExpr:
+		if e != nil {
+			c.walkExprScoped(e.Operand)
+		}
+	case *ast.ConstExpr:
+		if e != nil {
+			c.walkExprScoped(e.Value)
+		}
+	case *ast.BorrowExpr:
+		if e != nil {
+			c.walkExprScoped(e.Value)
+		}
+	case *ast.DerefExpr:
+		if e != nil {
+			c.walkExprScoped(e.Value)
+		}
+	case *ast.BlockExpr:
+		if e != nil {
+			c.walkBlock(e.Block)
+		}
+	case *ast.IfExpr:
+		if e != nil {
+			c.walkExprScoped(e.Cond)
+			c.walkBlock(e.Then)
+			c.walkExprScoped(e.Else)
+		}
+	case *ast.ForExpr:
+		if e != nil {
+			c.walkExprScoped(e.Cond)
+			c.walkExprScoped(e.Iter)
+			c.pushScope()
+			c.bindLocal(e.Var.Text)
+			c.walkBlock(e.Body)
+			c.popScope()
+		}
+	case *ast.MatchExpr:
+		if e != nil {
+			c.walkExprScoped(e.Scrutinee)
+			for _, arm := range e.Arms {
+				if arm == nil {
+					continue
+				}
+				c.pushScope()
+				c.bindPattern(arm.Pattern)
+				c.walkExprScoped(arm.Value)
+				c.popScope()
+			}
+		}
+	case *ast.FnExpr:
+		if e != nil {
+			for _, param := range e.Params {
+				if param != nil {
+					c.walkType(param.Type)
+				}
+			}
+			c.walkType(e.Result)
+			c.pushScope()
+			for _, param := range e.Params {
+				if param != nil {
+					c.bindLocal(param.Name.Text)
+				}
+			}
+			c.walkBlock(e.Body)
+			c.popScope()
+		}
+	case *ast.CastExpr:
+		if e != nil {
+			c.walkExprScoped(e.Value)
+			c.walkType(e.Type)
+		}
+	case *ast.IndexExpr:
+		if e != nil {
+			c.walkExprScoped(e.Base)
+			c.walkExprScoped(e.Index)
+		}
+	case *ast.ArrayLit:
+		if e != nil {
+			for _, elem := range e.Elems {
+				c.walkExprScoped(elem)
+			}
+		}
+	case *ast.TupleLit:
+		if e != nil {
+			for _, elem := range e.Elems {
+				c.walkExprScoped(elem)
+			}
+		}
+	case *ast.StructLit:
+		if e != nil {
+			for _, arg := range e.TypeArgs {
+				c.walkType(arg)
+			}
+			for _, field := range e.Fields {
+				if field != nil {
+					c.walkExprScoped(field.Value)
+				}
+			}
+		}
+	case *ast.FieldExpr:
+		if e != nil {
+			c.walkExprScoped(e.Base)
+		}
+	case *ast.GroupExpr:
+		if e != nil {
+			c.walkExprScoped(e.Value)
+		}
+	case *ast.TryExpr:
+		if e != nil {
+			c.walkExprScoped(e.Value)
+		}
+	}
 }
 
 func scanTypeExprParamReferences(expr ast.TypeExpr, params map[string]*ast.TypeParam, refs map[string]bool) {
@@ -818,7 +1064,7 @@ func (a *Analyzer) collectImplOutsideParamRefs(decl *ast.ImplDecl) map[string]bo
 				}
 			}
 			c.walkType(it.Decl.Result)
-			c.walkBlock(it.Decl.Body)
+			c.walkFunctionBody(it.Decl)
 		case *ast.ImplAssocType:
 			if it != nil {
 				c.walkType(it.Value)
@@ -1725,6 +1971,22 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		owner.genericImplInstances[gi] = make(map[string]*hir.TraitImpl)
 	}
 	if existing := owner.genericImplInstances[gi][key]; existing != nil {
+		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) {
+			if owner.isValidationOnlyImpl(existing) {
+				owner.clearValidationImplMarker(existing)
+			}
+			for _, method := range existing.Methods {
+				if method == nil {
+					continue
+				}
+				if owner.isValidationOnlyMethod(method) {
+					owner.clearValidationMethodMarker(method)
+				}
+				if method.Fn != nil && owner.validationOnlyActive[method.Fn] {
+					owner.promoteValidationFunctionGraph(method.Fn)
+				}
+			}
+		}
 		return existing
 	}
 	probeArgs := false
@@ -1775,6 +2037,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		AssocTypes:  make(map[string]types.Type),
 		AssocConsts: make(map[string]*hir.Const),
 	}
+	owner.markValidationImpl(impl)
 	if trait != nil {
 		impl.Trait = trait.Key()
 	}
@@ -1864,6 +2127,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				Receiver: receiver, Inherent: true, PackagePath: owner.packagePath,
 			}
 			impl.Methods[nameTok.Text] = method
+			owner.markValidationMethod(method)
 			owner.registerHiddenFunction(fn)
 			if owner.pkg != nil {
 				owner.pkg.Methods = append(owner.pkg.Methods, method)
@@ -2002,6 +2266,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				Trait: trait.Key(), Receiver: receiver, PackagePath: owner.packagePath,
 			}
 			impl.Methods[nameTok.Text] = method
+			owner.markValidationMethod(method)
 			owner.registerHiddenFunction(fn)
 			if owner.pkg != nil {
 				owner.pkg.Methods = append(owner.pkg.Methods, method)
@@ -2097,6 +2362,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			Trait: trait.Key(), Receiver: receiver, PackagePath: owner.packagePath,
 		}
 		impl.Methods[tm.Fn.Name] = method
+		owner.markValidationMethod(method)
 		owner.registerHiddenFunction(fn)
 		if owner.pkg != nil {
 			owner.pkg.Methods = append(owner.pkg.Methods, method)
@@ -2524,20 +2790,6 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 	return probes, synthetic
 }
 
-func typeReferencesAssocProbe(t types.Type) bool {
-	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
-		n, ok := current.(*types.Nominal)
-		return ok && n != nil && n.PackagePath == implAssocProbePackagePath
-	})
-}
-
-func typeReferencesCopyProbe(t types.Type) bool {
-	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
-		n, ok := current.(*types.Nominal)
-		return ok && n != nil && n.PackagePath == copyProbePackagePath
-	})
-}
-
 func typeReferencesSyntheticProbe(t types.Type) bool {
 	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
 		n, ok := current.(*types.Nominal)
@@ -2559,10 +2811,10 @@ func (a *Analyzer) removeSyntheticTraitImpls(impls []*hir.TraitImpl) {
 		if drop[impl] {
 			return true
 		}
-		if strings.Contains(impl.Trait.TypeArgs, implAssocProbePackagePath) {
+		if keyReferencesSyntheticProbe(impl.Trait.TypeArgs) {
 			return true
 		}
-		return typeReferencesAssocProbe(impl.SelfType)
+		return typeReferencesSyntheticProbe(impl.SelfType)
 	}
 	filtered := a.globalImpls[:0]
 	for _, impl := range a.globalImpls {

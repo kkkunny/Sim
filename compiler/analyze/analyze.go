@@ -56,6 +56,7 @@ type analyzerState struct {
 	validationFunctions     []*hir.Function
 	validationFunctionSeen  map[*hir.Function]bool
 	validationOnlyActive    map[*hir.Function]bool
+	validationOnlyDepth     int
 	zeroFunctions           map[types.Type]*hir.Function
 	hiddenCounter           int
 	closureParents          map[*hir.Function]*hir.Function
@@ -233,6 +234,7 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.validationFunctions = nil
 	a.validationFunctionSeen = make(map[*hir.Function]bool)
 	a.validationOnlyActive = make(map[*hir.Function]bool)
+	a.validationOnlyDepth = 0
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
 	a.hiddenCounter = 0
 	a.closureParents = make(map[*hir.Function]*hir.Function)
@@ -649,6 +651,10 @@ func (a *Analyzer) runFinalPasses(pkg *hir.Package) {
 }
 
 func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {
+	if fn != nil && a.validationOnlyDepth == 0 && a.validationOnlyActive[fn] {
+		restoreValidation := a.enterValidationOnlyContext()
+		defer restoreValidation()
+	}
 	a.markCompileTimeFunction(fn)
 	if fn != nil && fn.CompileTimeOnly {
 		a.compileTimeDepth++

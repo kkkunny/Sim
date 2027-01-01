@@ -97,6 +97,8 @@ type Nominal struct {
 	// variant 标记由 Substitute 在重写底层类型后生成的规范变体：它与同身份
 	// 原始名义类型共享包路径、名字与类型实参，但键与相等性同时包含底层类型，
 	// 因而在 Context 中可以独立驻留且不会被普通名义查找折叠回旧实例。
+	// 变体的底层类型变更必须经由 Context.SetNominalUnderlying，由其维护唯一
+	// 规范索引并刷新缓存键；结构副本上的 cachedKey 不可作为规范身份使用。
 	variant bool
 }
 
