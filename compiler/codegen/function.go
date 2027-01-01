@@ -193,7 +193,7 @@ func (g *functionGenerator) emitTerm(term lir.Terminator) error {
 			g.builder.Ret(v)
 			return nil
 		}
-		if !hasValue || types.Equal(g.resultType, types.UnitType) {
+		if !hasValue || isUnitType(g.resultType) {
 			g.builder.RetVoid()
 			return nil
 		}
@@ -265,7 +265,7 @@ func (g *functionGenerator) emitCall(call *lir.Call) error {
 		}
 		args[i] = v
 	}
-	if types.Equal(functionResult(target), types.UnitType) {
+	if isUnitType(functionResult(target)) {
 		g.builder.Call[llvm.VoidT](targetLLVM, args, "")
 		return nil
 	}
@@ -384,7 +384,7 @@ func (g *functionGenerator) emitCallRaw(call *lir.CallRaw) error {
 }
 
 func isUnitType(t types.Type) bool {
-	return t == nil || types.Equal(t, types.UnitType)
+	return t == nil || types.Equal(t, types.UnitType) || types.IsNever(t)
 }
 
 func (g *functionGenerator) branchOnTrap(cond llvm.ValueRef[llvm.IntT]) error {

@@ -916,6 +916,193 @@ func TestVerifyDropGlues(t *testing.T) {
 	}
 }
 
+func TestVerifyValidatesDropTypesAgainstDropGlues(t *testing.T) {
+	newProgram := func(dropTypes map[string]bool, withGlue bool) *lir.Program {
+		tctx := types.NewContext()
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		funcs := []*lir.Function{mainFn}
+		program := &lir.Program{
+			Types:     tctx,
+			Packages:  []*lir.Package{{Path: "", Functions: funcs}},
+			Main:      mainFn,
+			DropTypes: dropTypes,
+		}
+		if withGlue {
+			glue := &lir.Function{
+				Symbol: symbol.Key{Name: "$glue"},
+				Result: types.UnitType,
+				Locals: []lir.Local{{ID: 0, Name: "p", Type: &types.Ptr{Elem: types.I32}}},
+				Params: []lir.LocalID{0},
+				Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+			}
+			program.Packages[0].Functions = append(program.Packages[0].Functions, glue)
+			program.DropGlues = map[string]symbol.Key{types.Key(types.I32): glue.Symbol}
+		}
+		return program
+	}
+
+	valid := newProgram(map[string]bool{types.Key(types.I32): true}, true)
+	if err := lir.Verify(valid); err != nil {
+		t.Fatalf("Verify valid DropTypes: %v", err)
+	}
+
+	cases := []struct {
+		name      string
+		program   *lir.Program
+		wantError string
+	}{
+		{
+			name:      "empty key",
+			program:   newProgram(map[string]bool{"": true}, true),
+			wantError: "drop types entry has an empty type key",
+		},
+		{
+			name:      "missing drop glue",
+			program:   newProgram(map[string]bool{types.Key(types.I32): true}, false),
+			wantError: "has no matching drop glue",
+		},
+		{
+			name:      "false entry still validated",
+			program:   newProgram(map[string]bool{types.Key(types.BoolType): false}, true),
+			wantError: "has no matching drop glue",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := lir.Verify(tc.program)
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("Verify error = %v, want containing %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestVerifyRejectsNilTypeChildren(t *testing.T) {
+	buildProgram := func(typ types.Type) *lir.Program {
+		fn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: typ}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		return &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{fn}}},
+			Main:     fn,
+		}
+	}
+
+	tests := []struct {
+		name      string
+		typ       func(*types.Context) types.Type
+		wantError string
+	}{
+		{
+			name: "tuple element",
+			typ: func(*types.Context) types.Type {
+				return &types.Tuple{Elems: []types.Type{types.I32, nil}}
+			},
+			wantError: "tuple element 1 has nil type",
+		},
+		{
+			name: "struct field",
+			typ: func(ctx *types.Context) types.Type {
+				nominal := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "BadStruct"})
+				ctx.SetNominalUnderlying(nominal, ctx.NewStruct("main", []types.StructField{
+					{Name: "ok", Type: types.I32},
+					{Name: "bad", Type: nil},
+				}))
+				return nominal
+			},
+			wantError: "struct field \"bad\" has nil type",
+		},
+		{
+			name: "reference element",
+			typ: func(*types.Context) types.Type {
+				return &types.Ref{Elem: nil}
+			},
+			wantError: "reference element type is nil",
+		},
+		{
+			name: "function parameter",
+			typ: func(*types.Context) types.Type {
+				return &types.Function{Params: []types.Type{types.I32, nil}, Result: types.UnitType}
+			},
+			wantError: "function parameter 1 has nil type",
+		},
+		{
+			name: "function result",
+			typ: func(*types.Context) types.Type {
+				return &types.Function{Result: nil}
+			},
+			wantError: "function result type is nil",
+		},
+		{
+			name: "nominal type argument",
+			typ: func(*types.Context) types.Type {
+				return &types.Nominal{
+					PackagePath: "main",
+					Name:        "BadArg",
+					TypeArgs:    []types.Type{types.I32, nil},
+					Underlying:  types.I32,
+				}
+			},
+			wantError: "nominal type argument 1 is nil",
+		},
+		{
+			name: "array element",
+			typ: func(*types.Context) types.Type {
+				return &types.Array{Length: 2, Elem: nil}
+			},
+			wantError: "array element has nil type",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := types.NewContext()
+			program := buildProgram(tc.typ(ctx))
+			program.Types = ctx
+			err := lir.Verify(program)
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("Verify error = %v, want containing %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestVerifyAllowsNilPtrElemAndUnitEnumVariant(t *testing.T) {
+	tctx := types.NewContext()
+	enumType := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "E"})
+	tctx.SetNominalUnderlying(enumType, &types.Enum{
+		TagBits: 8,
+		Variants: []types.EnumVariant{
+			{Name: "Unit", Discriminant: 0},
+			{Name: "Payload", Discriminant: 1, Type: types.I32},
+		},
+	})
+	fn := &lir.Function{
+		Symbol: symbol.Key{Name: "main"},
+		Result: types.UnitType,
+		Locals: []lir.Local{
+			{ID: 0, Name: "raw", Type: &types.Ptr{}},
+			{ID: 1, Name: "e", Type: enumType},
+		},
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	program := &lir.Program{
+		Types:    tctx,
+		Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{fn}}},
+		Main:     fn,
+	}
+	if err := lir.Verify(program); err != nil {
+		t.Fatalf("Verify allowed nil children: %v", err)
+	}
+}
+
 func TestVerifyRejectsEmptyDropGlueKey(t *testing.T) {
 	mainFn := &lir.Function{
 		Symbol: symbol.Key{Name: "main"},

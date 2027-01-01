@@ -1,0 +1,93 @@
+// 测试内容：match 借用的字段、解引用与运行时下标位置时直接读取 place，不创建拥有所有权的副本导致重复 Drop
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+type Maybe enum {
+    None,
+    Full: Guard,
+}
+
+type Holder struct {
+    name: str,
+}
+
+type GuardHolder struct {
+    msg: Maybe,
+}
+
+type ManyNames struct {
+    names: [2]str,
+}
+
+fn inspect_field(h: &Holder) -> i32 {
+    return match h.name {
+        "zz" => 1,
+        _ => 0,
+    }
+}
+
+fn inspect_deref(h: &Holder) -> i32 {
+    return match (*h).name {
+        "zz" => 1,
+        _ => 0,
+    }
+}
+
+fn inspect_wildcard(h: &Holder) -> i32 {
+    return match h.name {
+        _ => 0,
+    }
+}
+
+fn inspect_runtime_index(h: &ManyNames, i: usize) -> i32 {
+    return match h.names[i] {
+        "zz" => 1,
+        _ => 0,
+    }
+}
+
+fn inspect_borrowed_enum(h: &GuardHolder) -> i32 {
+    return match h.msg {
+        Maybe::None => 0,
+        Maybe::Full(_) => 1,
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    {
+        let h = Holder { name: "a" + "b" }
+        let v: i32 = inspect_field(&h)
+        let w: i32 = inspect_deref(&h)
+        let wc: i32 = inspect_wildcard(&h)
+        let a = ManyNames { names: ["a" + "b", "c" + "d"] }
+        let i: usize = 0
+        let x: i32 = inspect_runtime_index(&a, i)
+        check(v == 0 && w == 0 && wc == 0 && x == 0)
+    }
+    {
+        let g = GuardHolder { msg: Maybe::Full(Guard { id: 1 }) }
+        let v: i32 = inspect_borrowed_enum(&g)
+        check(v == 1 && DROPS == 0)
+    }
+    check(DROPS == 1)
+    {}
+}

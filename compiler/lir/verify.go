@@ -86,38 +86,50 @@ func Verify(program *Program) error {
 }
 
 func verifyDropGlues(program *Program, funcs map[symbol.Key]*Function) error {
-	if len(program.DropGlues) == 0 {
-		return nil
+	if len(program.DropGlues) > 0 {
+		keys := make([]string, 0, len(program.DropGlues))
+		for key := range program.DropGlues {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if key == "" {
+				return fmt.Errorf("drop glue entry has an empty type key")
+			}
+			sym := program.DropGlues[key]
+			if sym.IsZero() {
+				return fmt.Errorf("drop glue for type key %q has an empty symbol", key)
+			}
+			fn, ok := funcs[sym]
+			if !ok || fn == nil {
+				return fmt.Errorf("drop glue for type key %q references missing function %s", key, sym)
+			}
+			if len(fn.Params) != 1 {
+				return fmt.Errorf("drop glue %s must have exactly one parameter, found %d", sym, len(fn.Params))
+			}
+			if !types.Equal(fn.ResultType(), types.UnitType) {
+				return fmt.Errorf("drop glue %s must return unit, found %s", sym, fn.ResultType())
+			}
+			paramType, ok := fn.LocalType(fn.Params[0]).(*types.Ptr)
+			if !ok || paramType == nil || paramType.Elem == nil {
+				return fmt.Errorf("drop glue %s parameter must be a typed pointer", sym)
+			}
+			if got := types.Key(paramType.Elem); got != key {
+				return fmt.Errorf("drop glue %s parameter element type does not match registered type key %q", sym, key)
+			}
+		}
 	}
-	keys := make([]string, 0, len(program.DropGlues))
-	for key := range program.DropGlues {
-		keys = append(keys, key)
+	dropKeys := make([]string, 0, len(program.DropTypes))
+	for key := range program.DropTypes {
+		dropKeys = append(dropKeys, key)
 	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	sort.Strings(dropKeys)
+	for _, key := range dropKeys {
 		if key == "" {
-			return fmt.Errorf("drop glue entry has an empty type key")
+			return fmt.Errorf("drop types entry has an empty type key")
 		}
-		sym := program.DropGlues[key]
-		if sym.IsZero() {
-			return fmt.Errorf("drop glue for type key %q has an empty symbol", key)
-		}
-		fn, ok := funcs[sym]
-		if !ok || fn == nil {
-			return fmt.Errorf("drop glue for type key %q references missing function %s", key, sym)
-		}
-		if len(fn.Params) != 1 {
-			return fmt.Errorf("drop glue %s must have exactly one parameter, found %d", sym, len(fn.Params))
-		}
-		if !types.Equal(fn.ResultType(), types.UnitType) {
-			return fmt.Errorf("drop glue %s must return unit, found %s", sym, fn.ResultType())
-		}
-		paramType, ok := fn.LocalType(fn.Params[0]).(*types.Ptr)
-		if !ok || paramType == nil || paramType.Elem == nil {
-			return fmt.Errorf("drop glue %s parameter must be a typed pointer", sym)
-		}
-		if got := types.Key(paramType.Elem); got != key {
-			return fmt.Errorf("drop glue %s parameter element type does not match registered type key %q", sym, key)
+		if _, ok := program.DropGlues[key]; !ok {
+			return fmt.Errorf("drop types entry %q has no matching drop glue", key)
 		}
 	}
 	return nil
@@ -131,8 +143,98 @@ func verifyTypeAllowUnit(tctx *types.Context, t types.Type) error {
 	return verifyTypeWithAllowUnit(tctx, t, true)
 }
 
-func verifyTypeWithAllowUnit(tctx *types.Context, t types.Type, allowUnit bool) error {
+func isNilLIRType(t types.Type) bool {
 	if t == nil {
+		return true
+	}
+	switch t := t.(type) {
+	case types.Bool, types.Int, types.Float, types.Str, types.Unit, types.Never, types.MetaType, types.Self:
+		return false
+	case *types.Nominal:
+		return t == nil
+	case *types.Tuple:
+		return t == nil
+	case *types.Array:
+		return t == nil
+	case *types.ArrayPattern:
+		return t == nil
+	case *types.Struct:
+		return t == nil
+	case *types.Enum:
+		return t == nil
+	case *types.Ref:
+		return t == nil
+	case *types.Ptr:
+		return t == nil
+	case *types.Projection:
+		return t == nil
+	case *types.Function:
+		return t == nil
+	case *types.ConstArg:
+		return t == nil
+	default:
+		return false
+	}
+}
+
+func verifyTypeChildrenNonNil(t types.Type) error {
+	switch t := t.(type) {
+	case *types.Nominal:
+		for i, arg := range t.TypeArgs {
+			if isNilLIRType(arg) {
+				return fmt.Errorf("nominal type argument %d is nil", i)
+			}
+		}
+	case *types.Tuple:
+		for i, elem := range t.Elems {
+			if isNilLIRType(elem) {
+				return fmt.Errorf("tuple element %d has nil type", i)
+			}
+		}
+	case *types.Array:
+		if isNilLIRType(t.Elem) {
+			return fmt.Errorf("array element has nil type")
+		}
+	case *types.ArrayPattern:
+		if isNilLIRType(t.LengthType) {
+			return fmt.Errorf("array pattern length type is nil")
+		}
+		if isNilLIRType(t.Elem) {
+			return fmt.Errorf("array pattern element has nil type")
+		}
+	case *types.Struct:
+		for i, field := range t.Fields {
+			if isNilLIRType(field.Type) {
+				name := field.Name
+				if name == "" {
+					name = fmt.Sprintf("#%d", i)
+				}
+				return fmt.Errorf("struct field %q has nil type", name)
+			}
+		}
+	case *types.Ref:
+		if isNilLIRType(t.Elem) {
+			return fmt.Errorf("reference element type is nil")
+		}
+	case *types.Function:
+		for i, param := range t.Params {
+			if isNilLIRType(param) {
+				return fmt.Errorf("function parameter %d has nil type", i)
+			}
+		}
+		if isNilLIRType(t.Result) {
+			return fmt.Errorf("function result type is nil")
+		}
+	case *types.ConstArg:
+		if isNilLIRType(t.ValueType) {
+			return fmt.Errorf("const argument value type is nil")
+		}
+	}
+	return nil
+}
+
+func verifyTypeWithAllowUnit(tctx *types.Context, t types.Type, allowUnit bool) error {
+	if isNilLIRType(t) {
 		return fmt.Errorf("nil type")
 	}
 	var err error
@@ -155,6 +257,9 @@ func verifyTypeWithAllowUnit(tctx *types.Context, t types.Type, allowUnit bool) 
 				}
 			}
 			allowByNode[typ] = allowed
+			if err = verifyTypeChildrenNonNil(typ); err != nil {
+				return types.WalkStop
+			}
 			if types.Equal(typ, types.UnitType) || types.IsNever(typ) {
 				if allowed {
 					return types.WalkSkipChildren

@@ -1,0 +1,48 @@
+// 测试内容：match 部分移动 enum 负载后，分支体内未绑定值保持存活，清理阶段先 Drop 绑定再按字段顺序 Drop 残余
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+let mut SEQ: i32 = 0
+
+type Guard struct {
+    id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+        SEQ = SEQ * 10 + self.id
+    }
+}
+
+type Maybe enum {
+    None,
+    Some: (Guard, Guard),
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    {
+        let m = Maybe::Some((Guard { id: 1 }, Guard { id: 2 }))
+        let v: i32 = match m {
+            Maybe::None => 0,
+            Maybe::Some((_, g)) => {
+                let drops: i32 = DROPS
+                let seq: i32 = SEQ
+                check(drops == 0 && seq == 0)
+                g.id
+            }
+        }
+        let drops: i32 = DROPS
+        let seq: i32 = SEQ
+        check(v == 2 && drops == 2 && seq == 21)
+    }
+    {}
+}

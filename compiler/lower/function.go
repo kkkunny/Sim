@@ -10,7 +10,8 @@ import (
 )
 
 type scope struct {
-	locals []*hir.Local
+	locals    []*hir.Local
+	residuals []residualDrop
 }
 
 type loopContext struct {
@@ -206,6 +207,15 @@ func (f *funcLowerer) emitScopeDrops(sc *scope) {
 			return
 		}
 		f.dropLocal(sc.locals[i])
+	}
+	for _, residual := range sc.residuals {
+		if f.terminated {
+			return
+		}
+		if residual.typ == nil || f.l.tctx.IsCopy(residual.typ) || !f.l.needsDrop(residual.typ) {
+			continue
+		}
+		f.emitDropGlueCall(residual.typ, residual.place, residual.pos)
 	}
 }
 

@@ -113,6 +113,8 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 		abiPlans:           make(map[symbol.Key]*abiCallPlan),
 		abiThunks:          make(map[symbol.Key]ir.Function),
 		abiWrappers:        make(map[string]ir.Function),
+		abiCallbackTargets: collectABICallbackTargets(program),
+		abiOwnsPredicates:  make(map[string]abiOwnsPredicate),
 		stringLiterals:     make(map[string]llvm.Value[llvm.PtrT]),
 		cStringLiterals:    make(map[string]llvm.Value[llvm.PtrT]),
 	}
@@ -249,6 +251,9 @@ type sharedCodegen struct {
 	abiWrappers               map[string]ir.Function
 	pendingABIWrappers        []abiWrapperJob
 	abiWrapperCounter         int
+	abiCallbackTargets        map[symbol.Key]bool
+	abiOwnsPredicates         map[string]abiOwnsPredicate
+	abiOwnsCounter            int
 	abiCallbackEnvDrop        ir.Function
 	hasABICallbackEnvDrop     bool
 	pendingABICallbackEnvDrop bool
@@ -446,7 +451,7 @@ func (s *sharedCodegen) emitAdapter(job adapterJob) error {
 	for i := range job.target.Params {
 		args[i] = job.adapter.Param(uint(i + 1)).Dyn()
 	}
-	if types.Equal(functionResult(job.target), types.UnitType) {
+	if isUnitType(functionResult(job.target)) {
 		s.builder.Call[llvm.VoidT](job.targetLLVM, args, "")
 		s.builder.RetVoid()
 		return nil

@@ -31,17 +31,12 @@ func (s *matchSource) clearedCopy() *matchSource {
 	return &copied
 }
 
-func isOwnedPlaceExpr(expr hir.Expr) bool {
-	if expr == nil {
-		return false
-	}
+func isMatchPlaceExpr(expr hir.Expr) bool {
 	switch e := expr.(type) {
 	case *hir.LocalRef:
 		return e.Local != nil
-	case *hir.FieldExpr:
-		return !e.AutoDeref && isOwnedPlaceExpr(e.Base)
-	case *hir.IndexExpr:
-		return isOwnedPlaceExpr(e.Base)
+	case *hir.GlobalRef, *hir.CaptureRef, *hir.FieldExpr, *hir.IndexExpr, *hir.DerefExpr:
+		return true
 	default:
 		return false
 	}
@@ -127,14 +122,10 @@ func (f *funcLowerer) commitMatchArm(commit *matchCommit) {
 	for _, src := range commit.clears {
 		f.clearMatchSource(src)
 	}
-	for _, residual := range commit.residuals {
-		if f.terminated {
-			return
-		}
-		if residual.typ == nil || f.l.tctx.IsCopy(residual.typ) || !f.l.needsDrop(residual.typ) {
-			continue
-		}
-		f.emitDropGlueCall(residual.typ, residual.place, residual.pos)
+	if len(commit.residuals) > 0 {
+		// 未绑定子值在分支作用域清理阶段析构，而不是在分支体执行前提前 Drop；
+		// 这样分支体可观察到这些值仍存活，且 trap/提前终止路径不会错误触发 Drop。
+		f.currentScope().residuals = append(f.currentScope().residuals, commit.residuals...)
 	}
 }
 
@@ -195,10 +186,10 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 	var basePlace lir.Place
 	var source *matchSource
 	var tempLocal *hir.Local
-	if isOwnedPlaceExpr(e.Scrutinee) {
+	if isMatchPlaceExpr(e.Scrutinee) {
 		place, _, ok := f.lowerPlace(e.Scrutinee)
 		if !ok {
-			f.fail("owned match scrutinee is not a place")
+			f.fail("match place scrutinee is not a place")
 		}
 		if f.terminated {
 			f.popScope()

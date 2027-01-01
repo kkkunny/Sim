@@ -792,10 +792,58 @@ func (f *funcLowerer) clearPlaceDrop(place lir.Place) {
 
 func (f *funcLowerer) initPlaceDrop(place lir.Place) {
 	if root, steps, ok := f.placeDropRoot(place); ok {
-		if node, indices := findDropNode(root, steps); node != nil {
-			f.setNodeFlagsAt(node, true, indices)
+		f.initNodePath(root, steps, nil)
+	}
+}
+
+// initNodePath 初始化路径终点子树，并沿路径重新使能祖先自身的 Drop 状态标志，
+// 使整体移动后逐字段重新初始化能够恢复父类型的自定义 Drop。
+func (f *funcLowerer) initNodePath(node *dropNode, steps []dropStep, indices []dropIndex) bool {
+	if node == nil || f.terminated {
+		return false
+	}
+	if len(steps) == 0 {
+		f.setNodeFlagsAt(node, true, indices)
+		return true
+	}
+	step := steps[0]
+	found := false
+	if node.array != nil && step.kind == dropPathArray {
+		idx := dropIndex{value: step.index}
+		if step.dynamic {
+			idx = dropIndex{local: step.indexLocal, dynamic: true}
+		}
+		if f.initNodePath(node.array.elem, steps[1:], appendDropIndex(indices, idx)) {
+			found = true
+		}
+	} else {
+		for _, child := range node.children {
+			if child.transparent {
+				if f.initNodePath(child.node, steps, indices) {
+					found = true
+					break
+				}
+				continue
+			}
+			if child.step.kind == step.kind && child.step.index == step.index {
+				if f.initNodePath(child.node, steps[1:], indices) {
+					found = true
+				}
+				break
+			}
 		}
 	}
+	if !found {
+		return false
+	}
+	if node.hasFlag && !f.terminated {
+		flagPlace := f.dropFlagPlace(node.flag, indices)
+		f.assign(flagPlace, &lir.Use{
+			Pos:   f.hirFn.Pos,
+			Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: true}, types.BoolType),
+		}, f.hirFn.Pos)
+	}
+	return true
 }
 
 func (f *funcLowerer) dropPlaceOld(place lir.Place, typ types.Type, pos reader.Position) {

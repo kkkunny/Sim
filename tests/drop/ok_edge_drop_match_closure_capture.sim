@@ -1,0 +1,114 @@
+// 测试内容：闭包共享/可变/复制/移动捕获的 place 作为 match  scrutinee 时直接匹配，不产生拥有副本重复 Drop
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+type Msg enum {
+    None,
+    Full: Guard,
+}
+
+type Holder struct {
+    mut name: str,
+    mut n: i32,
+    mut msg: Msg,
+}
+
+fn inspect_shared() -> i32 {
+    let h = Holder { name: "a" + "b", n: 1, msg: Msg::Full(Guard { id: 1 }) }
+    let f = fn() -> i32 {
+        let a: i32 = match *(&h.name) {
+            "zz" => 1,
+            _ => 0,
+        }
+        let b: i32 = match *(&h.msg) {
+            Msg::None => 0,
+            Msg::Full(_) => 1,
+        }
+        return a + b
+    }
+    return f()
+}
+
+fn inspect_mut() -> i32 {
+    let mut h = Holder { name: "a" + "b", n: 1, msg: Msg::Full(Guard { id: 2 }) }
+    let f = fn() -> i32 {
+        h.n = h.n + 1
+        let a: i32 = match *(&h.name) {
+            "zz" => 1,
+            _ => 0,
+        }
+        let b: i32 = match *(&h.msg) {
+            Msg::None => 0,
+            Msg::Full(_) => 1,
+        }
+        return a + b
+    }
+    return f()
+}
+
+fn inspect_ref() -> i32 {
+    let h = Holder { name: "a" + "b", n: 1, msg: Msg::Full(Guard { id: 3 }) }
+    let r: &Holder = &h
+    let f = fn() -> i32 {
+        let a: i32 = match r.name {
+            "zz" => 1,
+            _ => 0,
+        }
+        let b: i32 = match r.msg {
+            Msg::None => 0,
+            Msg::Full(_) => 1,
+        }
+        return a + b
+    }
+    return f()
+}
+
+fn make_move() -> () -> i32 {
+    let h = Holder { name: "a" + "b", n: 1, msg: Msg::Full(Guard { id: 4 }) }
+    return fn() -> i32 {
+        let a: i32 = match h.name {
+            "zz" => 1,
+            _ => 0,
+        }
+        let b: i32 = match h.msg {
+            Msg::None => 0,
+            Msg::Full(_) => 1,
+        }
+        return a + b
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    let a: i32 = inspect_shared()
+    check(a == 1 && DROPS == 1)
+    let b: i32 = inspect_mut()
+    check(b == 1 && DROPS == 2)
+    let c: i32 = inspect_ref()
+    check(c == 1 && DROPS == 3)
+    {
+        let f = make_move()
+        let d: i32 = f()
+        check(d == 1 && DROPS == 3)
+    }
+    check(DROPS == 4)
+    {}
+}

@@ -250,7 +250,7 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 				rp.llvmType = ctx.Struct(pieceTypes, false)
 			}
 		}
-	} else if types.Equal(result, types.UnitType) {
+	} else if isUnitType(result) {
 		rp.kind = abiValueVoid
 		rp.llvmType = ctx.Void()
 	} else {

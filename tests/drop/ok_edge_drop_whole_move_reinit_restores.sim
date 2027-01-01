@@ -1,0 +1,67 @@
+// 测试内容：整体移动清空父 Drop 状态后，逐字段重新初始化恢复父自定义 Drop；部分重初始化跳过父 Drop；随后整体重赋值正确释放旧值
+// 期望：编译并运行成功
+//@ run
+let mut CHILD: i32 = 0
+let mut OUTER: i32 = 0
+
+type G struct {
+    mut id: i32,
+}
+
+impl Drop for G {
+    fn drop(self: &mut Self) {
+        CHILD = CHILD + 1
+    }
+}
+
+type Outer struct {
+    mut a: G,
+    mut b: G,
+}
+
+impl Drop for Outer {
+    fn drop(self: &mut Self) {
+        OUTER = OUTER + 1
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    {
+        let mut outer = Outer { a: G { id: 1 }, b: G { id: 2 } }
+        let whole = outer
+        let seen: i32 = whole.a.id + whole.b.id
+        let _ = seen
+        outer.a = G { id: 3 }
+        outer.b = G { id: 4 }
+    }
+    check(OUTER == 2 && CHILD == 4)
+
+    {
+        let mut outer = Outer { a: G { id: 1 }, b: G { id: 2 } }
+        let whole = outer
+        let seen: i32 = whole.a.id + whole.b.id
+        let _ = seen
+        outer.a = G { id: 3 }
+    }
+    check(OUTER == 3 && CHILD == 7)
+
+    {
+        let mut outer = Outer { a: G { id: 1 }, b: G { id: 2 } }
+        let whole = outer
+        let seen: i32 = whole.a.id + whole.b.id
+        let _ = seen
+        outer.a = G { id: 3 }
+        outer.b = G { id: 4 }
+        outer = Outer { a: G { id: 5 }, b: G { id: 6 } }
+    }
+    check(OUTER == 6 && CHILD == 13)
+    {}
+}

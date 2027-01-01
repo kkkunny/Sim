@@ -1,0 +1,35 @@
+// 测试内容：分支体内确定性 trap 时不执行 match 残余值的 Drop（若提前 Drop 会触发不同的 panic 消息）
+// 期望：编译成功并以 SIGILL trap 终止
+//@ trap
+type Guard struct {
+    mut trap: bool,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        if self.trap {
+            panic("residual dropped")
+        }
+    }
+}
+
+type Maybe enum {
+    None,
+    Some: (Guard, Guard),
+}
+
+fn main() {
+    let m = Maybe::Some((Guard { trap: false }, Guard { trap: true }))
+    let v: i32 = match m {
+        Maybe::None => 0,
+        Maybe::Some((_, g)) => {
+            let alive: bool = g.trap
+            let _ = alive
+            let bad: i32 = 1 / 0
+            let _ = bad
+            1
+        }
+    }
+    let _ = v
+    {}
+}

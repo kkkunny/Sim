@@ -7,6 +7,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/mangle"
+	"github.com/kkkunny/Sim/compiler/symbol"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
@@ -73,7 +74,7 @@ func (s *sharedCodegen) emitABIThunk(job abiThunkJob) error {
 	if err != nil {
 		return fmt.Errorf("ABI thunk target %s: %w", job.target.Name, err)
 	}
-	if types.Equal(functionResult(job.target), types.UnitType) {
+	if isUnitType(functionResult(job.target)) {
 		s.builder.Call[llvm.VoidT](callee, args, "")
 		s.builder.RetVoid()
 		return nil
@@ -260,57 +261,155 @@ func (g *functionGenerator) abiWrapperNeedsTargetOwnershipCheck(params []types.T
 	return false, nil
 }
 
-func (g *functionGenerator) abiRawTargetOwnsNonStr(raw llvm.Value[llvm.PtrT], sig *types.Function) (llvm.Value[llvm.IntT], bool, error) {
-	if sig == nil {
-		return llvm.Value[llvm.IntT]{}, false, nil
+type abiOwnsPredicate struct {
+	fn  ir.Function
+	has bool
+}
+
+// collectABICallbackTargets 收集确实作为 ABI 函数指针实参传入的 Sim 函数符号，
+// 避免为签名相同但从未跨 ABI 传递的函数生成 thunk 与所有权比较。
+func collectABICallbackTargets(program *lir.Program) map[symbol.Key]bool {
+	targets := make(map[symbol.Key]bool)
+	if program == nil {
+		return targets
 	}
+	funcs := make(map[symbol.Key]*lir.Function)
+	for _, pkg := range program.Packages {
+		if pkg == nil {
+			continue
+		}
+		for _, fn := range pkg.Functions {
+			if fn != nil {
+				funcs[fn.Symbol] = fn
+			}
+		}
+	}
+	for _, fn := range funcs {
+		if fn == nil {
+			continue
+		}
+		for _, block := range fn.Blocks {
+			if block == nil {
+				continue
+			}
+			for _, inst := range block.Insts {
+				call, ok := inst.(*lir.Call)
+				if !ok {
+					continue
+				}
+				callee := funcs[call.Callee]
+				if !isABIFunction(callee) {
+					continue
+				}
+				for i, arg := range call.Args {
+					if i >= len(callee.Params) {
+						break
+					}
+					if _, ok := callee.LocalType(callee.Params[i]).(*types.Function); !ok {
+						continue
+					}
+					if arg.Kind == lir.OperandFunction && !arg.Function.IsZero() {
+						targets[arg.Function] = true
+					}
+				}
+			}
+		}
+	}
+	return targets
+}
+
+func (s *sharedCodegen) abiOwnershipCandidates(sig *types.Function) ([]llvm.Value[llvm.PtrT], error) {
 	var candidates []llvm.Value[llvm.PtrT]
-	for _, fn := range g.shared.program.Functions() {
+	seen := make(map[symbol.Key]bool)
+	for _, fn := range s.program.Functions() {
 		if fn == nil || fn.External || fn.HasEnv {
 			continue
 		}
 		if !abiFunctionSignatureEqual(fn, sig) {
 			continue
 		}
+		if fn.ExportSymbol == "" && !s.abiCallbackTargets[fn.Symbol] {
+			continue
+		}
+		if seen[fn.Symbol] {
+			continue
+		}
+		seen[fn.Symbol] = true
 		if fn.ExportSymbol != "" {
-			llvmFn, _, err := g.shared.functionLLVM(fn.Symbol)
+			llvmFn, _, err := s.functionLLVM(fn.Symbol)
 			if err != nil {
-				return llvm.Value[llvm.IntT]{}, false, err
+				return nil, err
 			}
 			ptr, err := functionPointer(llvmFn)
 			if err != nil {
-				return llvm.Value[llvm.IntT]{}, false, err
+				return nil, err
 			}
 			candidates = append(candidates, ptr)
 			continue
 		}
 		// 普通 Sim 函数作为 C 回调时通过确定性 linkonce_odr ABI thunk 暴露；
 		// 在当前模块也生成同符号 thunk，确保跨包传入的原始函数指针可被识别。
-		thunk, err := g.shared.ensureABIThunk(fn)
+		thunk, err := s.ensureABIThunk(fn)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return nil, err
 		}
 		ptr, err := functionPointer(thunk)
 		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
+			return nil, err
 		}
 		candidates = append(candidates, ptr)
 	}
-	if len(candidates) == 0 {
-		return llvm.Value[llvm.IntT]{}, false, nil
+	return candidates, nil
+}
+
+// ensureABIOwnershipPredicate 按模块+函数签名缓存所有权判定函数，
+// 避免每个包装层重复扫描程序函数或重复构建比较链。
+func (s *sharedCodegen) ensureABIOwnershipPredicate(sig *types.Function) (ir.Function, bool, error) {
+	if sig == nil {
+		return ir.Function{}, false, nil
 	}
+	key := types.Key(sig)
+	if pred, ok := s.abiOwnsPredicates[key]; ok {
+		return pred.fn, pred.has, nil
+	}
+	candidates, err := s.abiOwnershipCandidates(sig)
+	if err != nil {
+		return ir.Function{}, false, err
+	}
+	if len(candidates) == 0 {
+		s.abiOwnsPredicates[key] = abiOwnsPredicate{has: false}
+		return ir.Function{}, false, nil
+	}
+	name := fmt.Sprintf("_sim_abi_owns_%d", s.abiOwnsCounter)
+	s.abiOwnsCounter++
+	fnType := s.ctx.Fn(s.ctx.Int(1), []llvm.AnyType{s.ctx.Ptr(0)}, false)
+	fn := s.module.NewFunction(name, fnType)
+	fn.SetLinkage(llvm.LinkageInternal)
+	saved := s.builder.SaveInsertPoint()
+	s.builder.MoveToEnd(fn.NewBlock("entry"))
+	raw := fn.Param(0).Dyn()
 	var owns llvm.Value[llvm.IntT]
-	first := true
-	for _, candidate := range candidates {
-		match := g.builder.ICmp(llvm.IntEQ, raw.Dyn(), candidate.Dyn(), "")
-		if first {
+	for i, candidate := range candidates {
+		match := s.builder.ICmp(llvm.IntEQ, raw, candidate.Dyn(), "")
+		if i == 0 {
 			owns = match
-			first = false
 		} else {
-			owns = g.builder.Or(owns, match, "")
+			owns = s.builder.Or(owns, match, "")
 		}
 	}
-	return owns, true, nil
+	s.builder.Ret(owns)
+	s.builder.RestoreInsertPoint(saved)
+	s.abiOwnsPredicates[key] = abiOwnsPredicate{fn: fn, has: true}
+	return fn, true, nil
+}
+
+func (g *functionGenerator) abiRawTargetOwnsNonStr(raw llvm.Value[llvm.PtrT], sig *types.Function) (llvm.Value[llvm.IntT], bool, error) {
+	pred, has, err := g.shared.ensureABIOwnershipPredicate(sig)
+	if err != nil || !has {
+		return llvm.Value[llvm.IntT]{}, false, err
+	}
+	call := g.builder.Call[llvm.IntT](pred, []llvm.AnyValue{raw.Dyn()}, "abi.owns")
+	return call.Value, true, nil
 }
 
 func abiFunctionSignatureEqual(fn *lir.Function, sig *types.Function) bool {
