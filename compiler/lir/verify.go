@@ -11,6 +11,14 @@ import (
 // Verify 检查 LIR 的结构与类型不变量：具体类型、局部量/块引用、
 // 操作数与 place 类型、调用签名/返回值、聚合与枚举构造、终结指令与全局初始化常量。
 func Verify(program *Program) error {
+	if err := verify(program); err != nil {
+		return err
+	}
+	program.rememberVerifiedFingerprint(Fingerprint(program))
+	return nil
+}
+
+func verify(program *Program) error {
 	if program == nil {
 		return fmt.Errorf("nil program")
 	}

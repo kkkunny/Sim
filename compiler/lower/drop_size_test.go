@@ -11,14 +11,34 @@ import (
 const largeBoolMaskThreshold uint64 = 2
 
 func containsLargeBoolArray(typ types.Type) bool {
-	return types.ContainsType(typ, types.AllEdges, func(t types.Type) bool {
-		arr, ok := t.(*types.Array)
-		if !ok || arr.Length < largeBoolMaskThreshold {
+	visited := make(map[types.Type]bool)
+	var walk func(types.Type) bool
+	walk = func(t types.Type) bool {
+		if t == nil || visited[t] {
 			return false
 		}
-		_, ok = types.Underlying(arr.Elem).(types.Bool)
-		return ok
-	})
+		visited[t] = true
+		if arr, ok := t.(*types.Array); ok && arr != nil && arr.Length >= largeBoolMaskThreshold {
+			if _, ok := types.Underlying(arr.Elem).(types.Bool); ok {
+				return true
+			}
+		}
+		found := false
+		types.VisitChildren(t, func(child types.TypeChild) bool {
+			// 与旧实现一致：ArrayPattern 只检查元素类型，不把长度参数类型当作
+			// 运行期布尔掩码数组。
+			if child.Edge == types.EdgeArrayPatternLengthType {
+				return true
+			}
+			if walk(child.Type) {
+				found = true
+				return false
+			}
+			return true
+		})
+		return found
+	}
+	return walk(typ)
 }
 
 func boolArrayLocals(fn *lir.Function) []lir.Local {
@@ -73,6 +93,7 @@ func TestBoolArrayLocalsDetectContainerWrappers(t *testing.T) {
 		{name: "function parameter", typ: tctx.Function([]types.Type{nestedBool}, types.UnitType), want: true},
 		{name: "function result", typ: tctx.Function(nil, nestedBool), want: true},
 		{name: "array pattern", typ: tctx.ArrayPattern("N", types.Usize, nestedBool), want: true},
+		{name: "array pattern length type ignored", typ: tctx.ArrayPattern("N", nestedBool, types.I32), want: false},
 		{
 			name: "enum variant payload",
 			typ: &types.Enum{TagBits: 8, Variants: []types.EnumVariant{
@@ -311,4 +332,26 @@ fn main() {
 			t.Fatalf("function %s retained %d per-element bool mask local(s): %v", fn.Symbol, len(bad), bad)
 		}
 	}
+}
+func TestContainsLargeBoolArrayMemoizesSharedDAG(t *testing.T) {
+	// 共享 DAG 若不做 visited 记忆化会指数级展开；该用例必须快速返回 false。
+	var shared types.Type = types.I32
+	for i := 0; i < 64; i++ {
+		shared = &types.Tuple{Elems: []types.Type{shared, shared}}
+	}
+	if containsLargeBoolArray(shared) {
+		t.Fatal("shared int tuple DAG unexpectedly contains large bool array")
+	}
+	leaf := tctxArray(t, 4, types.BoolType)
+	for i := 0; i < 64; i++ {
+		leaf = &types.Tuple{Elems: []types.Type{leaf, leaf}}
+	}
+	if !containsLargeBoolArray(leaf) {
+		t.Fatal("shared DAG containing a large bool array leaf was not detected")
+	}
+}
+
+func tctxArray(t *testing.T, length uint64, elem types.Type) types.Type {
+	t.Helper()
+	return types.NewContext().Array(length, elem)
 }

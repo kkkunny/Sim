@@ -105,6 +105,12 @@ type Nominal struct {
 func (*Nominal) typeNode()        {}
 func (n *Nominal) String() string { return formatType(n, make(map[Type]bool)) }
 
+// IsVariant 报告名义类型是否为由 Substitute 生成的规范变体：其键与等价性
+// 同时包含底层类型，而不是仅由声明身份与类型实参决定。
+func (n *Nominal) IsVariant() bool {
+	return n != nil && n.variant
+}
+
 // Underlying 递归剥去名义包装，返回最底层类型。检测到底层类型环时停止并返回环上的名义类型。
 func Underlying(t Type) Type {
 	seen := make(map[*Nominal]bool)

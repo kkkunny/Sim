@@ -16,6 +16,7 @@ var (
 	readerSourceType    = reflect.TypeOf((*reader.Source)(nil))
 	typesContextType    = reflect.TypeOf(types.Context{})
 	typesContextPtrType = reflect.TypeOf((*types.Context)(nil))
+	typesTypeInterface  = reflect.TypeOf((*types.Type)(nil)).Elem()
 )
 
 // Fingerprint 计算 LIR 程序全部语义状态（成员、函数/全局字段、指令与终结子、
@@ -23,9 +24,9 @@ var (
 // 并检测准备/验证后的原地修改。
 //
 // 摘要忽略源码位置（reader.Position/Source）、指针地址与 map 插入顺序；类型图
-// 按首次遍历顺序编号并记录共享/环回引（不写入指针地址），因此对象图结构与
-// 字段值相同的程序在不同进程/分配顺序下得到相同结果，并保持对共享类型 DAG
-// 的线性复杂度。
+// 按结构语义（而非首次遍历顺序或共享方式）编码：共享 DAG 与由等价独立节点
+// 组成的图得到相同结果，因此类型 DAG 共享与否不会造成伪变化。递归类型图
+// 通过按双模拟等价类最小化后的规范序列化处理，同样与分配顺序和共享方式无关。
 func Fingerprint(program *Program) uint64 {
 	if program == nil {
 		return 0
@@ -40,26 +41,30 @@ func Fingerprint(program *Program) uint64 {
 }
 
 const (
-	fnvOffset uint64 = 1469598103934665603
+	// FNV-1a 64 位标准 offset basis 与 prime。
+	fnvOffset uint64 = 14695981039346656037
 	fnvPrime  uint64 = 1099511628211
 )
 
 func newProgramHasher(tctx *types.Context) *programHasher {
 	return &programHasher{
-		hash:      fnvOffset,
-		tctx:      tctx,
-		typeIDs:   make(map[types.Type]uint64),
-		ptrActive: make(map[uintptr]int),
+		hash:        fnvOffset,
+		tctx:        tctx,
+		typeHashes:  make(map[types.Type]uint64),
+		typeAcyclic: make(map[types.Type]bool),
+		typeActive:  make(map[types.Type]bool),
+		ptrActive:   make(map[uintptr]int),
 	}
 }
 
 type programHasher struct {
-	hash       uint64
-	tctx       *types.Context
-	nextTypeID uint64
-	typeIDs    map[types.Type]uint64
-	ptrActive  map[uintptr]int
-	ptrDepth   int
+	hash        uint64
+	tctx        *types.Context
+	typeHashes  map[types.Type]uint64
+	typeAcyclic map[types.Type]bool
+	typeActive  map[types.Type]bool
+	ptrActive   map[uintptr]int
+	ptrDepth    int
 }
 
 func (h *programHasher) writeByte(b byte) {
@@ -98,64 +103,440 @@ func (h *programHasher) writeTypeName(v reflect.Value) {
 	h.writeString(t.String())
 }
 
-func (h *programHasher) hashType(t types.Type) {
-	if t == nil {
-		h.writeString("<niltype>")
-		return
-	}
-	v := reflect.ValueOf(t)
-	if v.Kind() == reflect.Pointer && v.IsNil() {
-		h.writeString("<typedniltype>")
-		h.writeTypeName(v)
-		return
-	}
-	if id, ok := h.typeIDs[t]; ok {
-		h.writeString("<tref>")
-		h.writeUint(id)
-		return
-	}
-	id := h.nextTypeID
-	h.nextTypeID++
-	h.typeIDs[t] = id
-	h.writeString("<tdef>")
-	h.writeUint(id)
-	h.writeTypeName(v)
-	if v.Kind() == reflect.Pointer {
-		h.hashReflectFields(v.Elem())
-		h.hashNominalMetadata(t)
-	} else {
-		h.hashReflectFields(v)
+func (h *programHasher) newSubHasher() *programHasher {
+	return &programHasher{
+		hash:        fnvOffset,
+		tctx:        h.tctx,
+		typeHashes:  h.typeHashes,
+		typeAcyclic: h.typeAcyclic,
+		typeActive:  h.typeActive,
+		ptrActive:   make(map[uintptr]int),
 	}
 }
 
-func (h *programHasher) hashNominalMetadata(t types.Type) {
-	n, ok := t.(*types.Nominal)
-	if !ok || n == nil {
-		return
+func hashTypeMarker(tag, name string) uint64 {
+	h := newProgramHasher(nil)
+	h.writeString(tag)
+	h.writeString(name)
+	return h.hash
+}
+
+func typeLeafHash(t types.Type) (uint64, bool) {
+	if t == nil {
+		return hashTypeMarker("<niltype>", ""), true
 	}
-	h.writeString("<nominal>")
-	variant := false
-	if v := reflect.ValueOf(n); v.Kind() == reflect.Pointer && !v.IsNil() {
-		if field := v.Elem().FieldByName("variant"); field.IsValid() && field.Kind() == reflect.Bool {
-			variant = field.Bool()
+	v := reflect.ValueOf(t)
+	if v.Kind() == reflect.Pointer && v.IsNil() {
+		return hashTypeMarker("<typedniltype>", v.Type().PkgPath()+"\x00"+v.Type().String()), true
+	}
+	return 0, false
+}
+
+func (h *programHasher) hashType(t types.Type) {
+	h.writeString("<type>")
+	h.writeUint(h.typeHash(t))
+}
+
+func (h *programHasher) typeHash(t types.Type) uint64 {
+	if leaf, ok := typeLeafHash(t); ok {
+		return leaf
+	}
+	if hash, ok := h.typeHashes[t]; ok {
+		return hash
+	}
+	if hash, ok := h.hashAcyclicType(t); ok {
+		return hash
+	}
+	return h.hashCanonicalTypeGraph(t)
+}
+
+// hashAcyclicType 以记忆化递归计算无环类型图的结构哈希。共享节点只计算一次，
+// 独立但等价的节点计算出相同的子哈希，因此结果与共享方式无关且为线性复杂度。
+// 若可达图中存在环，返回 ok=false，由调用方改用规范图序列化。
+func (h *programHasher) hashAcyclicType(t types.Type) (uint64, bool) {
+	if leaf, ok := typeLeafHash(t); ok {
+		return leaf, true
+	}
+	if hash, ok := h.typeHashes[t]; ok {
+		if !h.typeAcyclic[t] {
+			return 0, false
+		}
+		return hash, true
+	}
+	if h.typeActive[t] {
+		return 0, false
+	}
+	h.typeActive[t] = true
+	sub := h.newSubHasher()
+	sub.writeString("<type>")
+	sub.writeString(encodeTypeLabel(t, h.tctx))
+	children := typeChildren(t)
+	sub.writeUint(uint64(len(children)))
+	ok := true
+	for _, child := range children {
+		childHash, childOK := sub.hashAcyclicType(child)
+		if !childOK {
+			ok = false
+			break
+		}
+		sub.writeUint(childHash)
+	}
+	delete(h.typeActive, t)
+	if !ok {
+		return 0, false
+	}
+	h.typeHashes[t] = sub.hash
+	h.typeAcyclic[t] = true
+	return sub.hash, true
+}
+
+type fingerprintTypeNode struct {
+	label string
+	edges []int
+}
+
+type fingerprintTypeGraph struct {
+	nodes []fingerprintTypeNode
+	ids   map[types.Type]int
+	tctx  *types.Context
+}
+
+func (g *fingerprintTypeGraph) node(t types.Type) int {
+	if id, ok := g.ids[t]; ok {
+		return id
+	}
+	id := len(g.nodes)
+	g.ids[t] = id
+	g.nodes = append(g.nodes, fingerprintTypeNode{})
+	if leaf, ok := typeLeafHash(t); ok {
+		if t == nil {
+			g.nodes[id] = fingerprintTypeNode{label: "<niltype>"}
+		} else {
+			v := reflect.ValueOf(t)
+			g.nodes[id] = fingerprintTypeNode{label: "<typedniltype>:" + v.Type().PkgPath() + "\x00" + v.Type().String()}
+		}
+		_ = leaf
+		return id
+	}
+	label := encodeTypeLabel(t, g.tctx)
+	children := typeChildren(t)
+	edges := make([]int, len(children))
+	for i, child := range children {
+		edges[i] = g.node(child)
+	}
+	g.nodes[id] = fingerprintTypeNode{label: label, edges: edges}
+	return id
+}
+
+func writeFPUint(b *strings.Builder, n uint64) {
+	b.WriteString(strconv.FormatUint(n, 10))
+	b.WriteByte(';')
+}
+
+func writeFPBool(b *strings.Builder, v bool) {
+	if v {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte(';')
+}
+
+func canonicalFloatBits(f float64) uint64 {
+	if math.IsNaN(f) {
+		return 0x7ff8000000000000
+	}
+	if f == 0 {
+		return 0
+	}
+	return math.Float64bits(f)
+}
+
+// encodeTypeLabel 编码类型节点自身的全部语义字段（不含子类型身份，子类型由
+// 边或子哈希表示）。它同时服务于无环递归哈希与递归类型图的规范最小化。
+func encodeTypeLabel(t types.Type, tctx *types.Context) string {
+	if t == nil {
+		return "<niltype>"
+	}
+	var b strings.Builder
+	switch v := t.(type) {
+	case types.Bool:
+		b.WriteString("Bool;")
+	case types.Int:
+		b.WriteString("Int;")
+		writeFPUint(&b, uint64(v.Bits))
+		writeFPBool(&b, v.Signed)
+		writeFPBool(&b, v.Word)
+	case types.Float:
+		b.WriteString("Float;")
+		writeFPUint(&b, uint64(v.Bits))
+	case types.Str:
+		b.WriteString("Str;")
+	case types.Unit:
+		b.WriteString("Unit;")
+	case types.Never:
+		b.WriteString("Never;")
+	case types.MetaType:
+		b.WriteString("MetaType;")
+	case types.Self:
+		b.WriteString("Self;")
+	case *types.Nominal:
+		b.WriteString("Nominal;")
+		writeFPBool(&b, v.IsVariant())
+		writeKeyPart(&b, v.PackagePath)
+		writeKeyPart(&b, v.Name)
+		writeFPBool(&b, v.TypeArgs == nil)
+		writeFPUint(&b, uint64(len(v.TypeArgs)))
+		var info types.NominalInfo
+		if tctx != nil {
+			info = tctx.NominalInfo(v)
+		}
+		writeFPBool(&b, info.MustUse)
+		writeFPBool(&b, info.ReprC)
+		writeFPBool(&b, info.Opaque)
+		writeFPBool(&b, info.Copy)
+		writeFPBool(&b, info.CopyIfArgs)
+	case *types.Tuple:
+		b.WriteString("Tuple;")
+		writeFPBool(&b, v.Elems == nil)
+		writeFPUint(&b, uint64(len(v.Elems)))
+	case *types.Array:
+		b.WriteString("Array;")
+		writeFPUint(&b, v.Length)
+	case *types.ArrayPattern:
+		b.WriteString("ArrayPattern;")
+		writeKeyPart(&b, v.LengthParam)
+	case *types.Struct:
+		b.WriteString("Struct;")
+		writeKeyPart(&b, v.PackagePath)
+		writeFPBool(&b, v.Fields == nil)
+		writeFPUint(&b, uint64(len(v.Fields)))
+		for _, field := range v.Fields {
+			writeKeyPart(&b, field.Name)
+			writeFPBool(&b, field.Pub)
+			writeFPBool(&b, field.Mutable)
+		}
+	case *types.Enum:
+		b.WriteString("Enum;")
+		writeKeyPart(&b, v.PackagePath)
+		writeFPUint(&b, uint64(v.TagBits))
+		writeFPBool(&b, v.Variants == nil)
+		writeFPUint(&b, uint64(len(v.Variants)))
+		for _, variant := range v.Variants {
+			writeKeyPart(&b, variant.Name)
+			writeFPUint(&b, variant.Discriminant)
+		}
+	case *types.Ref:
+		b.WriteString("Ref;")
+		writeFPBool(&b, v.Mutable)
+	case *types.Ptr:
+		b.WriteString("Ptr;")
+	case *types.Projection:
+		b.WriteString("Projection;")
+		writeKeyPart(&b, v.Trait)
+		writeKeyPart(&b, v.Name)
+	case *types.Function:
+		b.WriteString("Function;")
+		writeFPBool(&b, v.Params == nil)
+		writeFPUint(&b, uint64(len(v.Params)))
+	case *types.ConstArg:
+		b.WriteString("ConstArg;")
+		writeFPUint(&b, uint64(v.Value.Kind))
+		writeFPUint(&b, v.Value.Int)
+		writeFPBool(&b, v.Value.Bool)
+		writeFPUint(&b, canonicalFloatBits(v.Value.Float))
+		writeKeyPart(&b, v.Value.Str)
+	default:
+		b.WriteString("Unknown;")
+		rt := reflect.TypeOf(t)
+		writeKeyPart(&b, rt.PkgPath())
+		writeKeyPart(&b, rt.String())
+	}
+	return b.String()
+}
+
+// typeChildren 按确定字段顺序返回类型节点的全部子类型槽位，包含 nil/typed-nil
+// 槽位，使类型图结构变化也能被摘要检测。
+func typeChildren(t types.Type) []types.Type {
+	switch v := t.(type) {
+	case *types.Nominal:
+		if v == nil {
+			return nil
+		}
+		children := make([]types.Type, 0, len(v.TypeArgs)+1)
+		children = append(children, v.TypeArgs...)
+		children = append(children, v.Underlying)
+		return children
+	case *types.Tuple:
+		if v == nil {
+			return nil
+		}
+		return append([]types.Type(nil), v.Elems...)
+	case *types.Array:
+		if v == nil {
+			return nil
+		}
+		return []types.Type{v.Elem}
+	case *types.ArrayPattern:
+		if v == nil {
+			return nil
+		}
+		return []types.Type{v.LengthType, v.Elem}
+	case *types.Struct:
+		if v == nil {
+			return nil
+		}
+		children := make([]types.Type, len(v.Fields))
+		for i, field := range v.Fields {
+			children[i] = field.Type
+		}
+		return children
+	case *types.Enum:
+		if v == nil {
+			return nil
+		}
+		children := make([]types.Type, len(v.Variants))
+		for i, variant := range v.Variants {
+			children[i] = variant.Type
+		}
+		return children
+	case *types.Ref:
+		if v == nil {
+			return nil
+		}
+		return []types.Type{v.Elem}
+	case *types.Ptr:
+		if v == nil {
+			return nil
+		}
+		return []types.Type{v.Elem}
+	case *types.Function:
+		if v == nil {
+			return nil
+		}
+		children := make([]types.Type, 0, len(v.Params)+1)
+		children = append(children, v.Params...)
+		children = append(children, v.Result)
+		return children
+	case *types.ConstArg:
+		if v == nil {
+			return nil
+		}
+		return []types.Type{v.ValueType}
+	default:
+		return nil
+	}
+}
+
+// canonicalTypeGraphKey 将类型图按双模拟等价类最小化，从根节点按固定边顺序
+// 序列化。回引使用当前遍历路径上的相对深度，因此结果与分配顺序、指针值及
+// 图共享方式无关。
+func canonicalTypeGraphKey(root int, nodes []fingerprintTypeNode) string {
+	n := len(nodes)
+	class := make([]int, n)
+	labelClass := make(map[string]int)
+	classCount := 0
+	for i := range nodes {
+		id, ok := labelClass[nodes[i].label]
+		if !ok {
+			id = classCount
+			classCount++
+			labelClass[nodes[i].label] = id
+		}
+		class[i] = id
+	}
+	for {
+		signatures := make(map[string]int)
+		next := make([]int, n)
+		count := 0
+		for i := range nodes {
+			var b strings.Builder
+			writeFPUint(&b, uint64(class[i]))
+			writeFPUint(&b, uint64(len(nodes[i].edges)))
+			for _, to := range nodes[i].edges {
+				writeFPUint(&b, uint64(class[to]))
+			}
+			sig := b.String()
+			id, ok := signatures[sig]
+			if !ok {
+				id = count
+				count++
+				signatures[sig] = id
+			}
+			next[i] = id
+		}
+		class = next
+		if count == classCount {
+			classCount = count
+			break
+		}
+		classCount = count
+	}
+
+	representative := make(map[int]int, classCount)
+	for i := range nodes {
+		if _, ok := representative[class[i]]; !ok {
+			representative[class[i]] = i
 		}
 	}
-	h.writeString("variant")
-	h.writeBool(variant)
-	var info types.NominalInfo
-	if h.tctx != nil {
-		info = h.tctx.NominalInfo(n)
+
+	var b strings.Builder
+	active := make(map[int]int)
+	var write func(classID int)
+	write = func(classID int) {
+		if depth, ok := active[classID]; ok {
+			b.WriteByte('@')
+			b.WriteString(strconv.Itoa(len(active) - depth))
+			b.WriteByte(';')
+			return
+		}
+		active[classID] = len(active)
+		node := nodes[representative[classID]]
+		writeKeyPart(&b, node.label)
+		writeFPUint(&b, uint64(len(node.edges)))
+		for _, to := range node.edges {
+			write(class[to])
+		}
+		delete(active, classID)
 	}
-	h.writeString("MustUse")
-	h.writeBool(info.MustUse)
-	h.writeString("ReprC")
-	h.writeBool(info.ReprC)
-	h.writeString("Opaque")
-	h.writeBool(info.Opaque)
-	h.writeString("Copy")
-	h.writeBool(info.Copy)
-	h.writeString("CopyIfArgs")
-	h.writeBool(info.CopyIfArgs)
+	write(class[root])
+	return b.String()
+}
+
+func (h *programHasher) hashCanonicalTypeGraph(t types.Type) uint64 {
+	g := &fingerprintTypeGraph{ids: make(map[types.Type]int), tctx: h.tctx}
+	root := g.node(t)
+	key := canonicalTypeGraphKey(root, g.nodes)
+	sub := h.newSubHasher()
+	sub.writeString("<canonicaltype>")
+	sub.writeString(key)
+	h.typeHashes[t] = sub.hash
+	h.typeAcyclic[t] = false
+	return sub.hash
+}
+
+// asTypesType 在确认动态值确实实现 types.Type 后才调用 Interface()，
+// 避免对包含未导出同步字段的结构体（如 Program）做整体拷贝。
+func asTypesType(v reflect.Value) (types.Type, bool) {
+	if !v.IsValid() || !v.CanInterface() {
+		return nil, false
+	}
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return nil, false
+		}
+		elem := v.Elem()
+		if !elem.CanInterface() || !elem.Type().Implements(typesTypeInterface) {
+			return nil, false
+		}
+		t, ok := elem.Interface().(types.Type)
+		return t, ok
+	}
+	if !v.Type().Implements(typesTypeInterface) {
+		return nil, false
+	}
+	t, ok := v.Interface().(types.Type)
+	return t, ok
 }
 
 func (h *programHasher) hashReflect(v reflect.Value) {
@@ -171,15 +552,13 @@ func (h *programHasher) hashReflect(v reflect.Value) {
 	}
 	if typ == typesContextType || typ == typesContextPtrType {
 		// 类型上下文本身包含大量驻留缓存与指针索引，不直接反射；可达类型的
-		// 语义属性（NominalInfo）在 hashNominalMetadata 中随类型图编码。
+		// 语义属性（NominalInfo）在类型节点标签中随类型图编码。
 		h.writeString("<typescontext>")
 		return
 	}
-	if v.CanInterface() {
-		if t, ok := v.Interface().(types.Type); ok {
-			h.hashType(t)
-			return
-		}
+	if typeValue, ok := asTypesType(v); ok {
+		h.hashType(typeValue)
+		return
 	}
 	switch v.Kind() {
 	case reflect.Interface:
@@ -238,16 +617,33 @@ func (h *programHasher) hashReflect(v reflect.Value) {
 		h.writeTypeName(v)
 		h.writeUint(uint64(v.Len()))
 		type mapEntry struct {
-			key   string
-			value reflect.Value
+			key       string
+			typeName  string
+			valueHash uint64
+			value     reflect.Value
 		}
 		entries := make([]mapEntry, 0, v.Len())
 		iter := v.MapRange()
 		for iter.Next() {
-			key := encodeCanonicalMapKey(iter.Key())
-			entries = append(entries, mapEntry{key: key, value: iter.Value()})
+			key := iter.Key()
+			keyText := key.Type().PkgPath() + "\x00" + key.Type().String() + "\x00" + encodeCanonicalMapKey(key)
+			value := iter.Value()
+			entries = append(entries, mapEntry{
+				key:       keyText,
+				typeName:  value.Type().PkgPath() + "\x00" + value.Type().String(),
+				valueHash: fingerprintValueHash(h.tctx, value),
+				value:     value,
+			})
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].key < entries[j].key })
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].key != entries[j].key {
+				return entries[i].key < entries[j].key
+			}
+			if entries[i].typeName != entries[j].typeName {
+				return entries[i].typeName < entries[j].typeName
+			}
+			return entries[i].valueHash < entries[j].valueHash
+		})
 		for _, entry := range entries {
 			h.writeString("<mapkey>")
 			h.writeString(entry.key)
@@ -275,6 +671,12 @@ func (h *programHasher) hashReflect(v reflect.Value) {
 		h.writeString("<other>")
 		h.writeTypeName(v)
 	}
+}
+
+func fingerprintValueHash(tctx *types.Context, v reflect.Value) uint64 {
+	h := newProgramHasher(tctx)
+	h.hashReflect(v)
+	return h.hash
 }
 
 func (h *programHasher) hashReflectFields(v reflect.Value) {
@@ -316,12 +718,10 @@ func (e *mapKeyEncoder) encode(b *strings.Builder, v reflect.Value) {
 		b.WriteString("<pos>")
 		return
 	}
-	if v.CanInterface() {
-		if t, ok := v.Interface().(types.Type); ok {
-			b.WriteString("typeref:")
-			b.WriteString(types.Key(t))
-			return
-		}
+	if t, ok := asTypesType(v); ok {
+		b.WriteString("typeref:")
+		b.WriteString(types.Key(t))
+		return
 	}
 	switch v.Kind() {
 	case reflect.Interface:

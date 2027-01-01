@@ -28,6 +28,9 @@ func GenerateWithOptions(ctx *llvm.Context, module *ir.Module, program *lir.Prog
 	if err != nil {
 		return err
 	}
+	if err := prepared.validatePreparedProgramSnapshots(); err != nil {
+		return err
+	}
 	return prepared.generateValidated(ctx, module, prepared.allFunctions, prepared.allGlobals, true, false, opts)
 }
 
@@ -306,9 +309,10 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 	return p.generatePackage(ctx, module, pkg, opts, true)
 }
 
-// GeneratePackageValidated 按包生成 module，但不再重复计算全程序指纹；
+// GeneratePackageValidated 按包生成 module，但跳过昂贵的全程序指纹计算；
 // 调用方必须已通过 PrepareProgram 或 Validate 确认程序自准备后未被修改。
-// 仍会校验包的归属、路径与函数/全局条目快照，防止生成错误包内容。
+// 仍会校验包的归属、路径、函数/全局条目与字段、析构元数据及 ABI 回调目标
+// 快照，防止生成过期或错误包内容。
 func (p *PreparedProgram) GeneratePackageValidated(ctx *llvm.Context, module *ir.Module, pkg *lir.Package, opts Options) error {
 	return p.generatePackage(ctx, module, pkg, opts, false)
 }
@@ -338,12 +342,15 @@ func (p *PreparedProgram) generatePackage(ctx *llvm.Context, module *ir.Module, 
 		if err := p.validatePreparedProgram(); err != nil {
 			return err
 		}
+	} else if err := p.validatePreparedProgramSnapshots(); err != nil {
+		return err
 	}
 	return p.generateValidated(ctx, module, fns, globals, pkg.Path == "", true, opts)
 }
 
 // validatePreparedProgram 在每次生成前重新验证当前 LIR 程序与准备阶段快照一致：
-// 包列表/成员/Main 归属、函数与全局语义字段、类型槽、析构元数据与 ABI 回调目标。
+// 包列表/成员/Main 归属、函数与全局语义字段、类型槽、析构元数据与 ABI 回调目标，
+// 并计算全程序指纹以捕获函数体、类型图与名义类型属性的原地修改。
 // 任何准备后的增删或原地修改都会被拒绝，而不是静默生成过期或不完整模块。
 func (p *PreparedProgram) validatePreparedProgram() error {
 	program := p.program
@@ -351,11 +358,27 @@ func (p *PreparedProgram) validatePreparedProgram() error {
 		return fmt.Errorf("LIR program type context changed after prepare")
 	}
 	fingerprint := lir.Fingerprint(program)
-	if fingerprint == p.fingerprint {
-		return nil
+	if fingerprint != p.fingerprint {
+		if err := lir.ValidateNodeInterfaces(program); err != nil {
+			return err
+		}
 	}
-	if err := lir.ValidateNodeInterfaces(program); err != nil {
+	if err := p.validatePreparedProgramSnapshots(); err != nil {
 		return err
+	}
+	if fingerprint != p.fingerprint {
+		return fmt.Errorf("LIR program changed after prepare")
+	}
+	return nil
+}
+
+// validatePreparedProgramSnapshots 执行不依赖全程序指纹的廉价快照校验：
+// 包列表/成员/Main 归属、函数与全局语义字段、析构元数据与 ABI 回调目标。
+// GeneratePackageValidated 复用它以在跳过指纹计算时仍拒绝过期生成输入。
+func (p *PreparedProgram) validatePreparedProgramSnapshots() error {
+	program := p.program
+	if program.Types != p.typesCtx {
+		return fmt.Errorf("LIR program type context changed after prepare")
 	}
 	if len(program.Packages) != len(p.packageOrder) {
 		return fmt.Errorf("LIR program package list changed after prepare: prepared %d package(s), found %d", len(p.packageOrder), len(program.Packages))
@@ -436,9 +459,6 @@ func (p *PreparedProgram) validatePreparedProgram() error {
 	}
 	if !sameDropTypes(program.DropTypes, p.dropTypes) {
 		return fmt.Errorf("LIR drop type metadata changed after prepare")
-	}
-	if fingerprint != p.fingerprint {
-		return fmt.Errorf("LIR program changed after prepare")
 	}
 	return nil
 }

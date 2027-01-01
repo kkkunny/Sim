@@ -204,9 +204,8 @@ func validateTermInterfaces(tc *typeChecker, term Terminator) error {
 
 // ValidateNodeInterfaces 检查 LIR 函数体中的接口值（指令、rvalue、终结子、
 // 操作数及其类型）是否为空或 typed-nil，并验证所有类型槽均具象可存储。
-// 类型验证在一次调用内按节点记忆化，避免共享 DAG 重复遍历。
-// 该函数不修改 program（验证缓存由调用方/PreparedProgram 持有），因此可对
-// 只读程序并发调用。
+// 类型验证在一次调用内使用独立 checker 并按节点记忆化，避免共享 DAG 重复
+// 遍历；该函数不写入 program 或类型上下文，因此可对只读程序并发调用。
 func ValidateNodeInterfaces(program *Program) error {
 	if program == nil {
 		return fmt.Errorf("missing LIR program")
@@ -214,17 +213,43 @@ func ValidateNodeInterfaces(program *Program) error {
 	return validateNodeInterfaces(program, newTypeChecker(program.Types))
 }
 
-// ValidateNodeInterfacesWithFingerprint 在完成接口/类型槽验证后返回程序当前的
-// 语义指纹，使调用方（例如 codegen.PrepareProgram）只需计算一次摘要并可与
-// 后续的 PreparedProgram 快照比较。
+// ValidateNodeInterfacesWithFingerprint 返回程序当前的语义指纹，并在需要时
+// 完成接口/类型槽验证。若 program 最近一次完整 Verify 成功时记录的指纹与
+// 当前指纹一致，则直接复用该验证结果，避免对未变化的 LIR 节点/类型表面
+// 重复验证；否则重新验证并记录当前指纹。
 func ValidateNodeInterfacesWithFingerprint(program *Program) (uint64, error) {
 	if program == nil {
 		return 0, fmt.Errorf("missing LIR program")
 	}
+	fingerprint := Fingerprint(program)
+	if program.hasVerifiedFingerprint(fingerprint) {
+		return fingerprint, nil
+	}
 	if err := validateNodeInterfaces(program, newTypeChecker(program.Types)); err != nil {
 		return 0, err
 	}
-	return Fingerprint(program), nil
+	program.rememberVerifiedFingerprint(fingerprint)
+	return fingerprint, nil
+}
+
+func (p *Program) rememberVerifiedFingerprint(fingerprint uint64) {
+	if p == nil {
+		return
+	}
+	p.verifiedMu.Lock()
+	p.verifiedFingerprint = fingerprint
+	p.verified = true
+	p.verifiedMu.Unlock()
+}
+
+func (p *Program) hasVerifiedFingerprint(fingerprint uint64) bool {
+	if p == nil {
+		return false
+	}
+	p.verifiedMu.RLock()
+	ok := p.verified && p.verifiedFingerprint == fingerprint
+	p.verifiedMu.RUnlock()
+	return ok
 }
 
 func validateNodeInterfaces(program *Program, tc *typeChecker) error {

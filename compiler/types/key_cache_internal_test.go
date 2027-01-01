@@ -168,3 +168,40 @@ func TestNominalInfoSurvivesPlaceholderReindex(t *testing.T) {
 		t.Fatal("stale pre-fill nominal key must not resolve to canonical nominal")
 	}
 }
+
+func TestNominalInfoReadOnlyAndSyncPlaceholdersOnlyWriteOnChange(t *testing.T) {
+	ctx := NewContext()
+	fn := ctx.NewFunctionPlaceholder()
+	// 用一个哨兵值观察只读/未变化路径是否写入了 cachedKey。
+	fn.setCachedTypeKey("sentinel")
+
+	key := NominalKey{PackagePath: "pkg", Name: "Box"}
+	canonical := ctx.GenericNominal(key, []Type{fn})
+	info := NominalInfo{MustUse: true, ReprC: true}
+	ctx.SetNominalInfo(canonical, info)
+	if fn.cachedTypeKey() != "sentinel" {
+		t.Fatalf("interning unchanged placeholder wrote cached key %q, want sentinel", fn.cachedTypeKey())
+	}
+
+	raw := &Nominal{PackagePath: key.PackagePath, Name: key.Name, TypeArgs: []Type{fn}}
+	if got := ctx.NominalInfo(raw); got != info {
+		t.Fatalf("raw nominal info = %+v, want %+v", got, info)
+	}
+	if fn.cachedTypeKey() != "sentinel" {
+		t.Fatalf("NominalInfo read-only lookup wrote placeholder cached key %q, want sentinel", fn.cachedTypeKey())
+	}
+
+	// 占位符键未变化时，任何驻留操作触发的 syncPlaceholders 都不应写入。
+	_ = ctx.Ref(I32, false)
+	if fn.cachedTypeKey() != "sentinel" {
+		t.Fatalf("syncPlaceholders without key change wrote cached key %q, want sentinel", fn.cachedTypeKey())
+	}
+
+	// 直接回填字段改变键后，下一次驻留操作必须同步缓存并清理旧键。
+	fn.Params = []Type{I32}
+	fn.Result = BoolType
+	_ = ctx.Ref(I32, false)
+	if fn.cachedTypeKey() != "" {
+		t.Fatalf("syncPlaceholders after key change left placeholder cached key %q, want cleared", fn.cachedTypeKey())
+	}
+}

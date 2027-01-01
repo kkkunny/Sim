@@ -285,19 +285,20 @@ fn main() {
     {}
 }`)
 	mainFn := findFunction(t, program, "main")
-	var trapBlock *lir.Block
+	trapBlocks := 0
 	for _, block := range mainFn.Blocks {
-		if _, ok := block.Term.(*lir.Trap); ok {
-			trapBlock = block
-			break
+		if _, ok := block.Term.(*lir.Trap); !ok {
+			continue
+		}
+		trapBlocks++
+		for _, inst := range block.Insts {
+			switch inst.(type) {
+			case *lir.Call, *lir.CallRaw, *lir.CallIndirect:
+				t.Fatalf("main trap block %s must not contain drop/call instructions: %#v", block.Name, block.Insts)
+			}
 		}
 	}
-	if trapBlock == nil {
+	if trapBlocks == 0 {
 		t.Fatalf("main has no trap block")
-	}
-	for _, inst := range trapBlock.Insts {
-		if _, ok := inst.(*lir.Call); ok {
-			t.Fatalf("main trap block must not contain drop/call instructions: %#v", trapBlock.Insts)
-		}
 	}
 }

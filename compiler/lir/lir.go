@@ -69,6 +69,12 @@ type Program struct {
 
 	globalIndexMu sync.RWMutex
 	globalIndex   map[symbol.Key]*Global
+
+	// 记录最近一次完整验证成功时的语义指纹，供 codegen.PrepareProgram 在
+	// 程序未变化时复用节点/类型槽验证结果；所有访问均由 verifiedMu 保护。
+	verifiedMu          sync.RWMutex
+	verifiedFingerprint uint64
+	verified            bool
 }
 
 // DropGlue 返回类型对应的显式析构胶水函数符号。

@@ -948,19 +948,20 @@ func TestPreparedProgramRejectsPostPrepareABICallbackTargetChanges(t *testing.T)
 	newFixture := func() (*lir.Program, *lir.Function) {
 		tctx := types.NewContext()
 		cbSig := tctx.Function([]types.Type{types.I32}, types.I32)
+		ret := lir.PlaceOperand(lir.LocalPlace(0), types.I32)
 		cbA := &lir.Function{
 			Symbol: symbol.Key{Name: "cb_a"},
 			Result: types.I32,
 			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
 			Params: []lir.LocalID{0},
-			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{Value: &ret}}},
 		}
 		cbB := &lir.Function{
 			Symbol: symbol.Key{Name: "cb_b"},
 			Result: types.I32,
 			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
 			Params: []lir.LocalID{0},
-			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{Value: &ret}}},
 		}
 		apply := &lir.Function{
 			Symbol:       symbol.Key{Name: "apply"},
@@ -993,6 +994,9 @@ func TestPreparedProgramRejectsPostPrepareABICallbackTargetChanges(t *testing.T)
 			Types:    tctx,
 			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{cbA, cbB, apply, mainFn}}},
 			Main:     mainFn,
+		}
+		if err := lir.Verify(program); err != nil {
+			t.Fatalf("callback fixture invalid: %v", err)
 		}
 		return program, mainFn
 	}
@@ -1046,6 +1050,16 @@ func TestPreparedProgramRejectsPostPrepareABICallbackTargetChanges(t *testing.T)
 				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
 			}
 			pkgModule.Close()
+			if err := prepared.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate error = %v, want containing %q", err, tc.want)
+			}
+			validatedModule := ir.NewModule(ctx, "abi-callback-change-validated")
+			validatedModule.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := prepared.GeneratePackageValidated(ctx, validatedModule, program.Packages[0], codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				validatedModule.Close()
+				t.Fatalf("GeneratePackageValidated error = %v, want containing %q", err, tc.want)
+			}
+			validatedModule.Close()
 		})
 	}
 }
@@ -1323,12 +1337,13 @@ func TestPreparedProgramABICallbackDriftErrorsAreDeterministic(t *testing.T) {
 		tctx := types.NewContext()
 		cbSig := tctx.Function([]types.Type{types.I32}, types.I32)
 		newCb := func(name string) *lir.Function {
+			ret := lir.PlaceOperand(lir.LocalPlace(0), types.I32)
 			return &lir.Function{
 				Symbol: symbol.Key{Name: name},
 				Result: types.I32,
 				Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
 				Params: []lir.LocalID{0},
-				Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+				Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{Value: &ret}}},
 			}
 		}
 		cbA := newCb("cb_a")
@@ -1369,6 +1384,9 @@ func TestPreparedProgramABICallbackDriftErrorsAreDeterministic(t *testing.T) {
 			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{cbA, cbB, cbC, cbD, apply, mainFn}}},
 			Main:     mainFn,
 		}
+		if err := lir.Verify(program); err != nil {
+			t.Fatalf("callback drift fixture invalid: %v", err)
+		}
 		return program, mainFn
 	}
 	program, mainFn := newFixture()
@@ -1404,4 +1422,294 @@ func TestPreparedProgramABICallbackDriftErrorsAreDeterministic(t *testing.T) {
 	if err == nil || err.Error() != expected {
 		t.Fatalf("GeneratePackage error = %v, want %q", err, expected)
 	}
+}
+
+func TestPreparedProgramValidateAndGeneratePackageValidatedRejectSnapshotsDrift(t *testing.T) {
+	type fixture struct {
+		program *lir.Program
+		mainPkg *lir.Package
+		mainFn  *lir.Function
+		helper  *lir.Function
+		global  *lir.Global
+	}
+	newFixture := func() *fixture {
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		helper := &lir.Function{
+			Symbol: symbol.Key{Name: "helper"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		global := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn, helper}, Globals: []*lir.Global{global}}
+		program := &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{mainPkg},
+			Main:     mainFn,
+		}
+		return &fixture{program: program, mainPkg: mainPkg, mainFn: mainFn, helper: helper, global: global}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		want   string
+	}{
+		{
+			name:   "changed result type",
+			mutate: func(f *fixture) { f.mainFn.Result = types.I32 },
+			want:   "Result type changed after prepare",
+		},
+		{
+			name: "changed local type",
+			mutate: func(f *fixture) {
+				f.helper.Locals[0].Type = types.BoolType
+			},
+			want: "local 0 changed after prepare",
+		},
+		{
+			name:   "changed export symbol",
+			mutate: func(f *fixture) { f.mainFn.ExportSymbol = "exported" },
+			want:   "ExportSymbol changed after prepare",
+		},
+		{
+			name:   "changed global type",
+			mutate: func(f *fixture) { f.global.Type = types.BoolType },
+			want:   "global G Type changed after prepare",
+		},
+		{
+			name: "drop glues mutated",
+			mutate: func(f *fixture) {
+				f.program.DropGlues = map[string]symbol.Key{"i32": {Name: "$drop_i32"}}
+			},
+			want: "drop glue metadata changed after prepare",
+		},
+		{
+			name: "drop types mutated",
+			mutate: func(f *fixture) {
+				f.program.DropTypes = map[string]bool{"i32": true}
+			},
+			want: "drop type metadata changed after prepare",
+		},
+		{
+			name:   "type context replaced",
+			mutate: func(f *fixture) { f.program.Types = types.NewContext() },
+			want:   "type context changed after prepare",
+		},
+		{
+			name:   "main changed",
+			mutate: func(f *fixture) { f.program.Main = f.helper },
+			want:   "main function changed after prepare",
+		},
+		{
+			name: "duplicate package pointer added",
+			mutate: func(f *fixture) {
+				f.program.Packages = append(f.program.Packages, f.mainPkg)
+			},
+			want: "package list changed after prepare",
+		},
+		{
+			name: "removed helper function",
+			mutate: func(f *fixture) {
+				f.mainPkg.Functions = []*lir.Function{f.mainFn}
+			},
+			want: "missing prepared function helper",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			prepared, err := codegen.PrepareProgram(f.program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			if err := prepared.Validate(); err != nil {
+				t.Fatalf("Validate before mutation: %v", err)
+			}
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			newModule := func(name string) *ir.Module {
+				module := ir.NewModule(ctx, name)
+				module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+				return module
+			}
+			validatedModule := newModule("validated-before")
+			if err := prepared.GeneratePackageValidated(ctx, validatedModule, f.mainPkg, codegen.DefaultOptions()); err != nil {
+				validatedModule.Close()
+				t.Fatalf("GeneratePackageValidated before mutation: %v", err)
+			}
+			validatedModule.Close()
+
+			tc.mutate(f)
+			if err := prepared.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate error = %v, want containing %q", err, tc.want)
+			}
+			module := newModule("validated-after")
+			if err := prepared.GeneratePackageValidated(ctx, module, f.mainPkg, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				module.Close()
+				t.Fatalf("GeneratePackageValidated error = %v, want containing %q", err, tc.want)
+			}
+			module.Close()
+		})
+	}
+}
+
+func TestPreparedProgramValidateDetectsTypeMetadataAndNominalVariantDrift(t *testing.T) {
+	type fixture struct {
+		program    *lir.Program
+		mainPkg    *lir.Package
+		tctx       *types.Context
+		nominal    *types.Nominal
+		structType *types.Struct
+		variant    *types.Nominal
+	}
+	newFixture := func() *fixture {
+		tctx := types.NewContext()
+		structType := tctx.NewStruct("main", []types.StructField{{Name: "x", Type: types.I32}})
+		nominal := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Payload"})
+		tctx.SetNominalUnderlying(nominal, structType)
+		tctx.SetNominalInfo(nominal, types.NominalInfo{ReprC: true})
+
+		base := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "VariantBox"})
+		tctx.SetNominalUnderlying(base, tctx.Tuple([]types.Type{types.SelfType, types.I32}))
+		variant, ok := types.Substitute(tctx, base, func(current types.Type) types.Type {
+			if _, isSelf := current.(types.Self); isSelf {
+				return types.I32
+			}
+			return nil
+		}, types.SubstituteOptions{}).(*types.Nominal)
+		if !ok {
+			t.Fatal("expected nominal variant")
+		}
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{
+				{ID: 0, Name: "p", Type: nominal},
+				{ID: 1, Name: "v", Type: variant},
+			},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn}}
+		program := &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{mainPkg},
+			Main:     mainFn,
+		}
+		return &fixture{program: program, mainPkg: mainPkg, tctx: tctx, nominal: nominal, structType: structType, variant: variant}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		want   string
+	}{
+		{
+			name: "nominal info opaque changed",
+			mutate: func(f *fixture) {
+				f.tctx.SetNominalInfo(f.nominal, types.NominalInfo{ReprC: true, Opaque: true})
+			},
+			want: "changed after prepare",
+		},
+		{
+			name: "nested struct field type mutated in place",
+			mutate: func(f *fixture) {
+				f.structType.Fields[0].Type = types.BoolType
+			},
+			want: "changed after prepare",
+		},
+		{
+			name: "nominal variant underlying changed",
+			mutate: func(f *fixture) {
+				f.tctx.SetNominalUnderlying(f.variant, f.tctx.Tuple([]types.Type{types.BoolType, types.BoolType}))
+			},
+			want: "changed after prepare",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			prepared, err := codegen.PrepareProgram(f.program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			if err := prepared.Validate(); err != nil {
+				t.Fatalf("Validate before mutation: %v", err)
+			}
+			tc.mutate(f)
+			if err := prepared.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate error = %v, want containing %q", err, tc.want)
+			}
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "metadata-drift")
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := prepared.GeneratePackage(ctx, module, f.mainPkg, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				module.Close()
+				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
+			}
+			module.Close()
+		})
+	}
+}
+
+func TestStandaloneGenerateEntryPointsValidateAndGeneratePackageValidated(t *testing.T) {
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	newModule := func(name string) *ir.Module {
+		module := ir.NewModule(ctx, name)
+		module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+		return module
+	}
+
+	program, mainFn := minimalLIRProgram()
+	module := newModule("standalone")
+	if err := codegen.GenerateWithOptions(ctx, module, program, codegen.DefaultOptions()); err != nil {
+		module.Close()
+		t.Fatalf("GenerateWithOptions: %v", err)
+	}
+	module.Close()
+	module = newModule("standalone-package")
+	if err := codegen.GeneratePackageWithOptions(ctx, module, program, program.Packages[0], codegen.DefaultOptions()); err != nil {
+		module.Close()
+		t.Fatalf("GeneratePackageWithOptions: %v", err)
+	}
+	module.Close()
+
+	prepared, err := codegen.PrepareProgram(program)
+	if err != nil {
+		t.Fatalf("PrepareProgram: %v", err)
+	}
+	module = newModule("validated-package")
+	if err := prepared.GeneratePackageValidated(ctx, module, program.Packages[0], codegen.DefaultOptions()); err != nil {
+		module.Close()
+		t.Fatalf("GeneratePackageValidated: %v", err)
+	}
+	if text := module.String(); !strings.Contains(text, "@main(") {
+		module.Close()
+		t.Fatalf("GeneratePackageValidated module missing main wrapper:\n%s", text)
+	}
+	module.Close()
+
+	// 独立入口也必须拒绝无效程序，而不是跳过准备期检查。
+	invalid, _ := minimalLIRProgram()
+	invalid.Packages = append(invalid.Packages, invalid.Packages[0])
+	for name, call := range map[string]func(*ir.Module) error{
+		"GenerateWithOptions": func(m *ir.Module) error {
+			return codegen.GenerateWithOptions(ctx, m, invalid, codegen.DefaultOptions())
+		},
+		"GeneratePackageWithOptions": func(m *ir.Module) error {
+			return codegen.GeneratePackageWithOptions(ctx, m, invalid, invalid.Packages[0], codegen.DefaultOptions())
+		},
+	} {
+		m := newModule(name)
+		err := call(m)
+		m.Close()
+		if err == nil || !strings.Contains(err.Error(), "duplicate LIR package pointer") {
+			t.Fatalf("%s error = %v, want duplicate LIR package pointer rejection", name, err)
+		}
+	}
+	_ = mainFn
 }

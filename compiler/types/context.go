@@ -108,8 +108,9 @@ func (c *Context) syncPlaceholders() {
 	}
 	changed := false
 	for fn, previous := range c.placeholderKeys {
-		fn.setCachedTypeKey("")
-		key := Key(fn)
+		// 直接按当前字段计算键，不先清空缓存键；只有占位符确实被回填时才
+		// 更新记录并重建缓存，避免只读场景下的无意义写入。
+		key := computeKey(fn)
 		if key != previous {
 			c.placeholderKeys[fn] = key
 			changed = true
@@ -820,6 +821,8 @@ func syncNominalState(dst, src *Nominal) {
 
 // NominalInfo 查询名义类型的语义属性。规范实例按指针直接命中；手工副本回退到
 // 规范键查找，保证结构等价副本仍能读取规范实例的属性。
+// 查询是只读的：不调用 syncPlaceholders，也不写入任何缓存键或驻留索引，
+// 因此可在只读程序上并发调用。
 func (c *Context) NominalInfo(n *Nominal) NominalInfo {
 	if n == nil {
 		return NominalInfo{}
@@ -827,7 +830,6 @@ func (c *Context) NominalInfo(n *Nominal) NominalInfo {
 	if _, ok := c.canonicalNominals[n]; ok {
 		return c.infos[n]
 	}
-	c.syncPlaceholders()
 	// 非规范副本的 cachedKey 可能来自修改前的旧身份，必须按当前字段重新计算。
 	key := computeKey(n)
 	canonical, ok := c.nominals[key]
