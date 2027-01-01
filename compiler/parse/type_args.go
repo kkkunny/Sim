@@ -209,7 +209,7 @@ func (p *Parser) parseTypeArgsListBody() ([]ast.TypeExpr, bool) {
 		prefer:       p.typeArgPreferConservative,
 		failed:       make(map[typeArgMemoKey]typeArgSearchResult),
 	}
-	res := search.search(nil, nil)
+	res := search.search(nil)
 	if !res.ok {
 		p.restoreState(res.failState)
 		p.reporter = listReporter
@@ -343,14 +343,16 @@ func (s *typeArgListSearch) initialFrame(pathDiags []report.Diagnostic) (*typeAr
 
 // search 用显式栈展开逗号分隔实参列表的候选回溯搜索，避免长列表随参数
 // 数量增长调用栈；其他递归仍由 parseType/parseTypeArgs 的共享深度上限约束。
-func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagnostic) typeArgSearchResult {
+// path 保存当前栈路径上已接受的实参，长度始终为 len(stack)-1；弹出一层栈帧时
+// 同步截断 path，使回溯到父帧后不会残留子帧已接受的实参。
+func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchResult {
 	p := s.p
 	first, cached := s.initialFrame(pathDiags)
 	if cached != nil {
 		return *cached
 	}
 	stack := []*typeArgSearchFrame{first}
-	path := append([]ast.TypeExpr(nil), args...)
+	var path []ast.TypeExpr
 	var childResult *typeArgSearchResult
 	for len(stack) > 0 {
 		f := stack[len(stack)-1]
@@ -712,21 +714,21 @@ func (p *Parser) parseTypeArgExprFrom(primary ast.Expr, inParen bool) ast.Expr {
 // 是否跟着可作为比较/移位右操作数的 token。跨行后紧跟声明关键字时按下一声明处理，
 // 避免把类型别名结尾的 `>` 当成与后续 `type`/`fn` 声明比较。
 func (p *Parser) typeArgCloserFollowedByOperand() bool {
+	idx := p.cursor + 1
+	tok := p.lookaheadToken(idx)
 	skippedNewline := false
-	for n := 1; ; n++ {
-		tok := p.peekToken(n)
-		if tok.Kind == token.Newline {
-			skippedNewline = true
-			continue
-		}
-		if skippedNewline && startsDeclaration(tok.Kind) {
-			return false
-		}
-		if p.typeArgBoundContext && (tok.Kind == token.BitAnd || tok.Kind == token.AndAnd) {
-			return false
-		}
-		return startsExprComparisonOperand(tok.Kind)
+	if tok.Kind == token.Newline {
+		skippedNewline = true
+		idx = p.nextNonNewlineIndex(idx)
+		tok = p.lookaheadToken(idx)
 	}
+	if skippedNewline && startsDeclaration(tok.Kind) {
+		return false
+	}
+	if p.typeArgBoundContext && (tok.Kind == token.BitAnd || tok.Kind == token.AndAnd) {
+		return false
+	}
+	return startsExprComparisonOperand(tok.Kind)
 }
 
 func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTypeArg {

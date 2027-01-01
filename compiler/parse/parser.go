@@ -29,6 +29,7 @@ type Parser struct {
 	typeArgLists              int
 	typeArgBudget             *typeArgBudget
 	typeArgLimitCount         int
+	limitFailed               bool
 	failMemo                  map[parseMemoKey]parseMemoResult
 	tokenNesting              []int
 	lookaheadNextNonNewline   []int
@@ -68,6 +69,7 @@ type parserState struct {
 	typeArgBoundContext       bool
 	typeArgSuppressed         token.Token
 	hasTypeArgSuppressed      bool
+	limitFailed               bool
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
@@ -123,6 +125,7 @@ func (p *Parser) saveState() parserState {
 		typeArgBoundContext:       p.typeArgBoundContext,
 		typeArgSuppressed:         p.typeArgSuppressed,
 		hasTypeArgSuppressed:      p.hasTypeArgSuppressed,
+		limitFailed:               p.limitFailed,
 	}
 }
 
@@ -139,6 +142,7 @@ func (p *Parser) restoreState(state parserState) {
 	p.typeArgBoundContext = state.typeArgBoundContext
 	p.typeArgSuppressed = state.typeArgSuppressed
 	p.hasTypeArgSuppressed = state.hasTypeArgSuppressed
+	p.limitFailed = state.limitFailed
 }
 
 func (p *Parser) restoreStatePreservingReporter(state parserState) {
@@ -159,7 +163,8 @@ func parserStatesEquivalent(a, b parserState) bool {
 		a.typeArgExpr == b.typeArgExpr &&
 		a.typeArgStop == b.typeArgStop &&
 		a.typeArgPreferConservative == b.typeArgPreferConservative &&
-		a.typeArgBoundContext == b.typeArgBoundContext
+		a.typeArgBoundContext == b.typeArgBoundContext &&
+		a.limitFailed == b.limitFailed
 }
 
 func (p *Parser) copyDiagnostics(diags []report.Diagnostic) {
@@ -184,8 +189,9 @@ func closerRuneCount(tok token.Token) int {
 // 可能的合成闭合符切片）开始是否还有至少 need 个 `>` 闭合符可用，用于校验
 // 嵌套泛型实参能否逐层闭合。只有在括号/方括号/花括号之外的顶层换行后紧跟
 // 声明起始 token 时才提前停止，嵌套块内的语句换行不会截断闭合符计数。
-// 连续顶层换行的去向按 token 下标缓存，嵌套闭合逐层查看时不会重复扫描换行段；
-// 查看是惰性的，找到足够的闭合符或声明边界后立即停止，不会扫描文件剩余部分。
+// 无论处于何种嵌套深度，连续换行整段按 token 下标缓存跳过，避免块内/括号内
+// 逐行重扫造成二次复杂度；查看是惰性的，找到足够的闭合符或声明边界后立即停止，
+// 不会扫描文件剩余部分。
 func (p *Parser) hasRemainingGtClosers(need int) bool {
 	if need <= 0 {
 		return true
@@ -200,8 +206,8 @@ func (p *Parser) hasRemainingGtClosers(need int) bool {
 		case token.Eof, token.Illegal:
 			return false
 		case token.Newline:
+			j := p.nextNonNewlineIndex(idx)
 			if p.tokenNesting[idx] == 0 {
-				j := p.nextNonNewlineIndex(idx)
 				next := p.lookaheadToken(j)
 				if next.Kind == token.Eof || next.Kind == token.Illegal {
 					return false
@@ -209,10 +215,8 @@ func (p *Parser) hasRemainingGtClosers(need int) bool {
 				if startsDeclaration(next.Kind) {
 					return false
 				}
-				idx = j
-				continue
 			}
-			idx++
+			idx = j
 		default:
 			count += closerRuneCount(tok)
 			if count >= need {
@@ -268,6 +272,7 @@ func (p *Parser) limitError(code report.Code, pos reader.Position, message strin
 	p.typeArgLimitCount++
 	p.reporter.Error(pos, code, "%s", message)
 	p.failed = true
+	p.limitFailed = true
 }
 
 func (p *Parser) typeArgLimitError(pos reader.Position, message string) {
@@ -530,10 +535,28 @@ func (p *Parser) unclosedBlock(lbrace token.Token) {
 	p.failed = true
 }
 
-// synchronizeDeclaration 在顶层声明解析失败后跳到下一个可能的顶层声明
+// synchronizeDeclaration 在顶层声明解析失败后跳到下一个可能的顶层声明。
+// 限深失败会从嵌套块内部一路向上展开，此前的局部深度恢复无法知道外层已打开
+// 的括号，因此改用已扫描 token 的绝对嵌套深度：回到顶层后才接受声明起始 token，
+// 避免把块内语句误判为新的顶层声明。普通语法错误仍按局部深度恢复，以便从未闭合
+// 的签名括号中恢复后续顶层声明。
 func (p *Parser) synchronizeDeclaration() {
+	limitFailed := p.limitFailed
 	p.failed = false
+	p.limitFailed = false
 	p.parenDepth = 0
+	if limitFailed {
+		for {
+			if p.current.Kind == token.Eof {
+				return
+			}
+			if p.tokenNesting[p.cursor] == 0 && startsDeclaration(p.current.Kind) &&
+				(p.cursor == 0 || isSeparator(p.tokens[p.cursor-1].Kind)) {
+				return
+			}
+			p.current = p.nextToken()
+		}
+	}
 	depth := 0
 	for {
 		if depth == 0 && startsDeclaration(p.current.Kind) {
@@ -556,8 +579,13 @@ func (p *Parser) synchronizeDeclaration() {
 	}
 }
 
-// recoverStatement 在当前块内跳过出错语句，停在分隔符之后或块的 `}` 前
+// recoverStatement 在当前块内跳过出错语句，停在分隔符之后或块的 `}` 前。
+// 限深错误已标记为粘性失败时不再清除失败状态，让外层块继续向上展开，由顶层
+// synchronizeDeclaration 统一恢复，避免在错误位置继续解析并产生级联诊断。
 func (p *Parser) recoverStatement() {
+	if p.limitFailed {
+		return
+	}
 	p.parenDepth = 0
 	depth := 0
 	for {
