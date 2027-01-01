@@ -7,6 +7,11 @@ import (
 )
 
 func (p *Parser) parsePattern() ast.Pattern {
+	restoreRecursion, ok := p.enterParseRecursion("pattern nesting exceeds parser limit")
+	if !ok {
+		return nil
+	}
+	defer restoreRecursion()
 	switch p.current.Kind {
 	case token.Ident:
 		tok := p.current

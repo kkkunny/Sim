@@ -195,7 +195,7 @@ func TestLineContinuationTokens(t *testing.T) {
 		"+", "-", "*", "/", "%", "&", "|", "^", "<<",
 		"==", "!=", "<", "<=", ">=", "&&", "||",
 		"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
-		",", "::", "->", "=>", "!",
+		",", "::", "->", "=>",
 	}
 	for _, op := range continuations {
 		source := "a " + op + "\nident"
@@ -239,6 +239,17 @@ func TestLineContinuationTokens(t *testing.T) {
 	}
 	if !foundNewline {
 		t.Fatalf("`?` followed by statement keyword should keep newline: %+v", tokens)
+	}
+}
+
+func TestBangDoesNotContinueLine(t *testing.T) {
+	tokens, diags := scan("a !\nb")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	want := []token.Kind{token.Ident, token.Bang, token.Newline, token.Ident}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("kinds = %v, want %v (tokens=%+v)", got, want, tokens)
 	}
 }
 

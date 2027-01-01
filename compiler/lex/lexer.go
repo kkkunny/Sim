@@ -97,7 +97,7 @@ func isLineContinuation(kind token.Kind) bool {
 	case token.Plus, token.Minus, token.Star, token.Slash, token.Percent,
 		token.BitAnd, token.BitOr, token.BitXor, token.Shl,
 		token.Eq, token.Ne, token.Lt, token.Le, token.Ge,
-		token.AndAnd, token.OrOr, token.Bang, token.Assign,
+		token.AndAnd, token.OrOr, token.Assign,
 		token.PlusAssign, token.MinusAssign, token.StarAssign, token.SlashAssign, token.PercentAssign,
 		token.BitAndAssign, token.BitOrAssign, token.BitXorAssign, token.ShlAssign, token.ShrAssign,
 		token.FatArrow, token.Comma, token.ColonColon, token.Arrow, token.Question:

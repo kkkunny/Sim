@@ -7,6 +7,12 @@ import (
 )
 
 func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
+	restoreRecursion, ok := p.enterParseRecursion("block nesting exceeds parser limit")
+	if !ok {
+		p.skipOverNestedBlockBody()
+		return nil
+	}
+	defer restoreRecursion()
 	restoreBlock := p.enterBlock()
 	defer restoreBlock()
 	restoreNoStruct := p.enterNoStructLit(false)
@@ -70,6 +76,27 @@ func (p *Parser) parseBlock(lbrace token.Token) *ast.Block {
 	restoreTypeArg()
 	p.advance()
 	return block
+}
+
+// skipOverNestedBlockBody 在块嵌套超限时跳到与之匹配的 `}` 之后，
+// 避免逐层回退恢复时把外层块闭合花括号误判为语句分隔错误。
+func (p *Parser) skipOverNestedBlockBody() {
+	depth := 1
+	for {
+		switch p.current.Kind {
+		case token.Eof, token.Illegal:
+			return
+		case token.LBrace:
+			depth++
+		case token.RBrace:
+			depth--
+			if depth == 0 {
+				p.current = p.nextToken()
+				return
+			}
+		}
+		p.current = p.nextToken()
+	}
 }
 
 func (p *Parser) parseStmt() ast.Stmt {

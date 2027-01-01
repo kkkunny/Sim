@@ -1,0 +1,8 @@
+// 测试内容：`!` 行尾不自动续行，后续行不能作为一元操作数
+// 期望：编译错误 unexpected-token，位置覆盖换行符
+//@ error unexpected-token
+fn main() {
+    let b: bool = !⟦
+⟧    true
+    b;
+}

@@ -31,6 +31,7 @@ type Parser struct {
 	typeArgLimitCount         int
 	failMemo                  map[parseMemoKey]parseMemoResult
 	tokenNesting              []int
+	lookaheadNextNonNewline   []int
 }
 
 type parseMemoEntry uint8
@@ -183,8 +184,8 @@ func closerRuneCount(tok token.Token) int {
 // 可能的合成闭合符切片）开始是否还有至少 need 个 `>` 闭合符可用，用于校验
 // 嵌套泛型实参能否逐层闭合。只有在括号/方括号/花括号之外的顶层换行后紧跟
 // 声明起始 token 时才提前停止，嵌套块内的语句换行不会截断闭合符计数。
-// 连续顶层换行整段跳过，避免逐行重扫造成 O(k²)；查看是惰性的，找到足够的
-// 闭合符或声明边界后立即停止，不会扫描文件剩余部分。
+// 连续顶层换行的去向按 token 下标缓存，嵌套闭合逐层查看时不会重复扫描换行段；
+// 查看是惰性的，找到足够的闭合符或声明边界后立即停止，不会扫描文件剩余部分。
 func (p *Parser) hasRemainingGtClosers(need int) bool {
 	if need <= 0 {
 		return true
@@ -193,42 +194,62 @@ func (p *Parser) hasRemainingGtClosers(need int) bool {
 		return false
 	}
 	count := 0
-	for n := 0; ; {
-		idx := p.cursor + n
-		var tok token.Token
-		if n == 0 {
-			tok = p.current
-		} else {
-			tok = p.peekToken(n)
-		}
+	for idx := p.cursor; ; {
+		tok := p.lookaheadToken(idx)
 		switch tok.Kind {
 		case token.Eof, token.Illegal:
 			return false
 		case token.Newline:
 			if p.tokenNesting[idx] == 0 {
-				j := n + 1
-				for p.peekToken(j).Kind == token.Newline {
-					j++
-				}
-				next := p.peekToken(j)
+				j := p.nextNonNewlineIndex(idx)
+				next := p.lookaheadToken(j)
 				if next.Kind == token.Eof || next.Kind == token.Illegal {
 					return false
 				}
 				if startsDeclaration(next.Kind) {
 					return false
 				}
-				n = j
+				idx = j
 				continue
 			}
-			n++
+			idx++
 		default:
 			count += closerRuneCount(tok)
 			if count >= need {
 				return true
 			}
-			n++
+			idx++
 		}
 	}
+}
+
+// lookaheadToken 返回绝对 token 下标 idx 处的 token，不移动解析游标。
+func (p *Parser) lookaheadToken(idx int) token.Token {
+	if idx == p.cursor {
+		return p.current
+	}
+	return p.peekToken(idx - p.cursor)
+}
+
+// nextNonNewlineIndex 返回从新行 token 下标 idx 起第一个非换行 token 的绝对下标。
+// 同一连续换行段内的所有换行位置都会缓存结果，供嵌套泛型闭合时 O(1) 跳过。
+func (p *Parser) nextNonNewlineIndex(idx int) int {
+	if idx < len(p.lookaheadNextNonNewline) {
+		if next := p.lookaheadNextNonNewline[idx]; next != 0 {
+			return next - 1
+		}
+	}
+	j := idx + 1
+	for p.lookaheadToken(j).Kind == token.Newline {
+		j++
+	}
+	if need := j - len(p.lookaheadNextNonNewline); need > 0 {
+		p.lookaheadNextNonNewline = append(p.lookaheadNextNonNewline, make([]int, need)...)
+	}
+	for k := idx; k < j; k++ {
+		p.lookaheadNextNonNewline[k] = j + 1
+	}
+	return j
 }
 
 func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
@@ -243,18 +264,26 @@ func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
 	return true
 }
 
-func (p *Parser) typeArgLimitError(pos reader.Position, message string) {
+func (p *Parser) limitError(code report.Code, pos reader.Position, message string) {
 	p.typeArgLimitCount++
-	p.reporter.Error(pos, report.InvalidTypeArguments, "%s", message)
+	p.reporter.Error(pos, code, "%s", message)
 	p.failed = true
 }
 
-// enterParseRecursion 为 parseType、表达式分组与一元前缀递归提供共享的
-// maxTypeArgDepth 深度上限和 typeArgBudget 尝试预算守卫。
+func (p *Parser) typeArgLimitError(pos reader.Position, message string) {
+	p.limitError(report.InvalidTypeArguments, pos, message)
+}
+
+func (p *Parser) nestingLimitError(pos reader.Position, message string) {
+	p.limitError(report.NestingLimit, pos, message)
+}
+
+// enterParseRecursion 为语法嵌套递归（类型、表达式、块、模式、条件分支等）
+// 提供共享的 maxTypeArgDepth 深度上限和 typeArgBudget 尝试预算守卫。
 func (p *Parser) enterParseRecursion(message string) (func(), bool) {
 	pos := p.current.Pos
 	if p.parseDepth >= maxTypeArgDepth {
-		p.typeArgLimitError(pos, message)
+		p.nestingLimitError(pos, message)
 		return nil, false
 	}
 	if !p.consumeTypeArgAttempt(pos) {

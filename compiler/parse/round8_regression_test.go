@@ -84,8 +84,8 @@ func TestParseRecursionDepthLimits(t *testing.T) {
 			}
 
 			file, diags = parseSource(tc.source(tc.errorDepth))
-			if len(diags) != 1 || diags[0].Code != report.InvalidTypeArguments {
-				t.Fatalf("error depth %d: diagnostics = %+v, want one invalid-type-arguments", tc.errorDepth, diags)
+			if len(diags) != 1 || diags[0].Code != report.NestingLimit {
+				t.Fatalf("error depth %d: diagnostics = %+v, want one nesting-limit", tc.errorDepth, diags)
 			}
 			if !strings.Contains(diags[0].Message, "limit") {
 				t.Fatalf("error depth %d: diagnostic = %+v, want limit message", tc.errorDepth, diags[0])
@@ -130,8 +130,8 @@ func TestParseRecursionDepthLimits(t *testing.T) {
 				if elapsed := time.Since(start); elapsed >= 2*time.Second {
 					t.Fatalf("parsing over-limit recursion took %s, want <2s", elapsed)
 				}
-				if len(diags) != 1 || diags[0].Code != report.InvalidTypeArguments {
-					t.Fatalf("diagnostics = %+v, want one invalid-type-arguments", diags)
+				if len(diags) != 1 || diags[0].Code != report.NestingLimit {
+					t.Fatalf("diagnostics = %+v, want one nesting-limit", diags)
 				}
 			})
 		}
@@ -173,6 +173,7 @@ func TestParseTypeArgLookaheadBlankLinesBoundedTime(t *testing.T) {
 			name:      "blank lines before EOF fail once",
 			source:    "type X = A::<B::<i32>" + strings.Repeat("\n", 100000) + "\n",
 			wantDiags: 1,
+			wantCode:  report.ExpectedToken,
 		},
 	}
 	for _, tc := range cases {
@@ -237,9 +238,98 @@ func TestParseLongMalformedGenericInTraitBound(t *testing.T) {
 		t.Fatal("expected a diagnostic for over-limit bound generic arguments")
 	}
 	for _, diag := range diags {
-		if diag.Code == report.InvalidTypeArguments {
+		if diag.Code == report.NestingLimit {
 			return
 		}
 	}
-	t.Fatalf("diagnostics = %+v, want invalid-type-arguments", diags)
+	t.Fatalf("diagnostics = %+v, want nesting-limit", diags)
+}
+
+func TestParseNestedGenericNewlineLookaheadBoundedTime(t *testing.T) {
+	const depth = 1000
+	const newlines = 1000
+	source := "type X = " + strings.Repeat("A::<", depth) + "i32" +
+		strings.Repeat(">"+strings.Repeat("\n", newlines), depth) + "\n"
+	start := time.Now()
+	file, diags := parseSource(source)
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("parsing %d nested generics with %d-token newline runs took %s, want <2s", depth, newlines, elapsed)
+	}
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if len(file.Decls) != 1 {
+		t.Fatalf("declarations = %#v, want one type declaration", file.Decls)
+	}
+	if decl, ok := file.Decls[0].(*ast.TypeDecl); !ok || decl.Name.Text != "X" {
+		t.Fatalf("declaration = %#v, want type X", file.Decls[0])
+	}
+}
+
+func TestParseOverLimitStructuredRecursionBounded(t *testing.T) {
+	const deep = 5000
+	nestedPattern := "_"
+	for i := 0; i < deep; i++ {
+		nestedPattern = "(" + nestedPattern + ", _)"
+	}
+	var commaArgs strings.Builder
+	commaArgs.WriteString("type T = A::<")
+	for i := 0; i < 20000; i++ {
+		if i > 0 {
+			commaArgs.WriteString(", ")
+		}
+		commaArgs.WriteString("i32")
+	}
+	commaArgs.WriteString(">\n")
+	cases := []struct {
+		name     string
+		source   string
+		wantCode report.Code
+	}{
+		{
+			name:     "nested blocks",
+			source:   "fn main(){" + strings.Repeat("{", deep) + strings.Repeat("}", deep) + "}",
+			wantCode: report.NestingLimit,
+		},
+		{
+			name:     "nested tuple patterns",
+			source:   "fn main() { match 1 { " + nestedPattern + " => 0 } }",
+			wantCode: report.NestingLimit,
+		},
+		{
+			name:     "else if chain",
+			source:   "fn main() { if true {}" + strings.Repeat(" else if true {}", deep) + " }",
+			wantCode: report.NestingLimit,
+		},
+		{
+			name:     "long comma separated type arguments",
+			source:   commaArgs.String(),
+			wantCode: report.InvalidTypeArguments,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var wantMessage string
+			for run := 0; run < 2; run++ {
+				start := time.Now()
+				_, diags := parseSource(tc.source)
+				if elapsed := time.Since(start); elapsed >= 2*time.Second {
+					t.Fatalf("run %d parsing over-limit recursion took %s, want <2s", run, elapsed)
+				}
+				if len(diags) != 1 || diags[0].Code != tc.wantCode {
+					t.Fatalf("run %d diagnostics = %+v, want one %s", run, diags, tc.wantCode)
+				}
+				if !strings.Contains(diags[0].Message, "limit") {
+					t.Fatalf("run %d diagnostic = %+v, want limit message", run, diags[0])
+				}
+				if run == 0 {
+					wantMessage = diags[0].Message
+					continue
+				}
+				if diags[0].Message != wantMessage {
+					t.Fatalf("run %d diagnostic message = %q, want deterministic %q", run, diags[0].Message, wantMessage)
+				}
+			}
+		})
+	}
 }

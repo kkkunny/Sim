@@ -7,6 +7,11 @@ import (
 )
 
 func (p *Parser) parseIf() ast.Expr {
+	restoreRecursion, ok := p.enterParseRecursion("conditional nesting exceeds parser limit")
+	if !ok {
+		return nil
+	}
+	defer restoreRecursion()
 	ifTok := p.expect(token.If, "`if`")
 	if p.failed {
 		return nil

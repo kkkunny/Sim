@@ -378,6 +378,7 @@ func TestCategoryForAllCodes(t *testing.T) {
 		InvalidIntegerLiteral: CategoryG1, InvalidFloatLiteral: CategoryG1, InvalidCharLiteral: CategoryG1,
 		UnterminatedChar: CategoryG1, UnterminatedString: CategoryG1, InvalidEscape: CategoryG1,
 		MissingLetTypeOrValue: CategoryG1, MissingFunctionBody: CategoryG1, MissingTypeBody: CategoryG1,
+		NestingLimit: CategoryG1,
 
 		TypeMismatch: CategoryG2, ConditionTypeMismatch: CategoryG2, OperatorTypeMismatch: CategoryG2,
 		AssignmentTypeMismatch: CategoryG2, ArgumentTypeMismatch: CategoryG2, BreakTypeMismatch: CategoryG2,

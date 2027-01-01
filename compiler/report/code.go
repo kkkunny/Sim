@@ -91,6 +91,7 @@ const (
 	MissingFunctionBody        Code = "missing-function-body"
 	MissingTypeBody            Code = "missing-type-body"
 	InvalidTypeArguments       Code = "invalid-type-arguments"
+	NestingLimit               Code = "nesting-limit"
 	TypeArgumentInference      Code = "type-argument-inference"
 	NestedReference            Code = "nested-reference"
 	InvalidSelfReceiver        Code = "invalid-self-receiver"
@@ -168,6 +169,7 @@ var categoryByCode = map[Code]Category{
 	MissingLetTypeOrValue:    CategoryG1,
 	MissingFunctionBody:      CategoryG1,
 	MissingTypeBody:          CategoryG1,
+	NestingLimit:             CategoryG1,
 
 	// G2：类型错误
 	TypeMismatch:             CategoryG2,

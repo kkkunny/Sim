@@ -286,9 +286,20 @@ func chooseTypeArgFailure(current, next typeArgSearchResult) typeArgSearchResult
 	return current
 }
 
-func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagnostic) typeArgSearchResult {
+type typeArgSearchFrame struct {
+	pathDiags   []report.Diagnostic
+	key         typeArgMemoKey
+	limitBefore int
+	candidates  [2]typeArgCandidate
+	next        int
+	bestFail    typeArgSearchResult
+	haveFail    bool
+	pendingCand typeArgCandidate
+}
+
+func (s *typeArgListSearch) memoKey() typeArgMemoKey {
 	p := s.p
-	key := typeArgMemoKey{
+	return typeArgMemoKey{
 		cursor:      p.cursor,
 		parenDepth:  p.parenDepth,
 		noStructLit: p.noStructLit,
@@ -297,8 +308,22 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 		listDepth:   p.typeArgLists,
 		depth:       p.typeArgDepth,
 	}
+}
+
+func (s *typeArgListSearch) recordFrameFailure(f *typeArgSearchFrame, res typeArgSearchResult) {
+	if !f.haveFail {
+		f.bestFail = res
+		f.haveFail = true
+		return
+	}
+	f.bestFail = chooseTypeArgFailure(f.bestFail, res)
+}
+
+func (s *typeArgListSearch) initialFrame(pathDiags []report.Diagnostic) (*typeArgSearchFrame, *typeArgSearchResult) {
+	p := s.p
+	key := s.memoKey()
 	if res, ok := s.failed[key]; ok {
-		return res
+		return nil, &res
 	}
 	limitBefore := p.typeArgLimitCount
 	argStart := p.saveState()
@@ -308,19 +333,57 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 	if s.prefer {
 		candidates = [2]typeArgCandidate{conservative, greedy}
 	}
-	var bestFail typeArgSearchResult
-	haveFail := false
-	recordFail := func(res typeArgSearchResult) {
-		if !haveFail {
-			bestFail = res
-			haveFail = true
-			return
-		}
-		bestFail = chooseTypeArgFailure(bestFail, res)
-	}
+	return &typeArgSearchFrame{
+		pathDiags:   pathDiags,
+		key:         key,
+		limitBefore: limitBefore,
+		candidates:  candidates,
+	}, nil
+}
 
-	for i := range candidates {
-		cand := candidates[i]
+// search 用显式栈展开逗号分隔实参列表的候选回溯搜索，避免长列表随参数
+// 数量增长调用栈；其他递归仍由 parseType/parseTypeArgs 的共享深度上限约束。
+func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagnostic) typeArgSearchResult {
+	p := s.p
+	first, cached := s.initialFrame(pathDiags)
+	if cached != nil {
+		return *cached
+	}
+	stack := []*typeArgSearchFrame{first}
+	path := append([]ast.TypeExpr(nil), args...)
+	var childResult *typeArgSearchResult
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		if childResult != nil {
+			res := *childResult
+			childResult = nil
+			if res.ok {
+				return res
+			}
+			if len(res.diags) == 0 && len(f.pendingCand.diags) > 0 {
+				res.diags = f.pendingCand.diags
+			}
+			s.recordFrameFailure(f, res)
+			continue
+		}
+		if f.next >= len(f.candidates) {
+			if !f.haveFail {
+				f.bestFail = typeArgSearchResult{ok: false, failState: p.saveState()}
+			}
+			if p.typeArgLimitCount == f.limitBefore {
+				s.failed[f.key] = f.bestFail
+			}
+			res := f.bestFail
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				return res
+			}
+			path = path[:len(stack)-1]
+			childResult = &res
+			continue
+		}
+		cand := f.candidates[f.next]
+		f.next++
 		if !cand.ok {
 			res := typeArgSearchResult{
 				ok:        false,
@@ -330,7 +393,7 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 			if cand.hasSupp && len(res.diags) == 0 {
 				res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
 			}
-			recordFail(res)
+			s.recordFrameFailure(f, res)
 			continue
 		}
 		p.restoreState(cand.end)
@@ -339,24 +402,23 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 		p.typeArgStop = false
 		p.typeArgSuppressed = cand.supp
 		p.hasTypeArgSuppressed = cand.hasSupp
-		diags := append(append([]report.Diagnostic(nil), pathDiags...), cand.diags...)
+		diags := append(append([]report.Diagnostic(nil), f.pathDiags...), cand.diags...)
 		switch p.current.Kind {
 		case token.Assign:
 			diag := *report.NewError(
 				p.current.Pos, report.InvalidTypeArguments,
 				"associated type equality constraints are not supported",
 			).WithHelp("use a generic method with an associated type projection instead of `Trait::<Item = T>`")
-			recordFail(typeArgSearchResult{
+			s.recordFrameFailure(f, typeArgSearchResult{
 				ok:        false,
 				diags:     []report.Diagnostic{diag},
 				failState: p.saveState(),
 			})
-			continue
 		case token.Comma:
 			p.advance()
 			p.skipNewlines()
 			if isTypeArgCloserToken(p.current.Kind) {
-				if res, ok := s.finish(args, cand.arg, cand, diags); ok {
+				if res, ok := s.finish(path, cand.arg, cand, diags); ok {
 					return res
 				}
 				res := typeArgSearchResult{
@@ -367,21 +429,26 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 				if cand.hasSupp && len(res.diags) == 0 {
 					res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
 				}
-				recordFail(res)
+				s.recordFrameFailure(f, res)
 				continue
 			}
-			nextArgs := appendTypeArgArg(args, cand.arg)
-			res := s.search(nextArgs, diags)
-			if res.ok {
-				return res
+			f.pendingCand = cand
+			child, childCached := s.initialFrame(diags)
+			if childCached != nil {
+				res := *childCached
+				if res.ok {
+					return res
+				}
+				if len(res.diags) == 0 && len(cand.diags) > 0 {
+					res.diags = cand.diags
+				}
+				s.recordFrameFailure(f, res)
+				continue
 			}
-			if len(res.diags) == 0 && len(cand.diags) > 0 {
-				res.diags = cand.diags
-			}
-			recordFail(res)
-			continue
+			path = append(path, cand.arg)
+			stack = append(stack, child)
 		case token.Gt, token.Shr, token.Ge, token.ShrAssign:
-			if res, ok := s.finish(args, cand.arg, cand, diags); ok {
+			if res, ok := s.finish(path, cand.arg, cand, diags); ok {
 				return res
 			}
 			res := typeArgSearchResult{
@@ -392,24 +459,16 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 			if cand.hasSupp && len(res.diags) == 0 {
 				res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
 			}
-			recordFail(res)
-			continue
+			s.recordFrameFailure(f, res)
 		default:
-			recordFail(typeArgSearchResult{
+			s.recordFrameFailure(f, typeArgSearchResult{
 				ok:        false,
 				diags:     cand.diags,
 				failState: cand.end,
 			})
-			continue
 		}
 	}
-	if !haveFail {
-		bestFail = typeArgSearchResult{ok: false, failState: p.saveState()}
-	}
-	if p.typeArgLimitCount == limitBefore {
-		s.failed[key] = bestFail
-	}
-	return bestFail
+	return typeArgSearchResult{}
 }
 
 func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand typeArgCandidate, diags []report.Diagnostic) (typeArgSearchResult, bool) {
