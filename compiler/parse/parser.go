@@ -25,34 +25,29 @@ type Parser struct {
 	hasTypeArgSuppressed      bool
 	typeArgMemo               map[typeArgMemoKey]typeArgMemoResult
 	typeArgDepth              int
+	parseDepth                int
 	typeArgLists              int
 	typeArgBudget             *typeArgBudget
 	typeArgLimitCount         int
-	groupFailMemo             map[groupMemoKey]groupFailResult
-	parenFailMemo             map[parenMemoKey]parenFailResult
+	failMemo                  map[parseMemoKey]parseMemoResult
 	tokenNesting              []int
 }
 
-type groupMemoKey struct {
-	cursor      int
-	parenDepth  int
-	noStructLit bool
-	depth       int
+type parseMemoEntry uint8
+
+const (
+	parseMemoGroup parseMemoEntry = iota + 1
+	parseMemoParen
+)
+
+type parseMemoKey struct {
+	entry        parseMemoEntry
+	state        parserState
+	typeArgLists int
+	typeArgDepth int
 }
 
-type groupFailResult struct {
-	state parserState
-	diags []report.Diagnostic
-}
-
-type parenMemoKey struct {
-	cursor      int
-	parenDepth  int
-	noStructLit bool
-	depth       int
-}
-
-type parenFailResult struct {
+type parseMemoResult struct {
 	state parserState
 	diags []report.Diagnostic
 }
@@ -188,7 +183,8 @@ func closerRuneCount(tok token.Token) int {
 // 可能的合成闭合符切片）开始是否还有至少 need 个 `>` 闭合符可用，用于校验
 // 嵌套泛型实参能否逐层闭合。只有在括号/方括号/花括号之外的顶层换行后紧跟
 // 声明起始 token 时才提前停止，嵌套块内的语句换行不会截断闭合符计数。
-// 查看是惰性的：找到足够的闭合符后立即停止，不会扫描文件剩余部分。
+// 连续顶层换行整段跳过，避免逐行重扫造成 O(k²)；查看是惰性的，找到足够的
+// 闭合符或声明边界后立即停止，不会扫描文件剩余部分。
 func (p *Parser) hasRemainingGtClosers(need int) bool {
 	if need <= 0 {
 		return true
@@ -196,36 +192,42 @@ func (p *Parser) hasRemainingGtClosers(need int) bool {
 	if p.cursor < 0 {
 		return false
 	}
-	count := closerRuneCount(p.current)
-	if count >= need {
-		return true
-	}
-	for n := 1; ; n++ {
+	count := 0
+	for n := 0; ; {
 		idx := p.cursor + n
-		tok := p.peekToken(n)
-		if tok.Kind == token.Eof || tok.Kind == token.Illegal {
+		var tok token.Token
+		if n == 0 {
+			tok = p.current
+		} else {
+			tok = p.peekToken(n)
+		}
+		switch tok.Kind {
+		case token.Eof, token.Illegal:
 			return false
-		}
-		if tok.Kind == token.Newline {
-			if p.tokenNesting[idx] == 0 && p.newlineStartsDeclaration(n) {
-				return false
+		case token.Newline:
+			if p.tokenNesting[idx] == 0 {
+				j := n + 1
+				for p.peekToken(j).Kind == token.Newline {
+					j++
+				}
+				next := p.peekToken(j)
+				if next.Kind == token.Eof || next.Kind == token.Illegal {
+					return false
+				}
+				if startsDeclaration(next.Kind) {
+					return false
+				}
+				n = j
+				continue
 			}
-			continue
+			n++
+		default:
+			count += closerRuneCount(tok)
+			if count >= need {
+				return true
+			}
+			n++
 		}
-		count += closerRuneCount(tok)
-		if count >= need {
-			return true
-		}
-	}
-}
-
-func (p *Parser) newlineStartsDeclaration(newlineOffset int) bool {
-	for k := newlineOffset + 1; ; k++ {
-		tok := p.peekToken(k)
-		if tok.Kind == token.Newline {
-			continue
-		}
-		return startsDeclaration(tok.Kind)
 	}
 }
 
@@ -245,6 +247,32 @@ func (p *Parser) typeArgLimitError(pos reader.Position, message string) {
 	p.typeArgLimitCount++
 	p.reporter.Error(pos, report.InvalidTypeArguments, "%s", message)
 	p.failed = true
+}
+
+// enterParseRecursion 为 parseType、表达式分组与一元前缀递归提供共享的
+// maxTypeArgDepth 深度上限和 typeArgBudget 尝试预算守卫。
+func (p *Parser) enterParseRecursion(message string) (func(), bool) {
+	pos := p.current.Pos
+	if p.parseDepth >= maxTypeArgDepth {
+		p.typeArgLimitError(pos, message)
+		return nil, false
+	}
+	if !p.consumeTypeArgAttempt(pos) {
+		return nil, false
+	}
+	p.parseDepth++
+	return func() { p.parseDepth-- }, true
+}
+
+func (p *Parser) makeMemoKey(entry parseMemoEntry) parseMemoKey {
+	state := p.saveState()
+	state.reporter = nil
+	return parseMemoKey{
+		entry:        entry,
+		state:        state,
+		typeArgLists: p.typeArgLists,
+		typeArgDepth: p.typeArgDepth,
+	}
 }
 
 func (p *Parser) advance() {

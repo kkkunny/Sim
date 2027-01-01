@@ -842,13 +842,8 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 }
 
 func (p *Parser) parseParenTypeArg() parsedTypeArg {
-	key := parenMemoKey{
-		cursor:      p.cursor,
-		parenDepth:  p.parenDepth,
-		noStructLit: p.noStructLit,
-		depth:       p.typeArgDepth,
-	}
-	if res, ok := p.parenFailMemo[key]; ok {
+	key := p.makeMemoKey(parseMemoParen)
+	if res, ok := p.failMemo[key]; ok {
 		p.restoreStatePreservingReporter(res.state)
 		p.copyDiagnostics(res.diags)
 		p.failed = true
@@ -876,12 +871,12 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 	p.copyDiagnostics(diags)
 	if !okDepth || p.failed || (node.typ == nil && node.expr == nil) {
 		if p.typeArgLimitCount == limitBefore {
-			if p.parenFailMemo == nil {
-				p.parenFailMemo = make(map[parenMemoKey]parenFailResult)
+			if p.failMemo == nil {
+				p.failMemo = make(map[parseMemoKey]parseMemoResult)
 			}
 			state := p.saveState()
 			state.reporter = nil
-			p.parenFailMemo[key] = parenFailResult{
+			p.failMemo[key] = parseMemoResult{
 				state: state,
 				diags: append([]report.Diagnostic(nil), diags...),
 			}

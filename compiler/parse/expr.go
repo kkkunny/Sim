@@ -7,6 +7,11 @@ import (
 )
 
 func (p *Parser) parseExpr() ast.Expr {
+	restoreRecursion, ok := p.enterParseRecursion("expression nesting exceeds parser limit")
+	if !ok {
+		return nil
+	}
+	defer restoreRecursion()
 	left := p.parseOr()
 	if p.failed {
 		return nil
@@ -348,8 +353,24 @@ func (p *Parser) parseMulFrom(left ast.Expr) ast.Expr {
 	return left
 }
 
+func isUnaryPrefixKind(kind token.Kind) bool {
+	switch kind {
+	case token.Bang, token.Minus, token.Plus, token.Const, token.Star, token.BitAnd, token.AndAnd:
+		return true
+	default:
+		return false
+	}
+}
+
 // parseUnary 解析右结合的前缀一元表达式。
 func (p *Parser) parseUnary() ast.Expr {
+	if isUnaryPrefixKind(p.current.Kind) {
+		restoreRecursion, ok := p.enterParseRecursion("expression nesting exceeds parser limit")
+		if !ok {
+			return nil
+		}
+		defer restoreRecursion()
+	}
 	if p.current.Kind == token.Illegal {
 		p.failed = true
 		return nil

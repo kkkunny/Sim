@@ -375,14 +375,9 @@ func (p *Parser) parseCall(callee ast.Expr, typeArgs []ast.TypeExpr) ast.Expr {
 }
 
 func (p *Parser) parseGroup() ast.Expr {
-	if p.typeArgDepth > 0 {
-		key := groupMemoKey{
-			cursor:      p.cursor,
-			parenDepth:  p.parenDepth,
-			noStructLit: p.noStructLit,
-			depth:       p.typeArgDepth,
-		}
-		if res, ok := p.groupFailMemo[key]; ok {
+	if p.typeArgLists > 0 {
+		key := p.makeMemoKey(parseMemoGroup)
+		if res, ok := p.failMemo[key]; ok {
 			p.restoreStatePreservingReporter(res.state)
 			p.copyDiagnostics(res.diags)
 			p.failed = true
@@ -398,12 +393,12 @@ func (p *Parser) parseGroup() ast.Expr {
 		p.copyDiagnostics(diags)
 		if expr == nil || p.failed {
 			if p.typeArgLimitCount == limitBefore {
-				if p.groupFailMemo == nil {
-					p.groupFailMemo = make(map[groupMemoKey]groupFailResult)
+				if p.failMemo == nil {
+					p.failMemo = make(map[parseMemoKey]parseMemoResult)
 				}
 				state := p.saveState()
 				state.reporter = nil
-				p.groupFailMemo[key] = groupFailResult{state: state, diags: append([]report.Diagnostic(nil), diags...)}
+				p.failMemo[key] = parseMemoResult{state: state, diags: append([]report.Diagnostic(nil), diags...)}
 			}
 			p.failed = true
 			return nil

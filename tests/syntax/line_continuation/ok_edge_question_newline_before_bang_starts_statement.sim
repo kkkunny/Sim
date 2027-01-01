@@ -1,0 +1,27 @@
+// 测试内容：`?` 行尾后紧跟仅作前缀的一元 `!` 时换行仍为语句分隔，不合并成语法错误
+// 期望：编译并运行成功
+//@ run
+fn get(flag: bool) -> Option::<bool> {
+    if flag {
+        return Option::Some(true)
+    }
+    return Option::None
+}
+
+fn compute(flag: bool) -> Option::<bool> {
+    let x: bool = get(flag)?
+    let y: bool = !x
+    return Option::Some(y)
+}
+
+fn main() {
+    let got: bool = match compute(true) {
+        Option::Some(v) => v,
+        Option::None => true,
+    }
+    if got {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

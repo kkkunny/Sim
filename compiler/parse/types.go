@@ -251,6 +251,11 @@ func (p *Parser) parseRefType() ast.TypeExpr {
 }
 
 func (p *Parser) parseType() ast.TypeExpr {
+	restoreRecursion, ok := p.enterParseRecursion("type nesting exceeds parser limit")
+	if !ok {
+		return nil
+	}
+	defer restoreRecursion()
 	if p.current.Kind == token.Type {
 		tok := p.current
 		p.advance()

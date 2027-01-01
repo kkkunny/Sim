@@ -159,14 +159,14 @@ func TestParseTypeArgDepthLimitBoundaryASTAndDiagnostics(t *testing.T) {
 			if len(diags) != 1 || diags[0].Code != report.InvalidTypeArguments {
 				t.Fatalf("depth %d: diagnostics = %+v, want one invalid-type-arguments", tc.errorDepth, diags)
 			}
-			for _, d := range file.Decls {
-				if decl, ok := d.(*ast.TypeDecl); ok && decl.Name.Text == "X" {
-					if outer, ok := decl.Underlying.(*ast.TypeName); ok && len(outer.Args) == 1 {
-						if _, ok := outer.Args[0].(*ast.ConstArgExpr); ok {
-							t.Fatalf("depth %d: type-first limit failure fell back to const expression AST: %#v", tc.errorDepth, outer.Args[0])
-						}
-					}
-				}
+			if !strings.Contains(diags[0].Message, "limit") {
+				t.Fatalf("depth %d: diagnostic = %+v, want limit message", tc.errorDepth, diags[0])
+			}
+			if len(file.Decls) != 1 {
+				t.Fatalf("depth %d: declarations = %#v, want only the valid type B declaration", tc.errorDepth, file.Decls)
+			}
+			if _, ok := file.Decls[0].(*ast.TypeDecl); !ok || file.Decls[0].(*ast.TypeDecl).Name.Text != "B" {
+				t.Fatalf("depth %d: remaining declaration = %#v, want type B", tc.errorDepth, file.Decls[0])
 			}
 		})
 	}
@@ -211,6 +211,8 @@ func TestParseTypeArgLookaheadDoesNotLexTrailingErrors(t *testing.T) {
 	for _, source := range []string{
 		"type X = A::<i32>\n#\n#\n",
 		"type X = A::<B::<i32>>\n#\n#\n",
+		"type X = A::<B::<i32>\n>\n#\n#\n",
+		"type X = A::<B::<i32>\n\n>\n#\n#\n",
 	} {
 		_, diags := parseSource(source)
 		invalid := 0

@@ -242,6 +242,35 @@ func TestLineContinuationTokens(t *testing.T) {
 	}
 }
 
+func TestQuestionContinuationExcludesPrefixOnlyTokens(t *testing.T) {
+	cases := []struct {
+		source string
+		want   []token.Kind
+	}{
+		{
+			source: "a?\n!b",
+			want:   []token.Kind{token.Ident, token.Question, token.Newline, token.Bang, token.Ident},
+		},
+		{
+			source: "a?\n-> b",
+			want:   []token.Kind{token.Ident, token.Question, token.Newline, token.Arrow, token.Ident},
+		},
+		{
+			source: "a?\n=> b",
+			want:   []token.Kind{token.Ident, token.Question, token.Newline, token.FatArrow, token.Ident},
+		},
+	}
+	for _, tc := range cases {
+		tokens, diags := scan(tc.source)
+		if len(diags) != 0 {
+			t.Fatalf("%q: unexpected diagnostics: %+v", tc.source, diags)
+		}
+		if got := kinds(tokens); !equalKinds(got, tc.want) {
+			t.Fatalf("%q: kinds = %v, want %v (tokens=%+v)", tc.source, got, tc.want, tokens)
+		}
+	}
+}
+
 func TestQuestionContinuationStopsAtBlankLine(t *testing.T) {
 	tokens, diags := scan("a?\n\n+ b")
 	if len(diags) != 0 {

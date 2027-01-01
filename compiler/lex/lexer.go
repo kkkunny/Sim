@@ -72,6 +72,10 @@ func (l *Lexer) Scan() token.Token {
 }
 
 func isQuestionContinuation(kind token.Kind) bool {
+	switch kind {
+	case token.Bang, token.Arrow, token.FatArrow:
+		return false
+	}
 	if isLineContinuation(kind) {
 		return true
 	}
