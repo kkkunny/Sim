@@ -1,0 +1,15 @@
+// 测试内容：边界：泛型 impl 未使用参数名与包命名空间前缀同名时不被误判为参数引用并正常匹配
+// 期望：编译并运行成功
+//@ run
+trait Marker {}
+
+impl<std> Marker for std::prelude::Option::<i32> {}
+
+fn require<U: Marker>() {}
+
+fn main() {
+    let o: Option::<i32> = Option::Some(1)
+    let _ = o
+    require::<Option::<i32>>();
+    {}
+}

@@ -1,0 +1,16 @@
+// 测试内容：仅在约束中引用的泛型 trait 默认方法体含捕获 self 的闭包时，验证期闭包不进入代码生成且编译运行成功
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> {
+    fn run(self: &Self, x: T) -> i32 {
+        let f = fn() -> i32 {
+            let _ = self
+            return 2
+        }
+        return f()
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

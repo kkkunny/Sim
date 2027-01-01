@@ -282,3 +282,121 @@ func TestSubstituteTwoPassRewritesRecursiveVariantUnderlying(t *testing.T) {
 		t.Fatal("second pass mutated first variant underlying")
 	}
 }
+
+func TestSubstituteRebuildNominalStructuralEdgesPreservesVariant(t *testing.T) {
+	ctx := types.NewContext()
+	node := ctx.GenericNominal(types.NominalKey{PackagePath: "pkg", Name: "Box"}, []types.Type{types.SelfType})
+	ctx.SetNominalUnderlying(node, ctx.Tuple([]types.Type{types.SelfType, types.I32}))
+	ctx.SetNominalInfo(node, types.NominalInfo{MustUse: true, ReprC: true})
+
+	variant, ok := types.Substitute(ctx, node, replaceSelfWithI32, types.SubstituteOptions{}).(*types.Nominal)
+	if !ok || !variant.Underlying.(*types.Tuple).Elems[0].(types.Int).Signed {
+		t.Fatalf("initial variant = %#v, want rewritten variant with i32 underlying", variant)
+	}
+	originalUnderlying := variant.Underlying
+	originalKey := types.Key(variant)
+	if originalKey == types.Key(node) {
+		t.Fatal("variant key must differ from non-variant declaration")
+	}
+
+	got, ok := types.Substitute(ctx, variant, func(current types.Type) types.Type {
+		if types.Equal(current, types.I32) {
+			return types.BoolType
+		}
+		return nil
+	}, types.SubstituteOptions{
+		Edges: types.StructuralEdges,
+		RebuildNominal: func(original *types.Nominal, args []types.Type) types.Type {
+			return ctx.GenericNominal(types.NominalKey{PackagePath: original.PackagePath, Name: original.Name}, args)
+		},
+	}).(*types.Nominal)
+	if !ok {
+		t.Fatalf("structural rebuild result = %T, want *Nominal", types.Substitute(ctx, variant, func(current types.Type) types.Type { return nil }, types.SubstituteOptions{}))
+	}
+	if got == nil || got == variant {
+		t.Fatal("structural rebuild must produce a distinct variant for changed args")
+	}
+	if len(got.TypeArgs) != 1 || got.TypeArgs[0] != types.BoolType {
+		t.Fatalf("rebuilt args = %v, want [bool]", got.TypeArgs)
+	}
+	if got.Underlying != originalUnderlying {
+		t.Fatalf("rebuilt variant underlying = %v, want preserved %v", got.Underlying, originalUnderlying)
+	}
+	plain := ctx.GenericNominal(types.NominalKey{PackagePath: "pkg", Name: "Box"}, []types.Type{types.BoolType})
+	if got == plain || types.Equal(got, plain) {
+		t.Fatal("rebuilt variant collapsed into plain canonical nominal")
+	}
+	if types.Key(got) == types.Key(plain) || types.Key(got) == originalKey {
+		t.Fatalf("rebuilt variant key = %q, want distinct from old %q and plain %q", types.Key(got), originalKey, types.Key(plain))
+	}
+	if ctx.Canonical(got) != got {
+		t.Fatal("Context.Canonical must preserve rebuilt variant identity")
+	}
+	if info := ctx.NominalInfo(got); info != (types.NominalInfo{MustUse: true, ReprC: true}) {
+		t.Fatalf("rebuilt variant metadata = %+v, want original metadata", info)
+	}
+	// 原变体保持不变。
+	if variant.Underlying != originalUnderlying || types.Key(variant) != originalKey {
+		t.Fatal("structural rebuild mutated original variant")
+	}
+}
+
+func TestSetNominalUnderlyingOnVariantIsCollisionSafe(t *testing.T) {
+	ctx := types.NewContext()
+	node := ctx.Nominal(types.NominalKey{PackagePath: "pkg", Name: "Variant"})
+	ctx.SetNominalUnderlying(node, ctx.Tuple([]types.Type{types.SelfType, types.I32}))
+	ctx.SetNominalInfo(node, types.NominalInfo{MustUse: true})
+
+	v1, ok := types.Substitute(ctx, node, replaceSelfWithI32, types.SubstituteOptions{}).(*types.Nominal)
+	if !ok {
+		t.Fatal("expected variant v1")
+	}
+	v2, ok := types.Substitute(ctx, node, func(current types.Type) types.Type {
+		if _, isSelf := current.(types.Self); isSelf {
+			return types.BoolType
+		}
+		return nil
+	}, types.SubstituteOptions{}).(*types.Nominal)
+	if !ok {
+		t.Fatal("expected variant v2")
+	}
+	if v1 == v2 || types.Key(v1) == types.Key(v2) {
+		t.Fatal("variants with different underlying must be distinct")
+	}
+	v2Underlying := v2.Underlying
+
+	// 碰撞：把 v2 的底层改为与 v1 相同会改变其身份键，必须保持原状。
+	ctx.SetNominalUnderlying(v2, v1.Underlying)
+	if v2.Underlying != v2Underlying {
+		t.Fatalf("colliding variant underlying mutated: got %v, want %v", v2.Underlying, v2Underlying)
+	}
+	if ctx.Canonical(v2) != v2 || ctx.Canonical(v1) != v1 {
+		t.Fatal("colliding SetNominalUnderlying corrupted canonical variant mapping")
+	}
+	if types.Key(v2) == types.Key(v1) {
+		t.Fatal("colliding variants ended up sharing key")
+	}
+
+	// 无碰撞变更底层类型：变体身份与元数据随新底层类型保持规范一致。
+	oldKey := types.Key(v2)
+	newUnderlying := ctx.Tuple([]types.Type{types.I64, types.I32})
+	ctx.SetNominalUnderlying(v2, newUnderlying)
+	if v2.Underlying != newUnderlying {
+		t.Fatalf("variant underlying = %v, want %v", v2.Underlying, newUnderlying)
+	}
+	if types.Key(v2) == oldKey {
+		t.Fatal("variant key did not change after underlying mutation")
+	}
+	if ctx.Canonical(v2) != v2 {
+		t.Fatal("Context.Canonical lost rekeyed variant")
+	}
+	if info := ctx.NominalInfo(v2); !info.MustUse {
+		t.Fatalf("variant metadata lost: %+v", info)
+	}
+	if ctx.Canonical(v1) != v1 || ctx.Canonical(node) != node {
+		t.Fatal("setting variant underlying disturbed other canonical nominals")
+	}
+	if types.Key(node) == types.Key(v1) || types.Key(node) == types.Key(v2) {
+		t.Fatal("variant keys must remain distinct from declaration nominal key")
+	}
+}

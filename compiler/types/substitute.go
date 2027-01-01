@@ -375,9 +375,13 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 		}
 	}
 	if rebuilt != nil && !underlyingNeeds {
-		s.preserveNominalInfo(x, rebuilt)
-		s.setMemo(x, rebuilt)
-		return rebuilt
+		if !x.variant && !rebuilt.variant {
+			s.preserveNominalInfo(x, rebuilt)
+			s.setMemo(x, rebuilt)
+			return rebuilt
+		}
+		// 变体名义类型的身份包含底层类型：回调返回普通规范名义类型时不能直接
+		// 丢弃已有变体身份与底层类型，需走下方重建并重新规范化路径。
 	}
 	cp := &Nominal{
 		PackagePath: x.PackagePath,
@@ -390,10 +394,17 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 		cp.PackagePath = rebuilt.PackagePath
 		cp.Name = rebuilt.Name
 		cp.TypeArgs = append([]Type(nil), rebuilt.TypeArgs...)
-		cp.Underlying = rebuilt.Underlying
+		if x.variant {
+			// 保留原变体的底层类型；仅当回调显式返回带底层类型的新变体时采用新值。
+			if rebuilt.variant && !isNilType(rebuilt.Underlying) {
+				cp.Underlying = rebuilt.Underlying
+			}
+		} else {
+			cp.Underlying = rebuilt.Underlying
+		}
 		cp.variant = rebuilt.variant || x.variant
 	}
-	if s.edges.Has(EdgeNominalUnderlying) || x.variant {
+	if s.edges.Has(EdgeNominalUnderlying) || cp.variant {
 		// 保留底层类型引用，供 AllEdges 重写或已有变体延续。
 	} else {
 		cp.Underlying = nil

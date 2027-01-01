@@ -253,7 +253,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			impl.Methods[nameTok.Text] = method
 			pkg.Methods = append(pkg.Methods, method)
 			a.globalMethods = append(a.globalMethods, method)
-			pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+			a.registerHiddenFunction(fn)
 			a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
 				decl: it.Decl, impl: impl, selfType: target, trait: trait, method: method,
 			})
@@ -361,7 +361,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		impl.Methods[tm.Fn.Name] = method
 		pkg.Methods = append(pkg.Methods, method)
 		a.globalMethods = append(a.globalMethods, method)
-		pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+		a.registerHiddenFunction(fn)
 		a.markTraitDefaultAnalyzed(trait, methodDecl)
 		a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
 			decl: methodDecl, impl: impl, selfType: target, trait: trait, method: method, subst: traitSubst,
@@ -597,7 +597,7 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			}
 			pkg.Methods = append(pkg.Methods, method)
 			a.globalMethods = append(a.globalMethods, method)
-			pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+			a.registerHiddenFunction(fn)
 			a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
 				decl: it.Decl, selfType: target, method: method,
 			})

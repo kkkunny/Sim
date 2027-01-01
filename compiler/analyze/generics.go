@@ -611,7 +611,6 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 		mergedBounds[k] = true
 	}
 	owner.boundTraits = mergedBounds
-	savedHiddenLen := len(owner.hiddenFunctions)
 
 	fn := &hir.Function{
 		NamePos:        tmpl.decl.Name.Pos,
@@ -684,18 +683,12 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 	owner.hiddenCounter++
 	owner.symbols.AddFunction(fn)
 	owner.hasNewFunctions = true
-	if owner.pkg != nil {
-		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
-	}
+	owner.registerHiddenFunction(fn)
 	owner.genericFnInstances[tmpl][key] = fn
 	if tmpl.decl.Body == nil {
 		fn.Body = &hir.Block{Pos: tmpl.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
 	} else {
 		fn.Body = owner.analyzeFunctionBody(tmpl.decl, fn)
-	}
-	// 泛型函数体中新生成的闭包/零值函数登记到所属包。
-	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
-		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
 	}
 	return fn
 }
@@ -1770,6 +1763,9 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		}
 	}
 	success = true
+	if owner.traitDeclStore != nil && owner.traitDeclStore.validationActive {
+		owner.traitDeclStore.enqueueTraitDefaultTasks(owner, trait)
+	}
 	return trait
 }
 
@@ -2047,7 +2043,6 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	}
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
-	savedHiddenLen := len(owner.hiddenFunctions)
 	mergedBounds := make(map[hir.TraitKey]bool)
 	for k := range env.boundTraits {
 		mergedBounds[k] = true
@@ -2092,8 +2087,8 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	}
 	owner.symbols.AddFunction(fn)
 	owner.hasNewFunctions = true
+	owner.registerHiddenFunction(fn)
 	if owner.pkg != nil {
-		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 		owner.pkg.Methods = append(owner.pkg.Methods, method)
 	}
 	owner.globalMethods = append(owner.globalMethods, method)
@@ -2108,9 +2103,6 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 		fn.Body = owner.analyzeFunctionBody(gm.decl, fn)
 	} else {
 		fn.Body = &hir.Block{Pos: gm.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
-	}
-	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
-		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
 	}
 	return method
 }

@@ -14,8 +14,6 @@ import (
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-const copyProbePackagePath = "$copyprobe"
-
 // buildTypePatternQuiet 在模板校验阶段推测性地构造模式类型，避免与已完成的
 // 结构校验重复报告诊断。
 func (a *Analyzer) buildTypePatternQuiet(gi *genericImpl, expr ast.TypeExpr) types.Type {
@@ -821,8 +819,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 	if owner.genericTraitInstances != nil {
 		for tmpl, instances := range owner.genericTraitInstances {
 			for key, trait := range instances {
-				if strings.Contains(key, copyProbePackagePath) ||
-					strings.Contains(key, "$implvar") || strings.Contains(key, "$implunbound") ||
+				if keyReferencesSyntheticProbe(key) ||
 					(trait != nil && traitReferencesSyntheticProbe(trait)) {
 					delete(instances, key)
 				}
@@ -835,8 +832,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 	if owner.genericImplInstances != nil {
 		for gi, instances := range owner.genericImplInstances {
 			for key, impl := range instances {
-				if strings.Contains(key, copyProbePackagePath) ||
-					strings.Contains(key, "$implvar") || strings.Contains(key, "$implunbound") ||
+				if keyReferencesSyntheticProbe(key) ||
 					(impl != nil && typeReferencesSyntheticProbe(impl.SelfType)) {
 					delete(instances, key)
 				}
@@ -849,8 +845,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 	if owner.genericMethodInstances != nil {
 		for gm, instances := range owner.genericMethodInstances {
 			for key, method := range instances {
-				if strings.Contains(key, copyProbePackagePath) ||
-					strings.Contains(key, "$implvar") || strings.Contains(key, "$implunbound") ||
+				if keyReferencesSyntheticProbe(key) ||
 					(method != nil && typeReferencesSyntheticProbe(method.SelfType)) {
 					delete(instances, key)
 				}
@@ -936,7 +931,7 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 			}
 			proxy = &types.ConstArg{Value: zeroConstValue(declared), ValueType: declared}
 		} else {
-			name := fmt.Sprintf("$copyprobe:%s:%d", gi.uid, i)
+			name := fmt.Sprintf("%s:%s:%d", copyProbePackagePath, gi.uid, i)
 			proxyNom := a.typeCtx.Nominal(types.NominalKey{PackagePath: copyProbePackagePath, Name: name})
 			hasCopyBound := a.genericImplParamHasCopyBound(gi, p) ||
 				(patternVarName != "" && a.genericImplTargetParamHasCopyBound(gi, tmpl, targetNom, patternVarName))
@@ -1290,9 +1285,7 @@ func traitReferencesSyntheticProbe(trait *hir.Trait) bool {
 			return true
 		}
 	}
-	return strings.Contains(trait.TypeArgs, copyProbePackagePath) ||
-		strings.Contains(trait.TypeArgs, "$implvar") ||
-		strings.Contains(trait.TypeArgs, "$implunbound")
+	return keyReferencesSyntheticProbe(trait.TypeArgs)
 }
 
 func (a *Analyzer) traitByKeyForCopyProbe(key hir.TraitKey) *hir.Trait {

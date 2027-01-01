@@ -213,7 +213,12 @@ func (a *Analyzer) zeroExpr(t types.Type, pos reader.Position) hir.Expr {
 
 // zeroFunctionExpr 为函数类型生成一个隐藏占位函数，调用时忽略参数并返回结果类型的零值。
 func (a *Analyzer) zeroFunctionExpr(t *types.Function, pos reader.Position) hir.Expr {
+	validationOnly := a.isValidationOnlyFunction(a.currentFunction)
 	placeholder, ok := a.zeroFunctions[t]
+	if validationOnly {
+		// 验证期产生的零值辅助不进入零值缓存或代码生成，避免后续真实代码复用未登记函数。
+		ok = false
+	}
 	if !ok {
 		params := make([]*hir.Param, len(t.Params))
 		for i, paramType := range t.Params {
@@ -239,9 +244,13 @@ func (a *Analyzer) zeroFunctionExpr(t *types.Function, pos reader.Position) hir.
 			Pos:            pos,
 			HiddenEnv:      true,
 		}
-		a.zeroFunctions[t] = placeholder
-		a.hiddenFunctions = append(a.hiddenFunctions, placeholder)
-		a.symbols.AddFunction(placeholder)
+		if validationOnly {
+			a.registerValidationOnlyFunction(placeholder)
+		} else {
+			a.zeroFunctions[t] = placeholder
+			a.registerHiddenFunction(placeholder)
+			a.symbols.AddFunction(placeholder)
+		}
 		if unitResult {
 			placeholder.Body = &hir.Block{Pos: pos, Type: types.UnitType, Stmts: []hir.Stmt{}}
 		} else {

@@ -1,0 +1,27 @@
+// 测试内容：泛型 trait 默认方法合成具体 impl 时捕获参数的闭包只登记一次隐藏函数且正常运行
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> {
+    fn keep(self: &Self, x: T) -> T {
+        let f = fn() -> T {
+            return x
+        }
+        return f()
+    }
+}
+
+type S struct {
+    pub n: i32,
+}
+
+impl Wrapper::<i32> for S {}
+
+fn main() {
+    let s: S = S { n: 2 }
+    let v: i32 = s.keep(5)
+    if v != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

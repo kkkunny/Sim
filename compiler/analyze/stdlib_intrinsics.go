@@ -85,9 +85,7 @@ func (a *Analyzer) intrinsicFunction(name string, params []types.Type, result ty
 	}
 	a.intrinsicFns[key] = fn
 	a.symbols.AddFunction(fn)
-	if a.pkg != nil {
-		a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, fn)
-	}
+	a.registerHiddenFunction(fn)
 	return fn
 }
 
@@ -229,9 +227,7 @@ func (a *Analyzer) analyzeArrayCloneIntrinsic(expr *ast.CallExpr, expected types
 		}
 		a.intrinsicFns[key] = fn
 		a.symbols.AddFunction(fn)
-		if a.pkg != nil {
-			a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, fn)
-		}
+		a.registerHiddenFunction(fn)
 	}
 	call := &hir.CallExpr{
 		Pos:        expr.Position(),

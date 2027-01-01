@@ -1,0 +1,15 @@
+// 测试内容：边界：仅在约束中校验的泛型 trait 默认方法体同样运行借用检查并拒绝借用期间写入
+// 期望：编译错误 borrow-conflict，位置覆盖冲突赋值目标
+//@ error borrow-conflict
+trait Wrapper<T> {
+    fn run(self: &Self, x: T) {
+        let mut v: i32 = 1
+        let r: &i32 = &v
+        ⟦v⟧ = 2
+        let _ = r
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

@@ -242,9 +242,7 @@ func (a *Analyzer) newBuiltinImplFn(displayName string, result types.Type, param
 	a.markCompileTimeFunction(fn)
 	a.symbols.AddFunction(fn)
 	a.hasNewFunctions = true
-	if a.pkg != nil {
-		a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, fn)
-	}
+	a.registerHiddenFunction(fn)
 	return fn
 }
 

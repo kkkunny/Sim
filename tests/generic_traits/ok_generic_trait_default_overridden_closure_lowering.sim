@@ -1,0 +1,32 @@
+// 测试内容：泛型 trait 默认方法含捕获 self 的闭包且被具体 impl 覆盖时，验证期闭包不泄漏且覆盖实现正常运行
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> {
+    fn run(self: &Self, x: T) -> i32 {
+        let f = fn() -> i32 {
+            let _ = self
+            return 2
+        }
+        return f()
+    }
+}
+
+type S struct {
+    pub v: i32,
+}
+
+impl Wrapper::<i32> for S {
+    fn run(self: &Self, x: i32) -> i32 {
+        return self.v + x
+    }
+}
+
+fn main() {
+    let s: S = S { v: 3 }
+    let n: i32 = s.run(4)
+    if n != 7 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -1,0 +1,12 @@
+// 测试内容：泛型 trait 的泛型方法默认实现采用与未使用泛型函数一致的惰性校验，未实例化时不检查方法体
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> {
+    fn keep<U>(self: &Self, x: T, u: U) -> T {
+        return true
+    }
+}
+
+fn require<X: Wrapper::<i32>>() {}
+
+fn main() {}

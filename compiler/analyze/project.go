@@ -142,16 +142,10 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 		}
 		program.Packages = append(program.Packages, pkg)
 	}
+	validateGenericTraitDefaultsAcross(analyzers)
 	for _, a := range analyzers {
-		if a == nil || a.pkg == nil {
-			continue
-		}
-		savedHiddenLen := len(a.hiddenFunctions)
-		if a.validateGenericTraitDefaults() {
-			if len(a.hiddenFunctions) > savedHiddenLen {
-				a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, a.hiddenFunctions[savedHiddenLen:]...)
-			}
-			a.hasNewFunctions = true
+		if a != nil {
+			a.syncHiddenFunctions()
 		}
 	}
 	if !reporter.HasErrors() {

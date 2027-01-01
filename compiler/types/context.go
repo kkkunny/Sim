@@ -590,6 +590,9 @@ func (c *Context) nominalInstance(key NominalKey, args []Type) *Nominal {
 // SetNominalUnderlying 为名义类型设置底层表示。若同一身份的规范实例已驻留，
 // 则同步更新该规范实例与传入实例；否则将传入实例的规范副本登记为驻留实例，
 // 避免后续 Context.Nominal/GenericNominal 返回缺少底层表示的副本。
+//
+// 变体名义类型（Substitute 生成）的键包含 Underlying；修改其底层类型会改变身份。
+// 若新身份与上下文中已有变体冲突，则保持原值不变，避免破坏驻留映射唯一性。
 func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	if n == nil {
 		return
@@ -600,14 +603,33 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	if canonical == nil {
 		canonical = n
 	}
+	if !canonical.variant {
+		canonical.Underlying = underlying
+		if n != canonical {
+			n.Underlying = underlying
+		}
+		return
+	}
+	if canonical.Underlying == underlying {
+		if n != canonical {
+			n.Underlying = underlying
+		}
+		return
+	}
+	oldUnderlying := canonical.Underlying
+	oldKey := Key(canonical)
 	canonical.Underlying = underlying
+	canonical.setCachedTypeKey("")
+	newKey := Key(canonical)
+	if existing, ok := c.nominals[newKey]; ok && existing != nil && existing != canonical && Key(existing) == newKey {
+		canonical.Underlying = oldUnderlying
+		canonical.setCachedTypeKey(oldKey)
+		return
+	}
 	if n != canonical {
 		n.Underlying = underlying
 	}
-	if canonical.variant {
-		canonical.setCachedTypeKey("")
-		c.reindexCaches()
-	}
+	c.reindexCaches()
 }
 
 // NominalInfo 查询名义类型的语义属性。规范实例按指针直接命中；手工副本回退到

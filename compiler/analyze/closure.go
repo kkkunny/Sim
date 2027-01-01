@@ -82,6 +82,7 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 		HiddenEnv:      true,
 	}
 	parent := a.currentFunction
+	validationOnly := a.isValidationOnlyFunction(parent)
 	a.closureParents[closure] = parent
 
 	seen := make(map[string]bool, len(expr.Params))
@@ -122,8 +123,12 @@ func (a *Analyzer) analyzeFnExpr(expr *ast.FnExpr) (hir.Expr, types.Type) {
 			Pos: param.Position(),
 		})
 	}
-	a.hiddenFunctions = append(a.hiddenFunctions, closure)
-	a.symbols.AddFunction(closure)
+	if validationOnly {
+		a.registerValidationOnlyFunction(closure)
+	} else {
+		a.registerHiddenFunction(closure)
+		a.symbols.AddFunction(closure)
+	}
 
 	scope := newLocalScope(a.scope)
 	for _, param := range closure.Params {

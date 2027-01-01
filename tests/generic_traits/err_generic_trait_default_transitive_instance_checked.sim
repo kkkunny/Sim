@@ -1,0 +1,28 @@
+// 测试内容：默认方法体校验期间经嵌套泛型函数约束传递创建的泛型 trait 实例也会进入校验队列并报告默认体错误
+// 期望：编译错误 return-type-mismatch，位置覆盖嵌套 trait 默认实现返回的 true
+//@ error return-type-mismatch
+type S struct {}
+
+trait Inner<A, B> {
+    fn keep(self: &Self, a: A, b: B) -> A {
+        return ⟦true⟧
+    }
+}
+
+impl<T> Inner::<T, i32> for T {
+    fn keep(self: &Self, a: T, b: i32) -> T {
+        return a
+    }
+}
+
+fn need<U: Inner::<U, i32>>() {}
+
+trait Outer<T> {
+    fn run(self: &Self, x: T) {
+        need::<T>();
+    }
+}
+
+fn require<X: Outer::<S>>() {}
+
+fn main() {}

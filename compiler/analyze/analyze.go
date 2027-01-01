@@ -52,6 +52,10 @@ type analyzerState struct {
 	pendingCopyChecks       []*hir.TraitImpl
 	loops                   []*loopInfo
 	hiddenFunctions         []*hir.Function
+	hiddenFunctionSeen      map[*hir.Function]bool
+	validationFunctions     []*hir.Function
+	validationFunctionSeen  map[*hir.Function]bool
+	validationOnlyActive    map[*hir.Function]bool
 	zeroFunctions           map[types.Type]*hir.Function
 	hiddenCounter           int
 	closureParents          map[*hir.Function]*hir.Function
@@ -106,6 +110,9 @@ func newAnalyzerState() analyzerState {
 		builtinTraits:           make(map[string]*hir.Trait),
 		globFunctions:           make(map[string]*hir.Function),
 		implProcessed:           make(map[*ast.ImplDecl]bool),
+		hiddenFunctionSeen:      make(map[*hir.Function]bool),
+		validationFunctionSeen:  make(map[*hir.Function]bool),
+		validationOnlyActive:    make(map[*hir.Function]bool),
 		zeroFunctions:           make(map[types.Type]*hir.Function),
 		closureParents:          make(map[*hir.Function]*hir.Function),
 		captures:                make(map[*hir.Function]map[*hir.Local]*hir.Capture),
@@ -222,6 +229,10 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.constsOrder = nil
 	a.globalsOrder = nil
 	a.hiddenFunctions = nil
+	a.hiddenFunctionSeen = make(map[*hir.Function]bool)
+	a.validationFunctions = nil
+	a.validationFunctionSeen = make(map[*hir.Function]bool)
+	a.validationOnlyActive = make(map[*hir.Function]bool)
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
 	a.hiddenCounter = 0
 	a.closureParents = make(map[*hir.Function]*hir.Function)
@@ -599,12 +610,12 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	}
 	a.instantiateConcreteGenericTraitRefs(file)
 	if !a.projectMode {
-		a.validateGenericTraitDefaults()
+		validateGenericTraitDefaultsAcross([]*Analyzer{a})
 	}
 	if !a.reporter.HasErrors() {
 		a.checkAssociatedTypeBounds()
 	}
-	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
+	a.syncHiddenFunctions()
 	a.runFinalPasses(pkg)
 	a.hasNewFunctions = false
 	a.symbols.RegisterPackage(pkg)
@@ -618,6 +629,10 @@ func (a *Analyzer) runFinalPasses(pkg *hir.Package) {
 	if pkg == nil || a.reporter.HasErrors() {
 		return
 	}
+	// 仅验证的默认方法体及其闭包只在最终检查阶段临时进入包视图，
+	// 检查结束后立即剥离，既运行移动/借用/闭包检查又不进入代码生成。
+	restoreValidation := a.installValidationFunctions(pkg)
+	defer restoreValidation()
 	a.analyzeClosures(pkg)
 	if a.reporter.HasErrors() {
 		return

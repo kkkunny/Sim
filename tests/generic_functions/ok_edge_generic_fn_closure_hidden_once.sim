@@ -1,0 +1,19 @@
+// 测试内容：边界：泛型函数实例化体内闭包只登记一次隐藏函数且不重复降低
+// 期望：编译并运行成功
+//@ run
+fn gen<U>(x: U) -> bool {
+    let f = fn() -> bool {
+        return true
+    }
+    let _ = x
+    return f()
+}
+
+fn main() {
+    let ok: bool = gen::<i32>(1)
+    if !ok {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

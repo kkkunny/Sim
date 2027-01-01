@@ -54,7 +54,7 @@ func (a *Analyzer) newPatternVars(params []*ast.TypeParam, prefix string) map[st
 	subst := make(map[string]types.Type, len(params))
 	for i, p := range params {
 		subst[p.Name.Text] = a.typeCtx.GenericNominal(types.NominalKey{
-			PackagePath: "$implvar",
+			PackagePath: implVarPackagePath,
 			Name:        fmt.Sprintf("%s:%d", prefix, i),
 		}, nil)
 	}
@@ -63,7 +63,7 @@ func (a *Analyzer) newPatternVars(params []*ast.TypeParam, prefix string) map[st
 
 func isPatternVar(t types.Type) (*types.Nominal, bool) {
 	n, ok := t.(*types.Nominal)
-	if !ok || n == nil || n.PackagePath != "$implvar" {
+	if !ok || n == nil || n.PackagePath != implVarPackagePath {
 		return nil, false
 	}
 	return n, true
@@ -463,126 +463,341 @@ func exprDirectlyNamesParam(expr ast.Expr, name string) bool {
 	return false
 }
 
-func scanTypeExprParamReferences(expr ast.TypeExpr, params map[string]*ast.TypeParam, refs map[string]bool) {
+type paramRefCollector struct {
+	params    map[string]*ast.TypeParam
+	refs      map[string]bool
+	namespace func([]token.Token) bool
+}
+
+func newParamRefCollector(params map[string]*ast.TypeParam, refs map[string]bool, namespace func([]token.Token) bool) *paramRefCollector {
+	if params == nil {
+		params = make(map[string]*ast.TypeParam)
+	}
+	if refs == nil {
+		refs = make(map[string]bool)
+	}
+	return &paramRefCollector{params: params, refs: refs, namespace: namespace}
+}
+
+func (c *paramRefCollector) isSelfPrefix(tok token.Token) bool {
+	return tok.Kind == token.SelfType || tok.Kind == token.Self
+}
+
+// multiSegmentParamPrefix 仅在能够证明多段路径首段是类型参数/关联类型前缀时
+// 才把它记为参数引用。没有命名空间证明器（例如纯 AST 单元测试）时保守地不记，
+// 避免把 `std::prelude::Option` 这类包前缀误判为名为 `std` 的参数使用。
+func (c *paramRefCollector) multiSegmentParamPrefix(segments []token.Token) bool {
+	if len(segments) < 2 || c.namespace == nil {
+		return false
+	}
+	if c.isSelfPrefix(segments[0]) {
+		return false
+	}
+	return !c.namespace(segments)
+}
+
+func (c *paramRefCollector) visitType(t ast.TypeExpr) {
+	switch x := t.(type) {
+	case *ast.TypeName:
+		if len(x.Args) == 0 {
+			if _, ok := c.params[x.Name.Text]; ok {
+				c.refs[x.Name.Text] = true
+			}
+		}
+	case *ast.TypePath:
+		if len(x.Segments) == 0 || c.isSelfPrefix(x.Segments[0]) {
+			return
+		}
+		p, ok := c.params[x.Segments[0].Text]
+		if !ok {
+			return
+		}
+		if len(x.Segments) == 1 {
+			if len(x.Args) == 0 {
+				c.refs[x.Segments[0].Text] = true
+			}
+			return
+		}
+		if !p.IsConst && c.multiSegmentParamPrefix(x.Segments) {
+			c.refs[x.Segments[0].Text] = true
+		}
+	}
+}
+
+func (c *paramRefCollector) visitExpr(e ast.Expr) {
+	switch x := e.(type) {
+	case *ast.IdentExpr:
+		if p, ok := c.params[x.Name.Text]; ok && p.IsConst {
+			c.refs[x.Name.Text] = true
+		}
+	case *ast.PathExpr:
+		if len(x.Path) == 0 || c.isSelfPrefix(x.Path[0]) {
+			return
+		}
+		p, ok := c.params[x.Path[0].Text]
+		if !ok {
+			return
+		}
+		if len(x.Path) == 1 {
+			if p.IsConst {
+				c.refs[x.Path[0].Text] = true
+			}
+			return
+		}
+		if !p.IsConst && c.multiSegmentParamPrefix(x.Path) {
+			c.refs[x.Path[0].Text] = true
+		}
+	}
+}
+
+func (c *paramRefCollector) walkType(expr ast.TypeExpr) {
 	if expr == nil {
 		return
 	}
 	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.TypeDecl{Underlying: expr}}}, ast.Visitor{
-		TypeExpr: func(t ast.TypeExpr) {
-			switch x := t.(type) {
-			case *ast.TypeName:
-				if len(x.Args) == 0 {
-					if _, ok := params[x.Name.Text]; ok {
-						refs[x.Name.Text] = true
-					}
-				}
-			case *ast.TypePath:
-				if len(x.Segments) > 0 {
-					if _, ok := params[x.Segments[0].Text]; ok && len(x.Segments) > 1 {
-						refs[x.Segments[0].Text] = true
-					} else if len(x.Segments) == 1 && len(x.Args) == 0 {
-						if _, ok := params[x.Segments[0].Text]; ok {
-							refs[x.Segments[0].Text] = true
-						}
-					}
-				}
-			}
-		},
-		Expr: func(expr ast.Expr) {
-			switch x := expr.(type) {
-			case *ast.IdentExpr:
-				if p, ok := params[x.Name.Text]; ok && p.IsConst {
-					refs[x.Name.Text] = true
-				}
-			case *ast.PathExpr:
-				if len(x.Path) > 0 {
-					if p, ok := params[x.Path[0].Text]; ok && (p.IsConst || len(x.Path) > 1) {
-						refs[x.Path[0].Text] = true
-					}
-				}
-			}
-		},
+		TypeExpr: c.visitType,
+		Expr:     c.visitExpr,
 	})
 }
 
-func scanExprParamReferences(expr ast.Expr, params map[string]*ast.TypeParam, refs map[string]bool) {
+func (c *paramRefCollector) walkExpr(expr ast.Expr) {
 	if expr == nil {
 		return
 	}
 	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.LetDecl{Value: expr}}}, ast.Visitor{
-		TypeExpr: func(t ast.TypeExpr) {
-			scanTypeExprParamReferences(t, params, refs)
-		},
-		Expr: func(expr ast.Expr) {
-			switch x := expr.(type) {
-			case *ast.IdentExpr:
-				if p, ok := params[x.Name.Text]; ok && p.IsConst {
-					refs[x.Name.Text] = true
-				}
-			case *ast.PathExpr:
-				if len(x.Path) > 0 {
-					if p, ok := params[x.Path[0].Text]; ok && (p.IsConst || len(x.Path) > 1) {
-						refs[x.Path[0].Text] = true
-					}
-				}
-			}
-		},
+		TypeExpr: c.visitType,
+		Expr:     c.visitExpr,
 	})
 }
 
-func implParamConstrained(decl *ast.ImplDecl, param *ast.TypeParam) bool {
-	if decl == nil || param == nil {
-		return false
+func (c *paramRefCollector) walkBlock(body *ast.Block) {
+	if body == nil {
+		return
 	}
-	params := map[string]*ast.TypeParam{param.Name.Text: param}
-	refs := make(map[string]bool)
-	scanTypeExprParamReferences(decl.Target, params, refs)
-	if decl.Trait != nil {
-		for _, arg := range decl.Trait.Args {
-			scanTypeExprParamReferences(arg, params, refs)
-		}
-	}
-	return refs[param.Name.Text]
+	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.FnDecl{Body: body}}}, ast.Visitor{
+		TypeExpr: c.visitType,
+		Expr:     c.visitExpr,
+	})
 }
 
-func implParamReferencedOutsideTargetTrait(decl *ast.ImplDecl, param *ast.TypeParam) bool {
-	if decl == nil || param == nil {
+func scanTypeExprParamReferences(expr ast.TypeExpr, params map[string]*ast.TypeParam, refs map[string]bool) {
+	newParamRefCollector(params, refs, nil).walkType(expr)
+}
+
+func scanExprParamReferences(expr ast.Expr, params map[string]*ast.TypeParam, refs map[string]bool) {
+	newParamRefCollector(params, refs, nil).walkExpr(expr)
+}
+
+func (a *Analyzer) newParamRefCollector(params map[string]*ast.TypeParam, refs map[string]bool) *paramRefCollector {
+	var namespace func([]token.Token) bool
+	if a != nil {
+		namespace = a.pathPrefixIsNamespace
+	}
+	return newParamRefCollector(params, refs, namespace)
+}
+
+func (a *Analyzer) scanTypeExprParamReferences(expr ast.TypeExpr, params map[string]*ast.TypeParam, refs map[string]bool) {
+	a.newParamRefCollector(params, refs).walkType(expr)
+}
+
+func (a *Analyzer) scanExprParamReferences(expr ast.Expr, params map[string]*ast.TypeParam, refs map[string]bool) {
+	a.newParamRefCollector(params, refs).walkExpr(expr)
+}
+
+// pathPrefixIsNamespace 判断多段路径的首段是否属于包命名空间或可见类型/trait 命名空间。
+// 只有排除这些竞争命名空间后，首段才可被证明是泛型参数前缀。
+func (a *Analyzer) pathPrefixIsNamespace(segments []token.Token) bool {
+	if a == nil || len(segments) == 0 {
 		return false
 	}
-	params := map[string]*ast.TypeParam{param.Name.Text: param}
+	first := segments[0]
+	if first.Kind == token.SelfType || first.Kind == token.Self {
+		return true
+	}
+	if len(segments) < 2 {
+		return false
+	}
+	if _, ok := a.imports[first.Text]; ok {
+		return true
+	}
+	prefix := strings.Join(tokenTexts(segments[:len(segments)-1]), "/")
+	if _, ok := a.projectPackages[prefix]; ok {
+		return true
+	}
+	if prelude.IsStdPath(prefix) || prelude.IsMetaPath(prefix) || prelude.IsPreludePath(prefix) {
+		return true
+	}
+	if first.Text == prelude.PackagePath {
+		return true
+	}
+	name := first.Text
+	if name == "" {
+		return false
+	}
+	if _, ok := a.typeSymbols[name]; ok {
+		return true
+	}
+	if _, ok := a.genericTypes[name]; ok {
+		return true
+	}
+	if _, ok := a.globTypes[name]; ok {
+		return true
+	}
+	if _, ok := a.globGenericTypes[name]; ok {
+		return true
+	}
+	if _, ok := a.traitSymbols[name]; ok {
+		return true
+	}
+	if _, ok := a.genericTraits[name]; ok {
+		return true
+	}
+	if _, ok := a.globTraits[name]; ok {
+		return true
+	}
+	if _, ok := a.globGenericTraits[name]; ok {
+		return true
+	}
+	if prelude.IsGenericName(name) {
+		return true
+	}
+	if _, ok := prelude.LookupBuiltinType(name); ok {
+		return true
+	}
+	if _, ok := prelude.LookupBuiltinTrait(name); ok {
+		return true
+	}
+	if _, ok := prelude.LookupGenericTrait(name); ok {
+		return true
+	}
+	return false
+}
+
+func collectImplParams(decl *ast.ImplDecl) map[string]*ast.TypeParam {
+	if decl == nil {
+		return map[string]*ast.TypeParam{}
+	}
+	params := make(map[string]*ast.TypeParam, len(decl.TypeParams)+2)
+	for _, p := range decl.TypeParams {
+		if p != nil {
+			params[p.Name.Text] = p
+		}
+	}
+	for _, item := range decl.Items {
+		it, ok := item.(*ast.ImplFn)
+		if !ok || it == nil || it.Decl == nil {
+			continue
+		}
+		for _, p := range it.Decl.TypeParams {
+			if p != nil {
+				if _, exists := params[p.Name.Text]; !exists {
+					params[p.Name.Text] = p
+				}
+			}
+		}
+	}
+	return params
+}
+
+func typeExprDirectlyNamesAnyParam(expr ast.TypeExpr, params map[string]*ast.TypeParam) bool {
+	switch e := expr.(type) {
+	case *ast.TypeName:
+		if len(e.Args) != 0 {
+			return false
+		}
+		_, ok := params[e.Name.Text]
+		return ok
+	case *ast.TypePath:
+		if len(e.Segments) != 1 || len(e.Args) != 0 {
+			return false
+		}
+		_, ok := params[e.Segments[0].Text]
+		return ok
+	case *ast.ConstArgExpr:
+		return exprDirectlyNamesAnyParam(e.Value, params)
+	}
+	return false
+}
+
+func exprDirectlyNamesAnyParam(expr ast.Expr, params map[string]*ast.TypeParam) bool {
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+		_, ok := params[e.Name.Text]
+		return ok
+	case *ast.PathExpr:
+		if len(e.Path) != 1 || len(e.TypeArgs) != 0 {
+			return false
+		}
+		_, ok := params[e.Path[0].Text]
+		return ok
+	}
+	return false
+}
+
+func (a *Analyzer) collectImplConstrainedParamNames(decl *ast.ImplDecl) map[string]bool {
 	refs := make(map[string]bool)
-	addType := func(expr ast.TypeExpr) { scanTypeExprParamReferences(expr, params, refs) }
-	addExpr := func(expr ast.Expr) { scanExprParamReferences(expr, params, refs) }
-	addTraitRef := func(ref *ast.TraitRef) {
-		if ref == nil {
+	if decl == nil {
+		return refs
+	}
+	params := collectImplParams(decl)
+	c := a.newParamRefCollector(params, refs)
+	c.walkType(decl.Target)
+	if decl.Trait != nil {
+		for _, arg := range decl.Trait.Args {
+			c.walkType(arg)
+		}
+	}
+	return refs
+}
+
+func (a *Analyzer) collectImplOutsideParamRefs(decl *ast.ImplDecl) map[string]bool {
+	refs := make(map[string]bool)
+	if decl == nil {
+		return refs
+	}
+	params := collectImplParams(decl)
+	c := a.newParamRefCollector(params, refs)
+	scanOwnedType := func(owner *ast.TypeParam, expr ast.TypeExpr) {
+		if expr == nil {
 			return
 		}
-		for _, arg := range ref.Args {
-			addType(arg)
+		tmp := make(map[string]bool)
+		a.newParamRefCollector(params, tmp).walkType(expr)
+		for name := range tmp {
+			if owner == nil || name != owner.Name.Text {
+				refs[name] = true
+			}
+		}
+	}
+	scanBounds := func(bounds []*ast.TraitRef) {
+		for _, ref := range bounds {
+			if ref == nil {
+				continue
+			}
+			for _, arg := range ref.Args {
+				c.walkType(arg)
+			}
+		}
+	}
+	scanConstraints := func(constraints []*ast.Constraint) {
+		for _, constraint := range constraints {
+			if constraint == nil {
+				continue
+			}
+			if constraint.Type != nil && !typeExprDirectlyNamesAnyParam(constraint.Type, params) {
+				c.walkType(constraint.Type)
+			}
+			scanBounds(constraint.Bounds)
 		}
 	}
 	for _, tp := range decl.TypeParams {
 		if tp == nil {
 			continue
 		}
-		if tp != param {
-			addType(tp.Type)
-		}
-		for _, ref := range tp.Bounds {
-			addTraitRef(ref)
-		}
+		scanOwnedType(tp, tp.Type)
+		scanBounds(tp.Bounds)
 	}
-	for _, constraint := range decl.Where {
-		if constraint == nil {
-			continue
-		}
-		if constraint.Type != nil && !typeExprDirectlyNamesParam(constraint.Type, param.Name.Text) {
-			addType(constraint.Type)
-		}
-		for _, ref := range constraint.Bounds {
-			addTraitRef(ref)
-		}
-	}
+	scanConstraints(decl.Where)
 	for _, item := range decl.Items {
 		switch it := item.(type) {
 		case *ast.ImplFn:
@@ -593,45 +808,52 @@ func implParamReferencedOutsideTargetTrait(decl *ast.ImplDecl, param *ast.TypePa
 				if tp == nil {
 					continue
 				}
-				if tp.Name.Text != param.Name.Text {
-					addType(tp.Type)
-				}
-				for _, ref := range tp.Bounds {
-					addTraitRef(ref)
-				}
+				scanOwnedType(tp, tp.Type)
+				scanBounds(tp.Bounds)
 			}
-			for _, c := range it.Decl.Where {
-				if c == nil {
-					continue
-				}
-				if c.Type != nil && !typeExprDirectlyNamesParam(c.Type, param.Name.Text) {
-					addType(c.Type)
-				}
-				for _, ref := range c.Bounds {
-					addTraitRef(ref)
-				}
-			}
+			scanConstraints(it.Decl.Where)
 			for _, p := range it.Decl.Params {
 				if p != nil {
-					addType(p.Type)
+					c.walkType(p.Type)
 				}
 			}
-			addType(it.Decl.Result)
-			ast.Walk(&ast.File{Decls: []ast.Decl{it.Decl}}, ast.Visitor{
-				TypeExpr: func(t ast.TypeExpr) { addType(t) },
-				Expr:     func(expr ast.Expr) { addExpr(expr) },
-			})
+			c.walkType(it.Decl.Result)
+			c.walkBlock(it.Decl.Body)
 		case *ast.ImplAssocType:
 			if it != nil {
-				addType(it.Value)
+				c.walkType(it.Value)
 			}
 		case *ast.ImplConst:
 			if it != nil {
-				addType(it.Type)
-				addExpr(it.Value)
+				c.walkType(it.Type)
+				c.walkExpr(it.Value)
 			}
 		}
 	}
+	return refs
+}
+
+func implParamConstrained(decl *ast.ImplDecl, param *ast.TypeParam) bool {
+	if decl == nil || param == nil {
+		return false
+	}
+	params := map[string]*ast.TypeParam{param.Name.Text: param}
+	refs := make(map[string]bool)
+	c := newParamRefCollector(params, refs, nil)
+	c.walkType(decl.Target)
+	if decl.Trait != nil {
+		for _, arg := range decl.Trait.Args {
+			c.walkType(arg)
+		}
+	}
+	return refs[param.Name.Text]
+}
+
+func implParamReferencedOutsideTargetTrait(decl *ast.ImplDecl, param *ast.TypeParam) bool {
+	if decl == nil || param == nil {
+		return false
+	}
+	refs := (&Analyzer{}).collectImplOutsideParamRefs(decl)
 	return refs[param.Name.Text]
 }
 
@@ -641,15 +863,17 @@ func (a *Analyzer) classifyGenericImplParams(gi *genericImpl) bool {
 	}
 	gi.unusedParams = make(map[string]bool)
 	gi.unusedPatterns = make(map[string]bool)
+	constrained := a.collectImplConstrainedParamNames(gi.decl)
+	outside := a.collectImplOutsideParamRefs(gi.decl)
 	ok := true
 	for _, p := range gi.params {
 		if p == nil {
 			continue
 		}
-		if implParamConstrained(gi.decl, p) {
+		if constrained[p.Name.Text] {
 			continue
 		}
-		if implParamReferencedOutsideTargetTrait(gi.decl, p) {
+		if outside[p.Name.Text] {
 			a.reporter.Report(report.NewError(
 				p.Name.Pos, report.InvalidTypeArguments,
 				"generic parameter `%s` of impl for `%s` is not constrained by the impl target or trait arguments",
@@ -1167,7 +1391,7 @@ func (gi *genericImpl) displayTarget() string {
 func formatGenericPatternType(t types.Type, names map[string]string) string {
 	return types.FormatType(t, types.FormatOptions{
 		NominalName: func(nominal *types.Nominal) (string, bool) {
-			if nominal == nil || nominal.PackagePath != "$implvar" {
+			if nominal == nil || nominal.PackagePath != implVarPackagePath {
 				return "", false
 			}
 			if mapped, ok := names[nominal.Name]; ok {
@@ -1446,6 +1670,9 @@ type traitDeclStore struct {
 	traitBounds      map[*hir.Trait]map[hir.TraitKey]bool
 	defaultAnalyzed  map[traitDefaultKey]bool
 	defaultValidated map[traitDefaultKey]bool
+	defaultQueue     []*defaultValidationTask
+	defaultQueued    map[traitDefaultKey]bool
+	validationActive bool
 }
 
 func newTraitDeclStore() *traitDeclStore {
@@ -1524,7 +1751,6 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	}
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
-	savedHiddenLen := len(owner.hiddenFunctions)
 	owner.typeSubst = subst
 
 	var trait *hir.Trait
@@ -1638,9 +1864,9 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				Receiver: receiver, Inherent: true, PackagePath: owner.packagePath,
 			}
 			impl.Methods[nameTok.Text] = method
+			owner.registerHiddenFunction(fn)
 			if owner.pkg != nil {
 				owner.pkg.Methods = append(owner.pkg.Methods, method)
-				owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 			}
 			owner.globalMethods = append(owner.globalMethods, method)
 			pendingBodies = append(pendingBodies, pendingImplBody{decl: it.Decl, fn: fn, subst: subst})
@@ -1648,9 +1874,6 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		for _, body := range pendingBodies {
 			owner.typeSubst = body.subst
 			body.fn.Body = owner.analyzeFunctionBody(body.decl, body.fn)
-		}
-		if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
-			owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
 		}
 		return impl
 	}
@@ -1779,9 +2002,9 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				Trait: trait.Key(), Receiver: receiver, PackagePath: owner.packagePath,
 			}
 			impl.Methods[nameTok.Text] = method
+			owner.registerHiddenFunction(fn)
 			if owner.pkg != nil {
 				owner.pkg.Methods = append(owner.pkg.Methods, method)
-				owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 			}
 			owner.globalMethods = append(owner.globalMethods, method)
 			pendingBodies = append(pendingBodies, pendingImplBody{decl: it.Decl, fn: fn, subst: subst})
@@ -1874,9 +2097,9 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			Trait: trait.Key(), Receiver: receiver, PackagePath: owner.packagePath,
 		}
 		impl.Methods[tm.Fn.Name] = method
+		owner.registerHiddenFunction(fn)
 		if owner.pkg != nil {
 			owner.pkg.Methods = append(owner.pkg.Methods, method)
-			owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 		}
 		owner.globalMethods = append(owner.globalMethods, method)
 		pendingBodies = append(pendingBodies, pendingImplBody{
@@ -1889,9 +2112,6 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		}
 		owner.typeSubst = body.subst
 		body.fn.Body = owner.analyzeFunctionBody(body.decl, body.fn)
-	}
-	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
-		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
 	}
 	return impl
 }
@@ -2189,8 +2409,6 @@ func (a *Analyzer) genericImplHasSupertraitImpl(gi *genericImpl, parent *hir.Tra
 	return false
 }
 
-const implAssocProbePackagePath = "$implprobe"
-
 // buildGenericImplAssocProbes 为泛型 impl 的每个类型参数构造唯一探针，并把参数上
 // 声明的 trait 约束登记为探针的临时实现；这样关联类型约束中的模式变量既能被
 // 视为满足已声明约束，也能用于匹配 blanket 泛型 impl。
@@ -2223,7 +2441,7 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 			probeSubst[p.Name.Text] = probe
 			continue
 		}
-		name := fmt.Sprintf("$implprobe:%s:%d", gi.uid, i)
+		name := fmt.Sprintf("%s:%s:%d", implAssocProbePackagePath, gi.uid, i)
 		probe := a.typeCtx.Nominal(types.NominalKey{PackagePath: implAssocProbePackagePath, Name: name})
 		a.typeCtx.SetNominalInfo(probe, types.NominalInfo{})
 		probes[pn.Name] = probe
@@ -2318,10 +2536,6 @@ func typeReferencesCopyProbe(t types.Type) bool {
 		n, ok := current.(*types.Nominal)
 		return ok && n != nil && n.PackagePath == copyProbePackagePath
 	})
-}
-
-func isSyntheticProbePackage(pkg string) bool {
-	return pkg == copyProbePackagePath || pkg == "$implvar" || pkg == "$implunbound"
 }
 
 func typeReferencesSyntheticProbe(t types.Type) bool {

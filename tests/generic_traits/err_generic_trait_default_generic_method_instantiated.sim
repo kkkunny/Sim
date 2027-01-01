@@ -1,0 +1,24 @@
+// 测试内容：泛型 trait 的泛型方法默认实现在首次具体实例化时照常检查方法体类型错误
+// 期望：编译错误 return-type-mismatch，位置覆盖默认实现的 true
+//@ error return-type-mismatch
+trait Wrapper<T> {
+    fn wrap(self: &Self, x: T) -> T
+    fn keep<U>(self: &Self, x: T, u: U) -> T {
+        return ⟦true⟧
+    }
+}
+
+type S struct {}
+
+impl Wrapper::<i32> for S {
+    fn wrap(self: &Self, x: i32) -> i32 {
+        return x
+    }
+}
+
+fn main() {
+    let s: S = S {}
+    let a: i32 = s.keep::<u8>(1, 2)
+    a;
+    {}
+}

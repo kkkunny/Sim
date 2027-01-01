@@ -1,0 +1,29 @@
+// 测试内容：边界：泛型 impl 方法实例化体内闭包只登记一次隐藏函数且不重复降低
+// 期望：编译并运行成功
+//@ run
+trait Score {
+    fn score(self: &Self) -> i32
+}
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> Score for Box::<T> {
+    fn score(self: &Self) -> i32 {
+        let f = fn() -> i32 {
+            return 2
+        }
+        return f()
+    }
+}
+
+fn main() {
+    let b: Box::<i32> = Box { v: 1 }
+    let n: i32 = b.score()
+    if n != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
