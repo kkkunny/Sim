@@ -454,9 +454,10 @@ func (a *Analyzer) syncHiddenFunctions() {
 			continue
 		}
 		for _, method := range tr.Methods {
-			if method != nil && method.Fn != nil {
-				realRoots = append(realRoots, method.Fn)
+			if method == nil || method.Fn == nil || a.isValidationOnlyFunction(method.Fn) {
+				continue
 			}
+			realRoots = append(realRoots, method.Fn)
 		}
 	}
 	for _, method := range a.pkg.Methods {
