@@ -260,3 +260,44 @@ fn main() {
 		t.Fatalf("main has %d temporary drop owner(s), want 2 for direct @export/@import ABI calls", tempOwners)
 	}
 }
+
+func TestLowerTrapBlockScopedToMainHasNoDropCalls(t *testing.T) {
+	program := lowerSource(t, `type Guard struct {
+    mut x: bool,
+}
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        let seen: bool = self.x
+        let _ = seen
+    }
+}
+type Choice enum { A, B }
+fn main() {
+    let guard = Guard { x: true }
+    let choice = Choice::A
+    let v: i32 = match choice {
+        Choice::A => 1,
+        Choice::B => 2,
+    }
+    let seen: bool = guard.x
+    let _ = seen
+    let _ = v
+    {}
+}`)
+	mainFn := findFunction(t, program, "main")
+	var trapBlock *lir.Block
+	for _, block := range mainFn.Blocks {
+		if _, ok := block.Term.(*lir.Trap); ok {
+			trapBlock = block
+			break
+		}
+	}
+	if trapBlock == nil {
+		t.Fatalf("main has no trap block")
+	}
+	for _, inst := range trapBlock.Insts {
+		if _, ok := inst.(*lir.Call); ok {
+			t.Fatalf("main trap block must not contain drop/call instructions: %#v", trapBlock.Insts)
+		}
+	}
+}

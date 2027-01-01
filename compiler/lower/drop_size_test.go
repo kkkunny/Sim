@@ -11,67 +11,14 @@ import (
 const largeBoolMaskThreshold uint64 = 2
 
 func containsLargeBoolArray(typ types.Type) bool {
-	visited := make(map[types.Type]bool)
-	var walk func(types.Type) bool
-	walk = func(t types.Type) bool {
-		if t == nil || visited[t] {
+	return types.ContainsType(typ, types.AllEdges, func(t types.Type) bool {
+		arr, ok := t.(*types.Array)
+		if !ok || arr.Length < largeBoolMaskThreshold {
 			return false
 		}
-		visited[t] = true
-		switch typ := t.(type) {
-		case *types.Array:
-			if typ.Length >= largeBoolMaskThreshold {
-				if _, ok := types.Underlying(typ.Elem).(types.Bool); ok {
-					return true
-				}
-			}
-			return walk(typ.Elem)
-		case *types.Nominal:
-			if typ.Underlying != nil && walk(typ.Underlying) {
-				return true
-			}
-			for _, arg := range typ.TypeArgs {
-				if walk(arg) {
-					return true
-				}
-			}
-		case *types.Struct:
-			for _, field := range typ.Fields {
-				if walk(field.Type) {
-					return true
-				}
-			}
-		case *types.Tuple:
-			for _, elem := range typ.Elems {
-				if walk(elem) {
-					return true
-				}
-			}
-		case *types.Ref:
-			return walk(typ.Elem)
-		case *types.Ptr:
-			return walk(typ.Elem)
-		case *types.Function:
-			for _, param := range typ.Params {
-				if walk(param) {
-					return true
-				}
-			}
-			return walk(typ.Result)
-		case *types.ArrayPattern:
-			return walk(typ.Elem)
-		case *types.Enum:
-			for _, variant := range typ.Variants {
-				if variant.Type != nil && walk(variant.Type) {
-					return true
-				}
-			}
-		case *types.ConstArg:
-			return walk(typ.ValueType)
-		}
-		return false
-	}
-	return walk(typ)
+		_, ok = types.Underlying(arr.Elem).(types.Bool)
+		return ok
+	})
 }
 
 func boolArrayLocals(fn *lir.Function) []lir.Local {

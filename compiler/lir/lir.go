@@ -4,6 +4,7 @@ package lir
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/symbol"
@@ -66,10 +67,8 @@ type Program struct {
 	// 缺少对应条目时报告内部错误，而不是静默跳过清理。
 	DropTypes map[string]bool
 
-	globalIndex map[symbol.Key]*Global
-
-	nodeValidationDigest uint64
-	hasNodeValidation    bool
+	globalIndexMu sync.RWMutex
+	globalIndex   map[symbol.Key]*Global
 }
 
 // DropGlue 返回类型对应的显式析构胶水函数符号。
@@ -110,7 +109,9 @@ func (p *Program) Functions() []*Function {
 // InvalidateGlobalIndex 清除全局变量查找索引；修改 Packages/Globals 后调用。
 func (p *Program) InvalidateGlobalIndex() {
 	if p != nil {
+		p.globalIndexMu.Lock()
 		p.globalIndex = nil
+		p.globalIndexMu.Unlock()
 	}
 }
 
@@ -118,21 +119,33 @@ func (p *Program) Global(key symbol.Key) (*Global, bool) {
 	if p == nil {
 		return nil, false
 	}
-	if p.globalIndex == nil {
-		index := make(map[symbol.Key]*Global)
-		for _, pkg := range p.Packages {
-			if pkg == nil {
-				continue
-			}
-			for _, g := range pkg.Globals {
-				if g != nil {
-					index[g.Symbol] = g
-				}
+	p.globalIndexMu.RLock()
+	index := p.globalIndex
+	if index != nil {
+		g, ok := index[key]
+		p.globalIndexMu.RUnlock()
+		return g, ok
+	}
+	p.globalIndexMu.RUnlock()
+
+	index = make(map[symbol.Key]*Global)
+	for _, pkg := range p.Packages {
+		if pkg == nil {
+			continue
+		}
+		for _, g := range pkg.Globals {
+			if g != nil {
+				index[g.Symbol] = g
 			}
 		}
+	}
+	p.globalIndexMu.Lock()
+	if p.globalIndex == nil {
 		p.globalIndex = index
 	}
-	g, ok := p.globalIndex[key]
+	index = p.globalIndex
+	p.globalIndexMu.Unlock()
+	g, ok := index[key]
 	return g, ok
 }
 

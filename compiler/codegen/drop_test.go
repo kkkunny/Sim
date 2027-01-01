@@ -74,10 +74,16 @@ impl Drop for Guard {
         let _ = seen
     }
 }
+fn helper() -> i32 {
+    let bad: i32 = 1 / 0
+    return bad
+}
 fn main() {
     let guard = Guard { trap: true }
     let seen: bool = guard.trap
     let _ = seen
+    let h: i32 = helper()
+    let _ = h
     let bad: i32 = 1 / 0
     let _ = bad
     {}
@@ -95,9 +101,13 @@ fn main() {
 	if !strings.Contains(text, "call void @"+sym+"(") {
 		t.Fatalf("expected drop call in normal cleanup path:\n%s", text)
 	}
-	trapBlock := findBlock(text, "trap:")
+	mainFn := findFunctionIR(text, mangle.FunctionSymbolKey(program.Main.Symbol))
+	if mainFn == "" {
+		t.Fatalf("missing main function IR:\n%s", text)
+	}
+	trapBlock := findBlock(mainFn, "trap:")
 	if trapBlock == "" {
-		t.Fatalf("missing trap block:\n%s", text)
+		t.Fatalf("missing trap block in main:\n%s", mainFn)
 	}
 	if strings.Contains(trapBlock, "@"+sym) {
 		t.Fatalf("trap block must not call Drop:\n%s", trapBlock)
@@ -115,6 +125,31 @@ func dropMethodSymbol(t *testing.T, program *lir.Program, typeName string) strin
 	}
 	t.Fatalf("drop method for %s not found", typeName)
 	return ""
+}
+
+func findFunctionIR(moduleText, symbol string) string {
+	lines := strings.Split(moduleText, "\n")
+	start := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "define ") && strings.Contains(trimmed, "@"+symbol+"(") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i := start; i < len(lines); i++ {
+		line := lines[i]
+		b.WriteString(line)
+		b.WriteByte('\n')
+		if strings.TrimSpace(line) == "}" {
+			break
+		}
+	}
+	return b.String()
 }
 
 func findBlock(moduleText, label string) string {

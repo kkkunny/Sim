@@ -131,7 +131,7 @@ func (b *Backend) GenerateModules(ctx *llvm.Context, program *lir.Program) ([]*i
 		module := ir.NewModule(ctx, moduleName)
 		// ApplyTo 必须先于任何依赖数据布局的 IR 构造
 		b.tm.ApplyTo(module)
-		if err := prepared.GeneratePackage(ctx, module, pkg, b.codegenOptions); err != nil {
+		if err := prepared.GeneratePackageValidated(ctx, module, pkg, b.codegenOptions); err != nil {
 			module.Close()
 			cleanup()
 			return nil, fmt.Errorf("generate LLVM IR for package %q: %w", pkg.Path, err)

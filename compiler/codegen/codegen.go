@@ -3,6 +3,8 @@ package codegen
 import (
 	"fmt"
 	"math"
+	"sort"
+	"strings"
 
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/mangle"
@@ -26,7 +28,7 @@ func GenerateWithOptions(ctx *llvm.Context, module *ir.Module, program *lir.Prog
 	if err != nil {
 		return err
 	}
-	return prepared.Generate(ctx, module, opts)
+	return prepared.generateValidated(ctx, module, prepared.allFunctions, prepared.allGlobals, true, false, opts)
 }
 
 // GeneratePackageWithOptions 只把指定 LIR 包生成到一个 module 中；
@@ -42,7 +44,7 @@ func GeneratePackageWithOptions(ctx *llvm.Context, module *ir.Module, program *l
 	if err != nil {
 		return err
 	}
-	return prepared.GeneratePackage(ctx, module, pkg, opts)
+	return prepared.generatePackage(ctx, module, pkg, opts, false)
 }
 
 // preparedPackageSnapshot 记录准备阶段某个 LIR 包的路径与函数/全局条目快照，
@@ -102,7 +104,6 @@ type PreparedProgram struct {
 	dropTypes          map[string]bool
 	abiCallbackTargets map[symbol.Key]bool
 	fingerprint        uint64
-	hasFingerprint     bool
 }
 
 // PrepareProgram 为 LIR 程序建立可复用的代码生成索引。
@@ -163,7 +164,8 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 			globalSnapshots[g] = snapshotGlobal(g)
 		}
 	}
-	if err := lir.ValidateNodeInterfaces(program); err != nil {
+	fingerprint, err := lir.ValidateNodeInterfacesWithFingerprint(program)
+	if err != nil {
 		return nil, err
 	}
 	if lirFunctions[program.Main.Symbol] != program.Main {
@@ -184,8 +186,7 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 		dropGlues:          cloneDropGlues(program.DropGlues),
 		dropTypes:          cloneDropTypes(program.DropTypes),
 		abiCallbackTargets: collectABICallbackTargets(allFunctions, lirFunctions),
-		fingerprint:        lir.Fingerprint(program),
-		hasFingerprint:     true,
+		fingerprint:        fingerprint,
 	}, nil
 }
 
@@ -274,6 +275,13 @@ func sameTypeSlot(a, b types.Type) bool {
 	return a == b
 }
 
+func (p *PreparedProgram) generateValidated(ctx *llvm.Context, module *ir.Module, localFns []*lir.Function, localGlobals []*lir.Global, includeMain bool, externalSimSymbols bool, opts Options) error {
+	if p == nil || p.program == nil {
+		return fmt.Errorf("missing LIR program")
+	}
+	return generate(ctx, module, p.program, p, localFns, localGlobals, includeMain, externalSimSymbols, opts)
+}
+
 // Generate 用已建立的程序索引把全部 LIR 生成到一个 module。
 func (p *PreparedProgram) Generate(ctx *llvm.Context, module *ir.Module, opts Options) error {
 	if p == nil || p.program == nil {
@@ -282,11 +290,30 @@ func (p *PreparedProgram) Generate(ctx *llvm.Context, module *ir.Module, opts Op
 	if err := p.validatePreparedProgram(); err != nil {
 		return err
 	}
-	return generate(ctx, module, p.program, p, p.allFunctions, p.allGlobals, true, false, opts)
+	return p.generateValidated(ctx, module, p.allFunctions, p.allGlobals, true, false, opts)
+}
+
+// Validate 重新验证当前 LIR 程序与准备阶段快照一致。
+func (p *PreparedProgram) Validate() error {
+	if p == nil || p.program == nil {
+		return fmt.Errorf("missing LIR program")
+	}
+	return p.validatePreparedProgram()
 }
 
 // GeneratePackage 用已建立的程序索引只生成指定 LIR 包对应的 module。
 func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, pkg *lir.Package, opts Options) error {
+	return p.generatePackage(ctx, module, pkg, opts, true)
+}
+
+// GeneratePackageValidated 按包生成 module，但不再重复计算全程序指纹；
+// 调用方必须已通过 PrepareProgram 或 Validate 确认程序自准备后未被修改。
+// 仍会校验包的归属、路径与函数/全局条目快照，防止生成错误包内容。
+func (p *PreparedProgram) GeneratePackageValidated(ctx *llvm.Context, module *ir.Module, pkg *lir.Package, opts Options) error {
+	return p.generatePackage(ctx, module, pkg, opts, false)
+}
+
+func (p *PreparedProgram) generatePackage(ctx *llvm.Context, module *ir.Module, pkg *lir.Package, opts Options, validate bool) error {
 	if p == nil || p.program == nil {
 		return fmt.Errorf("missing LIR program")
 	}
@@ -307,10 +334,12 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 	if err := validatePreparedPackageEntries(snapshot, fns, globals); err != nil {
 		return fmt.Errorf("LIR package %q changed after prepare: %w", snapshot.path, err)
 	}
-	if err := p.validatePreparedProgram(); err != nil {
-		return err
+	if validate {
+		if err := p.validatePreparedProgram(); err != nil {
+			return err
+		}
 	}
-	return generate(ctx, module, p.program, p, fns, globals, pkg.Path == "", true, opts)
+	return p.generateValidated(ctx, module, fns, globals, pkg.Path == "", true, opts)
 }
 
 // validatePreparedProgram 在每次生成前重新验证当前 LIR 程序与准备阶段快照一致：
@@ -318,12 +347,12 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 // 任何准备后的增删或原地修改都会被拒绝，而不是静默生成过期或不完整模块。
 func (p *PreparedProgram) validatePreparedProgram() error {
 	program := p.program
-	fingerprint := lir.Fingerprint(program)
-	if p.hasFingerprint && fingerprint == p.fingerprint {
-		return nil
-	}
 	if program.Types != p.typesCtx {
 		return fmt.Errorf("LIR program type context changed after prepare")
+	}
+	fingerprint := lir.Fingerprint(program)
+	if fingerprint == p.fingerprint {
+		return nil
 	}
 	if err := lir.ValidateNodeInterfaces(program); err != nil {
 		return err
@@ -372,15 +401,35 @@ func (p *PreparedProgram) validatePreparedProgram() error {
 		}
 	}
 	liveTargets := collectABICallbackTargets(p.allFunctions, p.lirFunctions)
+	removed := make([]symbol.Key, 0)
 	for key := range p.abiCallbackTargets {
 		if !liveTargets[key] {
-			return fmt.Errorf("LIR ABI callback targets changed after prepare: callback target %s was removed", key)
+			removed = append(removed, key)
 		}
 	}
+	added := make([]symbol.Key, 0)
 	for key := range liveTargets {
 		if !p.abiCallbackTargets[key] {
-			return fmt.Errorf("LIR ABI callback targets changed after prepare: callback target %s was added", key)
+			added = append(added, key)
 		}
+	}
+	if len(removed) > 0 || len(added) > 0 {
+		sortSymbolKeys(removed)
+		sortSymbolKeys(added)
+		if len(removed) == 1 && len(added) == 0 {
+			return fmt.Errorf("LIR ABI callback targets changed after prepare: callback target %s was removed", removed[0])
+		}
+		if len(removed) == 0 && len(added) == 1 {
+			return fmt.Errorf("LIR ABI callback targets changed after prepare: callback target %s was added", added[0])
+		}
+		parts := make([]string, 0, 2)
+		if len(removed) > 0 {
+			parts = append(parts, "removed ["+joinSymbolKeys(removed)+"]")
+		}
+		if len(added) > 0 {
+			parts = append(parts, "added ["+joinSymbolKeys(added)+"]")
+		}
+		return fmt.Errorf("LIR ABI callback targets changed after prepare: callback targets %s", strings.Join(parts, ", "))
 	}
 	if !sameDropGlues(program.DropGlues, p.dropGlues) {
 		return fmt.Errorf("LIR drop glue metadata changed after prepare")
@@ -470,6 +519,23 @@ func (p *PreparedProgram) validateGlobalSnapshot(g *lir.Global) error {
 		return fmt.Errorf("LIR global %s initializer changed after prepare", snapshot.symbol)
 	}
 	return nil
+}
+
+func sortSymbolKeys(keys []symbol.Key) {
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].PackagePath != keys[j].PackagePath {
+			return keys[i].PackagePath < keys[j].PackagePath
+		}
+		return keys[i].Name < keys[j].Name
+	})
+}
+
+func joinSymbolKeys(keys []symbol.Key) string {
+	parts := make([]string, len(keys))
+	for i, key := range keys {
+		parts[i] = key.String()
+	}
+	return strings.Join(parts, ", ")
 }
 
 func sameDropGlues(a, b map[string]symbol.Key) bool {

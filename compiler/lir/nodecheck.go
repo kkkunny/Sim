@@ -205,20 +205,26 @@ func validateTermInterfaces(tc *typeChecker, term Terminator) error {
 // ValidateNodeInterfaces 检查 LIR 函数体中的接口值（指令、rvalue、终结子、
 // 操作数及其类型）是否为空或 typed-nil，并验证所有类型槽均具象可存储。
 // 类型验证在一次调用内按节点记忆化，避免共享 DAG 重复遍历。
+// 该函数不修改 program（验证缓存由调用方/PreparedProgram 持有），因此可对
+// 只读程序并发调用。
 func ValidateNodeInterfaces(program *Program) error {
 	if program == nil {
 		return fmt.Errorf("missing LIR program")
 	}
-	fingerprint := Fingerprint(program)
-	if program.hasNodeValidation && program.nodeValidationDigest == fingerprint {
-		return nil
+	return validateNodeInterfaces(program, newTypeChecker(program.Types))
+}
+
+// ValidateNodeInterfacesWithFingerprint 在完成接口/类型槽验证后返回程序当前的
+// 语义指纹，使调用方（例如 codegen.PrepareProgram）只需计算一次摘要并可与
+// 后续的 PreparedProgram 快照比较。
+func ValidateNodeInterfacesWithFingerprint(program *Program) (uint64, error) {
+	if program == nil {
+		return 0, fmt.Errorf("missing LIR program")
 	}
 	if err := validateNodeInterfaces(program, newTypeChecker(program.Types)); err != nil {
-		return err
+		return 0, err
 	}
-	program.nodeValidationDigest = fingerprint
-	program.hasNodeValidation = true
-	return nil
+	return Fingerprint(program), nil
 }
 
 func validateNodeInterfaces(program *Program, tc *typeChecker) error {

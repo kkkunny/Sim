@@ -20,7 +20,6 @@ func Verify(program *Program) error {
 	if program.Main == nil {
 		return fmt.Errorf("program has no main function")
 	}
-	fingerprint := Fingerprint(program)
 	funcs := make(map[symbol.Key]*Function)
 	globals := make(map[symbol.Key]*Global)
 	var funcOrder []*Function
@@ -60,12 +59,8 @@ func Verify(program *Program) error {
 			}
 		}
 	}
-	if !program.hasNodeValidation || program.nodeValidationDigest != fingerprint {
-		if err := validateNodeInterfaces(program, tc); err != nil {
-			return err
-		}
-		program.nodeValidationDigest = fingerprint
-		program.hasNodeValidation = true
+	if err := validateNodeInterfaces(program, tc); err != nil {
+		return err
 	}
 	if err := verifyDropGlues(program, funcs); err != nil {
 		return err
@@ -91,8 +86,6 @@ func Verify(program *Program) error {
 			return fmt.Errorf("function %s: %w", fn.Symbol, err)
 		}
 	}
-	program.nodeValidationDigest = fingerprint
-	program.hasNodeValidation = true
 	return nil
 }
 

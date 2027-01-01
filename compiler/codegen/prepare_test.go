@@ -1033,11 +1033,19 @@ func TestPreparedProgramRejectsPostPrepareABICallbackTargetChanges(t *testing.T)
 			ctx := llvm.NewContext()
 			defer ctx.Close()
 			module := ir.NewModule(ctx, "abi-callback-change")
-			defer module.Close()
 			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
 			if err := prepared.Generate(ctx, module, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				module.Close()
 				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
 			}
+			module.Close()
+			pkgModule := ir.NewModule(ctx, "abi-callback-change-pkg")
+			pkgModule.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := prepared.GeneratePackage(ctx, pkgModule, program.Packages[0], codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				pkgModule.Close()
+				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
+			}
+			pkgModule.Close()
 		})
 	}
 }
@@ -1170,5 +1178,230 @@ func TestPrepareProgramRejectsNestedNonStorableAndAbstractTypes(t *testing.T) {
 				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestPreparedProgramRejectsPostPrepareTypeContextMetadataAndNestedTypeMutations(t *testing.T) {
+	type fixture struct {
+		program    *lir.Program
+		mainPkg    *lir.Package
+		mainFn     *lir.Function
+		tctx       *types.Context
+		nominal    *types.Nominal
+		structType *types.Struct
+	}
+	newFixture := func() *fixture {
+		tctx := types.NewContext()
+		structType := tctx.NewStruct("main", []types.StructField{{Name: "x", Type: types.I32}})
+		nominal := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Payload"})
+		tctx.SetNominalUnderlying(nominal, structType)
+		tctx.SetNominalInfo(nominal, types.NominalInfo{ReprC: true})
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "p", Type: nominal}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn}}
+		program := &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{mainPkg},
+			Main:     mainFn,
+			DropGlues: map[string]symbol.Key{
+				types.Key(nominal): {Name: "$drop_payload"},
+			},
+			DropTypes: map[string]bool{
+				types.Key(nominal): true,
+			},
+		}
+		return &fixture{
+			program:    program,
+			mainPkg:    mainPkg,
+			mainFn:     mainFn,
+			tctx:       tctx,
+			nominal:    nominal,
+			structType: structType,
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		want   string
+	}{
+		{
+			name: "drop glues mutated",
+			mutate: func(f *fixture) {
+				f.program.DropGlues["extra"] = symbol.Key{Name: "$drop_extra"}
+			},
+			want: "drop glue metadata changed after prepare",
+		},
+		{
+			name: "drop types mutated",
+			mutate: func(f *fixture) {
+				f.program.DropTypes["extra"] = true
+			},
+			want: "drop type metadata changed after prepare",
+		},
+		{
+			name: "type context replaced",
+			mutate: func(f *fixture) {
+				f.program.Types = types.NewContext()
+			},
+			want: "type context changed after prepare",
+		},
+		{
+			name: "nominal info opaque changed",
+			mutate: func(f *fixture) {
+				f.tctx.SetNominalInfo(f.nominal, types.NominalInfo{ReprC: true, Opaque: true})
+			},
+			want: "changed after prepare",
+		},
+		{
+			name: "nominal info removed",
+			mutate: func(f *fixture) {
+				f.tctx.SetNominalInfo(f.nominal, types.NominalInfo{})
+			},
+			want: "changed after prepare",
+		},
+		{
+			name: "nested struct field type mutated in place",
+			mutate: func(f *fixture) {
+				f.structType.Fields[0].Type = types.BoolType
+			},
+			want: "changed after prepare",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			prepared, err := codegen.PrepareProgram(f.program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			tc.mutate(f)
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			newModule := func(name string) *ir.Module {
+				module := ir.NewModule(ctx, name)
+				module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+				return module
+			}
+			module := newModule("generate")
+			if err := prepared.Generate(ctx, module, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				module.Close()
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+			module.Close()
+			pkgModule := newModule("package")
+			if err := prepared.GeneratePackage(ctx, pkgModule, f.mainPkg, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				pkgModule.Close()
+				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
+			}
+			pkgModule.Close()
+		})
+	}
+}
+
+func TestPreparedProgramRejectsDuplicatePackagePointer(t *testing.T) {
+	program, _ := minimalLIRProgram()
+	program.Packages = append(program.Packages, program.Packages[0])
+	if _, err := codegen.PrepareProgram(program); err == nil || !strings.Contains(err.Error(), "duplicate LIR package pointer") {
+		t.Fatalf("PrepareProgram error = %v, want duplicate package pointer rejection", err)
+	}
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "duplicate-package")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	if err := codegen.Generate(ctx, module, program); err == nil || !strings.Contains(err.Error(), "duplicate LIR package pointer") {
+		t.Fatalf("Generate error = %v, want duplicate package pointer rejection", err)
+	}
+}
+
+func TestPreparedProgramABICallbackDriftErrorsAreDeterministic(t *testing.T) {
+	newFixture := func() (*lir.Program, *lir.Function) {
+		tctx := types.NewContext()
+		cbSig := tctx.Function([]types.Type{types.I32}, types.I32)
+		newCb := func(name string) *lir.Function {
+			return &lir.Function{
+				Symbol: symbol.Key{Name: name},
+				Result: types.I32,
+				Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+				Params: []lir.LocalID{0},
+				Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+			}
+		}
+		cbA := newCb("cb_a")
+		cbB := newCb("cb_b")
+		cbC := newCb("cb_c")
+		cbD := newCb("cb_d")
+		apply := &lir.Function{
+			Symbol:       symbol.Key{Name: "apply"},
+			Name:         "apply",
+			External:     true,
+			ImportSymbol: "sim_apply",
+			Result:       types.I32,
+			Locals:       []lir.Local{{ID: 0, Name: "cb", Type: cbSig}},
+			Params:       []lir.LocalID{0},
+		}
+		callApply := func(callee symbol.Key) lir.Inst {
+			dest := lir.LocalPlace(0)
+			return &lir.Call{
+				Callee: apply.Symbol,
+				Args:   []lir.Operand{lir.FunctionOperand(callee, cbSig)},
+				Dest:   &dest,
+				Result: types.I32,
+			}
+		}
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "r", Type: types.I32}},
+			Blocks: []*lir.Block{{
+				ID:    0,
+				Name:  "entry",
+				Insts: []lir.Inst{callApply(cbA.Symbol), callApply(cbB.Symbol)},
+				Term:  &lir.Return{},
+			}},
+		}
+		program := &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{cbA, cbB, cbC, cbD, apply, mainFn}}},
+			Main:     mainFn,
+		}
+		return program, mainFn
+	}
+	program, mainFn := newFixture()
+	prepared, err := codegen.PrepareProgram(program)
+	if err != nil {
+		t.Fatalf("PrepareProgram: %v", err)
+	}
+	cbSig := program.Types.Function([]types.Type{types.I32}, types.I32)
+	dest := lir.LocalPlace(0)
+	mainFn.Blocks[0].Insts = []lir.Inst{
+		&lir.Call{Callee: symbol.Key{Name: "apply"}, Args: []lir.Operand{lir.FunctionOperand(symbol.Key{Name: "cb_d"}, cbSig)}, Dest: &dest, Result: types.I32},
+		&lir.Call{Callee: symbol.Key{Name: "apply"}, Args: []lir.Operand{lir.FunctionOperand(symbol.Key{Name: "cb_c"}, cbSig)}, Dest: &dest, Result: types.I32},
+	}
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	expected := "LIR ABI callback targets changed after prepare: callback targets removed [cb_a, cb_b], added [cb_c, cb_d]"
+	for i := 0; i < 32; i++ {
+		module := ir.NewModule(ctx, "deterministic-callback-drift")
+		module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+		err := prepared.Generate(ctx, module, codegen.DefaultOptions())
+		module.Close()
+		if err == nil {
+			t.Fatalf("Generate succeeded on iteration %d, want callback drift error", i)
+		}
+		if err.Error() != expected {
+			t.Fatalf("Generate error = %q, want %q", err.Error(), expected)
+		}
+	}
+	module := ir.NewModule(ctx, "deterministic-callback-drift-pkg")
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	err = prepared.GeneratePackage(ctx, module, program.Packages[0], codegen.DefaultOptions())
+	module.Close()
+	if err == nil || err.Error() != expected {
+		t.Fatalf("GeneratePackage error = %v, want %q", err, expected)
 	}
 }
