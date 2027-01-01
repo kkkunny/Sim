@@ -125,8 +125,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   global lexer filter. Unary prefix operators bind tighter than `* / %`,
   which bind tighter than `+ -`, which bind tighter than right-associative
   assignment. Generic `TypeArg` type-vs-const-expression ambiguity uses a
-  bounded whole-list candidate parse (`type_args.go`) rather than unlimited
-  backtracking. The package splits top-level declarations, signatures, types,
+  memoized per-argument greedy-first candidate parse with explicit depth/attempt
+  limits (`type_args.go`) rather than unlimited backtracking; in trait-bound
+  argument lists `&`/`&&` after `>` is always a bound separator. The package splits top-level declarations, signatures, types,
   type arguments, values, traits/impls, expressions, postfix/control flow,
   patterns, and statements across `parser.go`, `params.go`, `types.go`,
   `type_args.go`, `values.go`, `traits.go`, `impl.go`, `expr.go`, `postfix.go`,
