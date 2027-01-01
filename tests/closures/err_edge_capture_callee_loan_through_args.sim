@@ -1,0 +1,14 @@
+// 测试内容：闭包局部作为调用目标时其捕获借用必须覆盖实参求值
+// 期望：编译错误 borrow-conflict
+//@ error borrow-conflict
+type P struct { mut n: i32 }
+fn main() {
+    let mut x = P { n: 1 }
+    let g = fn(r: &mut i32) -> i32 {
+        *r = *r + 1
+        return x.n
+    }
+    let v: i32 = g(⟦&mut x.n⟧)
+    let _ = v
+    {}
+}

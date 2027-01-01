@@ -251,6 +251,13 @@ func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) li
 		return lc.expr(e.Value, targetOut, ctx)
 	case *hir.CallExpr:
 		out := cloneLive(liveOut)
+		// 函数值局部在实参求值与调用完成期间仍被调用使用，
+		// 不能因为 callee 表达式本身求值结束就被当作死亡而释放其捕获借用。
+		if lr, ok := e.CalleeValue.(*hir.LocalRef); ok && lr.Local != nil {
+			if _, isFn := lr.Local.Type.(*types.Function); isFn {
+				liveAdd(out, lr.Local)
+			}
+		}
 		for i := len(e.Args) - 1; i >= 0; i-- {
 			out = lc.expr(e.Args[i], out, ctx)
 		}

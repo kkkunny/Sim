@@ -169,7 +169,7 @@ func (ev *Evaluator) setLocal(local *hir.Local, value hir.ConstValue) bool {
 
 func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	if expr == nil {
-		return hir.ConstValue{}, errors.New("nil expression")
+		return hir.ConstValue{}, ev.fail(reader.Position{}, ErrorUnsupported, "expression is missing")
 	}
 	pos := expr.Position()
 	if err := ev.step(pos); err != nil {
@@ -206,12 +206,18 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		}
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "local `%s` is not a compile-time value", localName(e.Local))
 	case *hir.UnaryExpr:
+		if e.Operand == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "unary operand is missing")
+		}
 		value, err := ev.evalExpr(e.Operand)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		return ev.evalUnary(e, value)
 	case *hir.BinaryExpr:
+		if e.Left == nil || e.Right == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "binary operand is missing")
+		}
 		left, err := ev.evalExpr(e.Left)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
@@ -222,6 +228,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		}
 		return ev.evalBinary(e, left, right)
 	case *hir.LogicalExpr:
+		if e.Left == nil || e.Right == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "logical operand is missing")
+		}
 		left, err := ev.evalExpr(e.Left)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
@@ -244,12 +253,18 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		}
 		return hir.ConstValue{Kind: hir.ConstBool, Bool: right.Bool}, nil
 	case *hir.CastExpr:
+		if e.Value == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "cast value is missing")
+		}
 		value, err := ev.evalExpr(e.Value)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 		return ev.evalCast(pos, e.Source, e.Type, value)
 	case *hir.BlockExpr:
+		if e.Block == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "block expression has no body")
+		}
 		wantValue := !types.Equal(e.Type, types.UnitType)
 		value, has, err := ev.evalBlock(e.Block, wantValue)
 		if err != nil || ev.abrupt() {
@@ -271,6 +286,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	case *hir.ArrayLit:
 		elems := make([]hir.ConstValue, len(e.Elems))
 		for i, elem := range e.Elems {
+			if elem == nil {
+				return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "array element is missing")
+			}
 			value, err := ev.evalExpr(elem)
 			if err != nil || ev.abrupt() {
 				return hir.ConstValue{}, err
@@ -281,6 +299,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	case *hir.TupleLit:
 		elems := make([]hir.ConstValue, len(e.Elems))
 		for i, elem := range e.Elems {
+			if elem == nil {
+				return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "tuple element is missing")
+			}
 			value, err := ev.evalExpr(elem)
 			if err != nil || ev.abrupt() {
 				return hir.ConstValue{}, err
@@ -291,6 +312,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	case *hir.StructLit:
 		elems := make([]hir.ConstValue, len(e.Fields))
 		for _, i := range structEvalOrder(e) {
+			if i < 0 || i >= len(e.Fields) || e.Fields[i] == nil {
+				return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "struct field value is missing")
+			}
 			value, err := ev.evalExpr(e.Fields[i])
 			if err != nil || ev.abrupt() {
 				return hir.ConstValue{}, err
@@ -309,6 +333,9 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		}
 		return hir.ConstValue{Kind: hir.ConstEnum, VariantIndex: e.VariantIndex, Elems: elems}, nil
 	case *hir.FieldExpr:
+		if e.Base == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "field access base is missing")
+		}
 		base, err := ev.evalExpr(e.Base)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
@@ -321,6 +348,12 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		}
 		return cloneConstValue(base.Elems[e.FieldIndex]), nil
 	case *hir.IndexExpr:
+		if e.Base == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "index base is missing")
+		}
+		if !e.IsTuple && e.Index == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "array index expression is missing")
+		}
 		base, err := ev.evalExpr(e.Base)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
@@ -356,6 +389,16 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 
 func (ev *Evaluator) evalIf(e *hir.IfExpr) (hir.ConstValue, error) {
 	pos := e.Position()
+	if e.Cond == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "if condition is missing")
+	}
+	if e.Then == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "if then-branch is missing")
+	}
+	wantValue := !types.Equal(e.Type, types.UnitType)
+	if wantValue && e.Else == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "if expression is missing else branch")
+	}
 	cond, err := ev.evalExpr(e.Cond)
 	if err != nil || ev.abrupt() {
 		return hir.ConstValue{}, err
@@ -363,7 +406,6 @@ func (ev *Evaluator) evalIf(e *hir.IfExpr) (hir.ConstValue, error) {
 	if cond.Kind != hir.ConstBool {
 		return hir.ConstValue{}, ev.fail(pos, ErrorType, "if condition requires bool")
 	}
-	wantValue := !types.Equal(e.Type, types.UnitType)
 	if e.Else == nil {
 		if cond.Bool {
 			if _, _, err := ev.evalBlock(e.Then, false); err != nil {
@@ -404,6 +446,12 @@ func (ev *Evaluator) evalIf(e *hir.IfExpr) (hir.ConstValue, error) {
 }
 
 func (ev *Evaluator) evalFor(e *hir.ForExpr) (hir.ConstValue, error) {
+	if !e.Infinite && e.Cond == nil {
+		return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "for condition is missing")
+	}
+	if e.Body == nil {
+		return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "for body is missing")
+	}
 	for {
 		if err := ev.step(e.Position()); err != nil {
 			return hir.ConstValue{}, err
@@ -443,17 +491,30 @@ func (ev *Evaluator) evalFor(e *hir.ForExpr) (hir.ConstValue, error) {
 }
 
 func (ev *Evaluator) evalMatch(e *hir.MatchExpr) (hir.ConstValue, error) {
+	pos := e.Position()
+	if e.Scrutinee == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "match scrutinee is missing")
+	}
 	scrutinee, err := ev.evalExpr(e.Scrutinee)
 	if err != nil || ev.abrupt() {
 		return hir.ConstValue{}, err
 	}
 	for _, arm := range e.Arms {
+		if arm == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "match arm is missing")
+		}
+		if arm.Pattern == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "match arm pattern is missing")
+		}
 		bindings, matched, err := ev.matchPattern(arm.Pattern, scrutinee)
 		if err != nil {
 			return hir.ConstValue{}, err
 		}
 		if !matched {
 			continue
+		}
+		if arm.Value == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "match arm value is missing")
 		}
 		ev.pushScope()
 		for local, value := range bindings {
@@ -463,7 +524,7 @@ func (ev *Evaluator) evalMatch(e *hir.MatchExpr) (hir.ConstValue, error) {
 		ev.popScope()
 		return value, err
 	}
-	return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "match expression has no matching arm")
+	return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "match expression has no matching arm")
 }
 
 func (ev *Evaluator) matchPattern(pattern hir.Pattern, value hir.ConstValue) (map[*hir.Local]hir.ConstValue, bool, error) {
@@ -473,6 +534,9 @@ func (ev *Evaluator) matchPattern(pattern hir.Pattern, value hir.ConstValue) (ma
 }
 
 func (ev *Evaluator) matchPatternInto(pattern hir.Pattern, value hir.ConstValue, bindings map[*hir.Local]hir.ConstValue) (bool, error) {
+	if pattern == nil {
+		return false, ev.fail(reader.Position{}, ErrorUnsupported, "pattern is missing")
+	}
 	switch p := pattern.(type) {
 	case *hir.WildcardPattern:
 		return true, nil
@@ -547,6 +611,9 @@ const (
 )
 
 func (ev *Evaluator) evalAssign(e *hir.AssignExpr) (hir.ConstValue, error) {
+	if e.Value == nil {
+		return hir.ConstValue{}, ev.fail(e.Position(), ErrorUnsupported, "assignment value is missing")
+	}
 	value, err := ev.evalExpr(e.Value)
 	if err != nil || ev.abrupt() {
 		return hir.ConstValue{}, err
@@ -724,6 +791,9 @@ func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
 	}
 	args := make([]hir.ConstValue, len(e.Args))
 	for i, argExpr := range e.Args {
+		if argExpr == nil {
+			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "call argument is missing")
+		}
 		if err := ev.step(argExpr.Position()); err != nil {
 			return hir.ConstValue{}, err
 		}
@@ -821,9 +891,15 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 		if ev.abrupt() {
 			return hir.ConstValue{}, false, nil
 		}
+		if stmt == nil {
+			return hir.ConstValue{}, false, ev.fail(block.Pos, ErrorUnsupported, "statement is missing")
+		}
 		isTail := wantValue && i == len(stmts)-1
 		switch s := stmt.(type) {
 		case *hir.BlockStmt:
+			if s.Block == nil {
+				return hir.ConstValue{}, false, ev.fail(block.Pos, ErrorUnsupported, "block statement body is missing")
+			}
 			value, has, err := ev.evalBlock(s.Block, isTail)
 			if err != nil {
 				return hir.ConstValue{}, false, err
@@ -835,6 +911,12 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 				return value, has, nil
 			}
 		case *hir.LetStmt:
+			if s.Local == nil {
+				return hir.ConstValue{}, false, ev.fail(s.Position(), ErrorUnsupported, "let binding target is missing")
+			}
+			if s.Init == nil {
+				return hir.ConstValue{}, false, ev.fail(s.Position(), ErrorUnsupported, "let initializer is missing")
+			}
 			value, err := ev.evalExpr(s.Init)
 			if err != nil {
 				return hir.ConstValue{}, false, err
@@ -847,6 +929,9 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 				return hir.ConstValue{}, false, nil
 			}
 		case *hir.ExprStmt:
+			if s.Value == nil {
+				return hir.ConstValue{}, false, ev.fail(s.Position(), ErrorUnsupported, "expression statement value is missing")
+			}
 			value, err := ev.evalExpr(s.Value)
 			if err != nil {
 				return hir.ConstValue{}, false, err
@@ -858,6 +943,9 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 				return value, true, nil
 			}
 		case *hir.DiscardStmt:
+			if s.Value == nil {
+				return hir.ConstValue{}, false, ev.fail(s.Position(), ErrorUnsupported, "discard statement value is missing")
+			}
 			if _, err := ev.evalExpr(s.Value); err != nil {
 				return hir.ConstValue{}, false, err
 			}
@@ -1272,20 +1360,19 @@ func (ev *Evaluator) evalCast(pos reader.Position, source, target types.Type, va
 			if value.Kind != hir.ConstInt {
 				return hir.ConstValue{}, ev.fail(pos, ErrorType, "integer to float cast requires integer")
 			}
-			if src.Signed {
-				v := rawToBig(value.Int, src)
-				f := new(big.Float).SetInt(v)
-				f64, _ := f.Float64()
-				if dst.Bits == 32 {
-					f64 = float64(float32(f64))
-				}
-				return hir.ConstValue{Kind: hir.ConstFloat, Float: f64}, nil
-			}
-			f := new(big.Float).SetUint64(value.Int)
-			f64, _ := f.Float64()
+			// 直接从精确整数按目标尾数精度做一次最近偶数舍入，
+			// 避免经由 float64 中转导致 f32 双重舍入。
+			v := rawToBig(value.Int, src)
+			prec := uint(53)
 			if dst.Bits == 32 {
-				f64 = float64(float32(f64))
+				prec = 24
 			}
+			f := new(big.Float).SetMode(big.ToNearestEven).SetPrec(prec).SetInt(v)
+			if dst.Bits == 32 {
+				f32, _ := f.Float32()
+				return hir.ConstValue{Kind: hir.ConstFloat, Float: float64(f32)}, nil
+			}
+			f64, _ := f.Float64()
 			return hir.ConstValue{Kind: hir.ConstFloat, Float: f64}, nil
 		case types.Float:
 			if value.Kind != hir.ConstFloat {

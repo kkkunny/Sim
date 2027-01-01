@@ -1,0 +1,13 @@
+// 测试内容：match 非 Copy 绑定移动 scrutinee 时检查 scrutinee 上的借用
+// 期望：编译错误 borrow-conflict
+//@ error borrow-conflict
+fn main() {
+    let x: str = "hello"
+    let r: &str = &x
+    let y: str = match ⟦x⟧ {
+        value => value,
+    }
+    let _ = r
+    let _ = y
+    {}
+}

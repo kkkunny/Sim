@@ -1,0 +1,24 @@
+// 测试内容：边界：consteval 大整数转 f32/f64 直接按目标精度舍入，与运行期转换一致
+// 期望：编译并运行成功
+//@ run
+const WIDE_I64: i64 = 4611686293305294849
+const WIDE_U64: u64 = 18446744073709551615
+const C_F32: f32 = WIDE_I64 as f32
+const C_F64: f64 = 9007199254740993 as f64
+const C_U64_F32: f32 = WIDE_U64 as f32
+
+fn main() {
+    let n: i64 = 4611686293305294849
+    let u: u64 = 18446744073709551615
+    let d: i64 = 9007199254740993
+    let r_f32: f32 = n as f32
+    let r_u32: f32 = u as f32
+    let r_f64: f64 = d as f64
+    let ok: bool = C_F32 == r_f32 && C_U64_F32 == r_u32 && C_F64 == r_f64
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

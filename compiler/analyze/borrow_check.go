@@ -94,7 +94,26 @@ func joinBorrowStates(states []*borrowState) *borrowState {
 		return out
 	}
 	out := newBorrowState()
-	out.tempScopes = append([]int(nil), reachable[0].tempScopes...)
+	// 所有参与合并的状态必须处于同一临时作用域边界；只保留所有状态共有的
+	// tempScopes 前缀，并丢弃仅属于已分离作用域的临时 loan 记录。
+	commonScopes := append([]int(nil), reachable[0].tempScopes...)
+	for _, s := range reachable[1:] {
+		n := len(commonScopes)
+		if len(s.tempScopes) < n {
+			n = len(s.tempScopes)
+		}
+		i := 0
+		for i < n && commonScopes[i] == s.tempScopes[i] {
+			i++
+		}
+		commonScopes = commonScopes[:i]
+	}
+	out.tempScopes = commonScopes
+	scopeSet := make(map[int]bool, len(commonScopes))
+	for _, id := range commonScopes {
+		scopeSet[id] = true
+	}
+	droppedTemp := make(map[int]bool)
 	for _, s := range reachable {
 		for local, loans := range s.refs {
 			set := out.refs[local]
@@ -120,7 +139,19 @@ func joinBorrowStates(states []*borrowState) *borrowState {
 			}
 		}
 		for id, scope := range s.tempScope {
+			if !scopeSet[scope] {
+				droppedTemp[id] = true
+				continue
+			}
 			out.tempScope[id] = scope
+		}
+	}
+	for id := range droppedTemp {
+		if _, ok := out.tempScope[id]; ok {
+			continue
+		}
+		if len(out.holders[id]) == 0 {
+			delete(out.active, id)
 		}
 	}
 	return out
@@ -191,6 +222,7 @@ type borrowBreak struct {
 type borrowLoop struct {
 	breaks         []borrowBreak
 	continueStates []*borrowState
+	tempDepth      int // 循环边界处的 tempScopes 深度，break/continue 需回卷到此层
 }
 
 type borrowChecker struct {
@@ -391,6 +423,19 @@ func (c *borrowChecker) popTempScope(s *borrowState) {
 		}
 		delete(s.tempScope, loan)
 		c.maybeDeactivate(s, loan)
+	}
+}
+
+// unwindTempScopes 将状态回卷到指定深度的临时作用域边界，并释放/停用被弹出作用域的临时 loan。
+func (c *borrowChecker) unwindTempScopes(s *borrowState, depth int) {
+	if s == nil {
+		return
+	}
+	if depth < 0 {
+		depth = 0
+	}
+	for len(s.tempScopes) > depth {
+		c.popTempScope(s)
 	}
 }
 
@@ -1122,7 +1167,7 @@ func (c *borrowChecker) checkPlaceAccess(expr hir.Expr, s *borrowState, mode bor
 
 func isPlaceHIR(expr hir.Expr) bool {
 	switch expr.(type) {
-	case *hir.LocalRef, *hir.FieldExpr, *hir.IndexExpr, *hir.DerefExpr:
+	case *hir.LocalRef, *hir.CaptureRef, *hir.FieldExpr, *hir.IndexExpr, *hir.DerefExpr:
 		return true
 	default:
 		return false
@@ -1166,6 +1211,11 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			break
 		}
 		if _, ok := e.Local.Type.(*types.Function); ok {
+			mode := accessRead
+			if e.Move {
+				mode = accessMove
+			}
+			_ = c.checkPlaceAccess(e, s, mode)
 			if loans := s.refs[e.Local]; len(loans) > 0 {
 				result = borrowRefValue{loans: make(map[int]bool, len(loans))}
 				for id := range loans {
@@ -1326,13 +1376,18 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 		}
 	case *hir.MatchExpr:
 		scrutVal := c.evalExpr(e.Scrutinee, s)
+		sourceRes := c.resolveMatchSource(e.Scrutinee, s)
 		var sourceLocal *hir.Local
 		if lr, ok := e.Scrutinee.(*hir.LocalRef); ok {
 			sourceLocal = lr.Local
 		}
 		var armStates []*borrowState
 		for _, arm := range e.Arms {
+			if arm == nil {
+				continue
+			}
 			armState := s.clone()
+			c.checkMatchPatternMove(arm.Pattern, e.ScrutineeType, sourceRes, armState, e.Scrutinee.Position())
 			c.applyBorrowPattern(arm.Pattern, e.ScrutineeType, scrutVal, sourceLocal, armState)
 			val := borrowRefValue{}
 			if arm.Value != nil {
@@ -1357,6 +1412,172 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 		}
 	}
 	return result
+}
+
+// resolveMatchSource 在 scrutinee 已完成求值后解析其 place 结构，不再重复求值下标等子表达式。
+// 经由引用解引用的 place 不在此返回，因为 move 检查已将其报告为非法移动。
+func (c *borrowChecker) resolveMatchSource(expr hir.Expr, s *borrowState) borrowPlaceResult {
+	if expr == nil || s == nil || !s.reachable {
+		return borrowPlaceResult{}
+	}
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		if e.Local == nil {
+			return borrowPlaceResult{}
+		}
+		return borrowPlaceResult{
+			places: []borrowPlace{{local: e.Local}},
+			known:  true,
+		}
+	case *hir.CaptureRef:
+		if e.Capture == nil {
+			return borrowPlaceResult{}
+		}
+		switch e.Capture.Mode {
+		case hir.CaptureShared, hir.CaptureMut:
+			id := c.modeCaptureLoan[e.Capture]
+			info := c.infos[id]
+			if info == nil || len(info.places) == 0 {
+				return borrowPlaceResult{}
+			}
+			return borrowPlaceResult{
+				places:     append([]borrowPlace(nil), info.places...),
+				parents:    map[int]bool{id: true},
+				throughRef: true,
+				known:      true,
+			}
+		default:
+			if e.Capture.PlaceLocal == nil {
+				return borrowPlaceResult{}
+			}
+			return borrowPlaceResult{
+				places: []borrowPlace{{local: e.Capture.PlaceLocal}},
+				known:  true,
+			}
+		}
+	case *hir.FieldExpr:
+		if e.AutoDeref {
+			return borrowPlaceResult{}
+		}
+		base := c.resolveMatchSource(e.Base, s)
+		if !base.known {
+			return borrowPlaceResult{}
+		}
+		step := moveStep{kind: moveFieldStep, index: uint64(e.FieldIndex), name: e.Field}
+		places := make([]borrowPlace, 0, len(base.places))
+		for _, p := range base.places {
+			steps := append(append([]moveStep(nil), p.steps...), step)
+			places = append(places, borrowPlace{local: p.local, steps: steps})
+		}
+		return borrowPlaceResult{
+			places:     places,
+			parents:    base.parents,
+			throughRef: base.throughRef,
+			known:      true,
+		}
+	case *hir.IndexExpr:
+		base := c.resolveMatchSource(e.Base, s)
+		if !base.known {
+			return borrowPlaceResult{}
+		}
+		var step *moveStep
+		if e.IsTuple {
+			st := moveStep{kind: moveTupleStep, index: uint64(e.TupleIndex)}
+			step = &st
+		} else if idx, ok := c.constantArrayIndex(e); ok {
+			st := moveStep{kind: moveArrayStep, index: idx}
+			step = &st
+		} else {
+			return borrowPlaceResult{
+				places:     base.places,
+				parents:    base.parents,
+				throughRef: base.throughRef,
+				known:      true,
+			}
+		}
+		places := make([]borrowPlace, 0, len(base.places))
+		for _, p := range base.places {
+			steps := append(append([]moveStep(nil), p.steps...), *step)
+			places = append(places, borrowPlace{local: p.local, steps: steps})
+		}
+		return borrowPlaceResult{
+			places:     places,
+			parents:    base.parents,
+			throughRef: base.throughRef,
+			known:      true,
+		}
+	default:
+		return borrowPlaceResult{}
+	}
+}
+
+// patternMoveSteps 返回模式按值移动源 place 的相对 move 路径，与 move 检查的
+// applyPattern 保持一致的移动/部分移动规则。
+func (c *borrowChecker) patternMoveSteps(pattern hir.Pattern, typ types.Type, steps []moveStep) [][]moveStep {
+	if pattern == nil {
+		return nil
+	}
+	switch p := pattern.(type) {
+	case *hir.WildcardPattern, *hir.LiteralPattern:
+		return nil
+	case *hir.BindingPattern:
+		if typ != nil && !c.typeCtx.IsCopy(typ) {
+			return [][]moveStep{append([]moveStep(nil), steps...)}
+		}
+		return nil
+	case *hir.TuplePattern:
+		var elemTypes []types.Type
+		if tuple, ok := typ.(*types.Tuple); ok {
+			elemTypes = tuple.Elems
+		}
+		var out [][]moveStep
+		for i, elem := range p.Elems {
+			var elemType types.Type
+			if i < len(elemTypes) {
+				elemType = elemTypes[i]
+			}
+			childSteps := append(append([]moveStep(nil), steps...), moveStep{
+				kind:  moveTupleStep,
+				index: uint64(i),
+			})
+			out = append(out, c.patternMoveSteps(elem, elemType, childSteps)...)
+		}
+		return out
+	case *hir.VariantPattern:
+		if p.Payload == nil {
+			return nil
+		}
+		var payloadType types.Type
+		if _, en, ok := types.AsEnum(p.EnumType); ok &&
+			p.VariantIndex >= 0 && p.VariantIndex < len(en.Variants) {
+			payloadType = en.Variants[p.VariantIndex].Type
+		}
+		if len(c.patternMoveSteps(p.Payload, payloadType, nil)) > 0 {
+			return [][]moveStep{append([]moveStep(nil), steps...)}
+		}
+		return nil
+	}
+	return nil
+}
+
+func (c *borrowChecker) checkMatchPatternMove(pattern hir.Pattern, typ types.Type, source borrowPlaceResult, s *borrowState, pos reader.Position) {
+	if !source.known || len(source.places) == 0 || source.throughRef {
+		return
+	}
+	rels := c.patternMoveSteps(pattern, typ, nil)
+	if len(rels) == 0 {
+		return
+	}
+	moved := make([]borrowPlace, 0, len(source.places)*len(rels))
+	for _, base := range source.places {
+		for _, rel := range rels {
+			steps := make([]moveStep, 0, len(base.steps)+len(rel))
+			steps = append(steps, base.steps...)
+			steps = append(steps, rel...)
+			moved = append(moved, borrowPlace{local: base.local, steps: steps})
+		}
+	}
+	c.checkOwnerAccess(s, moved, accessMove, pos)
 }
 
 // applyBorrowPattern 是 move 模式应用的借用对应物：把匹配到的引用/闭包 loan 绑定到模式局部，
@@ -1486,6 +1707,19 @@ func (c *borrowChecker) evalCaptureRef(e *hir.CaptureRef, s *borrowState) borrow
 		return result
 	}
 	cap := e.Capture
+	// Copy/Move 捕获的值存放在闭包自己的 PlaceLocal 中；读取或移动它
+	// 必须像普通局部 place 一样检查该 place 上的活动借用。
+	if cap.Mode == hir.CaptureCopy || cap.Mode == hir.CaptureMove {
+		if cap.PlaceLocal != nil {
+			mode := accessRead
+			if e.Move {
+				mode = accessMove
+			}
+			if !c.checkOwnerAccess(s, []borrowPlace{{local: cap.PlaceLocal}}, mode, e.Position()) {
+				return result
+			}
+		}
+	}
 	if ref, ok := e.Type.(*types.Ref); ok {
 		id := c.captureLoanFor(cap, ref)
 		if id > 0 && !s.active[id] {
@@ -1512,6 +1746,22 @@ func (c *borrowChecker) copyLoans(loans map[int]bool) map[int]bool {
 	return out
 }
 
+// captureOwnerPlace 返回 Copy/Move 捕获在创建点读取或移动的源 place。
+// 经由外层闭包转发的捕获，若外层自身也是 Copy/Move 捕获，则源 place 是外层捕获的 PlaceLocal。
+func captureOwnerPlace(cap *hir.Capture) *hir.Local {
+	if cap == nil {
+		return nil
+	}
+	if cap.SourceLocal != nil {
+		return cap.SourceLocal
+	}
+	if cap.SourceCapture != nil &&
+		(cap.SourceCapture.Mode == hir.CaptureCopy || cap.SourceCapture.Mode == hir.CaptureMove) {
+		return cap.SourceCapture.PlaceLocal
+	}
+	return nil
+}
+
 func (c *borrowChecker) evalClosureCaptureLoans(e *hir.FnExpr, s *borrowState) borrowRefValue {
 	result := borrowRefValue{}
 	if e == nil || e.Function == nil || s == nil || !s.reachable {
@@ -1523,6 +1773,11 @@ func (c *borrowChecker) evalClosureCaptureLoans(e *hir.FnExpr, s *borrowState) b
 		}
 		switch cap.Mode {
 		case hir.CaptureCopy:
+			if owner := captureOwnerPlace(cap); owner != nil {
+				if !c.checkOwnerAccess(s, []borrowPlace{{local: owner}}, accessRead, e.Position()) {
+					continue
+				}
+			}
 			if cap.SourceLocal != nil {
 				for id := range s.refs[cap.SourceLocal] {
 					c.markTemp(s, id)
@@ -1537,6 +1792,11 @@ func (c *borrowChecker) evalClosureCaptureLoans(e *hir.FnExpr, s *borrowState) b
 				}
 			}
 		case hir.CaptureMove:
+			if owner := captureOwnerPlace(cap); owner != nil {
+				if !c.checkOwnerAccess(s, []borrowPlace{{local: owner}}, accessMove, e.Position()) {
+					continue
+				}
+			}
 			if cap.SourceLocal != nil {
 				if loans := s.refs[cap.SourceLocal]; len(loans) > 0 {
 					copied := c.copyLoans(loans)
@@ -1695,6 +1955,11 @@ func (c *borrowChecker) checkAssignTarget(e *hir.AssignExpr, s *borrowState, rhs
 		_, isRef := lr.Local.Type.(*types.Ref)
 		_, isFn := lr.Local.Type.(*types.Function)
 		if isRef || isFn {
+			if isFn {
+				if res := c.checkPlaceAccess(e.Target, s, accessWrite); !res.known {
+					return
+				}
+			}
 			c.transferToLocal(s, lr.Local, rhs.loans, c.live.exprLiveOut[e])
 			return
 		}
@@ -1801,6 +2066,12 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 			if live, ok := c.live.stmtLiveOut[stmt]; ok {
 				c.releaseDeadRefs(s, live)
 			}
+			if len(c.loops) > 0 {
+				loop := c.loops[len(c.loops)-1]
+				// 跳出循环前先回卷到循环边界的临时作用域，避免把当前迭代的临时
+				// 作用域和临时 loan 带入循环退出状态。
+				c.unwindTempScopes(s, loop.tempDepth)
+			}
 			// break 值上的借用 loan 由循环结果携带，不能随 break 的临时作用域释放。
 			for id := range val.loans {
 				s.active[id] = true
@@ -1815,6 +2086,7 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 	case *hir.ContinueStmt:
 		if s.reachable && len(c.loops) > 0 {
 			loop := c.loops[len(c.loops)-1]
+			c.unwindTempScopes(s, loop.tempDepth)
 			loop.continueStates = append(loop.continueStates, s.clone())
 		}
 		s.reachable = false
@@ -1832,8 +2104,10 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) borrowRefValu
 		var breaks []borrowBreak
 		condState := header.clone()
 		if !expr.Infinite {
+			c.pushTempScope(condState)
 			c.releaseDeadRefsBeforeExpr(expr.Cond, condState)
 			_ = c.evalExpr(expr.Cond, condState)
+			c.popTempScope(condState)
 			if condState.reachable {
 				exits = append(exits, condState.clone())
 			}
@@ -1843,10 +2117,12 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) borrowRefValu
 			if expr.Infinite {
 				bodyState = header.clone()
 			}
-			loop := &borrowLoop{}
+			loop := &borrowLoop{tempDepth: len(bodyState.tempScopes)}
+			c.pushTempScope(bodyState)
 			c.loops = append(c.loops, loop)
 			_ = c.checkBlock(expr.Body, bodyState, false)
 			c.loops = c.loops[:len(c.loops)-1]
+			c.popTempScope(bodyState)
 			if bodyState.reachable {
 				backs = append(backs, bodyState)
 			}

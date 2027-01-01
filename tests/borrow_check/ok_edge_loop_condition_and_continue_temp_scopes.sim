@@ -1,0 +1,24 @@
+// 测试内容：边界：循环条件与每次迭代的临时借用作用域独立，不会跨迭代泄漏
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut x: i32 = 3
+    for *(&x) > 0 {
+        x = x - 1
+    }
+    let mut i: i32 = 0
+    for i < 3 {
+        i = i + 1
+        if *(&x) == 0 {
+            continue
+        }
+        x = x + 1
+    }
+    let ok: bool = x == 0
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

@@ -1,0 +1,13 @@
+// 测试内容：match 部分移动 tuple 元素时检查被移动元素上的借用
+// 期望：编译错误 borrow-conflict
+//@ error borrow-conflict
+fn main() {
+    let pair: (str, i32) = ("left", 3)
+    let r: &str = &pair[0]
+    let a: str = match ⟦pair⟧ {
+        (value, _) => value,
+    }
+    let _ = r
+    let _ = a
+    {}
+}

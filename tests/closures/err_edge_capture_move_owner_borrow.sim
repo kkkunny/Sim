@@ -1,0 +1,13 @@
+// 测试内容：移动捕获在创建时移动所有者并检查所有者借用
+// 期望：编译错误 borrow-conflict
+//@ error borrow-conflict
+type P struct { n: i32 }
+fn main() {
+    let x = P { n: 1 }
+    let r = &x
+    let f = ⟦fn() -> P { return x }⟧
+    let v: i32 = r.n
+    let _ = f
+    let _ = v
+    {}
+}
