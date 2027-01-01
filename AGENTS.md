@@ -141,7 +141,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   resolves local scopes, enforces mutability/type/zero-value rules, and reports
   duplicate or unused locals. Shadows are allowed only in nested scopes.
   `AnalyzePackages` builds per-package exports and returns a `hir.Program`.
-  Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
+  Per-package mutable state lives in a resettable state block; closure/move/
+  borrow final passes are consistently gated on error-free analysis and run at
+  most once per package after generic instantiations. Files are split by domain (`bindings.go`, `expr.go`, `operators.go`,
   `array.go`, `controlflow.go`, `flow.go`, `type_decls.go`, `const.go`, plus
   `generics.go`, `generic_impl.go`, `generic_env.go`, `generic_validate.go`,
   `generic_impl_validate.go` (generic impl template signature, associated
@@ -163,8 +165,10 @@ clear, orthogonal language and avoid special cases in the compiler.
   language constructs, resolved stable symbol keys (`compiler/symbol`) and
   semantic annotations; execution planning such as `DropStmt`/cleanup lists,
   closure environment layout, pattern/control-flow desugaring does not belong
-  here. `compiler/types` defines types and `TypeContext` (interning, nominal
-  key identity, derived properties) without depending on LLVM.
+  here. `hir.Walk`/`WalkProgram` provides the shared read-only HIR visitor used
+  by structural analyses; `compiler/types` defines types and `TypeContext`
+  (interning, nominal key identity, derived properties, canonical key caching
+  with placeholder invalidation) without depending on LLVM.
 - `compiler/lir` is the target-independent execution IR: concrete functions,
   typed locals, basic blocks with explicit terminators, place-based operands,
   explicit calls, heap/env operations, string operations and explicit
@@ -181,7 +185,8 @@ clear, orthogonal language and avoid special cases in the compiler.
 - `compiler/prelude` provides the compiler-built prelude declarations
   (`Option`/`Result`/`Ordering` and built-in traits such as `Copy`, `Drop`,
   operator traits, and `Try`) that bridge compiler builtins to the standard
-  library boundary.
+  library boundary. Builtin enum/trait descriptors and standard-library path
+  helpers are centralized in `compiler/prelude/descriptor.go`.
 - `compiler/stdlib` embeds the standard library source tree under `std/`
   (`prelude`, `io`, `meta`) and exposes it through `stdlib.FS()`; `compiler/load`
   uses it when `Options.StdRoot` is empty. `std/prelude` exports the builtin
@@ -196,7 +201,8 @@ clear, orthogonal language and avoid special cases in the compiler.
   `ProjectRoot`, `StdRoot`, and `Prelude` independent.
 - `compiler/driver` owns a `Session` (options + reporter) and is the single
   pipeline used by `cmd/sim` and tests: `ParseSource`, `AnalyzeSource` (single
-  in-memory file), `LoadProgram` (project), and `Compile`. `Session.Options()`
+  in-memory file), `LoadProgram` (project), `Lower`, `GenerateModules` (returns
+  a `Codegen` owning the LLVM context/modules), and `Compile`. `Session.Options()`
   carries `StdRoot`/`Prelude`/`Target` through to loading, analysis, and codegen.
 - `compiler/intrinsic` declares the names and fixed signatures shared by the
   analyzer and lowering for `__sim_*` standard-library intrinsics.
@@ -219,11 +225,12 @@ clear, orthogonal language and avoid special cases in the compiler.
   unsupported targets fail before backend generation.
 - `compiler/runtime` centralizes external runtime support declarations
   (currently allocation/free symbols; lazily declared per module).
-- `compiler/compile` owns backend setup and linking. `Backend` resolves the
-  configured target machine, emits one LLVM module per non-empty LIR package
+- `compiler/compile` owns backend setup and linking, consuming only
+  `*lir.Program` (lowering is driven by `driver.Session`), so it does not import
+  `hir` or `lower`. `Backend` resolves the configured target machine, emits one LLVM module per non-empty LIR package
   (cross-package references become external declarations), and emits an object
   file per module after a bitcode round-trip canonicalizes each builder module.
-  `link.go` links all package objects with the system linker driver and
+  `link.go` caches linker/clang detection and links all package objects with the system linker driver and
   atomically replaces the output executable. `TargetMachine.ApplyTo` must run
   before IR generation for every module, and final linking invokes only the
   system linker driver on the emitted objects.

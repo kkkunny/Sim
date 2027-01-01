@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/compile"
@@ -144,6 +145,36 @@ func TestLoadProgramUsesConfiguredStdRootAndPrelude(t *testing.T) {
 	})
 	if program := session.LoadProgram(); program == nil {
 		t.Fatalf("LoadProgram failed: %+v", session.Reporter().Diagnostics())
+	}
+}
+
+func TestSessionLowerAndGenerateModules(t *testing.T) {
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("test.sim", []byte("fn main() {}\n"))
+	if program == nil {
+		t.Fatalf("AnalyzeSource failed: %+v", session.Reporter().Diagnostics())
+	}
+	lirProgram, err := session.Lower(program)
+	if err != nil {
+		t.Fatalf("Lower: %v", err)
+	}
+	codegen, err := session.GenerateModules(lirProgram)
+	if err != nil {
+		t.Fatalf("GenerateModules: %v", err)
+	}
+	defer codegen.Close()
+	modules := codegen.Modules()
+	if len(modules) == 0 {
+		t.Fatal("GenerateModules produced no modules")
+	}
+	foundMain := false
+	for _, module := range modules {
+		if strings.Contains(module.String(), "define i32 @main(") {
+			foundMain = true
+		}
+	}
+	if !foundMain {
+		t.Fatal("generated modules do not define main wrapper")
 	}
 }
 

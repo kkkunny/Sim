@@ -146,10 +146,11 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 			if a == nil || a.pkg == nil || !a.hasNewFunctions {
 				continue
 			}
-			a.analyzeClosures(a.pkg)
-			a.checkAssociatedTypeBounds()
-			a.checkMoves(a.pkg)
-			a.checkBorrows(a.pkg)
+			a.hasNewFunctions = false
+			a.runFinalPasses(a.pkg)
+			if reporter.HasErrors() {
+				break
+			}
 		}
 	}
 	return program

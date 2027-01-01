@@ -11,7 +11,6 @@ import (
 	"github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
-	"github.com/kkkunny/Sim/compiler/lower"
 	"github.com/kkkunny/Sim/compiler/mangle"
 	"github.com/kkkunny/Sim/compiler/symbol"
 	"github.com/kkkunny/go-llvm"
@@ -41,7 +40,7 @@ func TestGenerateModulesPerPackageAndLink(t *testing.T) {
 	if program == nil {
 		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
 	}
-	lirProgram, err := lower.Lower(program)
+	lirProgram, err := session.Lower(program)
 	if err != nil {
 		t.Fatalf("lower: %v", err)
 	}
@@ -91,7 +90,7 @@ func TestGenerateModulesPerPackageAndLink(t *testing.T) {
 		t.Skip(err)
 	}
 	output := filepath.Join(t.TempDir(), "app")
-	if err := compile.Compile(program, output, config.Options{}); err != nil {
+	if err := compile.Compile(lirProgram, output, config.Options{}); err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
 	if err := exec.Command(output).Run(); err != nil {

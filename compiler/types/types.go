@@ -94,6 +94,7 @@ type Nominal struct {
 	Name        string
 	TypeArgs    []Type
 	Underlying  Type
+	cachedKey   string
 }
 
 func (*Nominal) typeNode()        {}
@@ -116,15 +117,17 @@ func Underlying(t Type) Type {
 }
 
 type Tuple struct {
-	Elems []Type
+	Elems     []Type
+	cachedKey string
 }
 
 func (*Tuple) typeNode()        {}
 func (t *Tuple) String() string { return formatType(t, make(map[Type]bool)) }
 
 type Array struct {
-	Length uint64
-	Elem   Type
+	Length    uint64
+	Elem      Type
+	cachedKey string
 }
 
 func (*Array) typeNode()        {}
@@ -135,6 +138,7 @@ type ArrayPattern struct {
 	LengthParam string
 	LengthType  Type
 	Elem        Type
+	cachedKey   string
 }
 
 func (*ArrayPattern) typeNode()        {}
@@ -285,8 +289,9 @@ func (p *Ptr) String() string {
 
 // Ref 表示单层借用类型 &T / &mut T。Elem 不能是另一个 Ref。
 type Ref struct {
-	Elem    Type
-	Mutable bool
+	Elem      Type
+	Mutable   bool
+	cachedKey string
 }
 
 func (*Ref) typeNode() {}
@@ -295,8 +300,9 @@ func (r *Ref) String() string { return formatType(r, make(map[Type]bool)) }
 
 // Projection 表示 trait 声明上下文中尚未具体化的关联类型 Self::Item。
 type Projection struct {
-	Trait string
-	Name  string
+	Trait     string
+	Name      string
+	cachedKey string
 }
 
 func (*Projection) typeNode() {}
@@ -305,8 +311,9 @@ func (p *Projection) String() string { return "Self::" + p.Name }
 
 // Function 表示函数类型 (...params) -> result；顶层函数与闭包共享该类型。
 type Function struct {
-	Params []Type
-	Result Type
+	Params    []Type
+	Result    Type
+	cachedKey string
 }
 
 func (*Function) typeNode() {}

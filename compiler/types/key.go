@@ -101,6 +101,22 @@ func (g *typeGraph) node(t Type) int {
 	return id
 }
 
+func intShapeLabel(t Int) string {
+	var b strings.Builder
+	b.WriteString("int:")
+	writeKeyUint(&b, uint64(t.Bits))
+	writeKeyBool(&b, t.Signed)
+	writeKeyBool(&b, t.Word)
+	return b.String()
+}
+
+func floatShapeLabel(t Float) string {
+	var b strings.Builder
+	b.WriteString("float:")
+	writeKeyUint(&b, uint64(t.Bits))
+	return b.String()
+}
+
 func typeNodeShape(t Type) (string, []Type) {
 	if t == nil {
 		return "nil", nil
@@ -109,17 +125,9 @@ func typeNodeShape(t Type) (string, []Type) {
 	case Bool:
 		return "bool", nil
 	case Int:
-		var b strings.Builder
-		b.WriteString("int:")
-		writeKeyUint(&b, uint64(t.Bits))
-		writeKeyBool(&b, t.Signed)
-		writeKeyBool(&b, t.Word)
-		return b.String(), nil
+		return intShapeLabel(t), nil
 	case Float:
-		var b strings.Builder
-		b.WriteString("float:")
-		writeKeyUint(&b, uint64(t.Bits))
-		return b.String(), nil
+		return floatShapeLabel(t), nil
 	case Str:
 		return "str", nil
 	case Unit:
@@ -320,11 +328,182 @@ func canonicalGraphKey(root int, nodes []typeGraphNode) string {
 	return b.String()
 }
 
-// Key 返回类型的稳定规范键，用于泛型实例缓存与去重。
-// 键只依赖类型图的结构与字面量，不包含指针地址；递归类型图按双模拟等价类最小化后
-// 以固定顺序和相对路径回引编码，因此相同类型无论创建顺序、指针或共享方式如何都得到相同键。
-func Key(t Type) string {
+// typeKeyCached 由类型上下文中驻留的指针类型实现，用于缓存其规范键。
+// 手工构造的原始副本不设置缓存，Key 会回退到完整图规范化计算。
+type typeKeyCached interface {
+	cachedTypeKey() string
+	setCachedTypeKey(string)
+}
+
+func (t *Nominal) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *Nominal) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func (t *Tuple) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *Tuple) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func (t *Array) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *Array) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func (t *ArrayPattern) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *ArrayPattern) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func (t *Ref) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *Ref) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func (t *Projection) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *Projection) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func (t *Function) cachedTypeKey() string {
+	if t == nil {
+		return ""
+	}
+	return t.cachedKey
+}
+func (t *Function) setCachedTypeKey(key string) {
+	if t != nil {
+		t.cachedKey = key
+	}
+}
+
+func simpleGraphKey(label string) string {
+	var b strings.Builder
+	writeKeyPart(&b, label)
+	writeKeyUint(&b, 0)
+	return b.String()
+}
+
+var (
+	nilTypeKey   = simpleGraphKey("nil")
+	boolTypeKey  = simpleGraphKey("bool")
+	strTypeKey   = simpleGraphKey("str")
+	unitTypeKey  = simpleGraphKey("unit")
+	neverTypeKey = simpleGraphKey("never")
+	metaTypeKey  = simpleGraphKey("meta")
+	selfTypeKey  = simpleGraphKey("self")
+
+	intTypeKeys = map[Int]string{
+		I8:    simpleGraphKey(intShapeLabel(I8)),
+		I16:   simpleGraphKey(intShapeLabel(I16)),
+		I32:   simpleGraphKey(intShapeLabel(I32)),
+		I64:   simpleGraphKey(intShapeLabel(I64)),
+		U8:    simpleGraphKey(intShapeLabel(U8)),
+		U16:   simpleGraphKey(intShapeLabel(U16)),
+		U32:   simpleGraphKey(intShapeLabel(U32)),
+		U64:   simpleGraphKey(intShapeLabel(U64)),
+		Usize: simpleGraphKey(intShapeLabel(Usize)),
+		Isize: simpleGraphKey(intShapeLabel(Isize)),
+	}
+	floatTypeKeys = map[Float]string{
+		F32: simpleGraphKey(floatShapeLabel(F32)),
+		F64: simpleGraphKey(floatShapeLabel(F64)),
+	}
+)
+
+// scalarTypeKey 快速返回标量类型与 nil 的规范键；其结果与单节点图最小化完全一致。
+func scalarTypeKey(t Type) (string, bool) {
+	switch t := t.(type) {
+	case nil:
+		return nilTypeKey, true
+	case Bool:
+		return boolTypeKey, true
+	case Int:
+		if key, ok := intTypeKeys[t]; ok {
+			return key, true
+		}
+		return simpleGraphKey(intShapeLabel(t)), true
+	case Float:
+		if key, ok := floatTypeKeys[t]; ok {
+			return key, true
+		}
+		return simpleGraphKey(floatShapeLabel(t)), true
+	case Str:
+		return strTypeKey, true
+	case Unit:
+		return unitTypeKey, true
+	case Never:
+		return neverTypeKey, true
+	case MetaType:
+		return metaTypeKey, true
+	case Self:
+		return selfTypeKey, true
+	default:
+		return "", false
+	}
+}
+
+// computeKey 从类型图计算规范键，不读取也不写入任何缓存。
+func computeKey(t Type) string {
 	g := newTypeGraph()
 	root := g.node(t)
 	return canonicalGraphKey(root, g.nodes)
+}
+
+// Key 返回类型的稳定规范键，用于泛型实例缓存与去重。
+// 键只依赖类型图的结构与字面量，不包含指针地址；递归类型图按双模拟等价类最小化后
+// 以固定顺序和相对路径回引编码，因此相同类型无论创建顺序、指针或共享方式如何都得到相同键。
+// 由 types.Context 驻留的规范类型会命中其缓存键；手工副本按需回退到完整计算。
+func Key(t Type) string {
+	if key, ok := scalarTypeKey(t); ok {
+		return key
+	}
+	if cached, ok := t.(typeKeyCached); ok {
+		if key := cached.cachedTypeKey(); key != "" {
+			return key
+		}
+	}
+	return computeKey(t)
 }

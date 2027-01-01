@@ -1,4 +1,4 @@
-// Package compile 把 HIR 程序经 lowering 与 LLVM 后端生成为原生可执行文件
+// Package compile 负责把已 lower 的 LIR 程序生成为原生目标文件并链接为可执行文件
 package compile
 
 import (
@@ -9,12 +9,11 @@ import (
 	"github.com/kkkunny/go-llvm"
 
 	"github.com/kkkunny/Sim/compiler/config"
-	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/lower"
+	"github.com/kkkunny/Sim/compiler/lir"
 )
 
-// Compile 将程序按包生成目标文件并链接为原生可执行文件 output
-func Compile(program *hir.Program, output string, opts config.Options) error {
+// Compile 将 LIR 程序按包生成目标文件并链接为原生可执行文件 output
+func Compile(program *lir.Program, output string, opts config.Options) error {
 	backend, err := NewBackend(opts)
 	if err != nil {
 		return err
@@ -24,11 +23,7 @@ func Compile(program *hir.Program, output string, opts config.Options) error {
 	ctx := llvm.NewContext()
 	defer ctx.Close()
 
-	lirProgram, err := lower.Lower(program)
-	if err != nil {
-		return err
-	}
-	modules, err := backend.GenerateModules(ctx, lirProgram)
+	modules, err := backend.GenerateModules(ctx, program)
 	if err != nil {
 		return err
 	}

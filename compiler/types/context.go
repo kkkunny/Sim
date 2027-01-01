@@ -26,15 +26,15 @@ type NominalInfo struct {
 
 // Context 持有一次编译中的所有类型定义，负责类型驻留、规范化与属性查询。
 type Context struct {
-	nominals      map[string]*Nominal
-	infos         map[string]NominalInfo
-	infoOwners    map[string]*Nominal
-	tuples        map[string]*Tuple
-	arrays        map[string]*Array
-	arrayPatterns map[string]*ArrayPattern
-	refs          map[string]*Ref
-	functions     map[string]*Function
-	projections   map[string]*Projection
+	nominals          map[string]*Nominal
+	canonicalNominals map[*Nominal]struct{}
+	infos             map[*Nominal]NominalInfo
+	tuples            map[string]*Tuple
+	arrays            map[string]*Array
+	arrayPatterns     map[string]*ArrayPattern
+	refs              map[string]*Ref
+	functions         map[string]*Function
+	projections       map[string]*Projection
 	// placeholderKeys 记录函数类型占位符最近一次参与键计算时的规范键；
 	// 占位符字段被回填后，键变化会触发驻留缓存重建，避免留下过期缓存键。
 	placeholderKeys map[*Function]string
@@ -52,11 +52,11 @@ func (c *Context) ensure() {
 	if c.nominals == nil {
 		c.nominals = make(map[string]*Nominal)
 	}
-	if c.infos == nil {
-		c.infos = make(map[string]NominalInfo)
+	if c.canonicalNominals == nil {
+		c.canonicalNominals = make(map[*Nominal]struct{})
 	}
-	if c.infoOwners == nil {
-		c.infoOwners = make(map[string]*Nominal)
+	if c.infos == nil {
+		c.infos = make(map[*Nominal]NominalInfo)
 	}
 	if c.tuples == nil {
 		c.tuples = make(map[string]*Tuple)
@@ -93,25 +93,56 @@ func (c *Context) mark(v any) {
 }
 
 // syncPlaceholders 在每次驻留操作前检查占位符字段是否已回填；若键发生变化，
-// 重新索引所有复合类型缓存，保证后续查询仍命中原规范实例。
+// 先清除所有驻留类型上的缓存键，再重新索引复合类型缓存，保证后续查询仍命中原规范实例。
 func (c *Context) syncPlaceholders() {
 	if len(c.placeholderKeys) == 0 {
 		return
 	}
-	current := make(map[*Function]string, len(c.placeholderKeys))
 	changed := false
 	for fn, previous := range c.placeholderKeys {
+		fn.setCachedTypeKey("")
 		key := Key(fn)
-		current[fn] = key
 		if key != previous {
+			c.placeholderKeys[fn] = key
 			changed = true
 		}
 	}
-	for fn, key := range current {
-		c.placeholderKeys[fn] = key
-	}
 	if changed {
 		c.reindexCaches()
+	}
+}
+
+func (c *Context) orderOf(v any) uint64 {
+	if ord, ok := c.order[v]; ok {
+		return ord
+	}
+	return ^uint64(0)
+}
+
+func (c *Context) clearCachedKeys() {
+	for _, n := range c.nominals {
+		n.setCachedTypeKey("")
+	}
+	for _, t := range c.tuples {
+		t.setCachedTypeKey("")
+	}
+	for _, t := range c.arrays {
+		t.setCachedTypeKey("")
+	}
+	for _, t := range c.arrayPatterns {
+		t.setCachedTypeKey("")
+	}
+	for _, t := range c.refs {
+		t.setCachedTypeKey("")
+	}
+	for _, t := range c.functions {
+		t.setCachedTypeKey("")
+	}
+	for _, t := range c.projections {
+		t.setCachedTypeKey("")
+	}
+	for fn := range c.placeholderKeys {
+		fn.setCachedTypeKey("")
 	}
 }
 
@@ -134,50 +165,79 @@ func reindexCache[T any](m map[string]*T, keyOf func(*T) string, order map[any]u
 }
 
 func (c *Context) reindexCaches() {
-	c.nominals = reindexCache(c.nominals, func(n *Nominal) string { return Key(n) }, c.order)
-	c.tuples = reindexCache(c.tuples, func(t *Tuple) string { return Key(t) }, c.order)
-	c.arrays = reindexCache(c.arrays, func(t *Array) string { return Key(t) }, c.order)
-	c.arrayPatterns = reindexCache(c.arrayPatterns, func(t *ArrayPattern) string { return Key(t) }, c.order)
-	c.refs = reindexCache(c.refs, func(t *Ref) string { return Key(t) }, c.order)
-	c.functions = reindexCache(c.functions, func(t *Function) string { return Key(t) }, c.order)
-	c.projections = reindexCache(c.projections, func(t *Projection) string { return Key(t) }, c.order)
-	if len(c.infos) == 0 {
-		return
-	}
-	infos := make(map[string]NominalInfo, len(c.infos))
-	owners := make(map[string]*Nominal, len(c.infos))
-	for oldKey, info := range c.infos {
-		key := oldKey
-		owner := c.infoOwners[oldKey]
-		if owner != nil {
-			key = Key(owner)
+	c.clearCachedKeys()
+
+	oldNominals := c.nominals
+	oldInfos := c.infos
+	newNominals := make(map[string]*Nominal, len(oldNominals))
+	keysByOld := make(map[*Nominal]string, len(oldNominals))
+	chosen := make(map[string]uint64, len(oldNominals))
+	for _, n := range oldNominals {
+		key := Key(n)
+		keysByOld[n] = key
+		ord := c.orderOf(n)
+		if prev, exists := chosen[key]; exists && prev <= ord {
+			continue
 		}
-		if existing, ok := infos[key]; ok {
-			existingOwner := owners[key]
-			ord := ^uint64(0)
-			if owner != nil {
-				if v, ok := c.order[any(owner)]; ok {
-					ord = v
-				}
+		newNominals[key] = n
+		chosen[key] = ord
+	}
+	winnerByOld := make(map[*Nominal]*Nominal, len(oldNominals))
+	for oldPtr, key := range keysByOld {
+		winnerByOld[oldPtr] = newNominals[key]
+	}
+	for key, n := range newNominals {
+		n.setCachedTypeKey(key)
+	}
+	c.nominals = newNominals
+	c.canonicalNominals = make(map[*Nominal]struct{}, len(newNominals))
+	for _, n := range newNominals {
+		c.canonicalNominals[n] = struct{}{}
+	}
+	if len(oldInfos) > 0 {
+		infos := make(map[*Nominal]NominalInfo, len(oldInfos))
+		infoOrder := make(map[*Nominal]uint64, len(oldInfos))
+		for oldOwner, info := range oldInfos {
+			newOwner := oldOwner
+			if winner, ok := winnerByOld[oldOwner]; ok {
+				newOwner = winner
 			}
-			prevOrd := ^uint64(0)
-			if existingOwner != nil {
-				if v, ok := c.order[any(existingOwner)]; ok {
-					prevOrd = v
-				}
-			}
-			if prevOrd <= ord {
-				_ = existing
+			ord := c.orderOf(oldOwner)
+			if _, exists := infos[newOwner]; exists && infoOrder[newOwner] <= ord {
 				continue
 			}
+			infos[newOwner] = info
+			infoOrder[newOwner] = ord
 		}
-		infos[key] = info
-		if owner != nil {
-			owners[key] = owner
-		}
+		c.infos = infos
+	} else if c.infos != nil {
+		c.infos = make(map[*Nominal]NominalInfo)
 	}
-	c.infos = infos
-	c.infoOwners = owners
+
+	c.tuples = reindexCache(c.tuples, func(t *Tuple) string { return Key(t) }, c.order)
+	for key, t := range c.tuples {
+		t.setCachedTypeKey(key)
+	}
+	c.arrays = reindexCache(c.arrays, func(t *Array) string { return Key(t) }, c.order)
+	for key, t := range c.arrays {
+		t.setCachedTypeKey(key)
+	}
+	c.arrayPatterns = reindexCache(c.arrayPatterns, func(t *ArrayPattern) string { return Key(t) }, c.order)
+	for key, t := range c.arrayPatterns {
+		t.setCachedTypeKey(key)
+	}
+	c.refs = reindexCache(c.refs, func(t *Ref) string { return Key(t) }, c.order)
+	for key, t := range c.refs {
+		t.setCachedTypeKey(key)
+	}
+	c.functions = reindexCache(c.functions, func(t *Function) string { return Key(t) }, c.order)
+	for key, t := range c.functions {
+		t.setCachedTypeKey(key)
+	}
+	c.projections = reindexCache(c.projections, func(t *Projection) string { return Key(t) }, c.order)
+	for key, t := range c.projections {
+		t.setCachedTypeKey(key)
+	}
 }
 
 func (c *Context) internalizeSlice(in []Type, visiting map[Type]Type) []Type {
@@ -223,7 +283,9 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			c.mergeNominalUnderlying(existing, v, visiting)
 			return existing
 		}
+		n.setCachedTypeKey(key)
 		c.nominals[key] = n
+		c.canonicalNominals[n] = struct{}{}
 		c.mark(n)
 		c.mergeNominalUnderlying(n, v, visiting)
 		return n
@@ -294,6 +356,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			visiting[t] = existing
 			return existing
 		}
+		nt.setCachedTypeKey(key)
 		c.tuples[key] = nt
 		c.mark(nt)
 		return nt
@@ -317,6 +380,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			visiting[t] = existing
 			return existing
 		}
+		na.setCachedTypeKey(key)
 		c.arrays[key] = na
 		c.mark(na)
 		return na
@@ -341,6 +405,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			visiting[t] = existing
 			return existing
 		}
+		na.setCachedTypeKey(key)
 		c.arrayPatterns[key] = na
 		c.mark(na)
 		return na
@@ -364,6 +429,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			visiting[t] = existing
 			return existing
 		}
+		nr.setCachedTypeKey(key)
 		c.refs[key] = nr
 		c.mark(nr)
 		return nr
@@ -397,6 +463,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			visiting[t] = existing
 			return existing
 		}
+		nf.setCachedTypeKey(key)
 		c.functions[key] = nf
 		c.mark(nf)
 		return nf
@@ -409,6 +476,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			return existing
 		}
 		p := &Projection{Trait: v.Trait, Name: v.Name}
+		p.setCachedTypeKey(key)
 		c.projections[key] = p
 		c.mark(p)
 		return p
@@ -488,16 +556,11 @@ func (c *Context) nominalInstance(key NominalKey, args []Type) *Nominal {
 	if existing, ok := c.nominals[actualKey]; ok && Key(existing) == actualKey {
 		return existing
 	}
+	n.setCachedTypeKey(actualKey)
 	c.nominals[actualKey] = n
+	c.canonicalNominals[n] = struct{}{}
 	c.mark(n)
 	return n
-}
-
-func nominalKeyOf(n *Nominal) string {
-	if n == nil {
-		return ""
-	}
-	return Key(n)
 }
 
 // SetNominalUnderlying 为名义类型设置底层表示。若同一身份的规范实例已驻留，
@@ -519,11 +582,22 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	}
 }
 
+// NominalInfo 查询名义类型的语义属性。规范实例按指针直接命中；手工副本回退到
+// 规范键查找，保证结构等价副本仍能读取规范实例的属性。
 func (c *Context) NominalInfo(n *Nominal) NominalInfo {
 	if n == nil {
 		return NominalInfo{}
 	}
-	return c.infos[nominalKeyOf(n)]
+	if _, ok := c.canonicalNominals[n]; ok {
+		return c.infos[n]
+	}
+	c.syncPlaceholders()
+	key := Key(n)
+	canonical, ok := c.nominals[key]
+	if !ok || Key(canonical) != key {
+		return NominalInfo{}
+	}
+	return c.infos[canonical]
 }
 
 func (c *Context) SetNominalInfo(n *Nominal, info NominalInfo) {
@@ -532,9 +606,20 @@ func (c *Context) SetNominalInfo(n *Nominal, info NominalInfo) {
 	}
 	c.ensure()
 	c.syncPlaceholders()
-	key := nominalKeyOf(n)
-	c.infos[key] = info
-	c.infoOwners[key] = n
+	canonical, _ := c.internalize(n, make(map[Type]Type)).(*Nominal)
+	if canonical == nil {
+		canonical = n
+		key := Key(n)
+		if existing, ok := c.nominals[key]; ok {
+			canonical = existing
+		} else {
+			n.setCachedTypeKey(key)
+			c.nominals[key] = n
+			c.mark(n)
+		}
+	}
+	c.canonicalNominals[canonical] = struct{}{}
+	c.infos[canonical] = info
 }
 
 func (c *Context) IsMustUse(t Type) bool {
@@ -623,6 +708,7 @@ func (c *Context) Tuple(elems []Type) *Tuple {
 		delete(c.tuples, key)
 	}
 	t := &Tuple{Elems: canonicalElems}
+	t.setCachedTypeKey(key)
 	c.tuples[key] = t
 	c.mark(t)
 	return t
@@ -640,6 +726,7 @@ func (c *Context) Array(length uint64, elem Type) *Array {
 		delete(c.arrays, key)
 	}
 	t := &Array{Length: length, Elem: canonicalElem}
+	t.setCachedTypeKey(key)
 	c.arrays[key] = t
 	c.mark(t)
 	return t
@@ -660,6 +747,7 @@ func (c *Context) ArrayPattern(lengthParam string, lengthType, elem Type) *Array
 		delete(c.arrayPatterns, key)
 	}
 	t := &ArrayPattern{LengthParam: lengthParam, LengthType: canonicalLengthType, Elem: canonicalElem}
+	t.setCachedTypeKey(key)
 	c.arrayPatterns[key] = t
 	c.mark(t)
 	return t
@@ -677,6 +765,7 @@ func (c *Context) Ref(elem Type, mutable bool) *Ref {
 		delete(c.refs, key)
 	}
 	t := &Ref{Elem: canonicalElem, Mutable: mutable}
+	t.setCachedTypeKey(key)
 	c.refs[key] = t
 	c.mark(t)
 	return t
@@ -696,6 +785,7 @@ func (c *Context) Function(params []Type, result Type) *Function {
 		delete(c.functions, key)
 	}
 	t := &Function{Params: canonicalParams, Result: canonicalResult}
+	t.setCachedTypeKey(key)
 	c.functions[key] = t
 	c.mark(t)
 	return t
@@ -739,6 +829,7 @@ func (c *Context) Projection(trait, name string) *Projection {
 		delete(c.projections, key)
 	}
 	t := &Projection{Trait: trait, Name: name}
+	t.setCachedTypeKey(key)
 	c.projections[key] = t
 	c.mark(t)
 	return t

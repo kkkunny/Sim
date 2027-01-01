@@ -2,6 +2,7 @@ package compile
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kkkunny/go-llvm/target"
@@ -41,5 +42,46 @@ func TestBuildLinkerCommandPassesCrossTargetToClang(t *testing.T) {
 	}
 	if _, err := buildLinkerCommand("gcc", false, cross, []string{"a.o"}, "out"); err == nil || !strings.Contains(err.Error(), "cross-target") {
 		t.Fatalf("cross gcc link error = %v, want cross-target rejection", err)
+	}
+}
+
+func TestLookupLinkerAndClangDetectionAreCachedThreadSafe(t *testing.T) {
+	const workers = 8
+	var wg sync.WaitGroup
+	paths := make([]string, workers)
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			paths[i], errs[i] = LookupLinker()
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < workers; i++ {
+		if paths[i] != paths[0] || (errs[i] == nil) != (errs[0] == nil) {
+			t.Fatalf("concurrent LookupLinker mismatch: (%q, %v) vs (%q, %v)", paths[i], errs[i], paths[0], errs[0])
+		}
+	}
+	if paths[0] == "" {
+		t.Skip("no linker available")
+	}
+
+	results := make([]bool, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i] = linkerIsClang(paths[0])
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < workers; i++ {
+		if results[i] != results[0] {
+			t.Fatalf("concurrent linkerIsClang mismatch: %v vs %v", results[i], results[0])
+		}
+	}
+	if again := linkerIsClang(paths[0]); again != results[0] {
+		t.Fatalf("cached linkerIsClang changed: %v vs %v", again, results[0])
 	}
 }

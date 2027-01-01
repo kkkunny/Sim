@@ -17,12 +17,9 @@ type loopInfo struct {
 	breakPos  reader.Position
 }
 
-type Analyzer struct {
-	reporter                *report.Reporter
-	typeCtx                 *types.Context
-	symbols                 *hir.SymbolTable
-	preludeExports          []*packageExports
-	typeMeta                *typeMetaStore
+// analyzerState 保存单个包分析期间的全部可变状态。每次开始分析包时通过
+// newAnalyzerState 整体重置，避免复用 Analyzer 时残留上一个包的声明、导入或检查状态。
+type analyzerState struct {
 	scope                   *localScope
 	functions               map[string]*hir.Function
 	consts                  map[string]*constSymbol
@@ -31,8 +28,6 @@ type Analyzer struct {
 	typeOrder               []*typeSymbol
 	traitSymbols            map[string]*traitSymbol
 	traitOrder              []*traitSymbol
-	packagePath             string
-	projectPackages         map[string]*packageExports
 	imports                 map[string]*packageExports
 	globConsts              map[string]*hir.Const
 	globals                 map[string]*globalSymbol
@@ -53,8 +48,6 @@ type Analyzer struct {
 	pendingAssocTypeChecks  []assocTypeCheck
 	implProcessed           map[*ast.ImplDecl]bool
 	implsProcessing         bool
-	globalImpls             []*hir.TraitImpl
-	globalMethods           []*hir.Method
 	pendingSupertraitChecks []*hir.TraitImpl
 	pendingCopyChecks       []*hir.TraitImpl
 	loops                   []*loopInfo
@@ -83,12 +76,9 @@ type Analyzer struct {
 	genericTypeStates       map[*genericType]string
 	genericTraitInstances   map[*genericTrait]map[string]*hir.Trait
 	genericTraitStates      map[string]int
-	genericMethodStore      *genericMethodStore
 	genericMethodInstances  map[*genericMethod]map[string]*hir.Method
-	genericImplStore        *genericImplStore
 	genericImplInstances    map[*genericImpl]map[string]*hir.TraitImpl
 	boundTraits             map[hir.TraitKey]bool
-	traitDeclStore          *traitDeclStore
 	hasNewFunctions         bool
 	genericImplSolving      map[string]bool
 	pendingFnDecls          map[*hir.Function]*ast.FnDecl
@@ -101,16 +91,8 @@ type Analyzer struct {
 	inGenericCopyValidation bool
 }
 
-func New(reporter *report.Reporter) *Analyzer {
-	return newAnalyzer(reporter, types.NewContext(), hir.NewSymbolTable())
-}
-
-func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir.SymbolTable) *Analyzer {
-	return &Analyzer{
-		reporter:                reporter,
-		typeCtx:                 typeCtx,
-		symbols:                 symbols,
-		typeMeta:                newTypeMetaStore(),
+func newAnalyzerState() analyzerState {
+	return analyzerState{
 		functions:               make(map[string]*hir.Function),
 		consts:                  make(map[string]*constSymbol),
 		typeSymbols:             make(map[string]*typeSymbol),
@@ -123,6 +105,11 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		globTraits:              make(map[string]*hir.Trait),
 		builtinTraits:           make(map[string]*hir.Trait),
 		globFunctions:           make(map[string]*hir.Function),
+		implProcessed:           make(map[*ast.ImplDecl]bool),
+		zeroFunctions:           make(map[types.Type]*hir.Function),
+		closureParents:          make(map[*hir.Function]*hir.Function),
+		captures:                make(map[*hir.Function]map[*hir.Local]*hir.Capture),
+		restrictedLocals:        make(map[*hir.Local]bool),
 		genericFuncs:            make(map[string]*genericFn),
 		genericTypes:            make(map[string]*genericType),
 		genericTraits:           make(map[string]*genericTrait),
@@ -134,11 +121,10 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 		genericTypeStates:       make(map[*genericType]string),
 		genericTraitInstances:   make(map[*genericTrait]map[string]*hir.Trait),
 		genericTraitStates:      make(map[string]int),
-		genericMethodStore:      &genericMethodStore{},
 		genericMethodInstances:  make(map[*genericMethod]map[string]*hir.Method),
-		genericImplStore:        &genericImplStore{},
 		genericImplInstances:    make(map[*genericImpl]map[string]*hir.TraitImpl),
-		traitDeclStore:          newTraitDeclStore(),
+		boundTraits:             make(map[hir.TraitKey]bool),
+		genericImplSolving:      make(map[string]bool),
 		pendingFnDecls:          make(map[*hir.Function]*ast.FnDecl),
 		fnBodyStates:            make(map[*hir.Function]fnBodyState),
 		analyzedImplMethodDecls: make(map[*ast.FnDecl]bool),
@@ -148,24 +134,60 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 	}
 }
 
+type Analyzer struct {
+	reporter           *report.Reporter
+	typeCtx            *types.Context
+	symbols            *hir.SymbolTable
+	preludeExports     []*packageExports
+	packagePath        string
+	projectPackages    map[string]*packageExports
+	typeMeta           *typeMetaStore
+	globalImpls        []*hir.TraitImpl
+	globalMethods      []*hir.Method
+	genericMethodStore *genericMethodStore
+	genericImplStore   *genericImplStore
+	traitDeclStore     *traitDeclStore
+	standalone         bool
+	analyzerState
+}
+
+func New(reporter *report.Reporter) *Analyzer {
+	a := newAnalyzer(reporter, types.NewContext(), hir.NewSymbolTable())
+	a.standalone = true
+	return a
+}
+
+func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir.SymbolTable) *Analyzer {
+	return &Analyzer{
+		reporter:      reporter,
+		typeCtx:       typeCtx,
+		symbols:       symbols,
+		analyzerState: newAnalyzerState(),
+	}
+}
+
+// Analyze 分析单个文件。每次调用都会重置包级可变状态；独立使用的 Analyzer
+// 还会重置程序级类型上下文与符号表，因此复用 Analyzer 不会泄漏上一个包的声明或导入。
 func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
-	pkg := &hir.Package{}
-	a.pkg = pkg
-	a.typeSubst = nil
-	a.genericFuncs = make(map[string]*genericFn)
-	a.genericTypes = make(map[string]*genericType)
-	a.genericTraits = make(map[string]*genericTrait)
-	a.genericFuncOrder = nil
-	a.genericTypeOrder = nil
-	a.genericTraitOrder = nil
-	a.genericImplSeq = 0
-	a.genericFnInstances = make(map[*genericFn]map[string]*hir.Function)
-	a.genericTypeInstances = make(map[*genericType]map[string]types.Type)
-	a.genericTypeStates = make(map[*genericType]string)
-	a.genericTraitInstances = make(map[*genericTrait]map[string]*hir.Trait)
-	a.genericTraitStates = make(map[string]int)
-	a.genericMethodInstances = make(map[*genericMethod]map[string]*hir.Method)
-	a.genericImplInstances = make(map[*genericImpl]map[string]*hir.TraitImpl)
+	if a.standalone {
+		a.typeCtx = types.NewContext()
+		a.symbols = hir.NewSymbolTable()
+		a.typeMeta = newTypeMetaStore()
+		a.globalImpls = nil
+		a.globalMethods = nil
+		a.genericMethodStore = &genericMethodStore{}
+		a.genericImplStore = &genericImplStore{}
+		a.traitDeclStore = newTraitDeclStore()
+	}
+	return a.analyzeFile(file)
+}
+
+// analyzeFile 在调用方已配置好程序级共享状态后分析单个包。
+func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
+	a.analyzerState = newAnalyzerState()
+	if a.typeMeta == nil {
+		a.typeMeta = newTypeMetaStore()
+	}
 	if a.traitDeclStore == nil {
 		a.traitDeclStore = newTraitDeclStore()
 	}
@@ -175,6 +197,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	if a.genericMethodStore == nil {
 		a.genericMethodStore = &genericMethodStore{}
 	}
+	pkg := &hir.Package{}
+	a.pkg = pkg
 	defined := make(map[string]bool)
 	declPositions := make(map[string]reader.Position)
 	hasMain := false
@@ -572,14 +596,36 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		}
 		a.analyzePendingFunction(item.decl, item.fn)
 	}
-	a.checkAssociatedTypeBounds()
+	if !a.reporter.HasErrors() {
+		a.checkAssociatedTypeBounds()
+	}
 	pkg.HiddenFunctions = append(pkg.HiddenFunctions, a.hiddenFunctions...)
-	a.analyzeClosures(pkg)
-	a.checkAssociatedTypeBounds()
-	a.checkMoves(pkg)
-	a.checkBorrows(pkg)
+	a.runFinalPasses(pkg)
+	a.hasNewFunctions = false
 	a.symbols.RegisterPackage(pkg)
 	return pkg
+}
+
+// runFinalPasses 运行依赖完整 HIR 的闭包/约束/移动/借用检查。
+// 每个阶段仅在之前没有错误时运行，避免在无效 HIR 上产生级联诊断；
+// 各阶段也供项目级跨包泛型实例化后对新增函数补跑。
+func (a *Analyzer) runFinalPasses(pkg *hir.Package) {
+	if pkg == nil || a.reporter.HasErrors() {
+		return
+	}
+	a.analyzeClosures(pkg)
+	if a.reporter.HasErrors() {
+		return
+	}
+	a.checkAssociatedTypeBounds()
+	if a.reporter.HasErrors() {
+		return
+	}
+	a.checkMoves(pkg)
+	if a.reporter.HasErrors() {
+		return
+	}
+	a.checkBorrows(pkg)
 }
 
 func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {

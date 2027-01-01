@@ -10,14 +10,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/kkkunny/go-llvm"
-
-	compiler "github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/dump"
 	"github.com/kkkunny/Sim/compiler/lex"
-	"github.com/kkkunny/Sim/compiler/lower"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -403,28 +399,16 @@ func (c *cli) codegenSource(path string, opts cliOptions) int {
 		return c.errorf(exitFailure, "analysis produced no program")
 	}
 
-	backend, err := compiler.NewBackend(session.Options())
-	if err != nil {
-		return c.errorf(exitFailure, "initialize LLVM backend: %v", err)
-	}
-	defer backend.Close()
-
-	lirProgram, err := lower.Lower(program)
+	lirProgram, err := session.Lower(program)
 	if err != nil {
 		return c.errorf(exitFailure, "lowering failed: %v", err)
 	}
-	ctx := llvm.NewContext()
-	defer ctx.Close()
-	modules, err := backend.GenerateModules(ctx, lirProgram)
+	codegen, err := session.GenerateModules(lirProgram)
 	if err != nil {
 		return c.errorf(exitFailure, "LLVM code generation failed: %v", err)
 	}
-	defer func() {
-		for _, module := range modules {
-			module.Close()
-		}
-	}()
-	for i, module := range modules {
+	defer codegen.Close()
+	for i, module := range codegen.Modules() {
 		if i > 0 {
 			if _, err := fmt.Fprintln(c.stdout); err != nil {
 				return c.errorf(exitFailure, "write LLVM IR: %v", err)

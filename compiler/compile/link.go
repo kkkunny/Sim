@@ -6,18 +6,32 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/kkkunny/go-llvm/target"
 )
 
+var (
+	lookupLinkerOnce sync.Once
+	lookupLinkerPath string
+	lookupLinkerErr  error
+
+	linkerClangMu    sync.Mutex
+	linkerClangCache = make(map[string]bool)
+)
+
 // LookupLinker 查找用于把目标文件链接为可执行文件的系统链接驱动
 func LookupLinker() (string, error) {
-	for _, name := range []string{"clang", "cc", "gcc"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
+	lookupLinkerOnce.Do(func() {
+		for _, name := range []string{"clang", "cc", "gcc"} {
+			if path, err := exec.LookPath(name); err == nil {
+				lookupLinkerPath = path
+				return
+			}
 		}
-	}
-	return "", fmt.Errorf("no linker driver found (tried clang, cc, gcc)")
+		lookupLinkerErr = fmt.Errorf("no linker driver found (tried clang, cc, gcc)")
+	})
+	return lookupLinkerPath, lookupLinkerErr
 }
 
 func linkerIsClang(linker string) bool {
@@ -25,8 +39,18 @@ func linkerIsClang(linker string) bool {
 	if strings.Contains(base, "clang") {
 		return true
 	}
+	linkerClangMu.Lock()
+	cached, ok := linkerClangCache[linker]
+	linkerClangMu.Unlock()
+	if ok {
+		return cached
+	}
 	out, err := exec.Command(linker, "--version").CombinedOutput()
-	return err == nil && strings.Contains(strings.ToLower(string(out)), "clang")
+	isClang := err == nil && strings.Contains(strings.ToLower(string(out)), "clang")
+	linkerClangMu.Lock()
+	linkerClangCache[linker] = isClang
+	linkerClangMu.Unlock()
+	return isClang
 }
 
 func buildLinkerCommand(linker string, isClang bool, triple string, objPaths []string, output string) ([]string, error) {

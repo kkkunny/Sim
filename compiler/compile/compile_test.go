@@ -10,18 +10,22 @@ import (
 	"github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
-	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/go-llvm/target"
 )
 
-func compileSource(t *testing.T, source string) *hir.Program {
+func compileSource(t *testing.T, source string) *lir.Program {
 	t.Helper()
 	session := driver.New(config.Options{})
 	program := session.AnalyzeSource("test.sim", []byte(source))
 	if program == nil {
 		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
 	}
-	return program
+	lirProgram, err := session.Lower(program)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	return lirProgram
 }
 
 func TestCompileOptNoneLoopScratchStress(t *testing.T) {
