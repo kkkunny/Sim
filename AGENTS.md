@@ -94,6 +94,20 @@ clear, orthogonal language and avoid special cases in the compiler.
   can they be collapsed into one mechanism? Are positive, negative and boundary
   tests included?
 
+## Explaining feature designs
+
+When asked to explain an implementation plan or design for a feature, default
+to explaining:
+
+1. **Frontend design** — the feature's behavior and its boundary cases.
+2. **Lowering to LIR** — how it maps to C-level LIR, or to LLVM-IR-level LIR
+   when C is a poor fit (prefer C; use LLVM IR only when C would misrepresent
+   the semantics).
+
+Do not describe detailed file-change plans unless explicitly requested. Make
+the explanation readable: use plenty of code snippets and examples, and assume
+the reader knows C/LLVM IR but not much compiler theory.
+
 ## Architecture
 
 `reader` → `lex`/`token` → `parse`/`ast` → `analyze`/`hir` → `lower`/`lir` →
