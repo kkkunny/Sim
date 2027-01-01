@@ -691,3 +691,484 @@ func TestPreparedProgramGeneratePackageRejectsInvalidPackage(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparedProgramGenerateRejectsPostPrepareProgramChanges(t *testing.T) {
+	type fixture struct {
+		program *lir.Program
+		mainPkg *lir.Package
+		libPkg  *lir.Package
+		mainFn  *lir.Function
+		helper  *lir.Function
+		libFn   *lir.Function
+		global  *lir.Global
+	}
+	newFixture := func() *fixture {
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		helper := &lir.Function{
+			Symbol: symbol.Key{Name: "helper"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		libFn := &lir.Function{
+			Symbol: symbol.Key{Name: "lib_fn"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		global := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn, helper}}
+		libPkg := &lir.Package{Path: "lib", Functions: []*lir.Function{libFn}, Globals: []*lir.Global{global}}
+		program := &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{mainPkg, libPkg},
+			Main:     mainFn,
+		}
+		return &fixture{
+			program: program,
+			mainPkg: mainPkg,
+			libPkg:  libPkg,
+			mainFn:  mainFn,
+			helper:  helper,
+			libFn:   libFn,
+			global:  global,
+		}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		want   string
+	}{
+		{
+			name:   "removed function",
+			mutate: func(f *fixture) { f.mainPkg.Functions = []*lir.Function{f.mainFn} },
+			want:   "missing prepared function helper",
+		},
+		{
+			name: "added function",
+			mutate: func(f *fixture) {
+				extra := &lir.Function{
+					Symbol: symbol.Key{Name: "extra"},
+					Result: types.UnitType,
+					Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+				}
+				f.mainPkg.Functions = append(f.mainPkg.Functions, extra)
+			},
+			want: "unexpected function extra",
+		},
+		{
+			name:   "added package",
+			mutate: func(f *fixture) { f.program.Packages = append(f.program.Packages, &lir.Package{Path: "extra"}) },
+			want:   "package list changed after prepare",
+		},
+		{
+			name:   "removed package",
+			mutate: func(f *fixture) { f.program.Packages = f.program.Packages[:1] },
+			want:   "package list changed after prepare",
+		},
+		{
+			name:   "reordered packages",
+			mutate: func(f *fixture) { f.program.Packages = []*lir.Package{f.libPkg, f.mainPkg} },
+			want:   "package list changed after prepare",
+		},
+		{
+			name:   "changed main pointer",
+			mutate: func(f *fixture) { f.program.Main = f.helper },
+			want:   "main function changed after prepare",
+		},
+		{
+			name:   "removed main function",
+			mutate: func(f *fixture) { f.mainPkg.Functions = []*lir.Function{f.helper} },
+			want:   "missing prepared function main",
+		},
+		{
+			name:   "removed global",
+			mutate: func(f *fixture) { f.libPkg.Globals = nil },
+			want:   "missing prepared global G",
+		},
+		{
+			name: "added global",
+			mutate: func(f *fixture) {
+				f.mainPkg.Globals = append(f.mainPkg.Globals, &lir.Global{Symbol: symbol.Key{Name: "G2"}, Type: types.I32})
+			},
+			want: "unexpected global G2",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			prepared, err := codegen.PrepareProgram(f.program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			tc.mutate(f)
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "generate")
+			defer module.Close()
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := prepared.Generate(ctx, module, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreparedProgramRejectsPostPrepareInPlaceMutations(t *testing.T) {
+	type fixture struct {
+		program *lir.Program
+		mainPkg *lir.Package
+		mainFn  *lir.Function
+		global  *lir.Global
+	}
+	newFixture := func() *fixture {
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		global := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn}, Globals: []*lir.Global{global}}
+		program := &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{mainPkg},
+			Main:     mainFn,
+		}
+		return &fixture{program: program, mainPkg: mainPkg, mainFn: mainFn, global: global}
+	}
+	tests := []struct {
+		name   string
+		mutate func(*fixture)
+		want   string
+	}{
+		{
+			name: "typed nil local type",
+			mutate: func(f *fixture) {
+				var typ types.Type = (*types.Struct)(nil)
+				f.mainFn.Locals[0].Type = typ
+			},
+			want: "nil type",
+		},
+		{
+			name: "nested unit local type",
+			mutate: func(f *fixture) {
+				f.mainFn.Locals[0].Type = &types.Struct{
+					Fields: []types.StructField{{Name: "bad", Type: types.UnitType}},
+				}
+			},
+			want: "not storable",
+		},
+		{
+			name:   "changed export symbol",
+			mutate: func(f *fixture) { f.mainFn.ExportSymbol = "exported_after_prepare" },
+			want:   "ExportSymbol changed after prepare",
+		},
+		{
+			name:   "changed import symbol",
+			mutate: func(f *fixture) { f.mainFn.ImportSymbol = "imported_after_prepare" },
+			want:   "ImportSymbol changed after prepare",
+		},
+		{
+			name:   "changed result type",
+			mutate: func(f *fixture) { f.mainFn.Result = types.I32 },
+			want:   "Result type changed after prepare",
+		},
+		{
+			name:   "changed external flag",
+			mutate: func(f *fixture) { f.mainFn.External = true },
+			want:   "External changed after prepare",
+		},
+		{
+			name:   "changed has env flag",
+			mutate: func(f *fixture) { f.mainFn.HasEnv = true },
+			want:   "HasEnv changed after prepare",
+		},
+		{
+			name:   "changed global type",
+			mutate: func(f *fixture) { f.global.Type = types.BoolType },
+			want:   "global G Type changed after prepare",
+		},
+		{
+			name: "typed nil global type",
+			mutate: func(f *fixture) {
+				var typ types.Type = (*types.Array)(nil)
+				f.global.Type = typ
+			},
+			want: "has nil type",
+		},
+		{
+			name:   "changed global external flag",
+			mutate: func(f *fixture) { f.global.External = true },
+			want:   "global G External changed after prepare",
+		},
+		{
+			name: "changed global initializer flag",
+			mutate: func(f *fixture) {
+				f.global.HasInit = true
+				f.global.Init = lir.ConstValue{Kind: lir.ConstInt, Int: 7}
+			},
+			want: "global G HasInit changed after prepare",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			prepared, err := codegen.PrepareProgram(f.program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			tc.mutate(f)
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			newModule := func(name string) *ir.Module {
+				module := ir.NewModule(ctx, name)
+				module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+				return module
+			}
+			module := newModule("generate")
+			if err := prepared.Generate(ctx, module, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				module.Close()
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+			module.Close()
+			pkgModule := newModule("package")
+			if err := prepared.GeneratePackage(ctx, pkgModule, f.mainPkg, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				pkgModule.Close()
+				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
+			}
+			pkgModule.Close()
+		})
+	}
+}
+
+func TestPreparedProgramRejectsPostPrepareABICallbackTargetChanges(t *testing.T) {
+	newFixture := func() (*lir.Program, *lir.Function) {
+		tctx := types.NewContext()
+		cbSig := tctx.Function([]types.Type{types.I32}, types.I32)
+		cbA := &lir.Function{
+			Symbol: symbol.Key{Name: "cb_a"},
+			Result: types.I32,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+			Params: []lir.LocalID{0},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		cbB := &lir.Function{
+			Symbol: symbol.Key{Name: "cb_b"},
+			Result: types.I32,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+			Params: []lir.LocalID{0},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		apply := &lir.Function{
+			Symbol:       symbol.Key{Name: "apply"},
+			Name:         "apply",
+			External:     true,
+			ImportSymbol: "sim_apply",
+			Result:       types.I32,
+			Locals:       []lir.Local{{ID: 0, Name: "cb", Type: cbSig}},
+			Params:       []lir.LocalID{0},
+		}
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "r", Type: types.I32}},
+			Blocks: []*lir.Block{{
+				ID:   0,
+				Name: "entry",
+				Insts: []lir.Inst{
+					&lir.Call{
+						Callee: apply.Symbol,
+						Args:   []lir.Operand{lir.FunctionOperand(cbA.Symbol, cbSig)},
+						Dest:   func() *lir.Place { p := lir.LocalPlace(0); return &p }(),
+						Result: types.I32,
+					},
+				},
+				Term: &lir.Return{},
+			}},
+		}
+		program := &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{cbA, cbB, apply, mainFn}}},
+			Main:     mainFn,
+		}
+		return program, mainFn
+	}
+	tests := []struct {
+		name   string
+		mutate func(*lir.Program, *lir.Function)
+		want   string
+	}{
+		{
+			name: "added callback target",
+			mutate: func(program *lir.Program, mainFn *lir.Function) {
+				tctx := program.Types
+				cbSig := tctx.Function([]types.Type{types.I32}, types.I32)
+				mainFn.Blocks[0].Insts = append(mainFn.Blocks[0].Insts, &lir.Call{
+					Callee: symbol.Key{Name: "apply"},
+					Args:   []lir.Operand{lir.FunctionOperand(symbol.Key{Name: "cb_b"}, cbSig)},
+					Result: types.I32,
+				})
+			},
+			want: "ABI callback targets changed after prepare",
+		},
+		{
+			name: "removed callback target",
+			mutate: func(_ *lir.Program, mainFn *lir.Function) {
+				mainFn.Blocks[0].Insts[0].(*lir.Call).Args = nil
+			},
+			want: "ABI callback targets changed after prepare",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program, mainFn := newFixture()
+			prepared, err := codegen.PrepareProgram(program)
+			if err != nil {
+				t.Fatalf("PrepareProgram: %v", err)
+			}
+			tc.mutate(program, mainFn)
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "abi-callback-change")
+			defer module.Close()
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := prepared.Generate(ctx, module, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrepareProgramRejectsNestedNonStorableAndAbstractTypes(t *testing.T) {
+	newProgram := func(localType func(*types.Context) types.Type) *lir.Program {
+		tctx := types.NewContext()
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "bad", Type: localType(tctx)}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		return &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{mainFn}}},
+			Main:     mainFn,
+		}
+	}
+	tests := []struct {
+		name string
+		typ  func(*types.Context) types.Type
+		want string
+	}{
+		{
+			name: "struct unit field",
+			typ: func(*types.Context) types.Type {
+				return &types.Struct{Fields: []types.StructField{{Name: "u", Type: types.UnitType}}}
+			},
+			want: "not storable",
+		},
+		{
+			name: "struct never field",
+			typ: func(*types.Context) types.Type {
+				return &types.Struct{Fields: []types.StructField{{Name: "n", Type: types.NeverType}}}
+			},
+			want: "not storable",
+		},
+		{
+			name: "tuple unit element",
+			typ: func(ctx *types.Context) types.Type {
+				return ctx.Tuple([]types.Type{types.I32, types.UnitType})
+			},
+			want: "not storable",
+		},
+		{
+			name: "tuple never element",
+			typ: func(ctx *types.Context) types.Type {
+				return ctx.Tuple([]types.Type{types.NeverType})
+			},
+			want: "not storable",
+		},
+		{
+			name: "array unit element",
+			typ: func(ctx *types.Context) types.Type {
+				return ctx.Array(3, types.UnitType)
+			},
+			want: "not storable",
+		},
+		{
+			name: "array never element",
+			typ: func(ctx *types.Context) types.Type {
+				return ctx.Array(2, types.NeverType)
+			},
+			want: "not storable",
+		},
+		{
+			name: "deep nested non-storable field",
+			typ: func(ctx *types.Context) types.Type {
+				inner := &types.Struct{Fields: []types.StructField{{Name: "u", Type: types.UnitType}}}
+				return ctx.Array(2, ctx.Tuple([]types.Type{inner}))
+			},
+			want: "not storable",
+		},
+		{
+			name: "self field",
+			typ: func(*types.Context) types.Type {
+				return &types.Struct{Fields: []types.StructField{{Name: "s", Type: types.SelfType}}}
+			},
+			want: "abstract type",
+		},
+		{
+			name: "projection field",
+			typ: func(*types.Context) types.Type {
+				return &types.Array{
+					Length: 2,
+					Elem:   &types.Projection{Trait: "Iterator", Name: "Item"},
+				}
+			},
+			want: "abstract type",
+		},
+		{
+			name: "compile-time meta type field",
+			typ: func(*types.Context) types.Type {
+				return &types.Struct{Fields: []types.StructField{{Name: "t", Type: types.MetaType{}}}}
+			},
+			want: "compile-time type",
+		},
+		{
+			name: "unresolved nonopaque nominal field",
+			typ: func(ctx *types.Context) types.Type {
+				nominal := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Unresolved"})
+				return &types.Tuple{Elems: []types.Type{nominal}}
+			},
+			want: "no underlying type",
+		},
+		{
+			name: "nominal without identity field",
+			typ: func(*types.Context) types.Type {
+				return &types.Struct{Fields: []types.StructField{{
+					Name: "n",
+					Type: &types.Nominal{Underlying: types.I32},
+				}}}
+			},
+			want: "without identity",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program := newProgram(tc.typ)
+			if _, err := codegen.PrepareProgram(program); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("PrepareProgram error = %v, want containing %q", err, tc.want)
+			}
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "nested-nonstorable")
+			defer module.Close()
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := codegen.Generate(ctx, module, program); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

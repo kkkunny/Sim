@@ -20,9 +20,11 @@ func Verify(program *Program) error {
 	if program.Main == nil {
 		return fmt.Errorf("program has no main function")
 	}
+	fingerprint := Fingerprint(program)
 	funcs := make(map[symbol.Key]*Function)
 	globals := make(map[symbol.Key]*Global)
 	var funcOrder []*Function
+	tc := newTypeChecker(program.Types)
 	for i, pkg := range program.Packages {
 		if pkg == nil {
 			return fmt.Errorf("package %d is nil", i)
@@ -45,21 +47,25 @@ func Verify(program *Program) error {
 				return fmt.Errorf("duplicate global symbol %s", g.Symbol)
 			}
 			globals[g.Symbol] = g
-			if err := verifyType(program.Types, g.Type); err != nil {
+			if err := tc.validate(g.Type, false); err != nil {
 				return fmt.Errorf("global %s type: %w", g.Symbol, err)
 			}
 			if g.External && g.HasInit {
 				return fmt.Errorf("external global %s has an initializer", g.Symbol)
 			}
 			if g.HasInit {
-				if err := verifyConstValue(program.Types, g.Type, g.Init, 0, false); err != nil {
+				if err := verifyConstValue(tc, g.Type, g.Init, 0, false); err != nil {
 					return fmt.Errorf("global %s initializer: %w", g.Symbol, err)
 				}
 			}
 		}
 	}
-	if err := ValidateNodeInterfaces(program); err != nil {
-		return err
+	if !program.hasNodeValidation || program.nodeValidationDigest != fingerprint {
+		if err := validateNodeInterfaces(program, tc); err != nil {
+			return err
+		}
+		program.nodeValidationDigest = fingerprint
+		program.hasNodeValidation = true
 	}
 	if err := verifyDropGlues(program, funcs); err != nil {
 		return err
@@ -77,14 +83,16 @@ func Verify(program *Program) error {
 	if len(mainFn.Params) != 0 {
 		return fmt.Errorf("main function %s must not have parameters", mainFn.Symbol)
 	}
-	if !types.Equal(mainFn.ResultType(), types.UnitType) {
+	if !isUnitLIRType(mainFn.ResultType()) {
 		return fmt.Errorf("main function %s must return unit, found %s", mainFn.Symbol, mainFn.ResultType())
 	}
 	for _, fn := range funcOrder {
-		if err := verifyFunction(program, fn, funcs, globals); err != nil {
+		if err := verifyFunction(program, fn, funcs, globals, tc); err != nil {
 			return fmt.Errorf("function %s: %w", fn.Symbol, err)
 		}
 	}
+	program.nodeValidationDigest = fingerprint
+	program.hasNodeValidation = true
 	return nil
 }
 
@@ -110,7 +118,7 @@ func verifyDropGlues(program *Program, funcs map[symbol.Key]*Function) error {
 			if len(fn.Params) != 1 {
 				return fmt.Errorf("drop glue %s must have exactly one parameter, found %d", sym, len(fn.Params))
 			}
-			if !types.Equal(fn.ResultType(), types.UnitType) {
+			if !isUnitLIRType(fn.ResultType()) {
 				return fmt.Errorf("drop glue %s must return unit, found %s", sym, fn.ResultType())
 			}
 			paramType, ok := fn.LocalType(fn.Params[0]).(*types.Ptr)
@@ -138,12 +146,18 @@ func verifyDropGlues(program *Program, funcs map[symbol.Key]*Function) error {
 	return nil
 }
 
-func verifyType(tctx *types.Context, t types.Type) error {
-	return verifyTypeWithAllowUnit(tctx, t, false)
+func isUnitLIRType(t types.Type) bool {
+	_, ok := t.(types.Unit)
+	return ok
 }
 
-func verifyTypeAllowUnit(tctx *types.Context, t types.Type) error {
-	return verifyTypeWithAllowUnit(tctx, t, true)
+func isUnitOrNeverLIRType(t types.Type) bool {
+	switch t.(type) {
+	case types.Unit, types.Never:
+		return true
+	default:
+		return false
+	}
 }
 
 func isNilLIRType(t types.Type) bool {
@@ -190,7 +204,7 @@ func verifyTypeChildrenNonNil(t types.Type) error {
 		}
 		// 接口 nil 与 typed-nil（例如 (*types.Struct)(nil)）需要区分：
 		// opaque 名义类型允许 Underlying 为接口 nil，但任何 typed-nil 都是非法的，
-		// 且 types.Walk 会跳过 nil 子节点，因此必须在此显式检查。
+		// 且 VisitChildren 会跳过 nil 子节点，因此必须在此显式检查。
 		if t.Underlying != nil && isNilLIRType(t.Underlying) {
 			return fmt.Errorf("nominal type %s has nil underlying type", t)
 		}
@@ -260,84 +274,14 @@ func verifyTypeChildrenNonNil(t types.Type) error {
 	return nil
 }
 
-func verifyTypeWithAllowUnit(tctx *types.Context, t types.Type, allowUnit bool) error {
-	if isNilLIRType(t) {
-		return fmt.Errorf("nil type")
-	}
-	var err error
-	allowByNode := make(map[types.Type]bool)
-	types.Walk(t, types.WalkVisitor{
-		Visit: func(node types.WalkNode) types.WalkAction {
-			if err != nil {
-				return types.WalkStop
-			}
-			typ := node.Type
-			allowed := allowUnit
-			if node.Parent != nil {
-				switch node.Edge {
-				case types.EdgeFunctionResult:
-					allowed = true
-				case types.EdgeNominalUnderlying:
-					allowed = allowByNode[node.Parent]
-				default:
-					allowed = false
-				}
-			}
-			allowByNode[typ] = allowed
-			if err = verifyTypeChildrenNonNil(typ); err != nil {
-				return types.WalkStop
-			}
-			if types.Equal(typ, types.UnitType) || types.IsNever(typ) {
-				if allowed {
-					return types.WalkSkipChildren
-				}
-				err = fmt.Errorf("type %s is not storable in LIR", typ)
-				return types.WalkStop
-			}
-			switch typ := typ.(type) {
-			case types.Self, *types.Projection:
-				err = fmt.Errorf("abstract type %s in LIR", typ)
-				return types.WalkStop
-			case types.MetaType:
-				err = fmt.Errorf("compile-time type %s in LIR", typ)
-				return types.WalkStop
-			case *types.Nominal:
-				if typ.PackagePath == "" && typ.Name == "" {
-					err = fmt.Errorf("nominal type without identity")
-					return types.WalkStop
-				}
-			}
-			return types.WalkContinue
-		},
-		Leave: func(node types.WalkNode) {
-			if err != nil {
-				return
-			}
-			nominal, ok := node.Type.(*types.Nominal)
-			if ok && nominal.Underlying == nil && !tctx.IsOpaque(nominal) {
-				err = fmt.Errorf("nominal type %s has no underlying type", nominal)
-			}
-		},
-		Edge: func(parent types.Type, child types.TypeChild) bool {
-			if child.Edge == types.EdgeNominalUnderlying {
-				if nominal, ok := parent.(*types.Nominal); ok && tctx.IsOpaque(nominal) {
-					return false
-				}
-			}
-			return true
-		},
-	})
-	return err
-}
-
-func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth int, allowStr bool) error {
+func verifyConstValue(tc *typeChecker, typ types.Type, v ConstValue, depth int, allowStr bool) error {
 	if depth > 1024 {
 		return fmt.Errorf("constant value nesting too deep")
 	}
 	if typ == nil {
 		return fmt.Errorf("constant has nil type")
 	}
-	if err := verifyType(tctx, typ); err != nil {
+	if err := tc.validate(typ, false); err != nil {
 		return err
 	}
 	base := types.Underlying(typ)
@@ -381,7 +325,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 			return fmt.Errorf("array constant has %d element(s), want %d", len(v.Elems), arr.Length)
 		}
 		for i, elem := range v.Elems {
-			if err := verifyConstValue(tctx, arr.Elem, elem, depth+1, false); err != nil {
+			if err := verifyConstValue(tc, arr.Elem, elem, depth+1, false); err != nil {
 				return fmt.Errorf("array element %d: %w", i, err)
 			}
 		}
@@ -395,7 +339,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 			return fmt.Errorf("tuple constant has %d element(s), want %d", len(v.Elems), len(tuple.Elems))
 		}
 		for i, elem := range v.Elems {
-			if err := verifyConstValue(tctx, tuple.Elems[i], elem, depth+1, false); err != nil {
+			if err := verifyConstValue(tc, tuple.Elems[i], elem, depth+1, false); err != nil {
 				return fmt.Errorf("tuple element %d: %w", i, err)
 			}
 		}
@@ -409,7 +353,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 			return fmt.Errorf("struct constant has %d field(s), want %d", len(v.Elems), len(st.Fields))
 		}
 		for i, field := range v.Elems {
-			if err := verifyConstValue(tctx, st.Fields[i].Type, field, depth+1, false); err != nil {
+			if err := verifyConstValue(tc, st.Fields[i].Type, field, depth+1, false); err != nil {
 				return fmt.Errorf("struct field %s: %w", st.Fields[i].Name, err)
 			}
 		}
@@ -432,7 +376,7 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 		if len(v.Elems) != 1 {
 			return fmt.Errorf("variant %s requires one payload value", variant.Name)
 		}
-		if err := verifyConstValue(tctx, variant.Type, v.Elems[0], depth+1, false); err != nil {
+		if err := verifyConstValue(tc, variant.Type, v.Elems[0], depth+1, false); err != nil {
 			return fmt.Errorf("variant %s payload: %w", variant.Name, err)
 		}
 		return nil
@@ -441,18 +385,18 @@ func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth i
 	}
 }
 
-func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Function, globals map[symbol.Key]*Global) error {
-	if err := verifyTypeAllowUnit(program.Types, fn.ResultType()); err != nil {
+func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Function, globals map[symbol.Key]*Global, tc *typeChecker) error {
+	if err := tc.validate(fn.ResultType(), true); err != nil {
 		return fmt.Errorf("result: %w", err)
 	}
 	for i, local := range fn.Locals {
 		if local.ID != LocalID(i) {
 			return fmt.Errorf("local id %d out of order (index %d)", local.ID, i)
 		}
-		if types.Equal(local.Type, types.UnitType) || types.IsNever(local.Type) {
+		if isUnitOrNeverLIRType(local.Type) {
 			return fmt.Errorf("local %s has non-storable type %s", local.Name, local.Type)
 		}
-		if err := verifyType(program.Types, local.Type); err != nil {
+		if err := tc.validate(local.Type, false); err != nil {
 			return fmt.Errorf("local %s: %w", local.Name, err)
 		}
 	}
@@ -517,12 +461,12 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		if isNilLIRType(op.Type) {
 			return fmt.Errorf("operand has nil type")
 		}
-		if err := verifyType(program.Types, op.Type); err != nil {
+		if err := tc.validate(op.Type, false); err != nil {
 			return err
 		}
 		switch op.Kind {
 		case OperandConst:
-			return verifyConstValue(program.Types, op.Type, op.Const, 0, true)
+			return verifyConstValue(tc, op.Type, op.Const, 0, true)
 		case OperandPlace:
 			if err := checkPlace(op.Place); err != nil {
 				return err
@@ -559,7 +503,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if result == nil {
 				return fmt.Errorf("rvalue %T has nil result type", rv)
 			}
-			if err := verifyType(program.Types, result); err != nil {
+			if err := tc.validate(result, false); err != nil {
 				return err
 			}
 			if !sameLIRType(destType, result) {
@@ -586,7 +530,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if r.OperandType == nil {
 				return fmt.Errorf("binary rvalue has nil operand type")
 			}
-			if err := verifyType(program.Types, r.OperandType); err != nil {
+			if err := tc.validate(r.OperandType, false); err != nil {
 				return err
 			}
 			if !types.Equal(r.Left.Type, r.OperandType) || !types.Equal(r.Right.Type, r.OperandType) {
@@ -602,7 +546,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				default:
 					return fmt.Errorf("comparison operand type %s is invalid", r.OperandType)
 				}
-				if err := verifyType(program.Types, r.Type); err != nil {
+				if err := tc.validate(r.Type, false); err != nil {
 					return err
 				}
 			case Add, Sub, Mul, Div, Rem:
@@ -669,7 +613,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if r.SourceType == nil {
 				return fmt.Errorf("cast has nil source type")
 			}
-			if err := verifyType(program.Types, r.SourceType); err != nil {
+			if err := tc.validate(r.SourceType, false); err != nil {
 				return err
 			}
 			if !types.Equal(r.Value.Type, r.SourceType) {
@@ -836,7 +780,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			if r.ElemType == nil {
 				return fmt.Errorf("heap alloc has nil element type")
 			}
-			if err := verifyType(program.Types, r.ElemType); err != nil {
+			if err := tc.validate(r.ElemType, false); err != nil {
 				return err
 			}
 			if !types.Equal(r.Value.Type, r.ElemType) {
@@ -1035,7 +979,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				if i.CalleeType == nil {
 					return fmt.Errorf("block %s: indirect call without signature", block.Name)
 				}
-				if err := verifyType(program.Types, i.CalleeType); err != nil {
+				if err := tc.validate(i.CalleeType, false); err != nil {
 					return fmt.Errorf("block %s: indirect call signature: %w", block.Name, err)
 				}
 				if !types.Equal(i.Callee.Type, i.CalleeType) {
@@ -1077,7 +1021,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 				if i.Result == nil {
 					return fmt.Errorf("block %s: raw call has nil result type", block.Name)
 				}
-				if err := verifyTypeAllowUnit(program.Types, i.Result); err != nil {
+				if err := tc.validate(i.Result, true); err != nil {
 					return fmt.Errorf("block %s: raw call result: %w", block.Name, err)
 				}
 				if err := verifyCallDest(program, fn, i.Result, i.Dest, checkDestPlace); err != nil {
@@ -1128,7 +1072,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			}
 		case *Return:
 			resultType := fn.ResultType()
-			unitResult := types.Equal(resultType, types.UnitType) || types.IsNever(resultType)
+			unitResult := isUnitOrNeverLIRType(resultType)
 			if unitResult {
 				if t.Value != nil {
 					return fmt.Errorf("block %s: unit-returning function returns a value", block.Name)
@@ -1240,7 +1184,7 @@ func verifyFunctionTypeMatches(caller *Function, target *Function, ft *types.Fun
 }
 
 func verifyCallDest(program *Program, fn *Function, result types.Type, dest *Place, checkDest func(*Place) error) error {
-	unitResult := types.Equal(result, types.UnitType) || types.IsNever(result)
+	unitResult := isUnitOrNeverLIRType(result)
 	if unitResult {
 		if dest != nil {
 			return fmt.Errorf("unit call has a destination")

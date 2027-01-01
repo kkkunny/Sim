@@ -67,6 +67,9 @@ type Program struct {
 	DropTypes map[string]bool
 
 	globalIndex map[symbol.Key]*Global
+
+	nodeValidationDigest uint64
+	hasNodeValidation    bool
 }
 
 // DropGlue 返回类型对应的显式析构胶水函数符号。

@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/mangle"
@@ -52,16 +53,56 @@ type preparedPackageSnapshot struct {
 	globals   []*lir.Global
 }
 
+type preparedLocalSnapshot struct {
+	id   lir.LocalID
+	name string
+	typ  types.Type
+}
+
+type preparedFunctionSnapshot struct {
+	symbol       symbol.Key
+	name         string
+	hasEnv       bool
+	external     bool
+	importSymbol string
+	exportSymbol string
+	params       []lir.LocalID
+	result       types.Type
+	locals       []preparedLocalSnapshot
+}
+
+type preparedGlobalSnapshot struct {
+	symbol       symbol.Key
+	name         string
+	typ          types.Type
+	mutable      bool
+	external     bool
+	importSymbol string
+	hasInit      bool
+	init         lir.ConstValue
+}
+
 // PreparedProgram 缓存整个 LIR 程序的函数/全局索引、ABI 回调目标扫描结果等
 // 全程序分析数据，供单模块生成或 Backend 按包生成多个模块时复用。
+// 准备后程序按快照视为不可变：Generate/GeneratePackage 会验证成员、条目、
+// 语义字段、类型槽与 ABI 回调目标没有漂移，再进入代码生成。
 type PreparedProgram struct {
 	program            *lir.Program
+	typesCtx           *types.Context
+	mainFn             *lir.Function
+	packageOrder       []*lir.Package
 	packages           map[*lir.Package]*preparedPackageSnapshot
 	allFunctions       []*lir.Function
 	allGlobals         []*lir.Global
 	lirFunctions       map[symbol.Key]*lir.Function
 	lirGlobals         map[symbol.Key]*lir.Global
+	functionSnapshots  map[*lir.Function]*preparedFunctionSnapshot
+	globalSnapshots    map[*lir.Global]*preparedGlobalSnapshot
+	dropGlues          map[string]symbol.Key
+	dropTypes          map[string]bool
 	abiCallbackTargets map[symbol.Key]bool
+	fingerprint        uint64
+	hasFingerprint     bool
 }
 
 // PrepareProgram 为 LIR 程序建立可复用的代码生成索引。
@@ -81,10 +122,16 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 	var allGlobals []*lir.Global
 	seenGlobalSymbols := make(map[symbol.Key]bool)
 	lirGlobals := make(map[symbol.Key]*lir.Global)
+	packageOrder := append([]*lir.Package(nil), program.Packages...)
 	packageSnapshots := make(map[*lir.Package]*preparedPackageSnapshot, len(program.Packages))
+	functionSnapshots := make(map[*lir.Function]*preparedFunctionSnapshot)
+	globalSnapshots := make(map[*lir.Global]*preparedGlobalSnapshot)
 	for i, pkg := range program.Packages {
 		if pkg == nil {
 			return nil, fmt.Errorf("LIR program package %d is nil", i)
+		}
+		if _, duplicate := packageSnapshots[pkg]; duplicate {
+			return nil, fmt.Errorf("duplicate LIR package pointer at index %d", i)
 		}
 		packageSnapshots[pkg] = &preparedPackageSnapshot{
 			path:      pkg.Path,
@@ -101,6 +148,7 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 			seenSymbols[fn.Symbol] = true
 			lirFunctions[fn.Symbol] = fn
 			allFunctions = append(allFunctions, fn)
+			functionSnapshots[fn] = snapshotFunction(fn)
 		}
 		for k, g := range pkg.Globals {
 			if g == nil {
@@ -112,26 +160,127 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 			seenGlobalSymbols[g.Symbol] = true
 			lirGlobals[g.Symbol] = g
 			allGlobals = append(allGlobals, g)
+			globalSnapshots[g] = snapshotGlobal(g)
 		}
 	}
 	if err := lir.ValidateNodeInterfaces(program); err != nil {
 		return nil, err
 	}
+	if lirFunctions[program.Main.Symbol] != program.Main {
+		return nil, fmt.Errorf("main function %s is not declared in any package", program.Main.Symbol)
+	}
 	return &PreparedProgram{
 		program:            program,
+		typesCtx:           program.Types,
+		mainFn:             program.Main,
+		packageOrder:       packageOrder,
 		packages:           packageSnapshots,
 		allFunctions:       allFunctions,
 		allGlobals:         allGlobals,
 		lirFunctions:       lirFunctions,
 		lirGlobals:         lirGlobals,
+		functionSnapshots:  functionSnapshots,
+		globalSnapshots:    globalSnapshots,
+		dropGlues:          cloneDropGlues(program.DropGlues),
+		dropTypes:          cloneDropTypes(program.DropTypes),
 		abiCallbackTargets: collectABICallbackTargets(allFunctions, lirFunctions),
+		fingerprint:        lir.Fingerprint(program),
+		hasFingerprint:     true,
 	}, nil
+}
+
+func snapshotFunction(fn *lir.Function) *preparedFunctionSnapshot {
+	locals := make([]preparedLocalSnapshot, len(fn.Locals))
+	for i, local := range fn.Locals {
+		locals[i] = preparedLocalSnapshot{id: local.ID, name: local.Name, typ: local.Type}
+	}
+	return &preparedFunctionSnapshot{
+		symbol:       fn.Symbol,
+		name:         fn.Name,
+		hasEnv:       fn.HasEnv,
+		external:     fn.External,
+		importSymbol: fn.ImportSymbol,
+		exportSymbol: fn.ExportSymbol,
+		params:       append([]lir.LocalID(nil), fn.Params...),
+		result:       fn.Result,
+		locals:       locals,
+	}
+}
+
+func snapshotGlobal(g *lir.Global) *preparedGlobalSnapshot {
+	return &preparedGlobalSnapshot{
+		symbol:       g.Symbol,
+		name:         g.Name,
+		typ:          g.Type,
+		mutable:      g.Mutable,
+		external:     g.External,
+		importSymbol: g.ImportSymbol,
+		hasInit:      g.HasInit,
+		init:         cloneConstValue(g.Init),
+	}
+}
+
+func cloneConstValue(v lir.ConstValue) lir.ConstValue {
+	out := v
+	if v.Elems != nil {
+		out.Elems = make([]lir.ConstValue, len(v.Elems))
+		for i, elem := range v.Elems {
+			out.Elems[i] = cloneConstValue(elem)
+		}
+	}
+	return out
+}
+
+func equalConstValue(a, b lir.ConstValue) bool {
+	if a.Kind != b.Kind || a.Int != b.Int || a.Bool != b.Bool ||
+		math.Float64bits(a.Float) != math.Float64bits(b.Float) ||
+		a.Str != b.Str || a.VariantIndex != b.VariantIndex || len(a.Elems) != len(b.Elems) {
+		return false
+	}
+	for i := range a.Elems {
+		if !equalConstValue(a.Elems[i], b.Elems[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneDropGlues(in map[string]symbol.Key) map[string]symbol.Key {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]symbol.Key, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneDropTypes(in map[string]bool) map[string]bool {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func sameTypeSlot(a, b types.Type) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a == b
 }
 
 // Generate 用已建立的程序索引把全部 LIR 生成到一个 module。
 func (p *PreparedProgram) Generate(ctx *llvm.Context, module *ir.Module, opts Options) error {
 	if p == nil || p.program == nil {
 		return fmt.Errorf("missing LIR program")
+	}
+	if err := p.validatePreparedProgram(); err != nil {
+		return err
 	}
 	return generate(ctx, module, p.program, p, p.allFunctions, p.allGlobals, true, false, opts)
 }
@@ -158,7 +307,194 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 	if err := validatePreparedPackageEntries(snapshot, fns, globals); err != nil {
 		return fmt.Errorf("LIR package %q changed after prepare: %w", snapshot.path, err)
 	}
+	if err := p.validatePreparedProgram(); err != nil {
+		return err
+	}
 	return generate(ctx, module, p.program, p, fns, globals, pkg.Path == "", true, opts)
+}
+
+// validatePreparedProgram 在每次生成前重新验证当前 LIR 程序与准备阶段快照一致：
+// 包列表/成员/Main 归属、函数与全局语义字段、类型槽、析构元数据与 ABI 回调目标。
+// 任何准备后的增删或原地修改都会被拒绝，而不是静默生成过期或不完整模块。
+func (p *PreparedProgram) validatePreparedProgram() error {
+	program := p.program
+	fingerprint := lir.Fingerprint(program)
+	if p.hasFingerprint && fingerprint == p.fingerprint {
+		return nil
+	}
+	if program.Types != p.typesCtx {
+		return fmt.Errorf("LIR program type context changed after prepare")
+	}
+	if err := lir.ValidateNodeInterfaces(program); err != nil {
+		return err
+	}
+	if len(program.Packages) != len(p.packageOrder) {
+		return fmt.Errorf("LIR program package list changed after prepare: prepared %d package(s), found %d", len(p.packageOrder), len(program.Packages))
+	}
+	for i, pkg := range program.Packages {
+		if pkg == nil {
+			return fmt.Errorf("LIR program package %d is nil", i)
+		}
+		if pkg != p.packageOrder[i] {
+			return fmt.Errorf("LIR program package list changed after prepare at index %d: prepared %q, found %q", i, p.packageOrder[i].Path, pkg.Path)
+		}
+	}
+	if program.Main != p.mainFn {
+		return fmt.Errorf("LIR main function changed after prepare")
+	}
+	if p.lirFunctions[p.mainFn.Symbol] != p.mainFn {
+		return fmt.Errorf("LIR main function %s is not declared in prepared functions", p.mainFn.Symbol)
+	}
+	for _, pkg := range program.Packages {
+		snapshot, ok := p.packages[pkg]
+		if !ok {
+			return fmt.Errorf("LIR package %q is not part of the prepared program (foreign package)", pkg.Path)
+		}
+		if pkg.Path != snapshot.path {
+			return fmt.Errorf("LIR package path changed after prepare: prepared %q, found %q", snapshot.path, pkg.Path)
+		}
+		fns, globals, err := p.preparedPackageEntries(pkg)
+		if err != nil {
+			return err
+		}
+		if err := validatePreparedPackageEntries(snapshot, fns, globals); err != nil {
+			return fmt.Errorf("LIR package %q changed after prepare: %w", snapshot.path, err)
+		}
+		for _, fn := range fns {
+			if err := p.validateFunctionSnapshot(fn); err != nil {
+				return err
+			}
+		}
+		for _, g := range globals {
+			if err := p.validateGlobalSnapshot(g); err != nil {
+				return err
+			}
+		}
+	}
+	liveTargets := collectABICallbackTargets(p.allFunctions, p.lirFunctions)
+	for key := range p.abiCallbackTargets {
+		if !liveTargets[key] {
+			return fmt.Errorf("LIR ABI callback targets changed after prepare: callback target %s was removed", key)
+		}
+	}
+	for key := range liveTargets {
+		if !p.abiCallbackTargets[key] {
+			return fmt.Errorf("LIR ABI callback targets changed after prepare: callback target %s was added", key)
+		}
+	}
+	if !sameDropGlues(program.DropGlues, p.dropGlues) {
+		return fmt.Errorf("LIR drop glue metadata changed after prepare")
+	}
+	if !sameDropTypes(program.DropTypes, p.dropTypes) {
+		return fmt.Errorf("LIR drop type metadata changed after prepare")
+	}
+	if fingerprint != p.fingerprint {
+		return fmt.Errorf("LIR program changed after prepare")
+	}
+	return nil
+}
+
+func (p *PreparedProgram) validateFunctionSnapshot(fn *lir.Function) error {
+	snapshot, ok := p.functionSnapshots[fn]
+	if !ok {
+		return fmt.Errorf("LIR function %s is not part of the prepared program", fn.Symbol)
+	}
+	if fn.Symbol != snapshot.symbol {
+		return fmt.Errorf("LIR function %s symbol changed after prepare: prepared %s, found %s", snapshot.symbol, snapshot.symbol, fn.Symbol)
+	}
+	if fn.Name != snapshot.name {
+		return fmt.Errorf("LIR function %s Name changed after prepare: prepared %q, found %q", snapshot.symbol, snapshot.name, fn.Name)
+	}
+	if fn.HasEnv != snapshot.hasEnv {
+		return fmt.Errorf("LIR function %s HasEnv changed after prepare", snapshot.symbol)
+	}
+	if fn.External != snapshot.external {
+		return fmt.Errorf("LIR function %s External changed after prepare", snapshot.symbol)
+	}
+	if fn.ImportSymbol != snapshot.importSymbol {
+		return fmt.Errorf("LIR function %s ImportSymbol changed after prepare: prepared %q, found %q", snapshot.symbol, snapshot.importSymbol, fn.ImportSymbol)
+	}
+	if fn.ExportSymbol != snapshot.exportSymbol {
+		return fmt.Errorf("LIR function %s ExportSymbol changed after prepare: prepared %q, found %q", snapshot.symbol, snapshot.exportSymbol, fn.ExportSymbol)
+	}
+	if !sameTypeSlot(fn.Result, snapshot.result) {
+		return fmt.Errorf("LIR function %s Result type changed after prepare", snapshot.symbol)
+	}
+	if len(fn.Params) != len(snapshot.params) {
+		return fmt.Errorf("LIR function %s Params changed after prepare: prepared %d, found %d", snapshot.symbol, len(snapshot.params), len(fn.Params))
+	}
+	for i := range fn.Params {
+		if fn.Params[i] != snapshot.params[i] {
+			return fmt.Errorf("LIR function %s Params[%d] changed after prepare", snapshot.symbol, i)
+		}
+	}
+	if len(fn.Locals) != len(snapshot.locals) {
+		return fmt.Errorf("LIR function %s Locals changed after prepare: prepared %d, found %d", snapshot.symbol, len(snapshot.locals), len(fn.Locals))
+	}
+	for i, local := range fn.Locals {
+		preparedLocal := snapshot.locals[i]
+		if local.ID != preparedLocal.id || local.Name != preparedLocal.name || !sameTypeSlot(local.Type, preparedLocal.typ) {
+			return fmt.Errorf("LIR function %s local %d changed after prepare", snapshot.symbol, i)
+		}
+	}
+	return nil
+}
+
+func (p *PreparedProgram) validateGlobalSnapshot(g *lir.Global) error {
+	snapshot, ok := p.globalSnapshots[g]
+	if !ok {
+		return fmt.Errorf("LIR global %s is not part of the prepared program", g.Symbol)
+	}
+	if g.Symbol != snapshot.symbol {
+		return fmt.Errorf("LIR global %s symbol changed after prepare: prepared %s, found %s", snapshot.symbol, snapshot.symbol, g.Symbol)
+	}
+	if g.Name != snapshot.name {
+		return fmt.Errorf("LIR global %s Name changed after prepare: prepared %q, found %q", snapshot.symbol, snapshot.name, g.Name)
+	}
+	if !sameTypeSlot(g.Type, snapshot.typ) {
+		return fmt.Errorf("LIR global %s Type changed after prepare", snapshot.symbol)
+	}
+	if g.Mutable != snapshot.mutable {
+		return fmt.Errorf("LIR global %s Mutable changed after prepare", snapshot.symbol)
+	}
+	if g.External != snapshot.external {
+		return fmt.Errorf("LIR global %s External changed after prepare", snapshot.symbol)
+	}
+	if g.ImportSymbol != snapshot.importSymbol {
+		return fmt.Errorf("LIR global %s ImportSymbol changed after prepare: prepared %q, found %q", snapshot.symbol, snapshot.importSymbol, g.ImportSymbol)
+	}
+	if g.HasInit != snapshot.hasInit {
+		return fmt.Errorf("LIR global %s HasInit changed after prepare", snapshot.symbol)
+	}
+	if !equalConstValue(g.Init, snapshot.init) {
+		return fmt.Errorf("LIR global %s initializer changed after prepare", snapshot.symbol)
+	}
+	return nil
+}
+
+func sameDropGlues(a, b map[string]symbol.Key) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		other, ok := b[key]
+		if !ok || other != value {
+			return false
+		}
+	}
+	return true
+}
+
+func sameDropTypes(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, value := range a {
+		if other, ok := b[key]; !ok || other != value {
+			return false
+		}
+	}
+	return true
 }
 
 // validatePreparedPackageEntries 双向校验当前包的函数/全局条目与准备阶段快照一致：
@@ -247,7 +583,7 @@ func (p *PreparedProgram) preparedPackageEntries(pkg *lir.Package) ([]*lir.Funct
 	}
 	for _, fn := range fns {
 		if p.lirFunctions[fn.Symbol] != fn {
-			return nil, nil, fmt.Errorf("LIR package %q function %s is not part of the prepared program", pkg.Path, fn.Symbol)
+			return nil, nil, fmt.Errorf("LIR package %q unexpected function %s (not part of the prepared program)", pkg.Path, fn.Symbol)
 		}
 	}
 	globals := make([]*lir.Global, 0, len(pkg.Globals))
@@ -264,7 +600,7 @@ func (p *PreparedProgram) preparedPackageEntries(pkg *lir.Package) ([]*lir.Funct
 	}
 	for _, g := range globals {
 		if p.lirGlobals[g.Symbol] != g {
-			return nil, nil, fmt.Errorf("LIR package %q global %s is not part of the prepared program", pkg.Path, g.Symbol)
+			return nil, nil, fmt.Errorf("LIR package %q unexpected global %s (not part of the prepared program)", pkg.Path, g.Symbol)
 		}
 	}
 	return fns, globals, nil

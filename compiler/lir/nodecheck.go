@@ -24,56 +24,25 @@ func isNilInterface(v any) bool {
 	return v == nil || isTypedNilInterface(v)
 }
 
-// validateTypeNonNilChildren 递归检查类型图中每个节点的直接子类型都不是 nil/typed-nil。
-// types.Walk 会跳过 nil/typed-nil 子节点，因此必须在访问每个非空父节点时调用
-// verifyTypeChildrenNonNil，才能拒绝嵌套的 typed-nil 类型（数组元素、struct 字段、
-// 函数参数/返回值、名义底层类型、enum 负载、const 实参值类型等）。
-func validateTypeNonNilChildren(typ types.Type) error {
-	if isNilLIRType(typ) {
-		return fmt.Errorf("nil type")
-	}
-	var err error
-	types.Walk(typ, types.WalkVisitor{
-		Visit: func(node types.WalkNode) types.WalkAction {
-			if err != nil {
-				return types.WalkStop
-			}
-			if err = verifyTypeChildrenNonNil(node.Type); err != nil {
-				return types.WalkStop
-			}
-			return types.WalkContinue
-		},
-	})
-	return err
+func validateOperandInterfaces(tc *typeChecker, op Operand) error {
+	return tc.slot("operand", op.Type, false)
 }
 
-func validateTypeSlot(what string, typ types.Type) error {
-	if isNilLIRType(typ) {
-		return fmt.Errorf("%s has nil type", what)
-	}
-	if err := validateTypeNonNilChildren(typ); err != nil {
-		return fmt.Errorf("%s: %w", what, err)
-	}
-	return nil
-}
-
-func validateOperandInterfaces(op Operand) error {
-	return validateTypeSlot("operand", op.Type)
-}
-
-func validateRvalueInterfaces(rv Rvalue) error {
+func validateRvalueInterfaces(tc *typeChecker, rv Rvalue) error {
 	if isNilInterface(rv) {
 		return fmt.Errorf("nil rvalue")
 	}
-	checkType := validateTypeSlot
+	checkType := func(what string, typ types.Type) error {
+		return tc.slot(what, typ, false)
+	}
 	switch r := rv.(type) {
 	case *Use:
-		return validateOperandInterfaces(r.Value)
+		return validateOperandInterfaces(tc, r.Value)
 	case *Binary:
-		if err := validateOperandInterfaces(r.Left); err != nil {
+		if err := validateOperandInterfaces(tc, r.Left); err != nil {
 			return err
 		}
-		if err := validateOperandInterfaces(r.Right); err != nil {
+		if err := validateOperandInterfaces(tc, r.Right); err != nil {
 			return err
 		}
 		if err := checkType("binary result type", r.Type); err != nil {
@@ -81,12 +50,12 @@ func validateRvalueInterfaces(rv Rvalue) error {
 		}
 		return checkType("binary operand type", r.OperandType)
 	case *Unary:
-		if err := validateOperandInterfaces(r.Operand); err != nil {
+		if err := validateOperandInterfaces(tc, r.Operand); err != nil {
 			return err
 		}
 		return checkType("unary result type", r.Type)
 	case *Cast:
-		if err := validateOperandInterfaces(r.Value); err != nil {
+		if err := validateOperandInterfaces(tc, r.Value); err != nil {
 			return err
 		}
 		if err := checkType("cast source type", r.SourceType); err != nil {
@@ -98,7 +67,7 @@ func validateRvalueInterfaces(rv Rvalue) error {
 			return err
 		}
 		for _, elem := range r.Elems {
-			if err := validateOperandInterfaces(elem); err != nil {
+			if err := validateOperandInterfaces(tc, elem); err != nil {
 				return err
 			}
 		}
@@ -107,7 +76,7 @@ func validateRvalueInterfaces(rv Rvalue) error {
 			return err
 		}
 		if r.Payload != nil {
-			return validateOperandInterfaces(*r.Payload)
+			return validateOperandInterfaces(tc, *r.Payload)
 		}
 	case *Borrow:
 		return checkType("borrow reference type", r.Type)
@@ -119,12 +88,12 @@ func validateRvalueInterfaces(rv Rvalue) error {
 		if isNilLIRType(r.Type) {
 			return fmt.Errorf("closure value has nil function type")
 		}
-		if err := validateTypeNonNilChildren(r.Type); err != nil {
+		if err := tc.validate(r.Type, false); err != nil {
 			return fmt.Errorf("closure value function type: %w", err)
 		}
-		return validateOperandInterfaces(r.Env)
+		return validateOperandInterfaces(tc, r.Env)
 	case *HeapAlloc:
-		if err := validateOperandInterfaces(r.Value); err != nil {
+		if err := validateOperandInterfaces(tc, r.Value); err != nil {
 			return err
 		}
 		if err := checkType("heap alloc element type", r.ElemType); err != nil {
@@ -132,89 +101,88 @@ func validateRvalueInterfaces(rv Rvalue) error {
 		}
 		return checkType("heap alloc pointer type", r.Type)
 	case *StringEqual:
-		if err := validateOperandInterfaces(r.Left); err != nil {
+		if err := validateOperandInterfaces(tc, r.Left); err != nil {
 			return err
 		}
-		return validateOperandInterfaces(r.Right)
+		return validateOperandInterfaces(tc, r.Right)
 	case *StringLen:
-		return validateOperandInterfaces(r.Value)
+		return validateOperandInterfaces(tc, r.Value)
 	case *StringClone:
-		return validateOperandInterfaces(r.Value)
+		return validateOperandInterfaces(tc, r.Value)
 	case *StringConcat:
-		if err := validateOperandInterfaces(r.Left); err != nil {
+		if err := validateOperandInterfaces(tc, r.Left); err != nil {
 			return err
 		}
-		return validateOperandInterfaces(r.Right)
+		return validateOperandInterfaces(tc, r.Right)
 	case *StringCompare:
-		if err := validateOperandInterfaces(r.Left); err != nil {
+		if err := validateOperandInterfaces(tc, r.Left); err != nil {
 			return err
 		}
-		return validateOperandInterfaces(r.Right)
+		return validateOperandInterfaces(tc, r.Right)
 	case *StringByte:
-		if err := validateOperandInterfaces(r.Value); err != nil {
+		if err := validateOperandInterfaces(tc, r.Value); err != nil {
 			return err
 		}
-		return validateOperandInterfaces(r.Index)
+		return validateOperandInterfaces(tc, r.Index)
 	case *StringFromByte:
-		return validateOperandInterfaces(r.Value)
+		return validateOperandInterfaces(tc, r.Value)
 	case *IntToStr:
-		return validateOperandInterfaces(r.Value)
+		return validateOperandInterfaces(tc, r.Value)
 	case *FloatToStr:
-		return validateOperandInterfaces(r.Value)
+		return validateOperandInterfaces(tc, r.Value)
 	}
 	return nil
 }
 
-func validateInstInterfaces(inst Inst) error {
+func validateInstInterfaces(tc *typeChecker, inst Inst) error {
 	if isNilInterface(inst) {
 		return fmt.Errorf("nil instruction")
 	}
-	checkType := validateTypeSlot
 	switch i := inst.(type) {
 	case *Assign:
-		return validateRvalueInterfaces(i.Value)
+		return validateRvalueInterfaces(tc, i.Value)
 	case *Call:
 		for _, arg := range i.Args {
-			if err := validateOperandInterfaces(arg); err != nil {
+			if err := validateOperandInterfaces(tc, arg); err != nil {
 				return err
 			}
 		}
-		return checkType("call result type", i.Result)
+		return tc.slot("call result type", i.Result, true)
 	case *CallIndirect:
-		if err := validateOperandInterfaces(i.Callee); err != nil {
+		if err := validateOperandInterfaces(tc, i.Callee); err != nil {
 			return err
 		}
 		if isNilLIRType(i.CalleeType) {
 			return fmt.Errorf("indirect call has nil signature")
 		}
-		if err := validateTypeNonNilChildren(i.CalleeType); err != nil {
+		if err := tc.validate(i.CalleeType, false); err != nil {
 			return fmt.Errorf("indirect call signature: %w", err)
 		}
 		for _, arg := range i.Args {
-			if err := validateOperandInterfaces(arg); err != nil {
+			if err := validateOperandInterfaces(tc, arg); err != nil {
 				return err
 			}
 		}
-		return checkType("indirect call result type", i.Result)
+		return tc.slot("indirect call result type", i.Result, true)
 	case *CallRaw:
-		if err := validateOperandInterfaces(i.Callee); err != nil {
+		if err := validateOperandInterfaces(tc, i.Callee); err != nil {
 			return err
 		}
 		for _, arg := range i.Args {
-			if err := validateOperandInterfaces(arg); err != nil {
+			if err := validateOperandInterfaces(tc, arg); err != nil {
 				return err
 			}
 		}
-		return checkType("raw call result type", i.Result)
+		return tc.slot("raw call result type", i.Result, true)
 	case *HeapFree:
-		return validateOperandInterfaces(i.Pointer)
+		return validateOperandInterfaces(tc, i.Pointer)
 	case *StringDrop:
 		return nil
 	}
 	return nil
 }
 
-func validateTermInterfaces(term Terminator) error {
+func validateTermInterfaces(tc *typeChecker, term Terminator) error {
 	if isNilInterface(term) {
 		return fmt.Errorf("nil terminator")
 	}
@@ -222,10 +190,10 @@ func validateTermInterfaces(term Terminator) error {
 	case *Goto:
 		return nil
 	case *Branch:
-		return validateOperandInterfaces(t.Cond)
+		return validateOperandInterfaces(tc, t.Cond)
 	case *Return:
 		if t.Value != nil {
-			return validateOperandInterfaces(*t.Value)
+			return validateOperandInterfaces(tc, *t.Value)
 		}
 		return nil
 	case *Trap, *Unreachable:
@@ -235,11 +203,25 @@ func validateTermInterfaces(term Terminator) error {
 }
 
 // ValidateNodeInterfaces 检查 LIR 函数体中的接口值（指令、rvalue、终结子、
-// 操作数及其类型）是否为空或 typed-nil，避免后续代码生成扫描解引用 panic。
+// 操作数及其类型）是否为空或 typed-nil，并验证所有类型槽均具象可存储。
+// 类型验证在一次调用内按节点记忆化，避免共享 DAG 重复遍历。
 func ValidateNodeInterfaces(program *Program) error {
 	if program == nil {
 		return fmt.Errorf("missing LIR program")
 	}
+	fingerprint := Fingerprint(program)
+	if program.hasNodeValidation && program.nodeValidationDigest == fingerprint {
+		return nil
+	}
+	if err := validateNodeInterfaces(program, newTypeChecker(program.Types)); err != nil {
+		return err
+	}
+	program.nodeValidationDigest = fingerprint
+	program.hasNodeValidation = true
+	return nil
+}
+
+func validateNodeInterfaces(program *Program, tc *typeChecker) error {
 	for _, pkg := range program.Packages {
 		if pkg == nil {
 			continue
@@ -251,7 +233,7 @@ func ValidateNodeInterfaces(program *Program) error {
 			if isNilLIRType(g.Type) {
 				return fmt.Errorf("LIR package %q global %d has nil type", pkg.Path, i)
 			}
-			if err := validateTypeNonNilChildren(g.Type); err != nil {
+			if err := tc.validate(g.Type, false); err != nil {
 				return fmt.Errorf("LIR package %q global %d type: %w", pkg.Path, i, err)
 			}
 		}
@@ -263,7 +245,7 @@ func ValidateNodeInterfaces(program *Program) error {
 				if isNilLIRType(fn.Result) {
 					return fmt.Errorf("function %s result has typed-nil type", fn.Symbol)
 				}
-				if err := validateTypeNonNilChildren(fn.Result); err != nil {
+				if err := tc.validate(fn.Result, true); err != nil {
 					return fmt.Errorf("function %s result type: %w", fn.Symbol, err)
 				}
 			}
@@ -271,7 +253,7 @@ func ValidateNodeInterfaces(program *Program) error {
 				if isNilLIRType(local.Type) {
 					return fmt.Errorf("function %s local %d has nil type", fn.Symbol, i)
 				}
-				if err := validateTypeNonNilChildren(local.Type); err != nil {
+				if err := tc.validate(local.Type, false); err != nil {
 					return fmt.Errorf("function %s local %d type: %w", fn.Symbol, i, err)
 				}
 			}
@@ -280,11 +262,11 @@ func ValidateNodeInterfaces(program *Program) error {
 					return fmt.Errorf("function %s block %d is nil", fn.Symbol, blockIdx)
 				}
 				for j, inst := range block.Insts {
-					if err := validateInstInterfaces(inst); err != nil {
+					if err := validateInstInterfaces(tc, inst); err != nil {
 						return fmt.Errorf("function %s block %s instruction %d: %w", fn.Symbol, block.Name, j, err)
 					}
 				}
-				if err := validateTermInterfaces(block.Term); err != nil {
+				if err := validateTermInterfaces(tc, block.Term); err != nil {
 					return fmt.Errorf("function %s block %s terminator: %w", fn.Symbol, block.Name, err)
 				}
 			}

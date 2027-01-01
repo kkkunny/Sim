@@ -176,3 +176,77 @@ func TestGenerateNeverABICallbackWrapperAndThunkUseVoid(t *testing.T) {
 		}
 	}
 }
+
+// TestGenerateNeverABIFunctionResultsUseVoid 显式覆盖 @export/@import 返回 Never 的
+// 防御性 codegen 路径：虽然 ABI 策略拒绝 Never，后端仍必须生成 void 签名与 void 调用。
+func TestGenerateNeverABIFunctionResultsUseVoid(t *testing.T) {
+	tctx := types.NewContext()
+	if abi.IsReturnType(tctx, types.NeverType) {
+		t.Fatal("ABI policy must reject Never return type")
+	}
+	exportSym := symbol.Key{Name: "never_export"}
+	exported := &lir.Function{
+		Symbol:       exportSym,
+		Name:         "never_export",
+		ExportSymbol: "sim_never_export",
+		Result:       types.NeverType,
+		Blocks:       []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	importSym := symbol.Key{Name: "never_import"}
+	imported := &lir.Function{
+		Symbol:       importSym,
+		Name:         "never_import",
+		External:     true,
+		ImportSymbol: "c_never_import",
+		Result:       types.NeverType,
+	}
+	mainSym := symbol.Key{Name: "main"}
+	mainFn := &lir.Function{
+		Symbol: mainSym,
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{
+			ID:   0,
+			Name: "entry",
+			Insts: []lir.Inst{
+				&lir.Call{Pos: reader.Position{}, Callee: exportSym, Result: types.NeverType},
+				&lir.Call{Pos: reader.Position{}, Callee: importSym, Result: types.NeverType},
+			},
+			Term: &lir.Return{},
+		}},
+	}
+	program := &lir.Program{
+		Types:    tctx,
+		Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{exported, imported, mainFn}}},
+		Main:     mainFn,
+	}
+	if err := lir.Verify(program); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "never-abi-results")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, want := range []string{
+		"@sim_never_export",
+		"declare void @c_never_import",
+		"call void @sim_never_export",
+		"call void @c_never_import",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("module missing %q:\n%s", want, text)
+		}
+	}
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "define ") && strings.Contains(trimmed, "@sim_never_export") {
+			if !strings.Contains(trimmed, " void ") {
+				t.Fatalf("Never-returning @export must use void:\n%s", text)
+			}
+		}
+	}
+}

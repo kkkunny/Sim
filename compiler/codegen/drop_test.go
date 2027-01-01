@@ -280,3 +280,70 @@ fn main() {
 		t.Fatalf("module materialized nested per-element bool mask type(s) %v", found)
 	}
 }
+
+func TestGenerateEnumAndConstGenericCopyDropMasksStayCompact(t *testing.T) {
+	program := frontendProgram(t, `let mut DROPS: i32 = 0
+
+type Nested<const N: usize> struct {
+    arr: [N]i32,
+    pair: (i32, i32),
+}
+
+impl Copy for Nested::<32> {}
+
+type Choice enum {
+    Empty,
+    Some: Nested::<32>,
+}
+
+impl Copy for Choice {}
+
+type Holder struct {
+    mut choice: Choice,
+}
+
+impl Drop for Holder {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+fn make(v: i32) -> () -> i32 {
+    let mut arr: [32]i32
+    let c = Choice::Some(Nested { arr: arr, pair: (v, v + 1) })
+    return fn() -> i32 {
+        return match c {
+            Choice::Empty => 0,
+            Choice::Some(n) => n.arr[31] + n.pair[0] + n.pair[1],
+        }
+    }
+}
+
+fn main() {
+    let mut arr: [32]i32
+    let mut h = Holder { choice: Choice::Some(Nested { arr: arr, pair: (1, 2) }) }
+    let w = h
+    let f = make(3)
+    let a: i32 = f()
+    let m = w.choice
+    let b: i32 = match m {
+        Choice::Empty => 0,
+        Choice::Some(n) => n.arr[0] + n.pair[0] + n.pair[1],
+    }
+    let seen: i32 = a + b
+    let _ = seen
+    h.choice = Choice::Some(Nested { arr: arr, pair: (4, 5) })
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "enum-const-masks")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if found := largeBoolArrayTypes(module.String()); len(found) > 0 {
+		t.Fatalf("module materialized per-element bool mask type(s) %v", found)
+	}
+}
