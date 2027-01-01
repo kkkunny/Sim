@@ -33,7 +33,9 @@ go run ./cmd/sim <stage> <file.sim>
 
 CLI path validation runs before creating a session: a missing path, a directory
 passed to `lex`/`parse`, or a file without the `.sim` extension is a usage error
-(exit 2) and never falls back to loading a sibling package. Warning-only
+(exit 2) and never falls back to loading a sibling package. Resolved file inputs
+and project roots are absolute, so diagnostics for the same file use the same
+path in every stage and in both text and JSON output. Warning-only
 diagnostics are still rendered (text or `--error-format=json`) and exit 0; errors
 exit 1. `debug` propagates the child's exit status and maps signal termination
 to `128+signal` instead of `-1`/255.
@@ -264,7 +266,8 @@ with LLVM 23 installed.
 - Every feature directory must contain a positive `ok_*.sim`, a negative
   `err_*.sim`, and a boundary `ok_edge_*.sim` or `err_edge_*.sim`. File names
   must distinguish the exact rule or case being tested.
-- Every `.sim` test starts with `// 测试内容：...` and `// 期望：...` comments
+- Every standalone `.sim` test file (not the raw fixture files under
+  `testdata/`) starts with `// 测试内容：...` and `// 期望：...` comments
   explaining what it checks, followed by `//@` directives:
   - `//@ run` — compilation must succeed and the executable must exit 0.
   - `//@ output <Go string literal>` — with `//@ run` (including project
@@ -288,20 +291,29 @@ with LLVM 23 installed.
   - `//@ project <dir>` — compile the project fixture directory `<dir>`
     (relative to the test file, usually `testdata/...`); all `.sim` files in
     the fixture root form the main package and subdirectories are packages.
-    Expected diagnostic markers `⟦...⟧` go in the
-    fixture `.sim` files. The manifest itself contains only header comments
-    and directives.
-  - Wrap every expected diagnostic range in `⟦...⟧` markers; the runner strips
-    them before compilation and checks the exact source span. Use `⟦⟧` for a
-    zero-width position such as EOF.
+    Expected diagnostic markers `⟦...⟧` go in the fixture `.sim` files, one
+    marker per expected diagnostic. The manifest itself contains only header
+    comments and directives and must not contain markers after its header.
+  - `⟦...⟧` span markers are stripped before compilation and checked against
+    the exact expected diagnostic ranges; use `⟦⟧` for a zero-width position
+    such as EOF. In standalone `.sim` test files, only markers after the test
+    header are recognized: markers inside header comments (`// 测试内容：...`,
+    `// 期望：...`) or `//@` directives are literal and neither stripped nor
+    counted. `ok_*`/`//@ run`/`//@ trap` tests must contain no recognized
+    markers, and `err_*` tests need exactly one marker per `//@ error`
+    directive. Project fixture `.sim` files are plain source without test
+    headers, so the runner recognizes and strips markers anywhere in each
+    fixture file (including comment lines); `ok_*`/run/trap project fixtures
+    must contain no markers at all. Keep literal `⟦`/`⟧` out of fixture source.
   - Executed tests run in their own process group and are killed as a group
     after a 10 second timeout, with `WaitDelay` bounding pipe close so
     descendants cannot keep the runner blocked.
-- `tests/runner_test.go` auto-discovers `.sim` files and enforces headers,
-  filename prefixes, directive/prefix agreement, and per-directory positive,
-  negative, and boundary coverage. Extend the runner when a new runtime
-  behavior (e.g. traps or compile flags) needs a new directive; do not add
-  undocumented directives.
+- The `tests/` runner harness (`runner_test.go`, `harness_test.go`,
+  `runner_unit_test.go`, `process_test.go`) auto-discovers `.sim` files and
+  enforces headers, filename prefixes, directive/prefix agreement, and
+  per-directory positive, negative, and boundary coverage. Extend the runner
+  when a new runtime behavior (e.g. traps or compile flags) needs a new
+  directive; do not add undocumented directives.
 - A feature is not complete (do not tick its TODO item) until its positive,
   negative, and boundary tests are committed and passing. Fixing a bug starts
   with a minimal `.sim` regression test.

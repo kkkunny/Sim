@@ -319,6 +319,65 @@ func TestRunJSONDiagnostics(t *testing.T) {
 	}
 }
 
+func TestRunRelativeFilePathDiagnosticsUseAbsolutePath(t *testing.T) {
+	cases := []struct {
+		name   string
+		stage  string
+		source string
+	}{
+		{name: "lex", stage: "lex", source: "fn main() { # }\n"},
+		{name: "parse", stage: "parse", source: "fn main() { # }\n"},
+		{name: "analyze", stage: "analyze", source: "fn main() {\n    let x: i32 = true\n}\n"},
+	}
+	for _, tc := range cases {
+		for _, format := range []string{"text", "json"} {
+			t.Run(tc.name+"_"+format, func(t *testing.T) {
+				dir := t.TempDir()
+				absPath := writeSim(t, dir, "relative.sim", tc.source)
+				t.Chdir(dir)
+
+				args := []string{tc.stage, "relative.sim"}
+				if format == "json" {
+					args = append([]string{"--error-format=json"}, args...)
+				}
+				code, _, stderr := runCLI(t, args...)
+				if code != exitFailure {
+					t.Fatalf("%s %s exit = %d, want %d\nstderr:\n%s", tc.stage, format, code, exitFailure, stderr)
+				}
+				if format == "text" {
+					if !strings.HasPrefix(stderr, absPath+":") {
+						t.Fatalf("text diagnostic path should be absolute %q:\n%s", absPath, stderr)
+					}
+					if strings.HasPrefix(stderr, "relative.sim:") || strings.Contains(stderr, "\nrelative.sim:") {
+						t.Fatalf("text diagnostic leaked relative path:\n%s", stderr)
+					}
+					return
+				}
+				lines := strings.Split(strings.TrimSpace(stderr), "\n")
+				if len(lines) == 0 || lines[0] == "" {
+					t.Fatalf("expected JSON diagnostics, got %q", stderr)
+				}
+				for i, line := range lines {
+					var decoded map[string]any
+					if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+						t.Fatalf("diagnostic %d is not JSON: %v\n%s", i, err, line)
+					}
+					if decoded["path"] != absPath {
+						t.Fatalf("diagnostic %d path = %v, want %s", i, decoded["path"], absPath)
+					}
+					labels, _ := decoded["labels"].([]any)
+					for j, rawLabel := range labels {
+						label := rawLabel.(map[string]any)
+						if label["path"] != absPath {
+							t.Fatalf("diagnostic %d label %d path = %v, want %s", i, j, label["path"], absPath)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestPrintDiagnosticsRendersWarningsAndExitZero(t *testing.T) {
 	src := reader.New("warn.sim", []byte("fn main() {}\n"))
 	reporter := report.NewReporter()

@@ -255,8 +255,9 @@ type stageInput struct {
 }
 
 // resolveInput validates the requested path before any session or loader is created:
-// a regular .sim file keeps its directory as project root, while a directory selects
-// project mode for the stages that support it.
+// a regular .sim file keeps its absolute path and its directory as project root,
+// while a directory selects project mode for the stages that support it. Normalizing
+// the file path keeps diagnostics identical across lex/parse and analyze/compile.
 func resolveInput(path string, allowDir bool) (stageInput, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -285,7 +286,7 @@ func resolveInput(path string, allowDir bool) (stageInput, error) {
 	if err != nil {
 		return stageInput{}, fmt.Errorf("resolve source path %s: %v", path, err)
 	}
-	return stageInput{filePath: path, projectRoot: filepath.Dir(abs)}, nil
+	return stageInput{filePath: abs, projectRoot: filepath.Dir(abs)}, nil
 }
 
 func (c *cli) readSource(path string) (*reader.Source, error) {
