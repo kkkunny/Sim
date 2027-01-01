@@ -1,0 +1,4 @@
+@repr(c)
+pub type P struct {
+    pub x: i32,
+}

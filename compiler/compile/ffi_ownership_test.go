@@ -13,6 +13,98 @@ import (
 	"github.com/kkkunny/Sim/compiler/lower"
 )
 
+func TestCompileCLinkABINestedDropCallbackOwnership(t *testing.T) {
+	linker, err := compile.LookupLinker()
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	program := compileSource(t, `let mut DROPS: i32 = 0
+
+@repr(c)
+type Inner struct {
+    pub x: i64,
+}
+
+impl Drop for Inner {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+@repr(c)
+type Outer struct {
+    pub inner: Inner,
+}
+
+@export(sim_apply_outer)
+fn apply_outer(cb: (Outer) -> i64, o: Outer) -> i64 {
+    return cb(o)
+}
+
+@import(c_call_apply_outer)
+fn c_call_apply_outer() -> i64
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let r: i64 = c_call_apply_outer()
+    check(r == 9 && DROPS == 1)
+    {}
+}`)
+	backend, err := compile.NewBackend(config.Options{})
+	if err != nil {
+		t.Fatalf("NewBackend: %v", err)
+	}
+	defer backend.Close()
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	lirProgram, err := lower.Lower(program)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	module, err := backend.Generate(ctx, lirProgram)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	defer module.Close()
+	simObj := filepath.Join(dir, "sim.o")
+	if err := backend.EmitObject(ctx, module, simObj); err != nil {
+		t.Fatalf("EmitObject: %v", err)
+	}
+	cPath := filepath.Join(dir, "nested.c")
+	cSource := `struct Inner { long x; };
+struct Outer { struct Inner inner; };
+extern long sim_apply_outer(long (*cb)(struct Outer), struct Outer o);
+static long c_outer_cb(struct Outer o) { return o.inner.x; }
+long c_call_apply_outer(void) {
+    struct Outer o = {{9}};
+    return sim_apply_outer(c_outer_cb, o);
+}
+`
+	if err := os.WriteFile(cPath, []byte(cSource), 0o644); err != nil {
+		t.Fatalf("write C helper: %v", err)
+	}
+	cObj := filepath.Join(dir, "nested.o")
+	if out, err := exec.Command(linker, "-c", cPath, "-o", cObj).CombinedOutput(); err != nil {
+		t.Fatalf("compile C helper: %v\n%s", err, out)
+	}
+	exe := filepath.Join(dir, "nested.out")
+	if out, err := exec.Command(linker, simObj, cObj, "-o", exe).CombinedOutput(); err != nil {
+		t.Fatalf("link nested executable: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(exe).CombinedOutput(); err != nil {
+		t.Fatalf("run nested executable: %v\n%s", err, out)
+	}
+}
+
 func TestCompileCLinkABIReprCStructDropOwnership(t *testing.T) {
 	linker, err := compile.LookupLinker()
 	if err != nil {

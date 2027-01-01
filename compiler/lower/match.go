@@ -92,9 +92,16 @@ func (f *funcLowerer) clearMatchSource(src *matchSource) {
 	}
 }
 
+type residualDrop struct {
+	place lir.Place
+	typ   types.Type
+	pos   reader.Position
+}
+
 type matchCommit struct {
-	bindings []*hir.Local
-	clears   []*matchSource
+	bindings  []*hir.Local
+	clears    []*matchSource
+	residuals []residualDrop
 }
 
 func (c *matchCommit) addBinding(local *hir.Local) {
@@ -119,6 +126,54 @@ func (f *funcLowerer) commitMatchArm(commit *matchCommit) {
 	}
 	for _, src := range commit.clears {
 		f.clearMatchSource(src)
+	}
+	for _, residual := range commit.residuals {
+		if f.terminated {
+			return
+		}
+		if residual.typ == nil || f.l.tctx.IsCopy(residual.typ) || !f.l.needsDrop(residual.typ) {
+			continue
+		}
+		f.emitDropGlueCall(residual.typ, residual.place, residual.pos)
+	}
+}
+
+// appendResidualDrops 收集已整体清除容器 Drop 状态后仍需析构的未绑定子值。
+// 绑定模式把值移入局部量，不在此处处理；通配/字面量等未移动子值整体析构。
+func (f *funcLowerer) appendResidualDrops(out *[]residualDrop, pattern hir.Pattern, typ types.Type, place lir.Place, pos reader.Position) {
+	if pattern == nil || typ == nil || f.l.tctx.IsCopy(typ) || !f.l.needsDrop(typ) {
+		return
+	}
+	if !f.patternMovesValue(pattern, typ) {
+		*out = append(*out, residualDrop{place: place, typ: typ, pos: pos})
+		return
+	}
+	switch p := pattern.(type) {
+	case *hir.BindingPattern:
+		return
+	case *hir.TuplePattern:
+		tuple, ok := typ.(*types.Tuple)
+		if !ok {
+			return
+		}
+		for i, elem := range p.Elems {
+			if i >= len(tuple.Elems) {
+				continue
+			}
+			child := place.With(lir.Projection{Kind: lir.ProjTuple, Index: uint64(i)})
+			f.appendResidualDrops(out, elem, tuple.Elems[i], child, pos)
+		}
+	case *hir.VariantPattern:
+		_, en, ok := types.AsEnum(p.EnumType)
+		if !ok || p.VariantIndex < 0 || p.VariantIndex >= len(en.Variants) {
+			return
+		}
+		variant := en.Variants[p.VariantIndex]
+		if variant.Type == nil || p.Payload == nil {
+			return
+		}
+		child := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: uint64(p.VariantIndex)})
+		f.appendResidualDrops(out, p.Payload, variant.Type, child, pos)
 	}
 }
 
@@ -331,12 +386,15 @@ func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ typ
 			if p.Payload == nil {
 				f.fail("variant pattern %s is missing payload", variant.Name)
 			}
+			childPlace := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: 0})
 			childSource := source
 			if f.patternMovesValue(p.Payload, variant.Type) {
 				commit.addClear(source)
+				if source == nil || !source.cleared {
+					f.appendResidualDrops(&commit.residuals, p.Payload, variant.Type, childPlace, pos)
+				}
 				childSource = source.clearedCopy()
 			}
-			childPlace := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: 0})
 			f.matchPattern(p.Payload, childPlace, variant.Type, childSource, commit, fail, success, pos)
 			return
 		}
@@ -357,12 +415,15 @@ func (f *funcLowerer) matchPattern(pattern hir.Pattern, place lir.Place, typ typ
 		if p.Payload == nil {
 			f.fail("variant pattern %s is missing payload", variant.Name)
 		}
+		childPlace := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: uint64(p.VariantIndex)})
 		childSource := source
 		if f.patternMovesValue(p.Payload, variant.Type) {
 			commit.addClear(source)
+			if source == nil || !source.cleared {
+				f.appendResidualDrops(&commit.residuals, p.Payload, variant.Type, childPlace, pos)
+			}
 			childSource = source.clearedCopy()
 		}
-		childPlace := place.With(lir.Projection{Kind: lir.ProjVariantPayload, Index: uint64(p.VariantIndex)})
 		f.matchPattern(p.Payload, childPlace, variant.Type, childSource, commit, fail, success, pos)
 	default:
 		f.fail("unsupported pattern %T", pattern)

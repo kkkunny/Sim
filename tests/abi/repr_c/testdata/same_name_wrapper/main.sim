@@ -1,0 +1,27 @@
+fn cb_a(p: a::P) -> i64 {
+    return p.x as i64
+}
+
+fn cb_b(p: b::P) -> i64 {
+    return p.x + p.y
+}
+
+@export(sim_apply_both)
+fn apply_both(ca: (a::P) -> i64, cb: (b::P) -> i64, pa: a::P, pb: b::P) -> i64 {
+    return ca(pa) + cb(pb)
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let r: i64 = apply_both(cb_a, cb_b, a::P { x: 3 }, b::P { x: 4, y: 5 })
+    check(r == 12)
+    {}
+}

@@ -160,6 +160,13 @@ func (f *funcLowerer) popScope() {
 	f.scopes = f.scopes[:len(f.scopes)-1]
 }
 
+func (f *funcLowerer) popTempScope() {
+	if !f.terminated {
+		f.emitScopeDrops(f.currentScope())
+	}
+	f.popScope()
+}
+
 func (f *funcLowerer) addLocalToScope(local *hir.Local) {
 	f.currentScope().locals = append(f.currentScope().locals, local)
 }
@@ -271,20 +278,32 @@ func (f *funcLowerer) lowerStmt(stmt hir.Stmt) {
 	case *hir.BlockStmt:
 		f.lowerBlock(s.Block, true, false)
 	case *hir.LetStmt:
+		f.pushScope()
 		op, has := f.lowerExpr(s.Init)
 		if f.terminated {
+			f.popScope()
 			return
 		}
 		if !has {
+			f.popScope()
 			f.fail("local %s initializer has no value", s.Local.Name)
 		}
 		if s.Local == nil {
+			f.popScope()
 			f.fail("let statement without local")
 		}
+		// 完整初始化表达式产生的临时所有者在语句结束时释放，结果值随后移入新局部量。
+		f.popTempScope()
 		f.newHIRLocal(s.Local, s.Local.Type, op, s.Pos)
 	case *hir.DiscardStmt:
+		f.pushScope()
 		op, has := f.lowerExpr(s.Value)
-		if f.terminated || !has {
+		if f.terminated {
+			f.popScope()
+			return
+		}
+		f.popTempScope()
+		if !has {
 			return
 		}
 		typ := s.Type
@@ -293,8 +312,14 @@ func (f *funcLowerer) lowerStmt(stmt hir.Stmt) {
 		}
 		f.discardOperand(op, typ, s.Pos)
 	case *hir.ExprStmt:
+		f.pushScope()
 		op, has := f.lowerExpr(s.Value)
-		if f.terminated || !has {
+		if f.terminated {
+			f.popScope()
+			return
+		}
+		f.popTempScope()
+		if !has {
 			return
 		}
 		typ := s.Type

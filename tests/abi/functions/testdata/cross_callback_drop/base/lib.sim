@@ -1,0 +1,12 @@
+pub let mut DROPS: i32 = 0
+
+@repr(c)
+pub type Payload struct {
+    pub x: i64,
+}
+
+impl Drop for Payload {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}

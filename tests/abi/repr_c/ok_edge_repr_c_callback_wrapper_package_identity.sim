@@ -1,0 +1,4 @@
+// 测试内容：两个包的同名 @repr(c) 类型作为回调参数时生成各自独立的 ABI 包装层（缓存按包路径区分）
+// 期望：编译并运行成功
+//@ project testdata/same_name_wrapper
+//@ run

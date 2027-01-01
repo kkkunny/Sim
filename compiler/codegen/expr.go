@@ -168,7 +168,11 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		}
 		size := g.layout.StoreSizeOfType(elemType)
 		sizeValue := g.ctx.ConstInt(g.ctx.Int(64), size)
-		alloc := g.builder.Call[llvm.PtrT](g.shared.runtime.Alloc(), []llvm.AnyValue{sizeValue.Dyn()}, "heap.alloc")
+		allocFn, err := g.shared.runtime.AllocChecked()
+		if err != nil {
+			return value{}, err
+		}
+		alloc := g.builder.Call[llvm.PtrT](allocFn, []llvm.AnyValue{sizeValue.Dyn()}, "heap.alloc")
 		g.builder.Store(v, alloc.Value)
 		return alloc.Value.Dyn(), nil
 	case *lir.StringEqual:

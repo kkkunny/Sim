@@ -1,0 +1,3 @@
+pub fn callback(p: base::Payload) -> i64 {
+    return p.x
+}

@@ -820,6 +820,122 @@ func TestPlaceTypeFollowsProjections(t *testing.T) {
 	}
 }
 
+func TestVerifyDropGlues(t *testing.T) {
+	newProgram := func(result types.Type, params []types.Type) (*lir.Program, *lir.Function) {
+		tctx := types.NewContext()
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		locals := make([]lir.Local, len(params))
+		paramIDs := make([]lir.LocalID, len(params))
+		for i, param := range params {
+			locals[i] = lir.Local{ID: lir.LocalID(i), Name: "p", Type: param}
+			paramIDs[i] = lir.LocalID(i)
+		}
+		glueFn := &lir.Function{
+			Symbol: symbol.Key{Name: "$glue"},
+			Result: result,
+			Locals: locals,
+			Params: paramIDs,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		program := &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{mainFn, glueFn}}},
+			Main:     mainFn,
+			DropGlues: map[string]symbol.Key{
+				types.Key(types.I32): glueFn.Symbol,
+			},
+		}
+		return program, glueFn
+	}
+
+	program, _ := newProgram(types.UnitType, []types.Type{&types.Ptr{Elem: types.I32}})
+	if err := lir.Verify(program); err != nil {
+		t.Fatalf("Verify valid drop glue: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		result types.Type
+		params []types.Type
+		mutate func(*lir.Program)
+		want   string
+	}{
+		{
+			name:   "missing function",
+			result: types.UnitType,
+			params: []types.Type{&types.Ptr{Elem: types.I32}},
+			mutate: func(p *lir.Program) { p.DropGlues[types.Key(types.I32)] = symbol.Key{Name: "missing"} },
+			want:   "missing function",
+		},
+		{
+			name:   "non-unit result",
+			result: types.I32,
+			params: []types.Type{&types.Ptr{Elem: types.I32}},
+			want:   "must return unit",
+		},
+		{
+			name:   "no parameter",
+			result: types.UnitType,
+			params: nil,
+			want:   "exactly one parameter",
+		},
+		{
+			name:   "two parameters",
+			result: types.UnitType,
+			params: []types.Type{&types.Ptr{Elem: types.I32}, &types.Ptr{Elem: types.I32}},
+			want:   "exactly one parameter",
+		},
+		{
+			name:   "non-pointer parameter",
+			result: types.UnitType,
+			params: []types.Type{types.I32},
+			want:   "typed pointer",
+		},
+		{
+			name:   "pointer element mismatch",
+			result: types.UnitType,
+			params: []types.Type{&types.Ptr{Elem: types.BoolType}},
+			want:   "does not match",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program, _ := newProgram(tc.result, tc.params)
+			if tc.mutate != nil {
+				tc.mutate(program)
+			}
+			err := lir.Verify(program)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Verify error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifyRejectsEmptyDropGlueKey(t *testing.T) {
+	mainFn := &lir.Function{
+		Symbol: symbol.Key{Name: "main"},
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	program := &lir.Program{
+		Types:    types.NewContext(),
+		Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{mainFn}}},
+		Main:     mainFn,
+		DropGlues: map[string]symbol.Key{
+			"": symbol.Key{Name: "$glue"},
+		},
+	}
+	err := lir.Verify(program)
+	if err == nil || !strings.Contains(err.Error(), "empty type key") {
+		t.Fatalf("Verify error = %v, want empty type key error", err)
+	}
+}
+
 func TestVerifyAcceptsSupportedPointerCasts(t *testing.T) {
 	tctx := types.NewContext()
 	nominal := tctx.Nominal(types.NominalKey{PackagePath: "main", Name: "Wrap"})

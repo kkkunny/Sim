@@ -1,0 +1,4 @@
+// 测试内容：跨包传递 A 包回调给 B 包 @export 函数并携带 Drop 按值参数时，恰好析构一次（不重复 Drop）
+// 期望：编译并运行成功
+//@ project testdata/cross_callback_drop
+//@ run

@@ -1,0 +1,29 @@
+// 测试内容：边界：空 str 的拼接、比较、克隆与析构不向 memcpy/memcmp/free 传递空指针
+// 期望：编译并运行成功
+//@ run
+fn empty() -> str {
+    return ""
+}
+
+fn main() {
+    let c1: str = empty() + empty()
+    let ok1: bool = c1 == ""
+    let c2: str = empty() + "ab"
+    let ok2: bool = c2 == "ab"
+    let c3: str = "ab" + empty()
+    let ok3: bool = c3 == "ab"
+    let cl: str = empty().clone()
+    let ok4: bool = cl == ""
+    let ok5: bool = empty() < "x"
+    let ok6: bool = !("x" < empty())
+    let ok7: bool = empty() <= empty()
+    let ok8: bool = empty() != "x"
+    let ok9: bool = "".len() == 0 && c1.len() == 0 && c2.len() == 2
+    if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+    {}
+}

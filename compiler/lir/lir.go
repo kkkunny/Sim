@@ -62,6 +62,10 @@ type Program struct {
 	// DropGlues 按类型键登记可供后端 ABI 适配层调用的析构胶水函数。
 	DropGlues map[string]symbol.Key
 
+	// DropTypes 记录 lowering 判定需要析构清理的类型键，用于后端在 DropGlues
+	// 缺少对应条目时报告内部错误，而不是静默跳过清理。
+	DropTypes map[string]bool
+
 	globalIndex map[symbol.Key]*Global
 }
 
@@ -72,6 +76,14 @@ func (p *Program) DropGlue(t types.Type) (symbol.Key, bool) {
 	}
 	key, ok := p.DropGlues[types.Key(t)]
 	return key, ok
+}
+
+// RequiresDrop 报告 lowering 是否判定该类型需要析构清理。
+func (p *Program) RequiresDrop(t types.Type) bool {
+	if p == nil || t == nil || p.DropTypes == nil {
+		return false
+	}
+	return p.DropTypes[types.Key(t)]
 }
 
 func (p *Program) Functions() []*Function {

@@ -1,0 +1,14 @@
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let r: i64 = api::apply(cb::callback, base::Payload { x: 7 })
+    check(r == 7 && base::DROPS == 1)
+    {}
+}

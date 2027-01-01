@@ -1,0 +1,44 @@
+// 测试内容：嵌套 Drop 类型作为 @export 回调参数按值传递时，外层析构胶水完整释放内层字段且恰好一次
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+@repr(c)
+type Inner struct {
+    pub x: i64,
+}
+
+impl Drop for Inner {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+@repr(c)
+type Outer struct {
+    pub inner: Inner,
+}
+
+@export(sim_apply_outer)
+fn apply_outer(cb: (Outer) -> i64, o: Outer) -> i64 {
+    return cb(o)
+}
+
+fn local_cb(o: Outer) -> i64 {
+    return o.inner.x
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let r: i64 = apply_outer(local_cb, Outer { inner: Inner { x: 5 } })
+    check(r == 5 && DROPS == 1)
+    {}
+}

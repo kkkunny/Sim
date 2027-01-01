@@ -32,6 +32,10 @@ func (g *functionGenerator) evalStringDrop(r *lir.StringDrop) error {
 	if err != nil {
 		return err
 	}
+	freeFn, err := g.shared.runtime.FreeChecked()
+	if err != nil {
+		return err
+	}
 	ptr, err := g.placeAddress(r.Place)
 	if err != nil {
 		return err
@@ -50,14 +54,18 @@ func (g *functionGenerator) evalStringDrop(r *lir.StringDrop) error {
 	endBlock := g.fn.NewBlock("str.drop.end")
 	g.builder.CondBr(unowned, endBlock, freeBlock)
 	g.builder.MoveToEnd(freeBlock)
+	g.builder.Store(g.ctx.ConstInt(i8, 0), ownedAddr)
 	ptrAddr := g.builder.GEP(strType, ptr, []llvm.ValueRef[llvm.IntT]{zero32, zero32}, "str.ptr.addr")
 	ptrDyn := g.builder.Load[llvm.DynT](ptrAddr, g.ctx.Ptr(0).DynType(), "str.ptr").Value
 	data, err := ptrDyn.As[llvm.PtrT]()
 	if err != nil {
 		return err
 	}
-	g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{data.Dyn()}, "")
-	g.builder.Store(g.ctx.ConstInt(i8, 0), ownedAddr)
+	dataNull := g.builder.IsNull(data, "str.ptr.null")
+	freePtrBlock := g.fn.NewBlock("str.drop.free.ptr")
+	g.builder.CondBr(dataNull, endBlock, freePtrBlock)
+	g.builder.MoveToEnd(freePtrBlock)
+	g.builder.Call[llvm.VoidT](freeFn, []llvm.AnyValue{data.Dyn()}, "")
 	g.builder.Br(endBlock)
 	g.builder.MoveToEnd(endBlock)
 	return nil
@@ -65,6 +73,10 @@ func (g *functionGenerator) evalStringDrop(r *lir.StringDrop) error {
 
 // releaseOwnedStringValue 释放按值持有的 owned str 存储；owned 标志为 0 时保持视图不变。
 func (g *functionGenerator) releaseOwnedStringValue(v value, name string) error {
+	freeFn, err := g.shared.runtime.FreeChecked()
+	if err != nil {
+		return err
+	}
 	ownedDyn := g.builder.ExtractValue[llvm.DynT](v, []uint32{2}, name+".owned")
 	owned, err := ownedDyn.As[llvm.IntT]()
 	if err != nil {
@@ -81,7 +93,11 @@ func (g *functionGenerator) releaseOwnedStringValue(v value, name string) error 
 	if err != nil {
 		return err
 	}
-	g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{ptr.Dyn()}, "")
+	ptrNull := g.builder.IsNull(ptr, name+".ptr.null")
+	freePtrBlock := g.fn.NewBlock(name + ".free.ptr")
+	g.builder.CondBr(ptrNull, endBlock, freePtrBlock)
+	g.builder.MoveToEnd(freePtrBlock)
+	g.builder.Call[llvm.VoidT](freeFn, []llvm.AnyValue{ptr.Dyn()}, "")
 	g.builder.Br(endBlock)
 	g.builder.MoveToEnd(endBlock)
 	return nil
@@ -101,10 +117,14 @@ func (g *functionGenerator) loadStringRef(v value) (llvm.Value[llvm.PtrT], llvm.
 	return g.stringParts(loaded.Value)
 }
 
-func (g *functionGenerator) allocBytes(n llvm.Value[llvm.IntT]) llvm.Value[llvm.PtrT] {
+func (g *functionGenerator) allocBytes(n llvm.Value[llvm.IntT]) (llvm.Value[llvm.PtrT], error) {
+	allocFn, err := g.shared.runtime.AllocChecked()
+	if err != nil {
+		return llvm.Value[llvm.PtrT]{}, err
+	}
 	i64 := g.ctx.Int(64)
 	size := g.builder.Add(n, g.ctx.ConstInt(i64, 1), "str.size")
-	return g.builder.Call[llvm.PtrT](g.shared.runtime.Alloc(), []llvm.AnyValue{size.Dyn()}, "str.alloc").Value
+	return g.builder.Call[llvm.PtrT](allocFn, []llvm.AnyValue{size.Dyn()}, "str.alloc").Value, nil
 }
 
 func (g *functionGenerator) storeNul(ptr llvm.Value[llvm.PtrT], idx llvm.Value[llvm.IntT]) {
@@ -126,7 +146,10 @@ func (g *functionGenerator) evalStringLen(r *lir.StringLen) (value, error) {
 }
 
 func (g *functionGenerator) cloneStringView(srcPtr llvm.Value[llvm.PtrT], length llvm.Value[llvm.IntT]) (value, error) {
-	dst := g.allocBytes(length)
+	dst, err := g.allocBytes(length)
+	if err != nil {
+		return value{}, err
+	}
 	i64 := g.ctx.Int(64)
 	empty := g.builder.ICmp(llvm.IntEQ, length, g.ctx.ConstInt(i64, 0), "")
 	safeSrc := g.builder.Select[llvm.PtrT](empty, dst, srcPtr, "")
@@ -165,24 +188,27 @@ func (g *functionGenerator) evalStringConcat(r *lir.StringConcat) (value, error)
 		return value{}, err
 	}
 	total := g.builder.Add(leftLen, rightLen, "str.total")
-	dst := g.allocBytes(total)
-	g.builder.MemCpy(dst, 1, leftPtr, 1, leftLen)
+	dst, err := g.allocBytes(total)
+	if err != nil {
+		return value{}, err
+	}
+	i64 := g.ctx.Int(64)
 	i8 := g.ctx.Int(8)
+	leftEmpty := g.builder.ICmp(llvm.IntEQ, leftLen, g.ctx.ConstInt(i64, 0), "")
+	safeLeft := g.builder.Select[llvm.PtrT](leftEmpty, dst, leftPtr, "")
+	g.builder.MemCpy(dst, 1, safeLeft, 1, leftLen)
 	second := g.builder.GEP(i8, dst, []llvm.ValueRef[llvm.IntT]{leftLen}, "str.second")
-	g.builder.MemCpy(second, 1, rightPtr, 1, rightLen)
+	rightEmpty := g.builder.ICmp(llvm.IntEQ, rightLen, g.ctx.ConstInt(i64, 0), "")
+	safeRight := g.builder.Select[llvm.PtrT](rightEmpty, second, rightPtr, "")
+	g.builder.MemCpy(second, 1, safeRight, 1, rightLen)
 	g.storeNul(dst, total)
 	return g.makeString(dst, total)
 }
 
-func (g *functionGenerator) memcmpFunction() ir.Function {
-	if fn, ok := g.module.GetFunction("memcmp"); ok {
-		return fn
-	}
+func (g *functionGenerator) memcmpFunction() (ir.Function, error) {
 	ptr := g.ctx.Ptr(0)
 	i64 := g.ctx.Int(64)
-	fn := g.module.NewFunction("memcmp", g.ctx.Fn(g.ctx.Int(32), []llvm.AnyType{ptr, ptr, i64}, false))
-	fn.SetLinkage(llvm.LinkageExternal)
-	return fn
+	return g.shared.runtime.Declare("memcmp", g.ctx.Int(32), []llvm.AnyType{ptr, ptr, i64}, false)
 }
 
 func (g *functionGenerator) evalStringCompare(r *lir.StringCompare) (value, error) {
@@ -202,22 +228,41 @@ func (g *functionGenerator) evalStringCompare(r *lir.StringCompare) (value, erro
 	if err != nil {
 		return value{}, err
 	}
-	lenLt := g.builder.ICmp(llvm.IntULT, leftLen, rightLen, "")
-	minLen := g.builder.Select(lenLt, leftLen, rightLen, "")
-	call := g.builder.Call[llvm.IntT](g.memcmpFunction(), []llvm.AnyValue{leftPtr.Dyn(), rightPtr.Dyn(), minLen.Dyn()}, "str.memcmp")
-	diff := call.Value
+	memcmpFn, err := g.memcmpFunction()
+	if err != nil {
+		return value{}, err
+	}
 	i32 := g.ctx.Int(32)
+	i64 := g.ctx.Int(64)
+	zero := g.ctx.ConstInt(i32, 0)
+	resultSlot := g.entryAlloca(i32, "str.cmp.result")
+	g.builder.Store(zero, resultSlot)
+	lenLt := g.builder.ICmp(llvm.IntULT, leftLen, rightLen, "")
+	minLen := g.builder.Select[llvm.IntT](lenLt, leftLen, rightLen, "")
+	hasBytes := g.builder.ICmp(llvm.IntNE, minLen, g.ctx.ConstInt(i64, 0), "")
+	compareBlock := g.fn.NewBlock("str.memcmp.do")
+	afterCompare := g.fn.NewBlock("str.memcmp.end")
+	g.builder.CondBr(hasBytes, compareBlock, afterCompare)
+	g.builder.MoveToEnd(compareBlock)
+	call := g.builder.Call[llvm.IntT](memcmpFn, []llvm.AnyValue{leftPtr.Dyn(), rightPtr.Dyn(), minLen.Dyn()}, "str.memcmp")
+	g.builder.Store(call.Value, resultSlot)
+	g.builder.Br(afterCompare)
+	g.builder.MoveToEnd(afterCompare)
+	loadedDiff := g.builder.Load[llvm.DynT](resultSlot.Value, i32.DynType(), "str.cmp.diff").Value
+	diff, err := loadedDiff.As[llvm.IntT]()
+	if err != nil {
+		return value{}, err
+	}
 	negOne := g.ctx.ConstInt(i32, ^uint64(0))
 	one := g.ctx.ConstInt(i32, 1)
-	zero := g.ctx.ConstInt(i32, 0)
 	isZero := g.builder.ICmp(llvm.IntEQ, diff, zero, "")
 	diffLt := g.builder.ICmp(llvm.IntSLT, diff, zero, "")
-	diffSign := g.builder.Select(diffLt, negOne, one, "")
+	diffSign := g.builder.Select[llvm.IntT](diffLt, negOne, one, "")
 	// 内容相同则按长度比较。
 	lenEq := g.builder.ICmp(llvm.IntEQ, leftLen, rightLen, "")
-	lenCmp := g.builder.Select(lenLt, negOne, one, "")
-	lenResult := g.builder.Select(lenEq, zero, lenCmp, "")
-	result := g.builder.Select(isZero, lenResult, diffSign, "")
+	lenCmp := g.builder.Select[llvm.IntT](lenLt, negOne, one, "")
+	lenResult := g.builder.Select[llvm.IntT](lenEq, zero, lenCmp, "")
+	result := g.builder.Select[llvm.IntT](isZero, lenResult, diffSign, "")
 	return result.Dyn(), nil
 }
 
@@ -258,22 +303,20 @@ func (g *functionGenerator) evalStringFromByte(r *lir.StringFromByte) (value, er
 		return value{}, err
 	}
 	i64 := g.ctx.Int(64)
-	dst := g.allocBytes(g.ctx.ConstInt(i64, 1).Value)
+	dst, err := g.allocBytes(g.ctx.ConstInt(i64, 1).Value)
+	if err != nil {
+		return value{}, err
+	}
 	g.builder.Store(byteVal, dst)
 	one := g.ctx.ConstInt(i64, 1).Value
 	g.storeNul(dst, one)
 	return g.makeString(dst, one)
 }
 
-func (g *functionGenerator) snprintfFunction() ir.Function {
-	if fn, ok := g.module.GetFunction("snprintf"); ok {
-		return fn
-	}
+func (g *functionGenerator) snprintfFunction() (ir.Function, error) {
 	ptr := g.ctx.Ptr(0)
 	i64 := g.ctx.Int(64)
-	fn := g.module.NewFunction("snprintf", g.ctx.Fn(g.ctx.Int(32), []llvm.AnyType{ptr, i64, ptr}, true))
-	fn.SetLinkage(llvm.LinkageExternal)
-	return fn
+	return g.shared.runtime.Declare("snprintf", g.ctx.Int(32), []llvm.AnyType{ptr, i64, ptr}, true)
 }
 
 func (g *functionGenerator) cStringConstant(s string) llvm.Value[llvm.PtrT] {
@@ -291,11 +334,18 @@ func (g *functionGenerator) cStringConstant(s string) llvm.Value[llvm.PtrT] {
 }
 
 func (g *functionGenerator) formatToString(format string, arg llvm.AnyValue) (value, error) {
+	snprintfFn, err := g.snprintfFunction()
+	if err != nil {
+		return value{}, err
+	}
 	i64 := g.ctx.Int(64)
-	ptr := g.allocBytes(g.ctx.ConstInt(i64, 64).Value)
+	ptr, err := g.allocBytes(g.ctx.ConstInt(i64, 64).Value)
+	if err != nil {
+		return value{}, err
+	}
 	// allocBytes 多分配 1 字节（为通用字符串结尾），格式缓冲区仍有至少 64 字节。
 	fmtPtr := g.cStringConstant(format)
-	call := g.builder.Call[llvm.IntT](g.snprintfFunction(), []llvm.AnyValue{
+	call := g.builder.Call[llvm.IntT](snprintfFn, []llvm.AnyValue{
 		ptr.Dyn(), g.ctx.ConstInt(i64, 64).Dyn(), fmtPtr.Dyn(), arg,
 	}, "fmt")
 	result := call.Value

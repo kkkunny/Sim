@@ -115,7 +115,11 @@ func (g *functionGenerator) emitInst(inst lir.Inst) error {
 		if err != nil {
 			return err
 		}
-		g.builder.Call[llvm.VoidT](g.shared.runtime.Free(), []llvm.AnyValue{ptr.Dyn()}, "")
+		freeFn, err := g.shared.runtime.FreeChecked()
+		if err != nil {
+			return err
+		}
+		g.builder.Call[llvm.VoidT](freeFn, []llvm.AnyValue{ptr.Dyn()}, "")
 		return nil
 	case *lir.StringDrop:
 		return g.evalStringDrop(i)
@@ -409,11 +413,11 @@ func (g *functionGenerator) asFloat(v value) (llvm.Value[llvm.FloatT], error) {
 }
 
 func (g *functionGenerator) strLiteral(s string) (value, bool, error) {
-	ptrType := g.ctx.Ptr(0)
 	i64 := g.ctx.Int(64)
 	var ptr llvm.Value[llvm.PtrT]
 	if len(s) == 0 {
-		ptr = g.ctx.ConstNull(ptrType)
+		// 空字面量也指向有效非空字节，避免后续底层 C 内存操作收到空指针。
+		ptr = g.cStringConstant("")
 	} else if cached, ok := g.shared.stringLiterals[s]; ok {
 		ptr = cached
 	} else {

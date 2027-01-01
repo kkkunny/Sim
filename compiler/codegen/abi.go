@@ -45,6 +45,8 @@ type abiStructInfo struct {
 	align    uint32
 	memory   bool
 	pieces   []abiStructPiece
+	gpRegs   int
+	sseRegs  int
 }
 
 type abiParamPlan struct {
@@ -129,6 +131,7 @@ func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		var pieceType llvm.AnyType
 		switch state.class {
 		case 1:
+			info.sseRegs++
 			if state.sseDouble {
 				pieceType = ctx.Float(llvm.FloatDouble)
 			} else if state.sseFloats >= 2 {
@@ -137,6 +140,7 @@ func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 				pieceType = ctx.Float(llvm.FloatSingle)
 			}
 		case 2:
+			info.gpRegs++
 			switch {
 			case state.usedEnd <= 1:
 				pieceType = ctx.Int(8)
@@ -148,6 +152,7 @@ func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 				pieceType = ctx.Int(64)
 			}
 		default:
+			info.gpRegs++
 			pieceType = ctx.Int(8)
 		}
 		info.pieces = append(info.pieces, abiStructPiece{llvmType: pieceType})
@@ -224,38 +229,6 @@ func classifyFieldRange(off, size uint64, states []abiPieceState, sse, isDouble 
 
 func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, params []types.Type, result types.Type) (*abiCallPlan, error) {
 	plan := &abiCallPlan{}
-	for _, param := range params {
-		pp := abiParamPlan{typ: param}
-		if info, err := abiStructInfoOf(ctx, layout, tctx, param); err != nil {
-			return nil, err
-		} else if info != nil {
-			pp.structInf = info
-			if info.memory {
-				pp.kind = abiValueStructMem
-				pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
-			} else {
-				pp.kind = abiValueStructReg
-				for _, piece := range info.pieces {
-					pp.llvmTypes = append(pp.llvmTypes, piece.llvmType)
-				}
-			}
-		} else if _, ok := param.(*types.Function); ok {
-			pp.kind = abiValueFunctionPtr
-			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
-		} else if _, ok := param.(types.Str); ok {
-			pp.kind = abiValueStr
-			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}
-		} else {
-			pp.kind = abiValueScalar
-			lt, err := abiLLVMTypeOf(ctx, layout, tctx, param)
-			if err != nil {
-				return nil, err
-			}
-			pp.llvmTypes = []llvm.AnyType{lt}
-		}
-		plan.params = append(plan.params, pp)
-	}
-
 	rp := abiResultPlan{typ: result}
 	if info, err := abiStructInfoOf(ctx, layout, tctx, result); err != nil {
 		return nil, err
@@ -289,6 +262,70 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		rp.llvmType = lt
 	}
 	plan.result = rp
+
+	// x86-64 System V 按参数顺序消耗 GP/SSE 寄存器；多 eightbyte 的寄存器类
+	// struct 必须整体装入寄存器，否则整个参数改走栈（byval），不能在寄存器与
+	// 栈之间拆分，否则与 C 调用方约定不一致。
+	usedGP, usedSSE := 0, 0
+	if plan.sret {
+		usedGP++
+	}
+	for _, param := range params {
+		pp := abiParamPlan{typ: param}
+		registerSlots := func(gp, sse int) {
+			if gp > 0 {
+				usedGP += gp
+				if usedGP > 6 {
+					usedGP = 6
+				}
+			}
+			if sse > 0 {
+				usedSSE += sse
+				if usedSSE > 8 {
+					usedSSE = 8
+				}
+			}
+		}
+		if info, err := abiStructInfoOf(ctx, layout, tctx, param); err != nil {
+			return nil, err
+		} else if info != nil {
+			pp.structInf = info
+			if info.memory {
+				pp.kind = abiValueStructMem
+				pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+			} else if info.gpRegs > 6-usedGP || info.sseRegs > 8-usedSSE {
+				pp.kind = abiValueStructMem
+				pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+			} else {
+				pp.kind = abiValueStructReg
+				for _, piece := range info.pieces {
+					pp.llvmTypes = append(pp.llvmTypes, piece.llvmType)
+				}
+				registerSlots(info.gpRegs, info.sseRegs)
+			}
+		} else if _, ok := param.(*types.Function); ok {
+			pp.kind = abiValueFunctionPtr
+			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+			registerSlots(1, 0)
+		} else if _, ok := param.(types.Str); ok {
+			pp.kind = abiValueStr
+			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}
+			registerSlots(2, 0)
+		} else {
+			pp.kind = abiValueScalar
+			lt, err := abiLLVMTypeOf(ctx, layout, tctx, param)
+			if err != nil {
+				return nil, err
+			}
+			pp.llvmTypes = []llvm.AnyType{lt}
+			if _, ok := param.(types.Float); ok {
+				registerSlots(0, 1)
+			} else {
+				registerSlots(1, 0)
+			}
+		}
+		plan.params = append(plan.params, pp)
+	}
 
 	idx := 0
 	if plan.sret {

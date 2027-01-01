@@ -1,0 +1,60 @@
+// 测试内容：边界：let 初始化、二元表达式、聚合、赋值右值与丢弃/表达式语句中的临时所有者在语句结束时立即 Drop
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Counter struct {
+    mut id: i32,
+}
+
+impl Drop for Counter {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+fn make_counter(id: i32) -> Counter {
+    return Counter { id: id }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+type Pair struct {
+    a: i32,
+    b: i32,
+}
+
+fn main() {
+    let a: i32 = make_counter(1).id
+    check(a == 1 && DROPS == 1)
+
+    let b: i32 = make_counter(2).id + make_counter(3).id
+    check(b == 5 && DROPS == 3)
+
+    let t: (i32, i32) = (make_counter(4).id, make_counter(5).id)
+    check(t[0] == 4 && t[1] == 5 && DROPS == 5)
+
+    let p = Pair { a: make_counter(6).id, b: make_counter(7).id }
+    check(p.a == 6 && p.b == 7 && DROPS == 7)
+
+    let arr: [2]i32 = [make_counter(8).id, make_counter(9).id]
+    check(arr[0] == 8 && arr[1] == 9 && DROPS == 9)
+
+    let mut d: i32 = 0
+    d = make_counter(10).id
+    check(d == 10 && DROPS == 10)
+
+    make_counter(11).id
+    check(DROPS == 11)
+
+    let _ = make_counter(12).id
+    check(DROPS == 12)
+    {}
+}

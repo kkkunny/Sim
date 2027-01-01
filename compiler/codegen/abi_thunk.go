@@ -2,9 +2,11 @@ package codegen
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/mangle"
 	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
@@ -22,11 +24,6 @@ type abiThunkJob struct {
 	plan   *abiCallPlan
 }
 
-type abiThunkInfo struct {
-	fn  ir.Function
-	sig *types.Function
-}
-
 func (s *sharedCodegen) ensureABIThunk(target *lir.Function) (ir.Function, error) {
 	if fn, ok := s.abiThunks[target.Symbol]; ok {
 		return fn, nil
@@ -39,16 +36,17 @@ func (s *sharedCodegen) ensureABIThunk(target *lir.Function) (ir.Function, error
 	if err != nil {
 		return ir.Function{}, err
 	}
-	name := fmt.Sprintf("_sim_abi_thunk_%d", s.abiThunkCounter)
-	s.abiThunkCounter++
+	// Thunk 名称由目标函数稳定符号派生；按包生成模块时使用 linkonce_odr，
+	// 使不同模块为同一目标生成的 thunk 在链接后具有同一地址，供回调所有权检查识别。
+	name := "_sim_abi_thunk_" + strings.TrimPrefix(mangle.FunctionSymbolKey(target.Symbol), "_sim_fn_")
 	fn := s.module.NewFunction(name, s.ctx.Fn(plan.result.llvmType, plan.paramTypes, false))
-	fn.SetLinkage(llvm.LinkageInternal)
+	if s.externalSimSymbols {
+		fn.SetLinkage(llvm.LinkageLinkOnceODR)
+	} else {
+		fn.SetLinkage(llvm.LinkageInternal)
+	}
 	applyABIFunctionAttrs(s.ctx, fn, plan)
 	s.abiThunks[target.Symbol] = fn
-	s.abiThunkFunctions = append(s.abiThunkFunctions, abiThunkInfo{
-		fn:  fn,
-		sig: s.tctx.Function(params, functionResult(target)),
-	})
 	s.pendingABIThunks = append(s.pendingABIThunks, abiThunkJob{fn: fn, target: target, plan: plan})
 	return fn, nil
 }
@@ -71,9 +69,9 @@ func (s *sharedCodegen) emitABIThunk(job abiThunkJob) error {
 		}
 		args[i] = v
 	}
-	callee, ok := s.functions[job.target.Symbol]
-	if !ok {
-		return fmt.Errorf("ABI thunk target %s has no declaration", job.target.Name)
+	callee, _, err := s.functionLLVM(job.target.Symbol)
+	if err != nil {
+		return fmt.Errorf("ABI thunk target %s: %w", job.target.Name, err)
 	}
 	if types.Equal(functionResult(job.target), types.UnitType) {
 		s.builder.Call[llvm.VoidT](callee, args, "")
@@ -98,16 +96,16 @@ func (s *sharedCodegen) emitABIThunk(job abiThunkJob) error {
 	return nil
 }
 
-func (s *sharedCodegen) ensureABINoopDrop() ir.Function {
-	if !s.hasABINoopDrop {
+func (s *sharedCodegen) ensureABICallbackEnvDrop() ir.Function {
+	if !s.hasABICallbackEnvDrop {
 		fnType := s.ctx.Fn(s.ctx.Void(), []llvm.AnyType{s.ctx.Ptr(0)}, false)
-		fn := s.module.NewFunction("_sim_abi_cb_noop_drop", fnType)
+		fn := s.module.NewFunction("_sim_abi_cb_env_drop", fnType)
 		fn.SetLinkage(llvm.LinkageInternal)
-		s.abiNoopDrop = fn
-		s.hasABINoopDrop = true
-		s.pendingABINoopDrop = true
+		s.abiCallbackEnvDrop = fn
+		s.hasABICallbackEnvDrop = true
+		s.pendingABICallbackEnvDrop = true
 	}
-	return s.abiNoopDrop
+	return s.abiCallbackEnvDrop
 }
 
 func abiCallbackEnvType(ctx *llvm.Context) llvm.AnyType {
@@ -119,7 +117,7 @@ func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, erro
 	if sig == nil {
 		return ir.Function{}, fmt.Errorf("missing ABI callback signature")
 	}
-	key := sig.String()
+	key := types.Key(sig)
 	if fn, ok := s.abiWrappers[key]; ok {
 		return fn, nil
 	}
@@ -215,7 +213,11 @@ func (s *sharedCodegen) emitABIWrapper(job abiWrapperJob) error {
 // 非 str 按值参数由该目标自己析构，包装层只回收原始 str；指向外部 C 函数时包装层
 // 负责释放所有 Sim 拥有的按值实参。
 func (g *functionGenerator) releaseABIWrapperParams(sig *types.Function, args []value, raw llvm.Value[llvm.PtrT]) error {
-	if !g.abiWrapperNeedsTargetOwnershipCheck(sig.Params) {
+	needsCheck, err := g.abiWrapperNeedsTargetOwnershipCheck(sig.Params)
+	if err != nil {
+		return err
+	}
+	if !needsCheck {
 		return g.releaseABIParams(sig.Params, args, false)
 	}
 	ownsNonStr, checked, err := g.abiRawTargetOwnsNonStr(raw, sig)
@@ -243,16 +245,19 @@ func (g *functionGenerator) releaseABIWrapperParams(sig *types.Function, args []
 	return nil
 }
 
-func (g *functionGenerator) abiWrapperNeedsTargetOwnershipCheck(params []types.Type) bool {
+func (g *functionGenerator) abiWrapperNeedsTargetOwnershipCheck(params []types.Type) (bool, error) {
 	for _, param := range params {
 		if abi.IsStrParamType(param) {
 			continue
 		}
 		if _, ok := g.shared.program.DropGlue(param); ok {
-			return true
+			return true, nil
+		}
+		if g.shared.program.RequiresDrop(param) {
+			return false, fmt.Errorf("internal error: missing drop glue for ABI cleanup parameter type %s", param)
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (g *functionGenerator) abiRawTargetOwnsNonStr(raw llvm.Value[llvm.PtrT], sig *types.Function) (llvm.Value[llvm.IntT], bool, error) {
@@ -261,27 +266,31 @@ func (g *functionGenerator) abiRawTargetOwnsNonStr(raw llvm.Value[llvm.PtrT], si
 	}
 	var candidates []llvm.Value[llvm.PtrT]
 	for _, fn := range g.shared.program.Functions() {
-		if fn == nil || fn.External || fn.ExportSymbol == "" || fn.HasEnv {
+		if fn == nil || fn.External || fn.HasEnv {
 			continue
 		}
 		if !abiFunctionSignatureEqual(fn, sig) {
 			continue
 		}
-		llvmFn, _, err := g.shared.functionLLVM(fn.Symbol)
-		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
-		}
-		ptr, err := functionPointer(llvmFn)
-		if err != nil {
-			return llvm.Value[llvm.IntT]{}, false, err
-		}
-		candidates = append(candidates, ptr)
-	}
-	for _, thunk := range g.shared.abiThunkFunctions {
-		if thunk.sig == nil || !types.Equal(thunk.sig, sig) {
+		if fn.ExportSymbol != "" {
+			llvmFn, _, err := g.shared.functionLLVM(fn.Symbol)
+			if err != nil {
+				return llvm.Value[llvm.IntT]{}, false, err
+			}
+			ptr, err := functionPointer(llvmFn)
+			if err != nil {
+				return llvm.Value[llvm.IntT]{}, false, err
+			}
+			candidates = append(candidates, ptr)
 			continue
 		}
-		ptr, err := functionPointer(thunk.fn)
+		// 普通 Sim 函数作为 C 回调时通过确定性 linkonce_odr ABI thunk 暴露；
+		// 在当前模块也生成同符号 thunk，确保跨包传入的原始函数指针可被识别。
+		thunk, err := g.shared.ensureABIThunk(fn)
+		if err != nil {
+			return llvm.Value[llvm.IntT]{}, false, err
+		}
+		ptr, err := functionPointer(thunk)
 		if err != nil {
 			return llvm.Value[llvm.IntT]{}, false, err
 		}
@@ -341,6 +350,9 @@ func (g *functionGenerator) releaseABIParamValue(param types.Type, v value, name
 	}
 	sym, ok := g.shared.program.DropGlue(param)
 	if !ok {
+		if g.shared.program.RequiresDrop(param) {
+			return fmt.Errorf("internal error: missing drop glue for ABI cleanup parameter type %s", param)
+		}
 		return nil
 	}
 	dropFn, _, err := g.shared.functionLLVM(sym)
@@ -358,8 +370,8 @@ func (g *functionGenerator) releaseABIParamValue(param types.Type, v value, name
 }
 
 // abiRawFunctionPointerToValue 把 C 函数指针参数包装成 Sim 函数值。
-// 函数值第二节存放栈上的 {noop drop, raw C pointer} 环境块；wrapper 从该环境块读取原始指针，
-// 析构路径调用 noop drop，不把原始 C 函数指针误当作闭包头。
+// 函数值第二节指向堆上的 {env drop, raw C pointer} 环境块，可安全逃逸到 ABI 调用返回之后；
+// 析构路径调用 env drop 释放堆环境，wrapper 从该环境块读取原始 C 函数指针。
 func (g *functionGenerator) abiRawFunctionPointerToValue(raw value, sig *types.Function) (value, error) {
 	wrapper, err := g.shared.ensureABIWrapper(sig)
 	if err != nil {
@@ -369,17 +381,22 @@ func (g *functionGenerator) abiRawFunctionPointerToValue(raw value, sig *types.F
 	if err != nil {
 		return value{}, err
 	}
-	noopDrop, err := functionPointer(g.shared.ensureABINoopDrop())
+	envDrop, err := functionPointer(g.shared.ensureABICallbackEnvDrop())
+	if err != nil {
+		return value{}, err
+	}
+	allocFn, err := g.shared.runtime.AllocChecked()
 	if err != nil {
 		return value{}, err
 	}
 	envStruct := abiCallbackEnvType(g.ctx)
-	envSlot := g.entryAlloca(envStruct, "cb.env")
+	sizeValue := g.ctx.ConstInt(g.ctx.Int(64), g.layout.StoreSizeOfType(envStruct))
+	envPtr := g.builder.Call[llvm.PtrT](allocFn, []llvm.AnyValue{sizeValue.Dyn()}, "cb.env.alloc").Value
 	zero := g.ctx.ConstInt(g.ctx.Int(32), 0).Value
 	one := g.ctx.ConstInt(g.ctx.Int(32), 1).Value
-	dropField := g.builder.GEP(envStruct, envSlot, []llvm.ValueRef[llvm.IntT]{zero, zero}, "")
-	g.builder.Store(noopDrop.Dyn(), dropField)
-	rawField := g.builder.GEP(envStruct, envSlot, []llvm.ValueRef[llvm.IntT]{zero, one}, "")
+	dropField := g.builder.GEP(envStruct, envPtr, []llvm.ValueRef[llvm.IntT]{zero, zero}, "cb.env.drop.addr")
+	g.builder.Store(envDrop.Dyn(), dropField)
+	rawField := g.builder.GEP(envStruct, envPtr, []llvm.ValueRef[llvm.IntT]{zero, one}, "cb.env.raw.addr")
 	rawPtr, err := raw.As[llvm.PtrT]()
 	if err != nil {
 		return value{}, err
@@ -391,7 +408,7 @@ func (g *functionGenerator) abiRawFunctionPointerToValue(raw value, sig *types.F
 	}
 	agg := g.ctx.ConstZero(pairType.DynType()).Dyn()
 	agg = g.builder.InsertValue[llvm.DynT](agg, codePtr.Dyn(), []uint32{0}, "cb.code")
-	agg = g.builder.InsertValue[llvm.DynT](agg, envSlot.Dyn(), []uint32{1}, "cb.env.ptr")
+	agg = g.builder.InsertValue[llvm.DynT](agg, envPtr.Dyn(), []uint32{1}, "cb.env.ptr")
 	return agg, nil
 }
 

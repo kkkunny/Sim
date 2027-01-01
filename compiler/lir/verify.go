@@ -2,6 +2,7 @@ package lir
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/kkkunny/Sim/compiler/symbol"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -57,6 +58,9 @@ func Verify(program *Program) error {
 			}
 		}
 	}
+	if err := verifyDropGlues(program, funcs); err != nil {
+		return err
+	}
 	mainFn, ok := funcs[program.Main.Symbol]
 	if !ok || mainFn != program.Main {
 		return fmt.Errorf("main function %s is not declared in any package", program.Main.Symbol)
@@ -76,6 +80,44 @@ func Verify(program *Program) error {
 	for _, fn := range funcOrder {
 		if err := verifyFunction(program, fn, funcs, globals); err != nil {
 			return fmt.Errorf("function %s: %w", fn.Symbol, err)
+		}
+	}
+	return nil
+}
+
+func verifyDropGlues(program *Program, funcs map[symbol.Key]*Function) error {
+	if len(program.DropGlues) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(program.DropGlues))
+	for key := range program.DropGlues {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if key == "" {
+			return fmt.Errorf("drop glue entry has an empty type key")
+		}
+		sym := program.DropGlues[key]
+		if sym.IsZero() {
+			return fmt.Errorf("drop glue for type key %q has an empty symbol", key)
+		}
+		fn, ok := funcs[sym]
+		if !ok || fn == nil {
+			return fmt.Errorf("drop glue for type key %q references missing function %s", key, sym)
+		}
+		if len(fn.Params) != 1 {
+			return fmt.Errorf("drop glue %s must have exactly one parameter, found %d", sym, len(fn.Params))
+		}
+		if !types.Equal(fn.ResultType(), types.UnitType) {
+			return fmt.Errorf("drop glue %s must return unit, found %s", sym, fn.ResultType())
+		}
+		paramType, ok := fn.LocalType(fn.Params[0]).(*types.Ptr)
+		if !ok || paramType == nil || paramType.Elem == nil {
+			return fmt.Errorf("drop glue %s parameter must be a typed pointer", sym)
+		}
+		if got := types.Key(paramType.Elem); got != key {
+			return fmt.Errorf("drop glue %s parameter element type does not match registered type key %q", sym, key)
 		}
 	}
 	return nil

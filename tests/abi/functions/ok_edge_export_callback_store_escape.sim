@@ -1,0 +1,47 @@
+// 测试内容：@export 接收的原始 C 回调包装为函数值后可逃逸到 &mut 结构体并在 ABI 调用返回后继续调用
+// 期望：编译并运行成功
+//@ run
+type Holder struct {
+    mut cb: (i32) -> i32,
+}
+
+@export(sim_store_cb)
+fn store_cb(cb: (i32) -> i32, out: &mut Holder) {
+    out.cb = cb
+}
+
+fn inc(x: i32) -> i32 {
+    return x + 1
+}
+
+fn inc2(x: i32) -> i32 {
+    return x + 2
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let mut h: Holder = Holder { cb: inc }
+    store_cb(inc2, &mut h)
+    let r: i32 = h.cb(40)
+    check(r == 42)
+    store_cb(inc, &mut h)
+    let s: i32 = h.cb(40)
+    check(s == 41)
+
+    let mut i: i32 = 0
+    for i < 32 {
+        store_cb(inc2, &mut h)
+        let seen: i32 = h.cb(i)
+        check(seen == i + 2)
+        i = i + 1
+    }
+    {}
+}

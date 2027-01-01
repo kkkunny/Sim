@@ -91,7 +91,11 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		needsDropCache: make(map[types.Type]bool),
 		rawPtrType:     &types.Ptr{},
 	}
-	l.out = &lir.Program{Types: l.tctx, DropGlues: make(map[string]symbol.Key)}
+	l.out = &lir.Program{
+		Types:     l.tctx,
+		DropGlues: make(map[string]symbol.Key),
+		DropTypes: make(map[string]bool),
+	}
 	l.headerStruct = l.tctx.NewStruct("", []types.StructField{
 		{Name: "$drop", Type: l.rawPtrType},
 		{Name: "$consumed", Type: types.BoolType},
@@ -320,11 +324,14 @@ func (l *lowerer) recordDropGlue(t types.Type, sym symbol.Key) {
 	if _, exists := l.out.DropGlues[key]; !exists {
 		l.out.DropGlues[key] = sym
 	}
+	if l.out.DropTypes == nil {
+		l.out.DropTypes = make(map[string]bool)
+	}
+	l.out.DropTypes[key] = true
 }
 
-// prepareABICleanupGlues 为 ABI 边界可能由适配层释放的按值类型预生成析构胶水。
-// @import 目标与 C 回调包装层不释放按值参数，需要按类型调用胶水；@export 非 str
-// 参数由导出目标自己析构，无需额外胶水。
+// prepareABICleanupGlues 为所有 ABI 函数签名及回调签名中的可按值清理类型统一预生成析构胶水。
+// 这样 ABI 适配层和回调包装层始终能通过 Program.DropGlue 找到胶水，不会因遗漏而静默跳过释放。
 func (l *lowerer) prepareABICleanupGlues() {
 	for _, fn := range l.hirOrder {
 		if fn == nil || !(fn.External || fn.ExportSymbol != "") {
@@ -335,25 +342,31 @@ func (l *lowerer) prepareABICleanupGlues() {
 			if param == nil || param.Local == nil {
 				continue
 			}
-			t := param.Local.Type
-			if fn.External && l.abiCallerCleanupNeedsGlue(t) {
-				if sym, ok := l.ensureDropGlue(pkgPath, t); ok {
-					l.recordDropGlue(t, sym)
-				}
-			}
-			ft, ok := t.(*types.Function)
-			if !ok || ft == nil {
-				continue
-			}
-			for _, callbackParam := range ft.Params {
-				if l.abiCallerCleanupNeedsGlue(callbackParam) {
-					if sym, ok := l.ensureDropGlue(pkgPath, callbackParam); ok {
-						l.recordDropGlue(callbackParam, sym)
-					}
-				}
-			}
+			l.prepareABICleanupType(pkgPath, param.Local.Type, make(map[types.Type]bool))
 		}
 	}
+}
+
+func (l *lowerer) prepareABICleanupType(pkgPath string, t types.Type, visiting map[types.Type]bool) {
+	if t == nil || visiting[t] {
+		return
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	if ft, ok := t.(*types.Function); ok && ft != nil {
+		for _, callbackParam := range ft.Params {
+			l.prepareABICleanupType(pkgPath, callbackParam, visiting)
+		}
+		return
+	}
+	if !l.abiCallerCleanupNeedsGlue(t) {
+		return
+	}
+	sym, ok := l.ensureDropGlue(pkgPath, t)
+	if !ok {
+		fail("internal lowering error: missing drop glue for ABI cleanup type %s", t)
+	}
+	l.recordDropGlue(t, sym)
 }
 
 func (l *lowerer) abiCallerCleanupNeedsGlue(t types.Type) bool {

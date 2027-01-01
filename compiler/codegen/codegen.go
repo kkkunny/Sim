@@ -164,29 +164,41 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 		}
 	}
 
-	for len(shared.pendingAdapters) > 0 {
-		job := shared.pendingAdapters[0]
-		shared.pendingAdapters = shared.pendingAdapters[1:]
-		if err := shared.emitAdapter(job); err != nil {
-			return fmt.Errorf("function adapter %s: %w", job.target.Symbol, err)
+	// 适配器/ABI thunk/回调包装层可能继续派生新的 thunk（例如回调所有权检查），
+	// 因此统一循环直到所有待生成队列清空。
+	for {
+		switch {
+		case len(shared.pendingAdapters) > 0:
+			job := shared.pendingAdapters[0]
+			shared.pendingAdapters = shared.pendingAdapters[1:]
+			if err := shared.emitAdapter(job); err != nil {
+				return fmt.Errorf("function adapter %s: %w", job.target.Symbol, err)
+			}
+		case len(shared.pendingABIThunks) > 0:
+			job := shared.pendingABIThunks[0]
+			shared.pendingABIThunks = shared.pendingABIThunks[1:]
+			if err := shared.emitABIThunk(job); err != nil {
+				return fmt.Errorf("ABI thunk %s: %w", job.target.Symbol, err)
+			}
+		case len(shared.pendingABIWrappers) > 0:
+			job := shared.pendingABIWrappers[0]
+			shared.pendingABIWrappers = shared.pendingABIWrappers[1:]
+			if err := shared.emitABIWrapper(job); err != nil {
+				return fmt.Errorf("ABI callback wrapper: %w", err)
+			}
+		default:
+			goto pendingDone
 		}
 	}
-	for len(shared.pendingABIThunks) > 0 {
-		job := shared.pendingABIThunks[0]
-		shared.pendingABIThunks = shared.pendingABIThunks[1:]
-		if err := shared.emitABIThunk(job); err != nil {
-			return fmt.Errorf("ABI thunk %s: %w", job.target.Symbol, err)
+pendingDone:
+	if shared.pendingABICallbackEnvDrop {
+		builder.MoveToEnd(shared.abiCallbackEnvDrop.NewBlock("entry"))
+		freeFn, err := shared.runtime.FreeChecked()
+		if err != nil {
+			return err
 		}
-	}
-	for len(shared.pendingABIWrappers) > 0 {
-		job := shared.pendingABIWrappers[0]
-		shared.pendingABIWrappers = shared.pendingABIWrappers[1:]
-		if err := shared.emitABIWrapper(job); err != nil {
-			return fmt.Errorf("ABI callback wrapper: %w", err)
-		}
-	}
-	if shared.pendingABINoopDrop {
-		builder.MoveToEnd(shared.abiNoopDrop.NewBlock("entry"))
+		envPtr := shared.abiCallbackEnvDrop.Param(0).Dyn()
+		builder.Call[llvm.VoidT](freeFn, []llvm.AnyValue{envPtr}, "")
 		builder.RetVoid()
 	}
 
@@ -231,17 +243,15 @@ type sharedCodegen struct {
 	pendingAdapters    []adapterJob
 	adapterCounter     int
 
-	abiPlans           map[symbol.Key]*abiCallPlan
-	abiThunks          map[symbol.Key]ir.Function
-	abiThunkFunctions  []abiThunkInfo
-	pendingABIThunks   []abiThunkJob
-	abiThunkCounter    int
-	abiWrappers        map[string]ir.Function
-	pendingABIWrappers []abiWrapperJob
-	abiWrapperCounter  int
-	abiNoopDrop        ir.Function
-	hasABINoopDrop     bool
-	pendingABINoopDrop bool
+	abiPlans                  map[symbol.Key]*abiCallPlan
+	abiThunks                 map[symbol.Key]ir.Function
+	pendingABIThunks          []abiThunkJob
+	abiWrappers               map[string]ir.Function
+	pendingABIWrappers        []abiWrapperJob
+	abiWrapperCounter         int
+	abiCallbackEnvDrop        ir.Function
+	hasABICallbackEnvDrop     bool
+	pendingABICallbackEnvDrop bool
 
 	stringCounter   int
 	stringLiterals  map[string]llvm.Value[llvm.PtrT]

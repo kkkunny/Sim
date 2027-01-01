@@ -1,0 +1,60 @@
+// 测试内容：边界：enum 负载为嵌套元组时部分移动仅移动绑定字段，其余负载字段仍恰好 Drop 一次
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+type Maybe enum {
+    None,
+    Some: (Guard, Guard),
+}
+
+type Single enum {
+    Only: (Guard, (Guard, Guard)),
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    {
+        let m = Maybe::Some((Guard { id: 1 }, Guard { id: 2 }))
+        let v: i32 = match m {
+            Maybe::None => 0,
+            Maybe::Some((g, _)) => {
+                let id: i32 = g.id
+                id
+            }
+        }
+        check(v == 1 && DROPS == 2)
+    }
+    check(DROPS == 2)
+
+    {
+        let s = Single::Only((Guard { id: 3 }, (Guard { id: 4 }, Guard { id: 5 })))
+        let v: i32 = match s {
+            Single::Only((g, (_, h))) => {
+                let id: i32 = g.id + h.id
+                id
+            }
+        }
+        check(v == 8 && DROPS == 5)
+    }
+    check(DROPS == 5)
+    {}
+}

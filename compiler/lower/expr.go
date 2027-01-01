@@ -68,57 +68,13 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 	case *hir.MatchExpr:
 		return f.lowerMatch(e)
 	case *hir.ArrayLit:
-		elems := make([]lir.Operand, len(e.Elems))
-		for i, elem := range e.Elems {
-			op, has := f.lowerExpr(elem)
-			if f.terminated {
-				return lir.Operand{}, false
-			}
-			if !has {
-				f.fail("array element %d has no value", i)
-			}
-			elems[i] = op
-		}
-		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateArray, Type: e.Type, Elems: elems}, e.Type, pos, "array"), true
+		return f.lowerArrayLit(e)
 	case *hir.TupleLit:
-		elems := make([]lir.Operand, len(e.Elems))
-		for i, elem := range e.Elems {
-			op, has := f.lowerExpr(elem)
-			if f.terminated {
-				return lir.Operand{}, false
-			}
-			if !has {
-				f.fail("tuple element %d has no value", i)
-			}
-			elems[i] = op
-		}
-		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateTuple, Type: e.Type, Elems: elems}, e.Type, pos, "tuple"), true
+		return f.lowerTupleLit(e)
 	case *hir.StructLit:
-		elems := make([]lir.Operand, len(e.Fields))
-		for _, i := range structLitEvalOrder(e) {
-			op, has := f.lowerExpr(e.Fields[i])
-			if f.terminated {
-				return lir.Operand{}, false
-			}
-			if !has {
-				f.fail("struct field %d has no value", i)
-			}
-			elems[i] = op
-		}
-		return f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateStruct, Type: e.Type, Elems: elems}, e.Type, pos, "struct"), true
+		return f.lowerStructLit(e)
 	case *hir.EnumLit:
-		var payload *lir.Operand
-		if e.Payload != nil {
-			op, has := f.lowerExpr(e.Payload)
-			if f.terminated {
-				return lir.Operand{}, false
-			}
-			if !has {
-				f.fail("enum payload has no value")
-			}
-			payload = &op
-		}
-		return f.materialize(&lir.EnumConstruct{Pos: pos, Type: e.Type, VariantIndex: e.VariantIndex, Payload: payload}, e.Type, pos, "enum"), true
+		return f.lowerEnumLit(e)
 	case *hir.BorrowExpr:
 		if place, _, ok := f.lowerPlace(e.Value); ok {
 			return f.materialize(&lir.Borrow{Pos: pos, Place: place, Type: e.Type}, e.Type, pos, "borrow"), true
@@ -148,29 +104,7 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		rv := &lir.Cast{Pos: pos, Value: op, SourceType: e.Source, Type: e.Type}
 		return f.materialize(rv, e.Type, pos, "cast"), true
 	case *hir.BinaryExpr:
-		left, hasLeft := f.lowerExpr(e.Left)
-		if f.terminated {
-			return lir.Operand{}, false
-		}
-		if !hasLeft {
-			f.fail("binary left operand has no value")
-		}
-		right, hasRight := f.lowerExpr(e.Right)
-		if f.terminated {
-			return lir.Operand{}, false
-		}
-		if !hasRight {
-			f.fail("binary right operand has no value")
-		}
-		opType := e.OperandType
-		if opType == nil {
-			opType = left.Type
-		}
-		rv := &lir.Binary{
-			Pos: pos, Op: lowerBinaryOp(e.Op), Left: left, Right: right,
-			Type: e.Type, OperandType: opType,
-		}
-		return f.materialize(rv, e.Type, pos, "binary"), true
+		return f.lowerBinary(e)
 	case *hir.UnaryExpr:
 		op, has := f.lowerExpr(e.Operand)
 		if f.terminated {
@@ -185,6 +119,124 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		f.fail("unsupported HIR expression %T", expr)
 		return lir.Operand{}, false
 	}
+}
+
+func (f *funcLowerer) lowerArrayLit(e *hir.ArrayLit) (lir.Operand, bool) {
+	pos := e.Position()
+	f.pushScope()
+	elems := make([]lir.Operand, len(e.Elems))
+	for i, elem := range e.Elems {
+		op, has := f.lowerExpr(elem)
+		if f.terminated {
+			f.popScope()
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.popScope()
+			f.fail("array element %d has no value", i)
+		}
+		elems[i] = op
+	}
+	result := f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateArray, Type: e.Type, Elems: elems}, e.Type, pos, "array")
+	f.popTempScope()
+	return result, true
+}
+
+func (f *funcLowerer) lowerTupleLit(e *hir.TupleLit) (lir.Operand, bool) {
+	pos := e.Position()
+	f.pushScope()
+	elems := make([]lir.Operand, len(e.Elems))
+	for i, elem := range e.Elems {
+		op, has := f.lowerExpr(elem)
+		if f.terminated {
+			f.popScope()
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.popScope()
+			f.fail("tuple element %d has no value", i)
+		}
+		elems[i] = op
+	}
+	result := f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateTuple, Type: e.Type, Elems: elems}, e.Type, pos, "tuple")
+	f.popTempScope()
+	return result, true
+}
+
+func (f *funcLowerer) lowerStructLit(e *hir.StructLit) (lir.Operand, bool) {
+	pos := e.Position()
+	f.pushScope()
+	elems := make([]lir.Operand, len(e.Fields))
+	for _, i := range structLitEvalOrder(e) {
+		op, has := f.lowerExpr(e.Fields[i])
+		if f.terminated {
+			f.popScope()
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.popScope()
+			f.fail("struct field %d has no value", i)
+		}
+		elems[i] = op
+	}
+	result := f.materialize(&lir.Aggregate{Pos: pos, Kind: lir.AggregateStruct, Type: e.Type, Elems: elems}, e.Type, pos, "struct")
+	f.popTempScope()
+	return result, true
+}
+
+func (f *funcLowerer) lowerEnumLit(e *hir.EnumLit) (lir.Operand, bool) {
+	pos := e.Position()
+	f.pushScope()
+	var payload *lir.Operand
+	if e.Payload != nil {
+		op, has := f.lowerExpr(e.Payload)
+		if f.terminated {
+			f.popScope()
+			return lir.Operand{}, false
+		}
+		if !has {
+			f.popScope()
+			f.fail("enum payload has no value")
+		}
+		payload = &op
+	}
+	result := f.materialize(&lir.EnumConstruct{Pos: pos, Type: e.Type, VariantIndex: e.VariantIndex, Payload: payload}, e.Type, pos, "enum")
+	f.popTempScope()
+	return result, true
+}
+
+func (f *funcLowerer) lowerBinary(e *hir.BinaryExpr) (lir.Operand, bool) {
+	pos := e.Position()
+	f.pushScope()
+	left, hasLeft := f.lowerExpr(e.Left)
+	if f.terminated {
+		f.popScope()
+		return lir.Operand{}, false
+	}
+	if !hasLeft {
+		f.popScope()
+		f.fail("binary left operand has no value")
+	}
+	right, hasRight := f.lowerExpr(e.Right)
+	if f.terminated {
+		f.popScope()
+		return lir.Operand{}, false
+	}
+	if !hasRight {
+		f.popScope()
+		f.fail("binary right operand has no value")
+	}
+	opType := e.OperandType
+	if opType == nil {
+		opType = left.Type
+	}
+	rv := &lir.Binary{
+		Pos: pos, Op: lowerBinaryOp(e.Op), Left: left, Right: right,
+		Type: e.Type, OperandType: opType,
+	}
+	result := f.materialize(rv, e.Type, pos, "binary")
+	f.popTempScope()
+	return result, true
 }
 
 func (f *funcLowerer) lowerConstValue(value hir.ConstValue, typ types.Type, pos reader.Position) (lir.Operand, bool) {
@@ -454,6 +506,17 @@ func structLitEvalOrder(e *hir.StructLit) []int {
 }
 
 func (f *funcLowerer) lowerAssign(e *hir.AssignExpr) (lir.Operand, bool) {
+	f.pushScope()
+	op, has := f.lowerAssignInner(e)
+	if f.terminated {
+		f.popScope()
+		return op, has
+	}
+	f.popTempScope()
+	return op, has
+}
+
+func (f *funcLowerer) lowerAssignInner(e *hir.AssignExpr) (lir.Operand, bool) {
 	pos := e.Position()
 	value, hasValue := f.lowerExpr(e.Value)
 	if f.terminated {

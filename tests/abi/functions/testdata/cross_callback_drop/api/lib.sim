@@ -1,0 +1,4 @@
+@export(sim_apply_payload)
+pub fn apply(cb: (base::Payload) -> i64, p: base::Payload) -> i64 {
+    return cb(p)
+}

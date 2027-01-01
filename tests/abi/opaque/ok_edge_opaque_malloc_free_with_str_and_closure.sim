@@ -1,0 +1,35 @@
+// 测试内容：@import(malloc/free) 与运行时内部使用的同名分配/释放符号兼容共存（配合 owned str 与闭包）
+// 期望：编译并运行成功
+//@ run
+@opaque
+type Handle
+
+@import(malloc)
+fn c_malloc(size: usize) -> Handle
+
+@import(free)
+fn c_free(h: Handle) -> unit
+
+fn make_counter() -> () -> i32 {
+    let k: i32 = 4
+    return fn() -> i32 { return k }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    let h: Handle = c_malloc(8)
+    let owned: str = "ab" + "cd"
+    let f: () -> i32 = make_counter()
+    let v: i32 = f()
+    check(owned == "abcd" && v == 4)
+    c_free(h)
+    {}
+}
