@@ -105,6 +105,7 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 	typeMeta := newTypeMetaStore()
 	for _, input := range inputs {
 		a := newAnalyzer(reporter, typeCtx, symbols)
+		a.projectMode = true
 		a.typeMeta = typeMeta
 		analyzers = append(analyzers, a)
 		a.genericMethodStore = methodStore
@@ -140,6 +141,18 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 			preludeExports = append(preludeExports, exp)
 		}
 		program.Packages = append(program.Packages, pkg)
+	}
+	for _, a := range analyzers {
+		if a == nil || a.pkg == nil {
+			continue
+		}
+		savedHiddenLen := len(a.hiddenFunctions)
+		if a.validateGenericTraitDefaults() {
+			if len(a.hiddenFunctions) > savedHiddenLen {
+				a.pkg.HiddenFunctions = append(a.pkg.HiddenFunctions, a.hiddenFunctions[savedHiddenLen:]...)
+			}
+			a.hasNewFunctions = true
+		}
 	}
 	if !reporter.HasErrors() {
 		for _, a := range analyzers {

@@ -1,0 +1,10 @@
+// 测试内容：边界：未受约束的类型参数出现在自身约束的泛型实参中时静态拒绝且不泄漏内部占位名
+// 期望：编译错误 invalid-type-arguments，位置覆盖未受约束的参数 T
+//@ error invalid-type-arguments
+trait Show2<T> {}
+
+type X struct {}
+
+impl<⟦T⟧: Show2::<T>> Copy for X {}
+
+fn main() {}

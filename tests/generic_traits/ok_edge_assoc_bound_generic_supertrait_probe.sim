@@ -28,7 +28,9 @@ impl<T> Inline::<T> for Marker where Marker: Sub::<T> {
     type A = Marker
 }
 
-impl<T: PlainSub> PlainFoo for Marker {
+type Wrapper<T> struct {}
+
+impl<T: PlainSub> PlainFoo for Wrapper::<T> {
     type A = T
 }
 

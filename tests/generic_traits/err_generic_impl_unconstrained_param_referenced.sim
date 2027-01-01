@@ -1,0 +1,12 @@
+// 测试内容：泛型 impl 中未由目标或 trait 实参约束的类型参数不得被关联类型引用
+// 期望：编译错误 invalid-type-arguments，位置覆盖未受约束的参数 T
+//@ error invalid-type-arguments
+trait Has {
+    type A
+}
+
+type X struct {}
+
+impl<⟦T⟧> Has for X { type A = T }
+
+fn main() {}

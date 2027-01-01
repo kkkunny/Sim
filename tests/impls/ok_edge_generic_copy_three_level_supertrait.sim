@@ -1,0 +1,43 @@
+// 测试内容：泛型 Copy impl 探针沿三层泛型父 trait 链传递约束假设，复合类型按完整约束链获得 Copy 语义
+// 期望：编译并运行成功
+//@ run
+trait Base<T> {}
+trait Child<T>: Base::<T> {}
+trait Grand<T>: Child::<T> {}
+
+type Leaf struct {
+    pub v: i32,
+}
+
+impl Base::<Leaf> for Leaf {}
+impl Child::<Leaf> for Leaf {}
+impl Grand::<Leaf> for Leaf {}
+impl Copy for Leaf {}
+
+type Box<U> struct {
+    pub v: U,
+}
+
+impl<U: Base::<U> & Copy> Copy for Box::<U> {}
+
+type Outer<T> struct {
+    pub b: Box::<T>,
+}
+
+impl<T: Grand::<T> & Copy> Copy for Outer::<T> {}
+
+fn use_twice(v: Outer::<Leaf>) -> i32 {
+    let a: Outer::<Leaf> = v
+    let b: Outer::<Leaf> = v
+    return a.b.v.v + b.b.v.v
+}
+
+fn main() {
+    let o: Outer::<Leaf> = Outer { b: Box { v: Leaf { v: 4 } } }
+    let n: i32 = use_twice(o)
+    if n != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

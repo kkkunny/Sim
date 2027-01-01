@@ -1,0 +1,12 @@
+// 测试内容：未受约束的 const 泛型 impl 参数不得被关联类型数组长度引用并回退为零长度
+// 期望：编译错误 invalid-type-arguments，位置覆盖未受约束的参数 N
+//@ error invalid-type-arguments
+trait Has {
+    type A
+}
+
+type X struct {}
+
+impl<const ⟦N⟧: usize> Has for X { type A = [N]i32 }
+
+fn main() {}

@@ -1,0 +1,20 @@
+// 测试内容：边界：三层父 trait 链未提供 Copy 约束时泛型 Copy impl 仍须报 not-copy
+// 期望：编译错误 not-copy，位置覆盖 Copy impl 目标类型
+//@ error not-copy
+trait Base<T> {}
+trait Child<T>: Base::<T> {}
+trait Grand<T>: Child::<T> {}
+
+type Box<U> struct {
+    v: U,
+}
+
+impl<U: Base::<U> & Copy> Copy for Box::<U> {}
+
+type Outer<T> struct {
+    b: Box::<T>,
+}
+
+impl<T: Grand::<T>> Copy for ⟦Outer⟧::<T> {}
+
+fn main() {}

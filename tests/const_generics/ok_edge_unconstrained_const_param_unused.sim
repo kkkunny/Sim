@@ -1,0 +1,16 @@
+// 测试内容：真正未使用的 const 泛型 impl 参数允许存在且不会物化零长度回退类型
+// 期望：编译并运行成功
+//@ run
+trait Has {
+    type A
+}
+
+type X struct {}
+
+impl<const N: usize> Has for X {
+    type A = i32
+}
+
+fn main() {
+    {}
+}

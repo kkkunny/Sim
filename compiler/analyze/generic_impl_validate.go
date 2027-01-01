@@ -541,9 +541,7 @@ func (a *Analyzer) traitRefIsCopyFrom(owner *Analyzer, ref *ast.TraitRef, subst 
 	if owner == nil || ref == nil || len(ref.Segments) == 0 {
 		return false
 	}
-	restore := owner.swapTypeSubstAndReporter(subst)
-	trait := owner.resolveTraitRef(ref)
-	restore()
+	trait := a.resolveTraitRefLightweight(owner, ref, subst)
 	return a.traitIsOrExtendsCopy(trait)
 }
 
@@ -743,27 +741,122 @@ func (a *Analyzer) pruneCopyProbeInstances() {
 	if a == nil {
 		return
 	}
-	if a.genericTypeInstances != nil {
-		for tmpl, instances := range a.genericTypeInstances {
-			for key, instance := range instances {
-				if strings.Contains(key, copyProbePackagePath) || typeReferencesCopyProbe(instance) {
-					delete(instances, key)
-				}
+	owners := map[*Analyzer]bool{a: true}
+	addOwner := func(owner *Analyzer) {
+		if owner != nil {
+			owners[owner] = true
+		}
+	}
+	for _, tmpl := range a.genericTypes {
+		if tmpl != nil {
+			addOwner(tmpl.owner)
+		}
+	}
+	for _, tmpl := range a.globGenericTypes {
+		if tmpl != nil {
+			addOwner(tmpl.owner)
+		}
+	}
+	for _, tmpl := range a.genericTraits {
+		if tmpl != nil {
+			addOwner(tmpl.owner)
+		}
+	}
+	for _, tmpl := range a.globGenericTraits {
+		if tmpl != nil {
+			addOwner(tmpl.owner)
+		}
+	}
+	for _, exp := range a.projectPackages {
+		if exp == nil {
+			continue
+		}
+		for _, tmpl := range exp.GenericTypes {
+			if tmpl != nil {
+				addOwner(tmpl.owner)
 			}
-			if len(instances) == 0 {
-				delete(a.genericTypeInstances, tmpl)
+		}
+		for _, tmpl := range exp.GenericTraits {
+			if tmpl != nil {
+				addOwner(tmpl.owner)
 			}
 		}
 	}
-	if a.genericImplInstances != nil {
-		for gi, instances := range a.genericImplInstances {
-			for key := range instances {
-				if strings.Contains(key, copyProbePackagePath) {
+	if a.genericImplStore != nil {
+		for _, gi := range a.genericImplStore.impls {
+			if gi != nil {
+				addOwner(gi.owner)
+			}
+		}
+	}
+	if a.genericMethodStore != nil {
+		for _, gm := range a.genericMethodStore.methods {
+			if gm != nil {
+				addOwner(gm.owner)
+			}
+		}
+	}
+	for owner := range owners {
+		pruneCopyProbeState(owner)
+	}
+}
+
+func pruneCopyProbeState(owner *Analyzer) {
+	if owner == nil {
+		return
+	}
+	if owner.genericTypeInstances != nil {
+		for tmpl, instances := range owner.genericTypeInstances {
+			for key, instance := range instances {
+				if strings.Contains(key, copyProbePackagePath) || typeReferencesCopyProbe(instance) ||
+					typeReferencesSyntheticProbe(instance) {
 					delete(instances, key)
 				}
 			}
 			if len(instances) == 0 {
-				delete(a.genericImplInstances, gi)
+				delete(owner.genericTypeInstances, tmpl)
+			}
+		}
+	}
+	if owner.genericTraitInstances != nil {
+		for tmpl, instances := range owner.genericTraitInstances {
+			for key, trait := range instances {
+				if strings.Contains(key, copyProbePackagePath) ||
+					strings.Contains(key, "$implvar") || strings.Contains(key, "$implunbound") ||
+					(trait != nil && traitReferencesSyntheticProbe(trait)) {
+					delete(instances, key)
+				}
+			}
+			if len(instances) == 0 {
+				delete(owner.genericTraitInstances, tmpl)
+			}
+		}
+	}
+	if owner.genericImplInstances != nil {
+		for gi, instances := range owner.genericImplInstances {
+			for key, impl := range instances {
+				if strings.Contains(key, copyProbePackagePath) ||
+					strings.Contains(key, "$implvar") || strings.Contains(key, "$implunbound") ||
+					(impl != nil && typeReferencesSyntheticProbe(impl.SelfType)) {
+					delete(instances, key)
+				}
+			}
+			if len(instances) == 0 {
+				delete(owner.genericImplInstances, gi)
+			}
+		}
+	}
+	if owner.genericMethodInstances != nil {
+		for gm, instances := range owner.genericMethodInstances {
+			for key, method := range instances {
+				if strings.Contains(key, copyProbePackagePath) ||
+					strings.Contains(key, "$implvar") || strings.Contains(key, "$implunbound") ||
+					(method != nil && typeReferencesSyntheticProbe(method.SelfType)) {
+					delete(instances, key)
+				}
+			}
+			if len(instances) == 0 {
+				delete(owner.genericMethodInstances, gm)
 			}
 		}
 	}
@@ -805,8 +898,13 @@ func (a *Analyzer) applyConcreteGenericCopyMarker(gi *genericImpl) {
 func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 	if a.genericImplStore != nil {
 		savedCopyProbeTraits := a.genericImplStore.copyProbeTraits
+		savedProbeTraits := a.genericImplStore.probeTraits
 		a.genericImplStore.copyProbeTraits = make(map[string]map[hir.TraitKey]bool)
-		defer func() { a.genericImplStore.copyProbeTraits = savedCopyProbeTraits }()
+		a.genericImplStore.probeTraits = make(map[hir.TraitKey]*hir.Trait)
+		defer func() {
+			a.genericImplStore.copyProbeTraits = savedCopyProbeTraits
+			a.genericImplStore.probeTraits = savedProbeTraits
+		}()
 	}
 	targetNom, ok := gi.target.(*types.Nominal)
 	if !ok || targetNom == nil {
@@ -925,16 +1023,6 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 		}
 	}
 	return valid
-}
-
-func (a *Analyzer) resolveTraitRefQuietForCopy(owner *Analyzer, ref *ast.TraitRef, subst map[string]types.Type) *hir.Trait {
-	if owner == nil || ref == nil {
-		return nil
-	}
-	restore := owner.swapTypeSubstAndReporter(subst)
-	trait := owner.resolveTraitRef(ref)
-	restore()
-	return trait
 }
 
 // registerCopyProbeDeclaredTraits 记录每个 Copy 探针在 impl/目标类型声明中明确
@@ -1059,6 +1147,23 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 	if owner == nil {
 		owner = a
 	}
+	proxySubst := make(map[string]types.Type, len(gi.params))
+	for _, p := range gi.params {
+		if p == nil {
+			continue
+		}
+		pv, ok := gi.subst[p.Name.Text]
+		if !ok {
+			continue
+		}
+		pn, ok := isPatternVar(pv)
+		if !ok {
+			continue
+		}
+		if proxy, ok := proxies[pn.Name]; ok {
+			proxySubst[p.Name.Text] = proxy
+		}
+	}
 	addAssumption := func(self types.Type, trait *hir.Trait) {
 		if self == nil || trait == nil {
 			return
@@ -1069,12 +1174,12 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 			declared = make(map[hir.TraitKey]bool)
 			a.genericImplStore.copyProbeTraits[key] = declared
 		}
-		var addTrait func(*hir.Trait, map[hir.TraitKey]bool)
-		addTrait = func(t *hir.Trait, seen map[hir.TraitKey]bool) {
+		seen := make(map[hir.TraitKey]bool)
+		var addTrait func(*hir.Trait)
+		addTrait = func(t *hir.Trait) {
 			if t == nil {
 				return
 			}
-			t = a.substituteTraitPatternProxies(a.typeCtx, t, proxies)
 			traitKey := t.Key()
 			if seen[traitKey] {
 				return
@@ -1083,13 +1188,13 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 			declared[traitKey] = true
 			for _, parentKey := range t.Supertraits {
 				if parent := a.traitByKeyForCopyProbe(parentKey); parent != nil {
-					addTrait(parent, seen)
+					addTrait(parent)
 				} else {
 					declared[parentKey] = true
 				}
 			}
 		}
-		addTrait(trait, make(map[hir.TraitKey]bool))
+		addTrait(trait)
 	}
 	for _, p := range gi.params {
 		if p == nil || p.IsConst {
@@ -1122,7 +1227,7 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 			if ref == nil {
 				continue
 			}
-			if trait := a.resolveTraitRefQuietForCopy(owner, ref, gi.subst); trait != nil {
+			if trait := a.resolveTraitRefLightweight(owner, ref, proxySubst); trait != nil {
 				addAssumption(proxyNom, trait)
 			}
 		}
@@ -1143,7 +1248,7 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 			if ref == nil {
 				continue
 			}
-			if trait := a.resolveTraitRefQuietForCopy(owner, ref, gi.subst); trait != nil {
+			if trait := a.resolveTraitRefLightweight(owner, ref, proxySubst); trait != nil {
 				addAssumption(self, trait)
 			}
 		}
@@ -1151,10 +1256,10 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 	if tmpl == nil || tmpl.owner == nil || len(targetNom.TypeArgs) == 0 {
 		return
 	}
-	subst := make(map[string]types.Type, len(tmpl.params))
+	boundSubst := make(map[string]types.Type, len(tmpl.params))
 	for j, tp := range tmpl.params {
 		if tp != nil && j < len(targetNom.TypeArgs) {
-			subst[tp.Name.Text] = targetNom.TypeArgs[j]
+			boundSubst[tp.Name.Text] = substituteCopyPatternProxies(a.typeCtx, targetNom.TypeArgs[j], proxies)
 		}
 	}
 	for j, arg := range targetNom.TypeArgs {
@@ -1169,11 +1274,25 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 			if ref == nil {
 				continue
 			}
-			if trait := a.resolveTraitRefQuietForCopy(tmpl.owner, ref, subst); trait != nil {
+			if trait := a.resolveTraitRefLightweight(tmpl.owner, ref, boundSubst); trait != nil {
 				addAssumption(actual, trait)
 			}
 		}
 	}
+}
+
+func traitReferencesSyntheticProbe(trait *hir.Trait) bool {
+	if trait == nil {
+		return false
+	}
+	for _, arg := range trait.GenericArgs {
+		if typeReferencesSyntheticProbe(arg) {
+			return true
+		}
+	}
+	return strings.Contains(trait.TypeArgs, copyProbePackagePath) ||
+		strings.Contains(trait.TypeArgs, "$implvar") ||
+		strings.Contains(trait.TypeArgs, "$implunbound")
 }
 
 func (a *Analyzer) traitByKeyForCopyProbe(key hir.TraitKey) *hir.Trait {

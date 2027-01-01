@@ -143,11 +143,21 @@ func typeNodeShape(t Type) (string, []Type) {
 			return "nilptr:Nominal", nil
 		}
 		var b strings.Builder
-		b.WriteString("Nominal")
+		if t.variant {
+			b.WriteString("NominalVariant")
+		} else {
+			b.WriteString("Nominal")
+		}
 		writeKeyPart(&b, t.PackagePath)
 		writeKeyPart(&b, t.Name)
 		writeKeyUint(&b, uint64(len(t.TypeArgs)))
-		return b.String(), t.TypeArgs
+		if !t.variant {
+			return b.String(), t.TypeArgs
+		}
+		children := make([]Type, 0, len(t.TypeArgs)+1)
+		children = append(children, t.TypeArgs...)
+		children = append(children, t.Underlying)
+		return b.String(), children
 	case *Tuple:
 		if t == nil {
 			return "nilptr:Tuple", nil

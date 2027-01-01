@@ -13,12 +13,13 @@ type SubstituteOptions struct {
 // 返回非 nil 且不同于原节点的类型时整体替换该节点（不再重写其子节点）；返回 nil
 // 或原节点表示继续结构化遍历。没有任何节点被替换时直接返回原 t 且不分配新节点。
 //
-// 重建的复合类型通过 ctx 驻留，并保留声明元数据：名义类型的底层类型与属性、
+// 重建的复合类型通过 ctx 规范驻留，并保留声明元数据：名义类型的底层类型与属性、
 // struct 字段修饰、enum 变体判别值、数组长度、ArrayPattern 长度参数以及
-// ConstArg 的值与值类型。若同一身份名义类型的底层类型被重写，会生成保留新
-// 底层类型的独立副本，包含它的复合类型也会保留该副本而不把它规范化回旧实例。
-// 递归函数类型仅在子树确实发生替换时创建函数占位符，从而保留递归环。
-// replace 应为纯函数：实现可能在预检查与重写阶段多次调用它。
+// ConstArg 的值与值类型。若名义类型的底层类型被重写，结果是一个在 ctx 中注册、
+// 键包含重写后底层类型的独立名义变体，而不是与原规范实例共享键的脱离节点；因此
+// ctx.Canonical(result)、把结果嵌入 ctx 构造的复合类型以及再次 Substitute 都会
+// 保留该变体及其递归自引用。递归函数类型仅在其子树确实发生替换时重建，从而保留
+// 递归环。replace 应为纯函数：实现可能在预检查与重写阶段多次调用它。
 func Substitute(ctx *Context, t Type, replace func(Type) Type, opts SubstituteOptions) Type {
 	if isNilType(t) || replace == nil {
 		return t
@@ -26,6 +27,8 @@ func Substitute(ctx *Context, t Type, replace func(Type) Type, opts SubstituteOp
 	if ctx == nil {
 		ctx = NewContext()
 	}
+	ctx.ensure()
+	ctx.syncPlaceholders()
 	edges := opts.Edges
 	if edges == 0 {
 		edges = AllEdges
@@ -39,7 +42,11 @@ func Substitute(ctx *Context, t Type, replace func(Type) Type, opts SubstituteOp
 		edges:          edges,
 		rebuildNominal: opts.RebuildNominal,
 	}
-	return s.rewrite(t)
+	result := s.rewrite(t)
+	if result == nil || result == t {
+		return result
+	}
+	return s.canonicalize(result)
 }
 
 func hasReplacement(t Type, replace func(Type) Type, edges TypeEdge) bool {
@@ -56,30 +63,9 @@ type substitution struct {
 	rebuildNominal func(original *Nominal, args []Type) Type
 	active         map[Type]bool
 	memo           map[Type]Type
-	detached       map[Type]bool
-}
-
-func (s *substitution) markDetached(t Type) {
-	if t == nil {
-		return
-	}
-	if s.detached == nil {
-		s.detached = make(map[Type]bool)
-	}
-	s.detached[t] = true
-}
-
-func (s *substitution) isDetached(t Type) bool {
-	return t != nil && s.detached != nil && s.detached[t]
-}
-
-func (s *substitution) anyDetachedSlice(types []Type) bool {
-	for _, t := range types {
-		if s.isDetached(t) {
-			return true
-		}
-	}
-	return false
+	raw            map[Type]bool
+	canon          map[Type]Type
+	nominalOrigin  map[*Nominal]*Nominal
 }
 
 func (s *substitution) memoValue(t Type) Type {
@@ -96,6 +82,17 @@ func (s *substitution) setMemo(t, result Type) {
 	s.memo[t] = result
 }
 
+func (s *substitution) markRaw(t Type) {
+	if s.raw == nil {
+		s.raw = make(map[Type]bool)
+	}
+	s.raw[t] = true
+}
+
+func (s *substitution) isRaw(t Type) bool {
+	return t != nil && s.raw != nil && s.raw[t]
+}
+
 func (s *substitution) rewrite(t Type) Type {
 	if isNilType(t) {
 		return t
@@ -106,19 +103,27 @@ func (s *substitution) rewrite(t Type) Type {
 	if existing := s.memoValue(t); existing != nil {
 		return existing
 	}
-	if s.active != nil && s.active[t] {
-		if _, ok := t.(*Function); ok {
-			placeholder := s.ctx.NewFunctionPlaceholder()
-			s.setMemo(t, placeholder)
-			return placeholder
-		}
-		return t
-	}
 	if !s.hasTraversableEdges(t) {
 		return t
 	}
-	if _, ok := t.(*Function); ok && !hasReplacement(t, s.replace, s.edges) {
-		s.setMemo(t, t)
+	if fn, ok := t.(*Function); ok {
+		if !hasReplacement(t, s.replace, s.edges) {
+			s.setMemo(t, t)
+			return t
+		}
+		raw := &Function{}
+		s.markRaw(raw)
+		s.setMemo(t, raw)
+		params, _ := s.rewriteSlice(fn.Params, EdgeFunctionParam)
+		result := fn.Result
+		if s.edges.Has(EdgeFunctionResult) && !isNilType(result) {
+			result = s.rewrite(result)
+		}
+		raw.Params = params
+		raw.Result = result
+		return raw
+	}
+	if s.active != nil && s.active[t] {
 		return t
 	}
 	if s.active == nil {
@@ -207,12 +212,9 @@ func (s *substitution) rewriteChildren(t Type) Type {
 		if !changed {
 			return x
 		}
-		if s.anyDetachedSlice(elems) {
-			out := &Tuple{Elems: append([]Type(nil), elems...)}
-			s.markDetached(out)
-			return out
-		}
-		return s.ctx.Tuple(elems)
+		out := &Tuple{Elems: append([]Type(nil), elems...)}
+		s.markRaw(out)
+		return out
 	case *Array:
 		if !s.edges.Has(EdgeArrayElem) || isNilType(x.Elem) {
 			return x
@@ -221,12 +223,9 @@ func (s *substitution) rewriteChildren(t Type) Type {
 		if elem == x.Elem {
 			return x
 		}
-		if s.isDetached(elem) {
-			out := &Array{Length: x.Length, Elem: elem}
-			s.markDetached(out)
-			return out
-		}
-		return s.ctx.Array(x.Length, elem)
+		out := &Array{Length: x.Length, Elem: elem}
+		s.markRaw(out)
+		return out
 	case *ArrayPattern:
 		lengthType := x.LengthType
 		elem := x.Elem
@@ -248,18 +247,14 @@ func (s *substitution) rewriteChildren(t Type) Type {
 		if !changed {
 			return x
 		}
-		if s.isDetached(lengthType) || s.isDetached(elem) {
-			out := &ArrayPattern{LengthParam: x.LengthParam, LengthType: lengthType, Elem: elem}
-			s.markDetached(out)
-			return out
-		}
-		return s.ctx.ArrayPattern(x.LengthParam, lengthType, elem)
+		out := &ArrayPattern{LengthParam: x.LengthParam, LengthType: lengthType, Elem: elem}
+		s.markRaw(out)
+		return out
 	case *Struct:
 		if !s.edges.Has(EdgeStructField) || len(x.Fields) == 0 {
 			return x
 		}
 		var fields []StructField
-		detached := false
 		for i, field := range x.Fields {
 			rewritten := field
 			if !isNilType(field.Type) {
@@ -271,9 +266,6 @@ func (s *substitution) rewriteChildren(t Type) Type {
 					copy(fields, x.Fields[:i])
 				}
 				fields[i] = rewritten
-				if s.isDetached(rewritten.Type) {
-					detached = true
-				}
 			} else if fields != nil {
 				fields[i] = field
 			}
@@ -282,16 +274,13 @@ func (s *substitution) rewriteChildren(t Type) Type {
 			return x
 		}
 		out := &Struct{PackagePath: x.PackagePath, Fields: fields}
-		if detached {
-			s.markDetached(out)
-		}
+		s.markRaw(out)
 		return out
 	case *Enum:
 		if !s.edges.Has(EdgeEnumVariant) || len(x.Variants) == 0 {
 			return x
 		}
 		var variants []EnumVariant
-		detached := false
 		for i, variant := range x.Variants {
 			rewritten := variant
 			if !isNilType(variant.Type) {
@@ -303,9 +292,6 @@ func (s *substitution) rewriteChildren(t Type) Type {
 					copy(variants, x.Variants[:i])
 				}
 				variants[i] = rewritten
-				if s.isDetached(rewritten.Type) {
-					detached = true
-				}
 			} else if variants != nil {
 				variants[i] = variant
 			}
@@ -314,9 +300,7 @@ func (s *substitution) rewriteChildren(t Type) Type {
 			return x
 		}
 		out := &Enum{PackagePath: x.PackagePath, Variants: variants, TagBits: x.TagBits}
-		if detached {
-			s.markDetached(out)
-		}
+		s.markRaw(out)
 		return out
 	case *Ref:
 		if !s.edges.Has(EdgeRefElem) || isNilType(x.Elem) {
@@ -326,12 +310,9 @@ func (s *substitution) rewriteChildren(t Type) Type {
 		if elem == x.Elem {
 			return x
 		}
-		if s.isDetached(elem) {
-			out := &Ref{Elem: elem, Mutable: x.Mutable}
-			s.markDetached(out)
-			return out
-		}
-		return s.ctx.Ref(elem, x.Mutable)
+		out := &Ref{Elem: elem, Mutable: x.Mutable}
+		s.markRaw(out)
+		return out
 	case *Ptr:
 		if !s.edges.Has(EdgePtrElem) || isNilType(x.Elem) {
 			return x
@@ -341,9 +322,7 @@ func (s *substitution) rewriteChildren(t Type) Type {
 			return x
 		}
 		out := &Ptr{Elem: elem}
-		if s.isDetached(elem) {
-			s.markDetached(out)
-		}
+		s.markRaw(out)
 		return out
 	case *Function:
 		return s.rewriteFunction(x)
@@ -356,9 +335,7 @@ func (s *substitution) rewriteChildren(t Type) Type {
 			return x
 		}
 		out := &ConstArg{Value: x.Value, ValueType: valueType}
-		if s.isDetached(valueType) {
-			s.markDetached(out)
-		}
+		s.markRaw(out)
 		return out
 	default:
 		return x
@@ -377,97 +354,80 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 			argsChanged = true
 		}
 	}
-	target := x
-	detachedTarget := false
-	argsDetached := s.anyDetachedSlice(args)
-	if argsChanged && argsDetached {
-		target = &Nominal{
-			PackagePath: x.PackagePath,
-			Name:        x.Name,
-			TypeArgs:    append([]Type(nil), args...),
-			Underlying:  x.Underlying,
-		}
-		detachedTarget = true
-	} else if argsChanged {
-		var rebuilt *Nominal
-		if s.rebuildNominal != nil {
-			if replacement := s.rebuildNominal(x, args); replacement != nil && replacement != Type(x) {
-				if nominal, ok := replacement.(*Nominal); ok {
-					rebuilt = nominal
-				} else {
-					return replacement
-				}
-			}
-		}
-		if rebuilt == nil {
-			rebuilt = s.ctx.GenericNominal(NominalKey{PackagePath: x.PackagePath, Name: x.Name}, args)
-		}
-		target = rebuilt
-		if target == x {
-			target = &Nominal{
-				PackagePath: x.PackagePath,
-				Name:        x.Name,
-				TypeArgs:    append([]Type(nil), args...),
-				Underlying:  x.Underlying,
-			}
-			detachedTarget = true
-		}
-	}
 	allowUnderlying := s.edges.Has(EdgeNominalUnderlying) && !isNilType(x.Underlying)
-	if !allowUnderlying {
-		if target != x {
-			s.preserveNominalInfo(x, target)
-			if detachedTarget {
-				s.markDetached(target)
-			}
-		}
-		return target
-	}
-	if target != x {
-		s.preserveNominalInfo(x, target)
-		if detachedTarget {
-			s.markDetached(target)
-		}
-		s.setMemo(x, target)
-		underlying := s.rewrite(x.Underlying)
-		if underlying != x.Underlying || (target.Underlying == nil && !isNilType(underlying)) {
-			if detachedTarget || s.isDetached(underlying) {
-				target.Underlying = underlying
-			} else {
-				s.ctx.SetNominalUnderlying(target, underlying)
-			}
-		}
-		if detachedTarget {
-			s.markDetached(target)
-		}
-		return target
-	}
-	if !argsChanged && !hasReplacement(x.Underlying, s.replace, s.edges) {
+	underlyingNeeds := allowUnderlying && hasReplacement(x.Underlying, s.replace, s.edges)
+	if !argsChanged && !underlyingNeeds {
 		return x
 	}
-	// 同一身份的底层类型或类型实参发生变化：创建浅副本以保持输入不可变，
-	// 并提前登记回边，使递归名义类型在重写底层时指向副本本身。
+	var rebuilt *Nominal
+	if argsChanged && s.rebuildNominal != nil {
+		canonicalArgs := make([]Type, len(args))
+		for i, arg := range args {
+			canonicalArgs[i] = s.canonicalize(arg)
+		}
+		if replacement := s.rebuildNominal(x, canonicalArgs); replacement != nil && replacement != Type(x) {
+			nominal, ok := replacement.(*Nominal)
+			if !ok {
+				return replacement
+			}
+			rebuilt = nominal
+			args = canonicalArgs
+		}
+	}
+	if rebuilt != nil && !underlyingNeeds {
+		s.preserveNominalInfo(x, rebuilt)
+		s.setMemo(x, rebuilt)
+		return rebuilt
+	}
 	cp := &Nominal{
 		PackagePath: x.PackagePath,
 		Name:        x.Name,
 		TypeArgs:    append([]Type(nil), args...),
 		Underlying:  x.Underlying,
-		cachedKey:   x.cachedKey,
+		variant:     x.variant,
 	}
-	s.markDetached(cp)
-	s.setMemo(x, cp)
-	underlying := s.rewrite(x.Underlying)
-	if underlying == x.Underlying {
-		if !argsChanged {
-			s.setMemo(x, x)
-			return x
-		}
-		cp.Underlying = x.Underlying
+	if rebuilt != nil {
+		cp.PackagePath = rebuilt.PackagePath
+		cp.Name = rebuilt.Name
+		cp.TypeArgs = append([]Type(nil), rebuilt.TypeArgs...)
+		cp.Underlying = rebuilt.Underlying
+		cp.variant = rebuilt.variant || x.variant
+	}
+	if s.edges.Has(EdgeNominalUnderlying) || x.variant {
+		// 保留底层类型引用，供 AllEdges 重写或已有变体延续。
 	} else {
-		cp.Underlying = underlying
+		cp.Underlying = nil
 	}
-	s.markDetached(cp)
+	s.markRaw(cp)
+	if s.nominalOrigin == nil {
+		s.nominalOrigin = make(map[*Nominal]*Nominal)
+	}
+	s.nominalOrigin[cp] = x
+	s.setMemo(x, cp)
+	underlyingChanged := false
+	if allowUnderlying {
+		rewritten := s.rewrite(x.Underlying)
+		if rewritten != x.Underlying {
+			cp.Underlying = rewritten
+			underlyingChanged = true
+		} else if rebuilt == nil {
+			cp.Underlying = x.Underlying
+		}
+	}
+	if underlyingChanged || (rebuilt != nil && rebuilt.variant && !sameTypePointer(rebuilt.Underlying, x.Underlying)) {
+		cp.variant = true
+	}
+	if !argsChanged && !underlyingChanged && rebuilt == nil {
+		s.setMemo(x, x)
+		delete(s.raw, cp)
+		delete(s.nominalOrigin, cp)
+		return x
+	}
 	return cp
+}
+
+func sameTypePointer(a, b Type) bool {
+	return a == b
 }
 
 func (s *substitution) preserveNominalInfo(original, target *Nominal) {
@@ -479,7 +439,7 @@ func (s *substitution) preserveNominalInfo(original, target *Nominal) {
 		return
 	}
 	if s.ctx.NominalInfo(target) == (NominalInfo{}) {
-		s.ctx.SetNominalInfo(target, info)
+		s.ctx.infos[target] = info
 	}
 }
 
@@ -487,38 +447,256 @@ func (s *substitution) rewriteFunction(x *Function) Type {
 	if x == nil {
 		return x
 	}
-	params := x.Params
-	paramsChanged := false
-	if s.edges.Has(EdgeFunctionParam) && len(x.Params) > 0 {
-		params, paramsChanged = s.rewriteSlice(x.Params, EdgeFunctionParam)
-	}
+	// 函数类型在 rewrite 中已整体重建；此处仅覆盖未被上述路径处理的场景。
+	params, paramsChanged := s.rewriteSlice(x.Params, EdgeFunctionParam)
 	result := x.Result
 	resultChanged := false
 	if s.edges.Has(EdgeFunctionResult) && !isNilType(x.Result) {
 		result = s.rewrite(x.Result)
 		resultChanged = result != x.Result
 	}
-	detachedChildren := s.anyDetachedSlice(params) || s.isDetached(result)
-	if placeholder, ok := s.memoValue(x).(*Function); ok && placeholder != nil && placeholder != x {
-		if detachedChildren {
-			s.ctx.ensure()
-			placeholder.Params = append([]Type(nil), params...)
-			placeholder.Result = result
-			placeholder.setCachedTypeKey("")
-			s.ctx.placeholderKeys[placeholder] = Key(placeholder)
-			s.markDetached(placeholder)
-			return placeholder
-		}
-		s.ctx.FillFunctionPlaceholder(placeholder, params, result)
-		return placeholder
-	}
 	if !paramsChanged && !resultChanged {
 		return x
 	}
-	if detachedChildren {
-		out := &Function{Params: append([]Type(nil), params...), Result: result}
-		s.markDetached(out)
-		return out
+	out := &Function{Params: append([]Type(nil), params...), Result: result}
+	s.markRaw(out)
+	return out
+}
+
+func (s *substitution) canonicalize(t Type) Type {
+	if t == nil || !s.isRaw(t) {
+		return t
 	}
-	return s.ctx.Function(params, result)
+	if s.canon == nil {
+		s.canon = make(map[Type]Type)
+	}
+	if existing := s.canon[t]; existing != nil {
+		return existing
+	}
+	switch x := t.(type) {
+	case *Nominal:
+		return s.canonicalizeNominal(x)
+	case *Tuple:
+		return s.canonicalizeTuple(x)
+	case *Array:
+		return s.canonicalizeArray(x)
+	case *ArrayPattern:
+		return s.canonicalizeArrayPattern(x)
+	case *Struct:
+		out := &Struct{PackagePath: x.PackagePath, Fields: make([]StructField, len(x.Fields))}
+		s.canon[t] = out
+		for i, field := range x.Fields {
+			out.Fields[i] = field
+			out.Fields[i].Type = s.canonicalize(field.Type)
+		}
+		return out
+	case *Enum:
+		out := &Enum{PackagePath: x.PackagePath, Variants: make([]EnumVariant, len(x.Variants)), TagBits: x.TagBits}
+		s.canon[t] = out
+		for i, variant := range x.Variants {
+			out.Variants[i] = variant
+			out.Variants[i].Type = s.canonicalize(variant.Type)
+		}
+		return out
+	case *Ref:
+		return s.canonicalizeRef(x)
+	case *Ptr:
+		out := &Ptr{Elem: s.canonicalize(x.Elem)}
+		s.canon[t] = out
+		return out
+	case *Function:
+		return s.canonicalizeFunction(x)
+	case *ConstArg:
+		out := &ConstArg{Value: x.Value, ValueType: s.canonicalize(x.ValueType)}
+		s.canon[t] = out
+		return out
+	default:
+		s.canon[t] = t
+		return t
+	}
+}
+
+func (s *substitution) canonicalizeSlice(in []Type) []Type {
+	if in == nil {
+		return nil
+	}
+	out := make([]Type, len(in))
+	for i, elem := range in {
+		out[i] = s.canonicalize(elem)
+	}
+	return out
+}
+
+func (s *substitution) canonicalizeNominal(x *Nominal) Type {
+	if s.canon != nil {
+		if existing := s.canon[x]; existing != nil {
+			return existing
+		}
+	}
+	rawKey := Key(x)
+	if existing, ok := s.ctx.nominals[rawKey]; ok && Key(existing) == rawKey {
+		if !x.variant && existing != nil && existing.Underlying == nil && x.Underlying != nil {
+			existing.Underlying = s.canonicalize(x.Underlying)
+		}
+		s.canon[x] = existing
+		if origin := s.nominalOrigin[x]; origin != nil {
+			s.preserveNominalInfo(origin, existing)
+		}
+		return existing
+	}
+	origin := s.nominalOrigin[x]
+	if !x.variant {
+		n := &Nominal{
+			PackagePath: x.PackagePath,
+			Name:        x.Name,
+		}
+		n.setCachedTypeKey(rawKey)
+		s.canon[x] = n
+		n.TypeArgs = s.canonicalizeSlice(x.TypeArgs)
+		n.Underlying = s.canonicalize(x.Underlying)
+		key := Key(n)
+		if existing, ok := s.ctx.nominals[key]; ok && Key(existing) == key {
+			if existing.Underlying == nil && n.Underlying != nil {
+				existing.Underlying = n.Underlying
+			}
+			s.canon[x] = existing
+			if origin != nil {
+				s.preserveNominalInfo(origin, existing)
+			}
+			return existing
+		}
+		s.ctx.nominals[key] = n
+		s.ctx.canonicalNominals[n] = struct{}{}
+		s.ctx.mark(n)
+		if origin != nil {
+			s.preserveNominalInfo(origin, n)
+		}
+		return n
+	}
+	n := &Nominal{
+		PackagePath: x.PackagePath,
+		Name:        x.Name,
+		variant:     true,
+	}
+	n.setCachedTypeKey(rawKey)
+	s.canon[x] = n
+	n.TypeArgs = s.canonicalizeSlice(x.TypeArgs)
+	n.Underlying = s.canonicalize(x.Underlying)
+	key := Key(n)
+	if existing, ok := s.ctx.nominals[key]; ok && Key(existing) == key {
+		s.canon[x] = existing
+		if origin != nil {
+			s.preserveNominalInfo(origin, existing)
+		}
+		return existing
+	}
+	s.ctx.nominals[key] = n
+	s.ctx.canonicalNominals[n] = struct{}{}
+	s.ctx.mark(n)
+	if origin != nil {
+		s.preserveNominalInfo(origin, n)
+	}
+	return n
+}
+
+func (s *substitution) canonicalizeTuple(x *Tuple) Type {
+	rawKey := Key(x)
+	if existing, ok := s.ctx.tuples[rawKey]; ok && Key(existing) == rawKey {
+		s.canon[x] = existing
+		return existing
+	}
+	n := &Tuple{}
+	n.setCachedTypeKey(rawKey)
+	s.canon[x] = n
+	n.Elems = s.canonicalizeSlice(x.Elems)
+	key := Key(n)
+	if existing, ok := s.ctx.tuples[key]; ok && Key(existing) == key {
+		s.canon[x] = existing
+		return existing
+	}
+	s.ctx.tuples[key] = n
+	s.ctx.mark(n)
+	return n
+}
+
+func (s *substitution) canonicalizeArray(x *Array) Type {
+	rawKey := Key(x)
+	if existing, ok := s.ctx.arrays[rawKey]; ok && Key(existing) == rawKey {
+		s.canon[x] = existing
+		return existing
+	}
+	n := &Array{Length: x.Length}
+	n.setCachedTypeKey(rawKey)
+	s.canon[x] = n
+	n.Elem = s.canonicalize(x.Elem)
+	key := Key(n)
+	if existing, ok := s.ctx.arrays[key]; ok && Key(existing) == key {
+		s.canon[x] = existing
+		return existing
+	}
+	s.ctx.arrays[key] = n
+	s.ctx.mark(n)
+	return n
+}
+
+func (s *substitution) canonicalizeArrayPattern(x *ArrayPattern) Type {
+	rawKey := Key(x)
+	if existing, ok := s.ctx.arrayPatterns[rawKey]; ok && Key(existing) == rawKey {
+		s.canon[x] = existing
+		return existing
+	}
+	n := &ArrayPattern{LengthParam: x.LengthParam}
+	n.setCachedTypeKey(rawKey)
+	s.canon[x] = n
+	n.LengthType = s.canonicalize(x.LengthType)
+	n.Elem = s.canonicalize(x.Elem)
+	key := Key(n)
+	if existing, ok := s.ctx.arrayPatterns[key]; ok && Key(existing) == key {
+		s.canon[x] = existing
+		return existing
+	}
+	s.ctx.arrayPatterns[key] = n
+	s.ctx.mark(n)
+	return n
+}
+
+func (s *substitution) canonicalizeRef(x *Ref) Type {
+	rawKey := Key(x)
+	if existing, ok := s.ctx.refs[rawKey]; ok && Key(existing) == rawKey {
+		s.canon[x] = existing
+		return existing
+	}
+	n := &Ref{Mutable: x.Mutable}
+	n.setCachedTypeKey(rawKey)
+	s.canon[x] = n
+	n.Elem = s.canonicalize(x.Elem)
+	key := Key(n)
+	if existing, ok := s.ctx.refs[key]; ok && Key(existing) == key {
+		s.canon[x] = existing
+		return existing
+	}
+	s.ctx.refs[key] = n
+	s.ctx.mark(n)
+	return n
+}
+
+func (s *substitution) canonicalizeFunction(x *Function) Type {
+	rawKey := Key(x)
+	if existing, ok := s.ctx.functions[rawKey]; ok && Key(existing) == rawKey {
+		s.canon[x] = existing
+		return existing
+	}
+	n := &Function{}
+	n.setCachedTypeKey(rawKey)
+	s.canon[x] = n
+	n.Params = s.canonicalizeSlice(x.Params)
+	n.Result = s.canonicalize(x.Result)
+	key := Key(n)
+	if existing, ok := s.ctx.functions[key]; ok && Key(existing) == key {
+		s.canon[x] = existing
+		return existing
+	}
+	s.ctx.functions[key] = n
+	s.ctx.mark(n)
+	return n
 }

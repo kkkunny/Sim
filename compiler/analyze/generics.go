@@ -132,6 +132,10 @@ func typeArgsGrow(newArgs, activeArgs []types.Type) bool {
 func typeListString(args []types.Type) string {
 	parts := make([]string, len(args))
 	for i, arg := range args {
+		if arg == nil {
+			parts[i] = "?"
+			continue
+		}
 		parts[i] = arg.String()
 	}
 	return strings.Join(parts, ", ")
@@ -453,12 +457,19 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 	bounds := make(map[string][]*hir.Trait)
 	restoreSubst := tmplOwner.swapTypeSubst(subst)
 	defer restoreSubst()
+	probeResolution := a.inCopyProbeMode() || a.inGenericCopyValidation || tmplOwner.inGenericCopyValidation
+	resolveBoundTrait := func(ref *ast.TraitRef) *hir.Trait {
+		if probeResolution {
+			return tmplOwner.resolveTraitRefLightweight(tmplOwner, ref, subst)
+		}
+		return tmplOwner.resolveTraitRef(ref)
+	}
 	for _, param := range params {
 		if param.IsConst {
 			continue
 		}
 		for _, ref := range param.Bounds {
-			if trait := tmplOwner.resolveTraitRef(ref); trait != nil {
+			if trait := resolveBoundTrait(ref); trait != nil {
 				bounds[param.Name.Text] = append(bounds[param.Name.Text], trait)
 			}
 		}
@@ -512,7 +523,7 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 			continue
 		}
 		for _, ref := range constraint.Bounds {
-			trait := tmplOwner.resolveTraitRef(ref)
+			trait := resolveBoundTrait(ref)
 			if trait == nil {
 				continue
 			}
@@ -1696,6 +1707,13 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		mergedBounds[k] = true
 	}
 	owner.boundTraits = mergedBounds
+	if owner.traitDeclStore != nil {
+		boundsCopy := make(map[hir.TraitKey]bool, len(mergedBounds))
+		for k := range mergedBounds {
+			boundsCopy[k] = true
+		}
+		owner.traitDeclStore.traitBounds[trait] = boundsCopy
+	}
 	owner.typeSubst = subst
 	owner.currentTrait = trait
 
@@ -2084,6 +2102,9 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	}
 	owner.genericMethodInstances[gm][key] = method
 	if gm.decl.Body != nil {
+		if gm.defaultBody {
+			owner.markTraitDefaultAnalyzed(gm.trait, gm.decl)
+		}
 		fn.Body = owner.analyzeFunctionBody(gm.decl, fn)
 	} else {
 		fn.Body = &hir.Block{Pos: gm.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}

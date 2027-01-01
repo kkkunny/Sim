@@ -43,6 +43,8 @@ type genericImpl struct {
 	subst             map[string]types.Type
 	uid               string
 	patternNames      map[string]string
+	unusedParams      map[string]bool
+	unusedPatterns    map[string]bool
 	supertraitMissing bool
 	copyRejected      bool
 	copyAccepted      bool
@@ -439,59 +441,245 @@ func bindArrayPatternLength(pattern *types.ArrayPattern, length uint64, bindings
 	return true
 }
 
-func unboundGenericImplArg(ctx *types.Context, gi *genericImpl, index int, param *ast.TypeParam) types.Type {
-	if param != nil && param.IsConst {
-		declared := gi.owner.constParamType(param)
-		if declared == nil {
-			declared = types.Usize
-		}
-		return &types.ConstArg{Value: zeroConstValue(declared), ValueType: declared}
+func typeExprDirectlyNamesParam(expr ast.TypeExpr, name string) bool {
+	switch e := expr.(type) {
+	case *ast.TypeName:
+		return len(e.Args) == 0 && e.Name.Text == name
+	case *ast.TypePath:
+		return len(e.Segments) == 1 && len(e.Args) == 0 && e.Segments[0].Text == name
+	case *ast.ConstArgExpr:
+		return exprDirectlyNamesParam(e.Value, name)
 	}
-	name := fmt.Sprintf("%s:unbound:%d", gi.uid, index)
-	return ctx.GenericNominal(types.NominalKey{PackagePath: "$implunbound", Name: name}, nil)
+	return false
 }
 
-func genericImplFallbackArgs(ctx *types.Context, gi *genericImpl) map[string]types.Type {
-	fallbacks := make(map[string]types.Type, len(gi.params))
-	for i, p := range gi.params {
-		if p == nil {
-			continue
-		}
-		if pv, ok := gi.subst[p.Name.Text]; ok {
-			if pn, ok := isPatternVar(pv); ok {
-				arg := unboundGenericImplArg(ctx, gi, i, p)
-				if gi.owner != nil && gi.owner.genericImplParamHasCopyBound(gi, p) {
-					if nominal, ok := arg.(*types.Nominal); ok {
-						gi.owner.typeCtx.SetNominalInfo(nominal, types.NominalInfo{Copy: true})
+func exprDirectlyNamesParam(expr ast.Expr, name string) bool {
+	switch e := expr.(type) {
+	case *ast.IdentExpr:
+		return e.Name.Text == name
+	case *ast.PathExpr:
+		return len(e.Path) == 1 && len(e.TypeArgs) == 0 && e.Path[0].Text == name
+	}
+	return false
+}
+
+func scanTypeExprParamReferences(expr ast.TypeExpr, params map[string]*ast.TypeParam, refs map[string]bool) {
+	if expr == nil {
+		return
+	}
+	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.TypeDecl{Underlying: expr}}}, ast.Visitor{
+		TypeExpr: func(t ast.TypeExpr) {
+			switch x := t.(type) {
+			case *ast.TypeName:
+				if len(x.Args) == 0 {
+					if _, ok := params[x.Name.Text]; ok {
+						refs[x.Name.Text] = true
 					}
 				}
-				fallbacks[pn.Name] = arg
+			case *ast.TypePath:
+				if len(x.Segments) > 0 {
+					if _, ok := params[x.Segments[0].Text]; ok && len(x.Segments) > 1 {
+						refs[x.Segments[0].Text] = true
+					} else if len(x.Segments) == 1 && len(x.Args) == 0 {
+						if _, ok := params[x.Segments[0].Text]; ok {
+							refs[x.Segments[0].Text] = true
+						}
+					}
+				}
+			}
+		},
+		Expr: func(expr ast.Expr) {
+			switch x := expr.(type) {
+			case *ast.IdentExpr:
+				if p, ok := params[x.Name.Text]; ok && p.IsConst {
+					refs[x.Name.Text] = true
+				}
+			case *ast.PathExpr:
+				if len(x.Path) > 0 {
+					if p, ok := params[x.Path[0].Text]; ok && (p.IsConst || len(x.Path) > 1) {
+						refs[x.Path[0].Text] = true
+					}
+				}
+			}
+		},
+	})
+}
+
+func scanExprParamReferences(expr ast.Expr, params map[string]*ast.TypeParam, refs map[string]bool) {
+	if expr == nil {
+		return
+	}
+	ast.Walk(&ast.File{Decls: []ast.Decl{&ast.LetDecl{Value: expr}}}, ast.Visitor{
+		TypeExpr: func(t ast.TypeExpr) {
+			scanTypeExprParamReferences(t, params, refs)
+		},
+		Expr: func(expr ast.Expr) {
+			switch x := expr.(type) {
+			case *ast.IdentExpr:
+				if p, ok := params[x.Name.Text]; ok && p.IsConst {
+					refs[x.Name.Text] = true
+				}
+			case *ast.PathExpr:
+				if len(x.Path) > 0 {
+					if p, ok := params[x.Path[0].Text]; ok && (p.IsConst || len(x.Path) > 1) {
+						refs[x.Path[0].Text] = true
+					}
+				}
+			}
+		},
+	})
+}
+
+func implParamConstrained(decl *ast.ImplDecl, param *ast.TypeParam) bool {
+	if decl == nil || param == nil {
+		return false
+	}
+	params := map[string]*ast.TypeParam{param.Name.Text: param}
+	refs := make(map[string]bool)
+	scanTypeExprParamReferences(decl.Target, params, refs)
+	if decl.Trait != nil {
+		for _, arg := range decl.Trait.Args {
+			scanTypeExprParamReferences(arg, params, refs)
+		}
+	}
+	return refs[param.Name.Text]
+}
+
+func implParamReferencedOutsideTargetTrait(decl *ast.ImplDecl, param *ast.TypeParam) bool {
+	if decl == nil || param == nil {
+		return false
+	}
+	params := map[string]*ast.TypeParam{param.Name.Text: param}
+	refs := make(map[string]bool)
+	addType := func(expr ast.TypeExpr) { scanTypeExprParamReferences(expr, params, refs) }
+	addExpr := func(expr ast.Expr) { scanExprParamReferences(expr, params, refs) }
+	addTraitRef := func(ref *ast.TraitRef) {
+		if ref == nil {
+			return
+		}
+		for _, arg := range ref.Args {
+			addType(arg)
+		}
+	}
+	for _, tp := range decl.TypeParams {
+		if tp == nil {
+			continue
+		}
+		if tp != param {
+			addType(tp.Type)
+		}
+		for _, ref := range tp.Bounds {
+			addTraitRef(ref)
+		}
+	}
+	for _, constraint := range decl.Where {
+		if constraint == nil {
+			continue
+		}
+		if constraint.Type != nil && !typeExprDirectlyNamesParam(constraint.Type, param.Name.Text) {
+			addType(constraint.Type)
+		}
+		for _, ref := range constraint.Bounds {
+			addTraitRef(ref)
+		}
+	}
+	for _, item := range decl.Items {
+		switch it := item.(type) {
+		case *ast.ImplFn:
+			if it == nil || it.Decl == nil {
+				continue
+			}
+			for _, tp := range it.Decl.TypeParams {
+				if tp == nil {
+					continue
+				}
+				if tp.Name.Text != param.Name.Text {
+					addType(tp.Type)
+				}
+				for _, ref := range tp.Bounds {
+					addTraitRef(ref)
+				}
+			}
+			for _, c := range it.Decl.Where {
+				if c == nil {
+					continue
+				}
+				if c.Type != nil && !typeExprDirectlyNamesParam(c.Type, param.Name.Text) {
+					addType(c.Type)
+				}
+				for _, ref := range c.Bounds {
+					addTraitRef(ref)
+				}
+			}
+			for _, p := range it.Decl.Params {
+				if p != nil {
+					addType(p.Type)
+				}
+			}
+			addType(it.Decl.Result)
+			ast.Walk(&ast.File{Decls: []ast.Decl{it.Decl}}, ast.Visitor{
+				TypeExpr: func(t ast.TypeExpr) { addType(t) },
+				Expr:     func(expr ast.Expr) { addExpr(expr) },
+			})
+		case *ast.ImplAssocType:
+			if it != nil {
+				addType(it.Value)
+			}
+		case *ast.ImplConst:
+			if it != nil {
+				addType(it.Type)
+				addExpr(it.Value)
 			}
 		}
 	}
-	return fallbacks
+	return refs[param.Name.Text]
 }
 
+func (a *Analyzer) classifyGenericImplParams(gi *genericImpl) bool {
+	if gi == nil || gi.decl == nil {
+		return true
+	}
+	gi.unusedParams = make(map[string]bool)
+	gi.unusedPatterns = make(map[string]bool)
+	ok := true
+	for _, p := range gi.params {
+		if p == nil {
+			continue
+		}
+		if implParamConstrained(gi.decl, p) {
+			continue
+		}
+		if implParamReferencedOutsideTargetTrait(gi.decl, p) {
+			a.reporter.Report(report.NewError(
+				p.Name.Pos, report.InvalidTypeArguments,
+				"generic parameter `%s` of impl for `%s` is not constrained by the impl target or trait arguments",
+				p.Name.Text, gi.displayTarget(),
+			).WithHelp("use `%s` in the impl target or trait arguments, or remove the parameter", p.Name.Text))
+			ok = false
+			continue
+		}
+		gi.unusedParams[p.Name.Text] = true
+		if pv, exists := gi.subst[p.Name.Text]; exists {
+			if n, ok := isPatternVar(pv); ok {
+				gi.unusedPatterns[n.Name] = true
+			}
+		}
+	}
+	return ok
+}
+
+// resolveGenericImplPatternArg 解析 impl 参数的模式变量绑定。真正未使用的无约束
+// 参数在匹配时不物化任何占位类型或零值，而是返回 nil；调用方在实例化、边界检查与
+// 诊断中跳过该参数，避免内部合成类型泄漏到 HIR/LIR。
 func resolveGenericImplPatternArg(ctx *types.Context, gi *genericImpl, bindings map[string]types.Type, v types.Type) (types.Type, bool) {
 	resolved := resolveBoundPattern(ctx, v, bindings)
 	if !patternContainsVar(resolved, bindings) {
 		return resolved, true
 	}
-	fallbacks := genericImplFallbackArgs(ctx, gi)
-	resolved = types.Substitute(ctx, resolved, func(current types.Type) types.Type {
-		n, ok := isPatternVar(current)
-		if !ok {
-			return nil
-		}
-		if fallback, exists := fallbacks[n.Name]; exists {
-			return fallback
-		}
-		return nil
-	}, types.SubstituteOptions{Edges: types.StructuralEdges})
-	if patternContainsVar(resolved, bindings) {
-		return nil, false
+	if n, ok := isPatternVar(resolved); ok && gi != nil && gi.unusedPatterns[n.Name] {
+		return nil, true
 	}
-	return resolved, true
+	return nil, false
 }
 
 func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings map[string]types.Type) ([]types.Type, bool) {
@@ -511,6 +699,13 @@ func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings
 			if !ok {
 				return nil, false
 			}
+			if resolved == nil {
+				if gi.unusedParams[p.Name.Text] {
+					args[i] = nil
+					continue
+				}
+				return nil, false
+			}
 			arg, ok := resolved.(*types.ConstArg)
 			if !ok {
 				return nil, false
@@ -521,6 +716,9 @@ func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings
 		v := gi.subst[p.Name.Text]
 		resolved, ok := resolveGenericImplPatternArg(ctx, gi, bindings, v)
 		if !ok {
+			return nil, false
+		}
+		if resolved == nil && !gi.unusedParams[p.Name.Text] {
 			return nil, false
 		}
 		args[i] = resolved
@@ -875,6 +1073,9 @@ func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	}
 	gi.target = a.buildTypePattern(decl.Target, gi.subst, constParams)
 	if gi.target == nil {
+		return
+	}
+	if !a.classifyGenericImplParams(gi) {
 		return
 	}
 	if gi.inherent {
@@ -1234,16 +1435,37 @@ func (a *Analyzer) findTraitGenericTemplateForMethod(trait *hir.Trait, name stri
 	return nil
 }
 
+type traitDefaultKey struct {
+	trait *hir.Trait
+	decl  *ast.FnDecl
+}
+
 type traitDeclStore struct {
-	decls  map[*hir.TraitMethod]*ast.FnDecl
-	substs map[*hir.TraitMethod]map[string]types.Type
+	decls            map[*hir.TraitMethod]*ast.FnDecl
+	substs           map[*hir.TraitMethod]map[string]types.Type
+	traitBounds      map[*hir.Trait]map[hir.TraitKey]bool
+	defaultAnalyzed  map[traitDefaultKey]bool
+	defaultValidated map[traitDefaultKey]bool
 }
 
 func newTraitDeclStore() *traitDeclStore {
 	return &traitDeclStore{
-		decls:  make(map[*hir.TraitMethod]*ast.FnDecl),
-		substs: make(map[*hir.TraitMethod]map[string]types.Type),
+		decls:            make(map[*hir.TraitMethod]*ast.FnDecl),
+		substs:           make(map[*hir.TraitMethod]map[string]types.Type),
+		traitBounds:      make(map[*hir.Trait]map[hir.TraitKey]bool),
+		defaultAnalyzed:  make(map[traitDefaultKey]bool),
+		defaultValidated: make(map[traitDefaultKey]bool),
 	}
+}
+
+func (a *Analyzer) markTraitDefaultAnalyzed(trait *hir.Trait, decl *ast.FnDecl) {
+	if a == nil || a.traitDeclStore == nil || trait == nil || decl == nil {
+		return
+	}
+	if a.traitDeclStore.defaultAnalyzed == nil {
+		a.traitDeclStore.defaultAnalyzed = make(map[traitDefaultKey]bool)
+	}
+	a.traitDeclStore.defaultAnalyzed[traitDefaultKey{trait: trait, decl: decl}] = true
 }
 
 func (a *Analyzer) findTraitMethodDecl(tm *hir.TraitMethod) *ast.FnDecl {
@@ -1278,6 +1500,24 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	if existing := owner.genericImplInstances[gi][key]; existing != nil {
 		return existing
 	}
+	probeArgs := false
+	for _, arg := range args {
+		if typeReferencesSyntheticProbe(arg) {
+			probeArgs = true
+			break
+		}
+	}
+	if probeArgs {
+		return &hir.TraitImpl{
+			Pos:         gi.decl.Position(),
+			TargetPos:   gi.decl.Target.Position(),
+			PackagePath: owner.packagePath,
+			SelfType:    gi.target,
+			Methods:     make(map[string]*hir.Method),
+			AssocTypes:  make(map[string]types.Type),
+			AssocConsts: make(map[string]*hir.Const),
+		}
+	}
 	subst := make(map[string]types.Type, len(gi.params))
 	for i, p := range gi.params {
 		subst[p.Name.Text] = args[i]
@@ -1299,28 +1539,6 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	target := owner.resolveTypeExprAt(gi.decl.Target, typePosForbidden)
 	if target == nil {
 		return nil
-	}
-	probeArgs := false
-	for _, arg := range args {
-		if typeReferencesCopyProbe(arg) {
-			probeArgs = true
-			break
-		}
-	}
-	if probeArgs {
-		impl := &hir.TraitImpl{
-			Pos:         gi.decl.Position(),
-			TargetPos:   gi.decl.Target.Position(),
-			PackagePath: owner.packagePath,
-			SelfType:    target,
-			Methods:     make(map[string]*hir.Method),
-			AssocTypes:  make(map[string]types.Type),
-			AssocConsts: make(map[string]*hir.Const),
-		}
-		if trait != nil {
-			impl.Trait = trait.Key()
-		}
-		return impl
 	}
 	impl := &hir.TraitImpl{
 		Pos:         gi.decl.Position(),
@@ -1374,9 +1592,11 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		}
 	}
 	type pendingImplBody struct {
-		decl  *ast.FnDecl
-		fn    *hir.Function
-		subst map[string]types.Type
+		decl             *ast.FnDecl
+		fn               *hir.Function
+		subst            map[string]types.Type
+		trait            *hir.Trait
+		fromTraitDefault bool
 	}
 	var pendingBodies []pendingImplBody
 
@@ -1659,9 +1879,14 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, fn)
 		}
 		owner.globalMethods = append(owner.globalMethods, method)
-		pendingBodies = append(pendingBodies, pendingImplBody{decl: methodDecl, fn: fn, subst: bodySubst})
+		pendingBodies = append(pendingBodies, pendingImplBody{
+			decl: methodDecl, fn: fn, subst: bodySubst, trait: trait, fromTraitDefault: true,
+		})
 	}
 	for _, body := range pendingBodies {
+		if body.fromTraitDefault {
+			owner.markTraitDefaultAnalyzed(body.trait, body.decl)
+		}
 		owner.typeSubst = body.subst
 		body.fn.Body = owner.analyzeFunctionBody(body.decl, body.fn)
 	}
@@ -2092,6 +2317,17 @@ func typeReferencesCopyProbe(t types.Type) bool {
 	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
 		n, ok := current.(*types.Nominal)
 		return ok && n != nil && n.PackagePath == copyProbePackagePath
+	})
+}
+
+func isSyntheticProbePackage(pkg string) bool {
+	return pkg == copyProbePackagePath || pkg == "$implvar" || pkg == "$implunbound"
+}
+
+func typeReferencesSyntheticProbe(t types.Type) bool {
+	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
+		n, ok := current.(*types.Nominal)
+		return ok && n != nil && isSyntheticProbePackage(n.PackagePath)
 	})
 }
 

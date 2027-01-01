@@ -268,6 +268,30 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 		if mapped, ok := visiting[t]; ok {
 			return mapped
 		}
+		if v.variant {
+			rawKey := Key(v)
+			if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
+				visiting[t] = existing
+				return existing
+			}
+			n := &Nominal{PackagePath: v.PackagePath, Name: v.Name, variant: true}
+			visiting[t] = n
+			n.TypeArgs = c.internalizeSlice(v.TypeArgs, visiting)
+			n.Underlying = c.internalize(v.Underlying, visiting)
+			key := Key(n)
+			if existing, ok := c.nominals[key]; ok && Key(existing) == key {
+				visiting[t] = existing
+				return existing
+			}
+			n.setCachedTypeKey(key)
+			c.nominals[key] = n
+			c.canonicalNominals[n] = struct{}{}
+			c.mark(n)
+			if info := c.infos[v]; info != (NominalInfo{}) {
+				c.infos[n] = info
+			}
+			return n
+		}
 		rawKey := Key(v)
 		if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
 			visiting[t] = existing
@@ -579,6 +603,10 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	canonical.Underlying = underlying
 	if n != canonical {
 		n.Underlying = underlying
+	}
+	if canonical.variant {
+		canonical.setCachedTypeKey("")
+		c.reindexCaches()
 	}
 }
 

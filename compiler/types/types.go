@@ -94,6 +94,10 @@ type Nominal struct {
 	TypeArgs    []Type
 	Underlying  Type
 	cachedKey   string
+	// variant 标记由 Substitute 在重写底层类型后生成的规范变体：它与同身份
+	// 原始名义类型共享包路径、名字与类型实参，但键与相等性同时包含底层类型，
+	// 因而在 Context 中可以独立驻留且不会被普通名义查找折叠回旧实例。
+	variant bool
 }
 
 func (*Nominal) typeNode()        {}

@@ -148,6 +148,7 @@ type Analyzer struct {
 	genericImplStore   *genericImplStore
 	traitDeclStore     *traitDeclStore
 	standalone         bool
+	projectMode        bool
 	analyzerState
 }
 
@@ -595,6 +596,10 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 			continue
 		}
 		a.analyzePendingFunction(item.decl, item.fn)
+	}
+	a.instantiateConcreteGenericTraitRefs(file)
+	if !a.projectMode {
+		a.validateGenericTraitDefaults()
 	}
 	if !a.reporter.HasErrors() {
 		a.checkAssociatedTypeBounds()

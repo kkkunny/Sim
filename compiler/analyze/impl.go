@@ -362,6 +362,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		pkg.Methods = append(pkg.Methods, method)
 		a.globalMethods = append(a.globalMethods, method)
 		pkg.HiddenFunctions = append(pkg.HiddenFunctions, fn)
+		a.markTraitDefaultAnalyzed(trait, methodDecl)
 		a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
 			decl: methodDecl, impl: impl, selfType: target, trait: trait, method: method, subst: traitSubst,
 		})

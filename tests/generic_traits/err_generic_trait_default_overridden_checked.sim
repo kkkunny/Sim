@@ -1,0 +1,16 @@
+// 测试内容：泛型 trait 默认方法体即使被 impl 覆盖也仍按具体实例类型实参检查
+// 期望：编译错误 return-type-mismatch，位置覆盖默认方法返回的 true
+//@ error return-type-mismatch
+trait Wrapper<T> {
+    fn keep(self: &Self, x: T) -> T {
+        return ⟦true⟧
+    }
+}
+
+type Local struct {}
+
+impl Wrapper::<i32> for Local {
+    fn keep(self: &Self, x: i32) -> i32 { return x }
+}
+
+fn main() {}
