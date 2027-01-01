@@ -14,16 +14,16 @@ import (
 
 // builtinGenericTraitTemplate 返回预导入泛型 trait 的模板描述。
 func (a *Analyzer) builtinGenericTraitTemplate(name string) *genericTrait {
-	arity, ok := prelude.BuiltinGenericTraitArity(name)
+	desc, ok := prelude.LookupGenericTrait(name)
 	if !ok {
 		return nil
 	}
-	params := make([]*ast.TypeParam, arity)
+	params := make([]*ast.TypeParam, desc.Arity())
 	for i := range params {
 		params[i] = &ast.TypeParam{Name: token.Token{Kind: token.Ident, Text: fmt.Sprintf("T%d", i)}}
 	}
 	return &genericTrait{
-		name:        name,
+		name:        desc.Name,
 		params:      params,
 		packagePath: prelude.PackagePath,
 		builtin:     true,
@@ -58,7 +58,7 @@ func (a *Analyzer) hasUserTraitNamed(name string) bool {
 }
 
 func (a *Analyzer) builtinGenericTraitAvailable(name string) bool {
-	if _, ok := prelude.BuiltinGenericTraitArity(name); !ok {
+	if _, ok := prelude.LookupGenericTrait(name); !ok {
 		return false
 	}
 	return !a.hasUserTraitNamed(name)
@@ -114,12 +114,16 @@ func (a *Analyzer) checkBuiltinConcreteImplConflict(trait *hir.Trait, target typ
 	if trait == nil || !trait.Builtin || trait.PackagePath != prelude.PackagePath {
 		return false
 	}
+	desc, ok := prelude.LookupGenericTrait(trait.Name)
+	if !ok || desc.Conversion == nil {
+		return false
+	}
 	conflict := false
-	switch trait.Name {
-	case "Into":
-		conflict = len(trait.GenericArgs) == 1
-	case "From":
-		conflict = len(trait.GenericArgs) == 1 && types.Equal(trait.GenericArgs[0], target)
+	switch desc.Conversion.Conflict {
+	case prelude.ConversionConflictAny:
+		conflict = len(trait.GenericArgs) == desc.Arity()
+	case prelude.ConversionConflictTargetMatchesArg:
+		conflict = len(trait.GenericArgs) == desc.Arity() && types.Equal(trait.GenericArgs[0], target)
 	}
 	if !conflict {
 		return false
@@ -135,12 +139,16 @@ func (a *Analyzer) checkBuiltinGenericImplConflict(gi *genericImpl) bool {
 	if gi == nil || gi.traitTmpl == nil || !gi.traitTmpl.builtin {
 		return false
 	}
+	desc, ok := prelude.LookupGenericTrait(gi.traitTmpl.name)
+	if !ok || desc.Conversion == nil {
+		return false
+	}
 	conflict := false
-	switch gi.traitTmpl.name {
-	case "Into":
+	switch desc.Conversion.Conflict {
+	case prelude.ConversionConflictAny:
 		conflict = true
-	case "From":
-		if len(gi.traitArgs) == 1 {
+	case prelude.ConversionConflictTargetMatchesArg:
+		if len(gi.traitArgs) == desc.Arity() {
 			bindings := make(map[string]types.Type)
 			conflict = unifyTypePatterns(a.typeCtx, gi.traitArgs[0], gi.target, bindings)
 		}
@@ -159,7 +167,7 @@ func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *
 	if trait == nil || !trait.Builtin || trait.PackagePath != prelude.PackagePath || selfType == nil {
 		return nil
 	}
-	if trait.Name == "Try" && len(trait.GenericArgs) == 0 {
+	if desc, ok := prelude.LookupBuiltinTrait(trait.Name); ok && desc.IsTry() && len(trait.GenericArgs) == 0 {
 		if a.genericImplSolving == nil {
 			a.genericImplSolving = make(map[string]bool)
 		}
@@ -171,12 +179,8 @@ func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *
 		defer delete(a.genericImplSolving, key)
 		return a.findBuiltinTryImpl(trait, selfType)
 	}
-	if len(trait.GenericArgs) != 1 {
-		return nil
-	}
-	switch trait.Name {
-	case "From", "Into":
-	default:
+	desc, ok := prelude.LookupGenericTrait(trait.Name)
+	if !ok || len(trait.GenericArgs) != desc.Arity() || desc.Conversion == nil {
 		return nil
 	}
 	if a.genericImplSolving == nil {
@@ -189,15 +193,20 @@ func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *
 	a.genericImplSolving[key] = true
 	defer delete(a.genericImplSolving, key)
 
-	switch trait.Name {
-	case "From":
+	conv := desc.Conversion
+	if conv.FromIdentity {
 		if !types.Equal(trait.GenericArgs[0], selfType) {
 			return nil
 		}
-		return a.instantiateBuiltinFromIdentity(trait, selfType)
-	case "Into":
+		return a.instantiateBuiltinFromIdentity(trait, desc, selfType)
+	}
+	if conv.ViaTrait != "" {
 		target := trait.GenericArgs[0]
-		fromTrait := a.builtinGenericTrait("From", []types.Type{selfType})
+		viaDesc, ok := prelude.LookupGenericTrait(conv.ViaTrait)
+		if !ok {
+			return nil
+		}
+		fromTrait := a.builtinGenericTrait(viaDesc.Name, []types.Type{selfType})
 		if fromTrait == nil {
 			return nil
 		}
@@ -205,11 +214,11 @@ func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *
 		if fromImpl == nil {
 			return nil
 		}
-		fromMethod := fromImpl.Methods["from"]
+		fromMethod := fromImpl.Methods[conv.ViaMethod]
 		if fromMethod == nil || fromMethod.Fn == nil {
 			return nil
 		}
-		return a.instantiateBuiltinInto(trait, selfType, target, fromMethod)
+		return a.instantiateBuiltinInto(trait, desc, selfType, target, fromMethod)
 	}
 	return nil
 }
@@ -268,9 +277,12 @@ func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Ty
 	return a.registerBuiltinTraitImpl(trait, selfType, map[string]*hir.Method{name: method}, map[string]types.Type{})
 }
 
-func (a *Analyzer) instantiateBuiltinFromIdentity(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
+func (a *Analyzer) instantiateBuiltinFromIdentity(trait *hir.Trait, desc *prelude.TraitDescriptor, selfType types.Type) *hir.TraitImpl {
+	if desc == nil || desc.Method == nil {
+		return nil
+	}
 	pos := reader.Position{}
-	local := &hir.Local{Name: "x", Pos: pos, Type: selfType}
+	local := &hir.Local{Name: desc.Method.ParamName, Pos: pos, Type: selfType}
 	value := &hir.LocalRef{Pos: pos, Local: local, Move: !a.typeCtx.IsCopy(selfType)}
 	body := &hir.Block{
 		Pos:   pos,
@@ -278,16 +290,18 @@ func (a *Analyzer) instantiateBuiltinFromIdentity(trait *hir.Trait, selfType typ
 		Stmts: []hir.Stmt{&hir.ReturnStmt{Pos: pos, Value: value}},
 	}
 	return a.registerBuiltinImplMethod(
-		trait, selfType, "from", hir.ReceiverNone, selfType,
+		trait, selfType, desc.Method.Name, desc.Method.Receiver, selfType,
 		[]*hir.Param{{Local: local, Pos: pos}}, body,
 	)
 }
 
 func (a *Analyzer) builtinMethodCandidates(base types.Type, name string, expected types.Type) []*hir.Method {
-	if name != "into" || !a.builtinGenericTraitAvailable("Into") || !validBuiltinTraitArgType(expected) {
+	desc, ok := prelude.GenericTraitByMethod(name)
+	if !ok || desc.Method == nil || desc.Method.Receiver == hir.ReceiverNone ||
+		!a.builtinGenericTraitAvailable(desc.Name) || !validBuiltinTraitArgType(expected) {
 		return nil
 	}
-	trait := a.builtinGenericTrait("Into", []types.Type{expected})
+	trait := a.builtinGenericTrait(desc.Name, []types.Type{expected})
 	if trait == nil {
 		return nil
 	}
@@ -302,9 +316,12 @@ func (a *Analyzer) builtinMethodCandidates(base types.Type, name string, expecte
 	return []*hir.Method{method}
 }
 
-func (a *Analyzer) instantiateBuiltinInto(trait *hir.Trait, source, target types.Type, fromMethod *hir.Method) *hir.TraitImpl {
+func (a *Analyzer) instantiateBuiltinInto(trait *hir.Trait, desc *prelude.TraitDescriptor, source, target types.Type, fromMethod *hir.Method) *hir.TraitImpl {
+	if desc == nil || desc.Method == nil {
+		return nil
+	}
 	pos := reader.Position{}
-	local := &hir.Local{Name: "self", Pos: pos, Type: source}
+	local := &hir.Local{Name: desc.Method.ParamName, Pos: pos, Type: source}
 	arg := &hir.LocalRef{Pos: pos, Local: local, Move: !a.typeCtx.IsCopy(source)}
 	call := &hir.CallExpr{
 		Pos:        pos,
@@ -319,7 +336,7 @@ func (a *Analyzer) instantiateBuiltinInto(trait *hir.Trait, source, target types
 		Stmts: []hir.Stmt{&hir.ReturnStmt{Pos: pos, Value: call}},
 	}
 	return a.registerBuiltinImplMethod(
-		trait, source, "into", hir.ReceiverValue, target,
+		trait, source, desc.Method.Name, desc.Method.Receiver, target,
 		[]*hir.Param{{Local: local, Pos: pos}}, body,
 	)
 }

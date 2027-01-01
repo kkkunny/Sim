@@ -35,8 +35,8 @@ func (a *Analyzer) lookupNamedType(name string) (types.Type, bool) {
 	if t, ok := a.globTypes[name]; ok {
 		return t, true
 	}
-	if prelude.IsBuiltinTypeName(name) {
-		return prelude.Ordering(a.typeCtx), true
+	if typ, ok := prelude.BuiltinType(a.typeCtx, name); ok {
+		return typ, true
 	}
 	return nil, false
 }
@@ -125,6 +125,7 @@ func (a *Analyzer) analyzePreludeVariantValue(expr *ast.PathExpr, expected types
 func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.Token, expected types.Type) (hir.Expr, types.Type) {
 	base := path[0].Text
 	variantTok := path[1]
+	desc, descOK := prelude.LookupGenericEnum(base)
 	templateIdx, ok := prelude.VariantTemplate(base, variantTok.Text)
 	if !ok {
 		a.reportUnknownPreludeVariant(base, variantTok)
@@ -179,47 +180,48 @@ func (a *Analyzer) analyzePreludeConstruction(expr *ast.CallExpr, path []token.T
 		}, n
 	}
 
+	if !descOK {
+		return nil, nil
+	}
+	variantDesc := desc.Variants[templateIdx]
 	// 无匹配的期望类型时，Unit 变体无法推断类型实参。
-	if base == "Option" && variantTok.Text == "None" {
+	if !variantDesc.HasPayload() {
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.VariantArgCount,
 			"unit variant `%s` does not take a payload", display,
 		).WithHelp("write `%s` without parentheses", display))
 		return nil, nil
 	}
-	switch base {
-	case "Result":
-		// Result 的错误类型或成功类型无法从单个负载推断。
+	if !desc.InferFromPayload {
+		// 多类型参数枚举无法从单个负载推断其余类型实参。
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.TypeArgumentInference,
 			"cannot infer all type arguments of `%s`", display,
-		).WithHelp("add an expected `Result::<T, E>` type at this position"))
+		).WithHelp("add an expected `%s::<%s>` type at this position", desc.Name, strings.Join(desc.TypeParams, ", ")))
 		return nil, nil
-	case "Option":
-		if len(expr.Args) != 1 {
-			a.reporter.Report(report.NewError(
-				expr.Position(), report.VariantArgCount,
-				"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
-			).WithHelp("pass exactly one payload argument"))
-			return nil, nil
-		}
-		payload, payloadType := a.analyzeExpr(expr.Args[0], nil)
-		if payload == nil || payloadType == nil {
-			return nil, nil
-		}
-		if typeContainsForbiddenRef(payloadType) {
-			a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
-			return nil, nil
-		}
-		instance, _ := prelude.Instantiate(a.typeCtx, "Option", []types.Type{payloadType})
-		return &hir.EnumLit{
-			Pos:          expr.Position(),
-			Type:         instance,
-			VariantIndex: templateIdx,
-			Payload:      payload,
-		}, instance
 	}
-	return nil, nil
+	if len(expr.Args) != 1 {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.VariantArgCount,
+			"payload variant `%s` expects one argument, found %d", display, len(expr.Args),
+		).WithHelp("pass exactly one payload argument"))
+		return nil, nil
+	}
+	payload, payloadType := a.analyzeExpr(expr.Args[0], nil)
+	if payload == nil || payloadType == nil {
+		return nil, nil
+	}
+	if typeContainsForbiddenRef(payloadType) {
+		a.reportReferenceEscape(expr.Args[0].Position(), "reference type is not allowed in enum payload")
+		return nil, nil
+	}
+	instance, _ := prelude.Instantiate(a.typeCtx, desc.Name, []types.Type{payloadType})
+	return &hir.EnumLit{
+		Pos:          expr.Position(),
+		Type:         instance,
+		VariantIndex: templateIdx,
+		Payload:      payload,
+	}, instance
 }
 
 func enumVariantCandidates(en *types.Enum) []string {

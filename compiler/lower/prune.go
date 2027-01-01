@@ -1,15 +1,10 @@
 package lower
 
 import (
-	"strings"
-
 	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/symbol"
 )
-
-func isStdPackagePath(path string) bool {
-	return path == "std" || strings.HasPrefix(path, "std/")
-}
 
 // pruneUnusedStdCode 删除标准库包中未被非标准库代码可达的函数与全局变量，
 // 避免未被调用的标准库实现污染项目编译单元。
@@ -29,7 +24,7 @@ func pruneUnusedStdCode(program *lir.Program) {
 				continue
 			}
 			funcs[fn.Symbol] = fn
-			if !isStdPackagePath(pkg.Path) {
+			if !prelude.IsStdPath(pkg.Path) {
 				roots = append(roots, fn.Symbol)
 			}
 		}
@@ -69,7 +64,7 @@ func pruneUnusedStdCode(program *lir.Program) {
 		}
 	}
 	for _, pkg := range program.Packages {
-		if pkg == nil || !isStdPackagePath(pkg.Path) {
+		if pkg == nil || !prelude.IsStdPath(pkg.Path) {
 			continue
 		}
 		keptFuncs := pkg.Functions[:0]

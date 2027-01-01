@@ -1,31 +1,24 @@
 package analyze
 
 import (
-	"strings"
-
 	"github.com/kkkunny/Sim/compiler/ast"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-func stdPreludePath() string { return "std/prelude" }
-
 func (a *Analyzer) isStdPackage() bool {
-	return a.packagePath == "std" || strings.HasPrefix(a.packagePath, "std/")
+	return prelude.IsStdPath(a.packagePath)
 }
 
 func (a *Analyzer) isStdPrelude() bool {
-	return a.packagePath == stdPreludePath()
-}
-
-func isStdPath(path string) bool {
-	return path == "std" || strings.HasPrefix(path, "std/")
+	return prelude.IsPreludePath(a.packagePath)
 }
 
 // stdAllowsImpl 报告标准库包是否拥有给定 trait 的实现权限（内建类型与内建 trait 归 std 所有）。
 func (a *Analyzer) stdAllowsImpl(traitPkg string) bool {
-	return a.isStdPackage() && isStdPath(traitPkg)
+	return a.isStdPackage() && prelude.IsStdPath(traitPkg)
 }
 
 func isStdBuiltinInherentTarget(t types.Type) bool {

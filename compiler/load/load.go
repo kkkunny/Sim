@@ -12,6 +12,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/lex"
 	"github.com/kkkunny/Sim/compiler/parse"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/stdlib"
@@ -183,7 +184,7 @@ func (l *loader) resolvePackagePaths(ref pathRef) []string {
 			continue
 		}
 		if hasPrimary {
-			if strings.HasPrefix(ref.pkgPath, "std/") {
+			if prelude.IsStdSubpackage(ref.pkgPath) {
 				continue
 			}
 			if !l.packageProbeValid(candidate) {
@@ -196,7 +197,7 @@ func (l *loader) resolvePackagePaths(ref pathRef) []string {
 }
 
 func (l *loader) packageProbeValid(pkgPath string) bool {
-	if strings.HasPrefix(pkgPath, "std/") {
+	if prelude.IsStdSubpackage(pkgPath) {
 		return true
 	}
 	savedReporter := l.reporter
@@ -208,7 +209,7 @@ func (l *loader) packageProbeValid(pkgPath string) bool {
 }
 
 func (l *loader) hasPackage(pkgPath string) bool {
-	if strings.HasPrefix(pkgPath, "std/") {
+	if prelude.IsStdSubpackage(pkgPath) {
 		if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
 			return true
 		}
@@ -236,10 +237,10 @@ func (l *loader) hasPackage(pkgPath string) bool {
 }
 
 func (l *loader) readStdPackage(pkgPath string) (map[string][]byte, bool) {
-	if !strings.HasPrefix(pkgPath, "std/") {
+	rel, ok := prelude.StdSubpackagePath(pkgPath)
+	if !ok {
 		return nil, false
 	}
-	rel := strings.TrimPrefix(pkgPath, "std/")
 	if rel == "" {
 		rel = "."
 	}
@@ -262,9 +263,10 @@ func (l *loader) readStdPackage(pkgPath string) (map[string][]byte, bool) {
 }
 
 func (l *loader) parsePackage(pkgPath string) *ast.File {
-	if pkgPath == "std" || strings.HasPrefix(pkgPath, "std/") {
+	if prelude.IsStdPath(pkgPath) {
 		if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
-			return l.parseFiles(pkgPath, "std/"+strings.TrimPrefix(pkgPath, "std/"), data, false)
+			rel, _ := prelude.StdSubpackagePath(pkgPath)
+			return l.parseFiles(pkgPath, prelude.PackagePath+"/"+rel, data, false)
 		}
 	}
 	dir := l.root

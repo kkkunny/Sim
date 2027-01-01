@@ -212,7 +212,7 @@ func (a *Analyzer) analyzeArrayCloneIntrinsic(expr *ast.CallExpr, expected types
 				Index:    &hir.IntLit{Pos: pos, Type: types.Usize, Value: i},
 				Type:     arr.Elem,
 			}
-			borrow := &hir.BorrowExpr{Pos: pos, Value: index, Type: paramTypeForElem(a, arr.Elem)}
+			borrow := &hir.BorrowExpr{Pos: pos, Value: index, Type: a.typeCtx.Ref(arr.Elem, false)}
 			elems[i] = &hir.CallExpr{
 				Pos:        pos,
 				Callee:     method.Fn.Key(),
@@ -243,10 +243,6 @@ func (a *Analyzer) analyzeArrayCloneIntrinsic(expr *ast.CallExpr, expected types
 	return call, arr, true
 }
 
-func paramTypeForElem(a *Analyzer, elem types.Type) *types.Ref {
-	return a.typeCtx.Ref(elem, false)
-}
-
 func (a *Analyzer) analyzeOptionTakeIntrinsic(expr *ast.CallExpr) (hir.Expr, types.Type, bool) {
 	if len(expr.Args) != 1 {
 		a.reporter.Report(report.NewError(
@@ -267,7 +263,7 @@ func (a *Analyzer) analyzeOptionTakeIntrinsic(expr *ast.CallExpr) (hir.Expr, typ
 		))
 		return nil, nil, true
 	}
-	if _, _, ok := prelude.GenericInstance(ref.Elem, "Option"); !ok {
+	if _, _, ok := prelude.GenericInstance(ref.Elem, prelude.OptionEnumName); !ok {
 		a.reporter.Report(report.NewError(
 			expr.Args[0].Position(), report.TypeMismatch,
 			"option take requires `&mut Option<T>`, found `%s`", argType,
@@ -305,7 +301,7 @@ func (a *Analyzer) analyzeArrayWrapOptionsIntrinsic(expr *ast.CallExpr) (hir.Exp
 		))
 		return nil, nil, true
 	}
-	optionType, ok := prelude.Instantiate(a.typeCtx, "Option", []types.Type{arr.Elem})
+	optionType, ok := prelude.Instantiate(a.typeCtx, prelude.OptionEnumName, []types.Type{arr.Elem})
 	if !ok {
 		return nil, nil, true
 	}

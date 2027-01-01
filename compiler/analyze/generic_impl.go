@@ -189,8 +189,8 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			if ty, ok := a.globTypes[t.Name.Text]; ok {
 				return ty
 			}
-			if t.Name.Text == "Ordering" {
-				return a.typeCtx.Nominal(types.NominalKey{PackagePath: "std", Name: "Ordering"})
+			if desc, ok := prelude.LookupBuiltinType(t.Name.Text); ok {
+				return a.typeCtx.Nominal(types.NominalKey{PackagePath: prelude.PackagePath, Name: desc.Name})
 			}
 			a.reporter.Report(report.NewError(
 				t.Name.Pos, report.UnknownType, "unknown type `%s`", t.Name.Text,
@@ -235,16 +235,12 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 				))
 				return nil
 			}
-		} else if t.Name.Text == "Option" || t.Name.Text == "Result" {
-			pkg, name = "std", t.Name.Text
-			want := 1
-			if name == "Result" {
-				want = 2
-			}
-			if len(args) != want {
+		} else if desc, ok := prelude.LookupGenericEnum(t.Name.Text); ok {
+			pkg, name = prelude.PackagePath, desc.Name
+			if len(args) != desc.Arity() {
 				a.reporter.Report(report.NewError(
 					t.Name.Pos, report.InvalidTypeArguments,
-					"generic type `%s` expects %d type argument(s), found %d", t.Name.Text, want, len(args),
+					"generic type `%s` expects %d type argument(s), found %d", t.Name.Text, desc.Arity(), len(args),
 				))
 				return nil
 			}
@@ -255,7 +251,7 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			))
 			return nil
 		}
-		if prelude.IsGenericName(name) && (pkg == prelude.PackagePath || pkg == "std") {
+		if prelude.IsGenericName(name) && pkg == prelude.PackagePath {
 			if n, ok := prelude.Instantiate(a.typeCtx, name, args); ok {
 				return n
 			}
@@ -288,13 +284,11 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 		var towner *Analyzer
 		if tmpl, ok := exp.GenericTypes[nameTok.Text]; ok && tmpl != nil {
 			tparams, towner = tmpl.params, tmpl.owner
-		} else if exp.Path == stdPreludePath() && (nameTok.Text == "Option" || nameTok.Text == "Result") {
-			n := 1
-			if nameTok.Text == "Result" {
-				n = 2
-			}
-			for i := 0; i < n; i++ {
-				tparams = append(tparams, &ast.TypeParam{Name: token.Token{Kind: token.Ident, Text: fmt.Sprintf("T%d", i)}})
+		} else if prelude.IsPreludePath(exp.Path) {
+			if desc, ok := prelude.LookupGenericEnum(nameTok.Text); ok {
+				for i := 0; i < desc.Arity(); i++ {
+					tparams = append(tparams, &ast.TypeParam{Name: token.Token{Kind: token.Ident, Text: fmt.Sprintf("T%d", i)}})
+				}
 			}
 		}
 		args := make([]types.Type, len(t.Args))
@@ -319,22 +313,20 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 			}
 			return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: genericTypeTemplatePackagePath(tmpl), Name: tmpl.name}, args)
 		}
-		if exp.Path == stdPreludePath() && (nameTok.Text == "Option" || nameTok.Text == "Result") {
-			want := 1
-			if nameTok.Text == "Result" {
-				want = 2
+		if prelude.IsPreludePath(exp.Path) {
+			if desc, ok := prelude.LookupGenericEnum(nameTok.Text); ok {
+				if len(args) != desc.Arity() {
+					a.reporter.Report(report.NewError(
+						pathPosition(t.Segments), report.InvalidTypeArguments,
+						"generic type `%s` expects %d type argument(s), found %d", nameTok.Text, desc.Arity(), len(args),
+					))
+					return nil
+				}
+				if n, ok := prelude.Instantiate(a.typeCtx, desc.Name, args); ok {
+					return n
+				}
+				return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: prelude.PackagePath, Name: desc.Name}, args)
 			}
-			if len(args) != want {
-				a.reporter.Report(report.NewError(
-					pathPosition(t.Segments), report.InvalidTypeArguments,
-					"generic type `%s` expects %d type argument(s), found %d", nameTok.Text, want, len(args),
-				))
-				return nil
-			}
-			if n, ok := prelude.Instantiate(a.typeCtx, nameTok.Text, args); ok {
-				return n
-			}
-			return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: prelude.PackagePath, Name: nameTok.Text}, args)
 		}
 		decl, ok := exp.Types[nameTok.Text]
 		if !ok {
@@ -1882,28 +1874,6 @@ func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Po
 			gi.owner.instantiateGenericImpl(gi, args, a, pos)
 		}
 	}
-}
-
-func (a *Analyzer) genericImplMatchesTrait(gi *genericImpl, trait *hir.Trait) bool {
-	if gi == nil || gi.inherent || trait == nil {
-		return false
-	}
-	if gi.traitTmpl != nil {
-		if trait.PackagePath != gi.traitTmpl.packagePath || trait.Name != gi.traitTmpl.name {
-			return false
-		}
-		if len(trait.GenericArgs) != len(gi.traitArgs) {
-			return false
-		}
-		bindings := make(map[string]types.Type)
-		for i, arg := range gi.traitArgs {
-			if !unifyTypePatterns(a.typeCtx, arg, trait.GenericArgs[i], bindings) {
-				return false
-			}
-		}
-		return true
-	}
-	return gi.trait != nil && gi.trait.Key() == trait.Key()
 }
 
 func (a *Analyzer) templateGenericSupertraits(gi *genericImpl) []*hir.Trait {

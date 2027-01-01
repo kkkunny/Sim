@@ -3,21 +3,24 @@ package analyze
 import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
+const metaHasTraitName = "has_trait"
+
 func (a *Analyzer) isHasTraitPath(path []token.Token) bool {
-	if len(path) == 1 && path[0].Text == "has_trait" {
+	if len(path) == 1 && path[0].Text == metaHasTraitName {
 		return true
 	}
-	if len(path) == 2 && path[1].Text == "has_trait" {
-		if exp, ok := a.imports[path[0].Text]; ok && exp.Path == "std/meta" {
+	if len(path) == 2 && path[1].Text == metaHasTraitName {
+		if exp, ok := a.imports[path[0].Text]; ok && prelude.IsMetaPath(exp.Path) {
 			return true
 		}
 	}
-	return len(path) == 3 && path[0].Text == "std" && path[1].Text == "meta" && path[2].Text == "has_trait"
+	return len(path) == 3 && prelude.IsMetaPath(path[0].Text+"/"+path[1].Text) && path[2].Text == metaHasTraitName
 }
 
 func (a *Analyzer) evalTypeValueArgument(expr ast.Expr) types.Type {

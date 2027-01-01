@@ -11,28 +11,22 @@ func builtinToken(text string) token.Token {
 	return token.Token{Kind: token.Ident, Text: text}
 }
 
-func syntheticPreludeGenericType(a *Analyzer, pkg *hir.Package, name string) *genericType {
-	paramNames := []string{"T"}
-	variants := []*ast.Variant{{Name: builtinToken("None")}}
-	if name == "Result" {
-		paramNames = []string{"T", "E"}
-		variants = []*ast.Variant{
-			{Name: builtinToken("Ok"), Type: &ast.TypeName{Name: builtinToken("T")}},
-			{Name: builtinToken("Err"), Type: &ast.TypeName{Name: builtinToken("E")}},
-		}
-	} else {
-		variants = []*ast.Variant{
-			{Name: builtinToken("None")},
-			{Name: builtinToken("Some"), Type: &ast.TypeName{Name: builtinToken("T")}},
-		}
-	}
-	params := make([]*ast.TypeParam, len(paramNames))
-	for i, paramName := range paramNames {
+func syntheticPreludeGenericType(a *Analyzer, pkg *hir.Package, desc *prelude.EnumDescriptor) *genericType {
+	params := make([]*ast.TypeParam, len(desc.TypeParams))
+	for i, paramName := range desc.TypeParams {
 		params[i] = &ast.TypeParam{Name: builtinToken(paramName)}
+	}
+	variants := make([]*ast.Variant, len(desc.Variants))
+	for i, variant := range desc.Variants {
+		astVariant := &ast.Variant{Name: builtinToken(variant.Name)}
+		if variant.HasPayload() {
+			astVariant.Type = &ast.TypeName{Name: builtinToken(desc.TypeParams[variant.PayloadArg])}
+		}
+		variants[i] = astVariant
 	}
 	decl := &ast.TypeDecl{
 		Pub:        true,
-		Name:       builtinToken(name),
+		Name:       builtinToken(desc.Name),
 		TypeParams: params,
 		Enum:       &ast.EnumBody{Variants: variants},
 	}
@@ -40,29 +34,25 @@ func syntheticPreludeGenericType(a *Analyzer, pkg *hir.Package, name string) *ge
 		owner:   a,
 		pkg:     pkg,
 		decl:    decl,
-		name:    name,
+		name:    desc.Name,
 		params:  params,
 		builtin: true,
 	}
 }
 
-func syntheticPreludeGenericTrait(a *Analyzer, name string) *genericTrait {
-	arity, ok := prelude.BuiltinGenericTraitArity(name)
-	if !ok {
-		return nil
-	}
-	params := make([]*ast.TypeParam, arity)
+func syntheticPreludeGenericTrait(a *Analyzer, desc *prelude.TraitDescriptor) *genericTrait {
+	params := make([]*ast.TypeParam, desc.Arity())
 	for i := range params {
-		params[i] = &ast.TypeParam{Name: builtinToken("T")}
+		params[i] = &ast.TypeParam{Name: builtinToken(desc.TypeParams[i])}
 	}
 	decl := &ast.TraitDecl{
 		Pub:        true,
-		Name:       builtinToken(name),
+		Name:       builtinToken(desc.Name),
 		TypeParams: params,
 	}
 	return &genericTrait{
 		owner:       a,
-		name:        name,
+		name:        desc.Name,
 		params:      params,
 		packagePath: prelude.PackagePath,
 		builtin:     true,
@@ -73,15 +63,20 @@ func syntheticPreludeGenericTrait(a *Analyzer, name string) *genericTrait {
 // populatePreludeBuiltinExports 将 Go 侧实现的 prelude 类型/trait 纳入 std/prelude
 // 的导出表，使限定路径、别名导入和通配导入与标准库源码导出一致。
 func (a *Analyzer) populatePreludeBuiltinExports(exp *packageExports, pkg *hir.Package) {
-	if a == nil || exp == nil || exp.Path != stdPreludePath() {
+	if a == nil || exp == nil || !prelude.IsPreludePath(exp.Path) {
 		return
 	}
-	if _, ok := exp.Types["Ordering"]; !ok {
-		exp.Types["Ordering"] = exportedType{Type: prelude.Ordering(a.typeCtx), Pub: true}
+	for _, desc := range prelude.BuiltinTypeDescriptors() {
+		if _, ok := exp.Types[desc.Name]; ok {
+			continue
+		}
+		if typ, ok := prelude.BuiltinType(a.typeCtx, desc.Name); ok {
+			exp.Types[desc.Name] = exportedType{Type: typ, Pub: true}
+		}
 	}
-	for _, name := range []string{"Option", "Result"} {
-		if _, ok := exp.GenericTypes[name]; !ok {
-			exp.GenericTypes[name] = syntheticPreludeGenericType(a, pkg, name)
+	for _, desc := range prelude.GenericEnumDescriptors() {
+		if _, ok := exp.GenericTypes[desc.Name]; !ok {
+			exp.GenericTypes[desc.Name] = syntheticPreludeGenericType(a, pkg, desc)
 		}
 	}
 	for _, name := range prelude.BuiltinTraitNames() {
@@ -97,8 +92,8 @@ func (a *Analyzer) populatePreludeBuiltinExports(exp *packageExports, pkg *hir.P
 		if _, ok := exp.GenericTraits[name]; ok {
 			continue
 		}
-		if tmpl := syntheticPreludeGenericTrait(a, name); tmpl != nil {
-			exp.GenericTraits[name] = tmpl
+		if desc, ok := prelude.LookupGenericTrait(name); ok {
+			exp.GenericTraits[name] = syntheticPreludeGenericTrait(a, desc)
 		}
 	}
 }

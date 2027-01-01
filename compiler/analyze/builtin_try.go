@@ -16,123 +16,140 @@ func returnBlock(pos reader.Position, value hir.Expr) *hir.Block {
 }
 
 func (a *Analyzer) findBuiltinTryImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
-	if n, _, ok := prelude.GenericInstance(selfType, "Option"); ok && len(n.TypeArgs) == 1 {
-		output := n.TypeArgs[0]
-		residual := a.typeCtx.Tuple(nil)
-		return a.instantiateBuiltinTryOption(trait, selfType, output, residual)
-	}
-	if n, _, ok := prelude.GenericInstance(selfType, "Result"); ok && len(n.TypeArgs) == 2 {
-		output := n.TypeArgs[0]
-		residual := n.TypeArgs[1]
-		return a.instantiateBuiltinTryResult(trait, selfType, output, residual)
+	for _, desc := range prelude.GenericEnumDescriptors() {
+		if desc.Try == nil {
+			continue
+		}
+		n, _, ok := prelude.GenericInstance(selfType, desc.Name)
+		if !ok || len(n.TypeArgs) != desc.Arity() {
+			continue
+		}
+		try := desc.Try
+		output := n.TypeArgs[try.OutputArg]
+		var residual types.Type
+		if try.ResidualArg >= 0 {
+			residual = n.TypeArgs[try.ResidualArg]
+		} else {
+			residual = a.typeCtx.Tuple(nil)
+		}
+		return a.instantiateBuiltinTry(trait, desc, selfType, output, residual)
 	}
 	return nil
 }
 
-func (a *Analyzer) instantiateBuiltinTryOption(trait *hir.Trait, selfType, output, residual types.Type) *hir.TraitImpl {
+func (a *Analyzer) instantiateBuiltinTry(trait *hir.Trait, desc *prelude.EnumDescriptor, selfType, output, residual types.Type) *hir.TraitImpl {
 	pos := reader.Position{}
-	controlType, ok := prelude.Instantiate(a.typeCtx, "Result", []types.Type{output, residual})
+	try := desc.Try
+	if try == nil {
+		return nil
+	}
+	controlDesc, ok := prelude.LookupGenericEnum(try.ControlEnum)
 	if !ok {
 		return nil
 	}
-	selfLocal := &hir.Local{Name: "self", Pos: pos, Type: selfType}
-	selfRef := &hir.LocalRef{Pos: pos, Local: selfLocal}
-	valueLocal := &hir.Local{Name: "value", Pos: pos, Type: output}
-	noneArm := &hir.MatchArm{
-		Pattern: &hir.VariantPattern{Pos: pos, EnumType: selfType, VariantIndex: 0},
-		Value: &hir.EnumLit{
-			Pos:          pos,
-			Type:         controlType,
-			VariantIndex: 1,
-			Payload:      &hir.TupleLit{Pos: pos, Type: residual, Elems: nil},
-		},
+	controlType, ok := prelude.Instantiate(a.typeCtx, controlDesc.Name, []types.Type{output, residual})
+	if !ok {
+		return nil
 	}
-	someArm := &hir.MatchArm{
-		Pattern: &hir.VariantPattern{
-			Pos:          pos,
-			EnumType:     selfType,
-			VariantIndex: 1,
-			Payload:      &hir.BindingPattern{Pos: pos, Local: valueLocal},
-		},
-		Value: &hir.EnumLit{
-			Pos:          pos,
-			Type:         controlType,
-			VariantIndex: 0,
-			Payload:      &hir.LocalRef{Pos: pos, Local: valueLocal},
-		},
+	fromResidualIdx, ok := desc.VariantIndex(try.FromResidualVariant)
+	if !ok {
+		return nil
 	}
-	branchFn := a.newBuiltinImplFn(
-		"Try::branch for "+selfType.String(), controlType,
-		[]*hir.Param{{Local: selfLocal, Pos: pos}},
-		returnBlock(pos, &hir.MatchExpr{
-			Pos:           pos,
-			Scrutinee:     selfRef,
-			ScrutineeType: selfType,
-			Arms:          []*hir.MatchArm{noneArm, someArm},
-			Type:          controlType,
-		}),
-	)
-	residualLocal := &hir.Local{Name: "residual", Pos: pos, Type: residual}
-	fromFn := a.newBuiltinImplFn(
-		"Try::from_residual for "+selfType.String(), selfType,
-		[]*hir.Param{{Local: residualLocal, Pos: pos}},
-		returnBlock(pos, &hir.EnumLit{Pos: pos, Type: selfType, VariantIndex: 0}),
-	)
-	methods := map[string]*hir.Method{
-		"branch": {
-			Fn: branchFn, Name: "branch", SelfType: selfType, Trait: trait.Key(),
-			Receiver: hir.ReceiverValue, PackagePath: a.packagePath,
-		},
-		"from_residual": {
-			Fn: fromFn, Name: "from_residual", SelfType: selfType, Trait: trait.Key(),
-			Receiver: hir.ReceiverNone, PackagePath: a.packagePath,
-		},
+	controlOkIdx, ok := controlDesc.VariantIndex(try.ControlOkVariant)
+	if !ok {
+		return nil
 	}
-	assoc := map[string]types.Type{
-		"Output":   output,
-		"Residual": residual,
+	controlFailIdx, ok := controlDesc.VariantIndex(try.ControlFailVariant)
+	if !ok {
+		return nil
 	}
-	return a.registerBuiltinTraitImpl(trait, selfType, methods, assoc)
-}
+	tryTrait, ok := prelude.LookupBuiltinTrait(prelude.TryTraitName)
+	if !ok || len(tryTrait.AssocTypes) < 2 {
+		return nil
+	}
 
-func (a *Analyzer) instantiateBuiltinTryResult(trait *hir.Trait, selfType, output, residual types.Type) *hir.TraitImpl {
-	pos := reader.Position{}
-	controlType, ok := prelude.Instantiate(a.typeCtx, "Result", []types.Type{output, residual})
-	if !ok {
-		return nil
-	}
 	selfLocal := &hir.Local{Name: "self", Pos: pos, Type: selfType}
+	var branchBody *hir.Block
+	if try.BranchIdentity {
+		branchBody = returnBlock(pos, &hir.LocalRef{
+			Pos: pos, Local: selfLocal, Move: !a.typeCtx.IsCopy(selfType),
+		})
+	} else {
+		branchOkIdx, ok := desc.VariantIndex(try.BranchOkVariant)
+		if !ok {
+			return nil
+		}
+		branchFailIdx, ok := desc.VariantIndex(try.BranchFailVariant)
+		if !ok {
+			return nil
+		}
+		valueLocal := &hir.Local{Name: "value", Pos: pos, Type: output}
+		failArm := &hir.MatchArm{
+			Pattern: &hir.VariantPattern{Pos: pos, EnumType: selfType, VariantIndex: branchFailIdx},
+			Value: &hir.EnumLit{
+				Pos:          pos,
+				Type:         controlType,
+				VariantIndex: controlFailIdx,
+				Payload:      &hir.TupleLit{Pos: pos, Type: residual, Elems: nil},
+			},
+		}
+		okArm := &hir.MatchArm{
+			Pattern: &hir.VariantPattern{
+				Pos:          pos,
+				EnumType:     selfType,
+				VariantIndex: branchOkIdx,
+				Payload:      &hir.BindingPattern{Pos: pos, Local: valueLocal},
+			},
+			Value: &hir.EnumLit{
+				Pos:          pos,
+				Type:         controlType,
+				VariantIndex: controlOkIdx,
+				Payload:      &hir.LocalRef{Pos: pos, Local: valueLocal},
+			},
+		}
+		branchBody = returnBlock(pos, &hir.MatchExpr{
+			Pos:           pos,
+			Scrutinee:     &hir.LocalRef{Pos: pos, Local: selfLocal},
+			ScrutineeType: selfType,
+			Arms:          []*hir.MatchArm{failArm, okArm},
+			Type:          controlType,
+		})
+	}
 	branchFn := a.newBuiltinImplFn(
 		"Try::branch for "+selfType.String(), controlType,
 		[]*hir.Param{{Local: selfLocal, Pos: pos}},
-		returnBlock(pos, &hir.LocalRef{
-			Pos: pos, Local: selfLocal, Move: !a.typeCtx.IsCopy(selfType),
-		}),
+		branchBody,
 	)
 	residualLocal := &hir.Local{Name: "residual", Pos: pos, Type: residual}
+	var fromBody *hir.Block
+	if try.BranchIdentity {
+		fromBody = returnBlock(pos, &hir.EnumLit{
+			Pos:          pos,
+			Type:         controlType,
+			VariantIndex: controlFailIdx,
+			Payload:      &hir.LocalRef{Pos: pos, Local: residualLocal, Move: !a.typeCtx.IsCopy(residual)},
+		})
+	} else {
+		fromBody = returnBlock(pos, &hir.EnumLit{Pos: pos, Type: selfType, VariantIndex: fromResidualIdx})
+	}
 	fromFn := a.newBuiltinImplFn(
 		"Try::from_residual for "+selfType.String(), selfType,
 		[]*hir.Param{{Local: residualLocal, Pos: pos}},
-		returnBlock(pos, &hir.EnumLit{
-			Pos:          pos,
-			Type:         controlType,
-			VariantIndex: 1,
-			Payload:      &hir.LocalRef{Pos: pos, Local: residualLocal, Move: !a.typeCtx.IsCopy(residual)},
-		}),
+		fromBody,
 	)
 	methods := map[string]*hir.Method{
-		"branch": {
-			Fn: branchFn, Name: "branch", SelfType: selfType, Trait: trait.Key(),
+		prelude.TryBranchMethodName: {
+			Fn: branchFn, Name: prelude.TryBranchMethodName, SelfType: selfType, Trait: trait.Key(),
 			Receiver: hir.ReceiverValue, PackagePath: a.packagePath,
 		},
-		"from_residual": {
-			Fn: fromFn, Name: "from_residual", SelfType: selfType, Trait: trait.Key(),
+		prelude.TryFromResidualMethodName: {
+			Fn: fromFn, Name: prelude.TryFromResidualMethodName, SelfType: selfType, Trait: trait.Key(),
 			Receiver: hir.ReceiverNone, PackagePath: a.packagePath,
 		},
 	}
 	assoc := map[string]types.Type{
-		"Output":   output,
-		"Residual": residual,
+		tryTrait.AssocTypes[0]: output,
+		tryTrait.AssocTypes[1]: residual,
 	}
 	return a.registerBuiltinTraitImpl(trait, selfType, methods, assoc)
 }

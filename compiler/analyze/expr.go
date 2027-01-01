@@ -6,6 +6,7 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -687,7 +688,7 @@ func (a *Analyzer) analyzeCallValue(expr *ast.CallExpr, callee hir.Expr, ft *typ
 }
 
 func (a *Analyzer) analyzeCallTarget(expr *ast.CallExpr, fn *hir.Function, displayName string) (hir.Expr, types.Type) {
-	if fn != nil && fn.PackagePath == stdPreludePath() && fn.Name == "panic" && a.inCompileTimeContext() {
+	if fn != nil && prelude.IsPreludePath(fn.PackagePath) && fn.Name == "panic" && a.inCompileTimeContext() {
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.ConstEvalError,
 			"`panic` cannot be called at compile time",
