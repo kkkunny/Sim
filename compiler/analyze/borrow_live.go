@@ -348,19 +348,81 @@ func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) li
 	return cloneLive(liveOut)
 }
 
+func isLoanCarryingType(t types.Type) bool {
+	switch t.(type) {
+	case *types.Ref, *types.Function:
+		return true
+	default:
+		return false
+	}
+}
+
+// addCallRefLocalsLive 只把真正产生调用参数值/被调用值的引用或函数局部标记为
+// 调用期间活跃。嵌套在 `inner(r)`、`*r` 等未携带引用结果子表达式中的局部只需
+// 活跃到其求值结束，不能因为外层调用的其他实参仍在求值而被错误延长借用区域。
 func (lc *liveChecker) addCallRefLocalsLive(out liveSet, expr hir.Expr) {
 	if expr == nil {
 		return
 	}
-	hir.WalkExpr(expr, hir.Visitor{
-		Expr: func(operand hir.Expr) {
-			lr, ok := operand.(*hir.LocalRef)
-			if !ok || lr.Local == nil || !isRefLocal(lr.Local) {
-				return
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		if e.Local != nil && isRefLocal(e.Local) {
+			liveAdd(out, e.Local)
+		}
+	case *hir.BlockExpr:
+		lc.addBlockResultRefLocalsLive(out, e.Block)
+	case *hir.IfExpr:
+		lc.addBlockResultRefLocalsLive(out, e.Then)
+		lc.addCallRefLocalsLive(out, e.Else)
+	case *hir.MatchExpr:
+		for _, arm := range e.Arms {
+			if arm != nil {
+				lc.addCallRefLocalsLive(out, arm.Value)
 			}
-			liveAdd(out, lr.Local)
-		},
-	})
+		}
+	case *hir.ForExpr:
+		if e.Infinite {
+			forEachLoopBreakValue(e.Body, func(value hir.Expr) {
+				lc.addCallRefLocalsLive(out, value)
+			})
+		}
+	case *hir.CastExpr:
+		if isLoanCarryingType(exprType(e)) {
+			lc.addCallRefLocalsLive(out, e.Value)
+		}
+	case *hir.DerefExpr:
+		// 解引用得到普通值时（如 `*r` 产生 i32）只是读取；只有结果本身仍是
+		// 引用/函数值时（如间接调用 `(*rf)(...)`）才需要保留底层引用局部。
+		if isLoanCarryingType(exprType(e)) {
+			lc.addCallRefLocalsLive(out, e.Value)
+		}
+	case *hir.FieldExpr:
+		if isLoanCarryingType(exprType(e)) {
+			lc.addCallRefLocalsLive(out, e.Base)
+		}
+	case *hir.IndexExpr:
+		if isLoanCarryingType(exprType(e)) {
+			lc.addCallRefLocalsLive(out, e.Base)
+		}
+	}
+}
+
+func (lc *liveChecker) addBlockResultRefLocalsLive(out liveSet, block *hir.Block) {
+	if block == nil {
+		return
+	}
+	for i := len(block.Stmts) - 1; i >= 0; i-- {
+		switch s := block.Stmts[i].(type) {
+		case *hir.ExprStmt:
+			lc.addCallRefLocalsLive(out, s.Value)
+			return
+		case *hir.BlockStmt:
+			lc.addBlockResultRefLocalsLive(out, s.Block)
+			return
+		default:
+			return
+		}
+	}
 }
 
 func patternRefLocals(pattern hir.Pattern) []*hir.Local {

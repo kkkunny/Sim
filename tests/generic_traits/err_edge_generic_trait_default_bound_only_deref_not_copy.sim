@@ -1,0 +1,13 @@
+// 测试内容：边界：trait 无 Copy 父约束时，默认方法体不能从共享引用移动抽象 Self
+// 期望：编译错误 invalid-move，位置覆盖解引用表达式
+//@ error invalid-move
+trait Wrapper<T> {
+    fn run(self: &Self, x: T) -> Self {
+        let value = ⟦*self⟧
+        return value
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

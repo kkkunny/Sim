@@ -23,6 +23,7 @@ type capRequirement struct {
 	mut      bool
 	moved    bool
 	bodyMove bool
+	trait    *hir.Trait
 }
 
 func (a *Analyzer) analyzeClosures(pkg *hir.Package) {
@@ -349,9 +350,10 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 	if fn == nil || fn.Body == nil {
 		return
 	}
+	trait := a.ownershipTraitForFunction(fn)
 	reqMap := make(map[*hir.Capture]*capRequirement)
 	for _, cap := range fn.Captures {
-		reqMap[cap] = &capRequirement{}
+		reqMap[cap] = &capRequirement{trait: trait}
 	}
 	// 传播嵌套闭包对外层捕获的需求。
 	hir.WalkBlock(fn.Body, hir.Visitor{
@@ -400,7 +402,7 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 				cap.Mode = hir.CaptureMove
 			case r.mut:
 				cap.Mode = hir.CaptureMut
-			case a.typeCtx.IsCopy(cap.Type):
+			case a.isCopyForOwnership(cap.Type, trait):
 				cap.Mode = hir.CaptureCopy
 			case fn.Escapes:
 				cap.Mode = hir.CaptureMove
@@ -433,6 +435,16 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 		if use == capUseTarget || use == capUseBorrowMut {
 			r.mut = true
 		}
+		if use == capUseValue {
+			valueType := typ
+			if valueType == nil {
+				valueType = cap.Type
+			}
+			if !a.isCopyForOwnership(valueType, r.trait) {
+				r.moved = true
+				r.bodyMove = true
+			}
+		}
 		return
 	}
 	switch use {
@@ -444,7 +456,7 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 		if typ == nil {
 			typ = cap.Type
 		}
-		if a.typeCtx.IsCopy(typ) {
+		if a.isCopyForOwnership(typ, r.trait) {
 			r.read = true
 		} else {
 			r.moved = true

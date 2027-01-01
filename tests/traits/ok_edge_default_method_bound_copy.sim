@@ -1,0 +1,16 @@
+// 测试内容：边界：非泛型 trait 默认方法体同样从 Copy 父 trait 与关联类型约束获得 Copy 信息
+// 期望：编译并运行成功
+//@ run
+trait Wrapper: Copy {
+    type Item: Copy
+
+    fn run(self: Self, item: Self::Item) -> Self {
+        let a = self
+        let _ = a
+        let b = item
+        let _ = b
+        return self
+    }
+}
+
+fn main() {}

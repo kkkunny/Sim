@@ -113,6 +113,13 @@ func (a *Analyzer) analyzePendingTraitMethod(item pendingTraitMethod) {
 		return
 	}
 	a.fnBodyStates[fn] = fnBodyAnalyzing
+	if a.validationOnlyActive == nil {
+		a.validationOnlyActive = make(map[*hir.Function]bool)
+	}
+	// 非泛型 trait 的默认方法体只用于通用语义验证：嵌套闭包不得进入代码生成，
+	// 方法体本身通过 validationBody 在最终 move/borrow/closure 检查阶段参与检查。
+	a.validationOnlyActive[fn] = true
+	defer delete(a.validationOnlyActive, fn)
 	ctx := a.enterRuntimeBodyContext()
 	a.currentTrait = item.trait
 	body := a.analyzeFunctionBody(item.decl, fn)
@@ -123,6 +130,7 @@ func (a *Analyzer) analyzePendingTraitMethod(item pendingTraitMethod) {
 	}
 	fn.Body = body
 	a.fnBodyStates[fn] = fnBodyDone
+	a.registerValidationBody(fn)
 }
 
 func (a *Analyzer) analyzePendingImplMethod(item pendingImplMethod) {

@@ -1,0 +1,13 @@
+// 测试内容：未被任何 impl 使用的非泛型 trait 默认方法体同样运行借用检查
+// 期望：编译错误 borrow-conflict，位置覆盖冲突的赋值目标
+//@ error borrow-conflict
+trait Wrapper {
+    fn run(self: &Self) {
+        let mut v: i32 = 1
+        let r: &i32 = &v
+        ⟦v⟧ = 2
+        let _ = r
+    }
+}
+
+fn main() {}

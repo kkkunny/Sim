@@ -1,0 +1,19 @@
+// 测试内容：边界：仅在约束中校验的泛型 trait 默认方法体可从 Copy 父 trait 推断 Self 为 Copy
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T>: Copy {
+    fn run(self: Self, x: T) -> Self {
+        let a = self
+        let _ = a
+        return self
+    }
+
+    fn copy_self(self: &Self) -> Self {
+        let value = *self
+        return value
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

@@ -228,6 +228,8 @@ type borrowLoop struct {
 type borrowChecker struct {
 	reporter        *report.Reporter
 	typeCtx         *types.Context
+	analyzer        *Analyzer
+	trait           *hir.Trait
 	live            *liveChecker
 	siteLoan        map[*hir.BorrowExpr]map[string]int
 	infos           map[int]*loanInfo
@@ -285,6 +287,7 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 		bc := &borrowChecker{
 			reporter:        a.reporter,
 			typeCtx:         a.typeCtx,
+			analyzer:        a,
 			live:            lc,
 			siteLoan:        make(map[*hir.BorrowExpr]map[string]int),
 			infos:           make(map[int]*loanInfo),
@@ -305,7 +308,17 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 	}
 }
 
+func (c *borrowChecker) isCopy(t types.Type) bool {
+	if c.analyzer != nil {
+		return c.analyzer.isCopyForOwnership(t, c.trait)
+	}
+	return c.typeCtx != nil && c.typeCtx.IsCopy(t)
+}
+
 func (c *borrowChecker) checkFunction(fn *hir.Function) {
+	if c.analyzer != nil {
+		c.trait = c.analyzer.ownershipTraitForFunction(fn)
+	}
 	c.scopes = collectLexicalScopes(fn)
 	state := newBorrowState()
 	// 为闭包的共享/可变借用捕获建立闭包调用期间的合成 loan。
@@ -1606,7 +1619,7 @@ func (c *borrowChecker) patternMoveSteps(pattern hir.Pattern, typ types.Type, st
 	case *hir.WildcardPattern, *hir.LiteralPattern:
 		return nil
 	case *hir.BindingPattern:
-		if typ != nil && !c.typeCtx.IsCopy(typ) {
+		if typ != nil && !c.isCopy(typ) {
 			return [][]moveStep{append([]moveStep(nil), steps...)}
 		}
 		return nil
@@ -1675,7 +1688,7 @@ func (c *borrowChecker) applyBorrowPattern(pattern hir.Pattern, typ types.Type, 
 	case *hir.WildcardPattern, *hir.LiteralPattern:
 		return false
 	case *hir.BindingPattern:
-		moved := typ != nil && !c.typeCtx.IsCopy(typ)
+		moved := typ != nil && !c.isCopy(typ)
 		if p.Local != nil {
 			if len(val.loans) > 0 || isRefLocal(p.Local) {
 				if moved && sourceLocal != nil && len(val.loans) > 0 {

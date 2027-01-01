@@ -1,0 +1,16 @@
+// 测试内容：边界：仅在约束中校验的泛型 trait 默认方法体可从关联类型约束推断 Self::Item 为 Copy
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> {
+    type Item: Copy
+
+    fn run(self: &Self, x: Self::Item) -> Self::Item {
+        let a = x
+        let _ = a
+        return x
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

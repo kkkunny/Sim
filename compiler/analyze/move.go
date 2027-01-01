@@ -245,8 +245,224 @@ type moveLoop struct {
 type moveChecker struct {
 	reporter *report.Reporter
 	typeCtx  *types.Context
+	analyzer *Analyzer
+	trait    *hir.Trait
 	loops    []*moveLoop
 	constIdx map[*hir.IndexExpr]constantIndexResult
+}
+
+func (c *moveChecker) isCopy(t types.Type) bool {
+	if c.analyzer != nil {
+		return c.analyzer.isCopyForOwnership(t, c.trait)
+	}
+	return c.typeCtx != nil && c.typeCtx.IsCopy(t)
+}
+
+// ownershipTraitForFunction 查找函数（或其闭包父链）所属的 trait 声明上下文，
+// 使默认方法体验证在最终 move/borrow/closure 检查阶段仍能应用 Self 与关联类型约束。
+func (a *Analyzer) ownershipTraitForFunction(fn *hir.Function) *hir.Trait {
+	if a == nil || fn == nil {
+		return nil
+	}
+	seen := make(map[*hir.Function]bool)
+	for cur := fn; cur != nil && !seen[cur]; cur = a.closureParents[cur] {
+		seen[cur] = true
+		if trait := a.findOwnershipMethodTrait(cur); trait != nil {
+			return trait
+		}
+	}
+	return nil
+}
+
+func (a *Analyzer) findOwnershipMethodTrait(fn *hir.Function) *hir.Trait {
+	if a == nil || fn == nil {
+		return nil
+	}
+	match := func(trait *hir.Trait) *hir.Trait {
+		if trait == nil {
+			return nil
+		}
+		for _, method := range trait.Methods {
+			if method != nil && method.Fn == fn {
+				return trait
+			}
+		}
+		return nil
+	}
+	if a.pkg != nil {
+		for _, trait := range a.pkg.Traits {
+			if found := match(trait); found != nil {
+				return found
+			}
+		}
+	}
+	for _, trait := range sortedGenericTraitInstances(a) {
+		if found := match(trait); found != nil {
+			return found
+		}
+	}
+	for _, trait := range a.globTraits {
+		if found := match(trait); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+// isCopyForOwnership 判断所有权检查中的 Copy 语义；在 trait 默认方法体验证阶段，
+// 抽象 Self 与 Self::Item 分别从 trait 父约束和关联类型约束获得 Copy 信息。
+func (a *Analyzer) isCopyForOwnership(t types.Type, trait *hir.Trait) bool {
+	if a == nil || t == nil {
+		return false
+	}
+	if a.typeCtx != nil && a.typeCtx.IsCopy(t) {
+		return true
+	}
+	if a.traitParamBoundCopy(trait, t) {
+		return true
+	}
+	switch x := t.(type) {
+	case types.Bool, types.Int, types.Float, types.Unit, types.MetaType:
+		return true
+	case types.Str, types.Never:
+		return false
+	case types.Self:
+		return trait != nil && a.traitIsOrExtendsCopy(trait)
+	case *types.Projection:
+		return a.projectionIsCopyForOwnership(x, trait)
+	case *types.Ref:
+		return x != nil && !x.Mutable
+	case *types.Tuple:
+		if x == nil {
+			return false
+		}
+		for _, elem := range x.Elems {
+			if !a.isCopyForOwnership(elem, trait) {
+				return false
+			}
+		}
+		return true
+	case *types.Array:
+		return x != nil && a.isCopyForOwnership(x.Elem, trait)
+	case *types.Nominal:
+		if x == nil {
+			return false
+		}
+		info := a.typeCtx.NominalInfo(x)
+		if info.Opaque || info.Copy {
+			return true
+		}
+		if info.CopyIfArgs {
+			if len(x.TypeArgs) == 0 {
+				return false
+			}
+			for _, arg := range x.TypeArgs {
+				if !a.isCopyForOwnership(arg, trait) {
+					return false
+				}
+			}
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (a *Analyzer) projectionIsCopyForOwnership(p *types.Projection, trait *hir.Trait) bool {
+	if a == nil || p == nil {
+		return false
+	}
+	checkAssoc := func(tr *hir.Trait) bool {
+		if tr == nil {
+			return false
+		}
+		for _, assoc := range tr.AssocTypes {
+			if assoc == nil || assoc.Name != p.Name {
+				continue
+			}
+			for _, boundKey := range assoc.Bounds {
+				if isCopyTrait(boundKey) {
+					return true
+				}
+				if parent := a.traitByKey(boundKey); parent != nil && a.traitIsOrExtendsCopy(parent) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if checkAssoc(trait) {
+		return true
+	}
+	if p.Trait != "" {
+		pkgPath, name := "", p.Trait
+		if idx := strings.LastIndex(p.Trait, "::"); idx >= 0 {
+			pkgPath = p.Trait[:idx]
+			name = p.Trait[idx+2:]
+		}
+		if tr := a.traitByKey(hir.TraitKey{PackagePath: pkgPath, Name: name}); checkAssoc(tr) {
+			return true
+		}
+		if a.pkg != nil {
+			for _, tr := range a.pkg.Traits {
+				if tr != nil && tr.PackagePath == pkgPath && tr.Name == name && checkAssoc(tr) {
+					return true
+				}
+			}
+		}
+		for _, tr := range sortedGenericTraitInstances(a) {
+			if tr != nil && tr.PackagePath == pkgPath && tr.Name == name && checkAssoc(tr) {
+				return true
+			}
+		}
+		for _, tr := range a.globTraits {
+			if tr != nil && tr.PackagePath == pkgPath && tr.Name == name && checkAssoc(tr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) traitParamBoundCopy(trait *hir.Trait, t types.Type) bool {
+	if a == nil || trait == nil || t == nil || len(trait.GenericArgs) == 0 {
+		return false
+	}
+	tmpl := a.findGenericTraitTemplateByName(trait.PackagePath, trait.Name)
+	if tmpl == nil || tmpl.builtin || tmpl.decl == nil || len(tmpl.params) == 0 {
+		return false
+	}
+	subst := make(map[string]types.Type, len(tmpl.params))
+	limit := len(trait.GenericArgs)
+	if len(tmpl.params) < limit {
+		limit = len(tmpl.params)
+	}
+	for i := 0; i < limit; i++ {
+		if tmpl.params[i] != nil {
+			subst[tmpl.params[i].Name.Text] = trait.GenericArgs[i]
+		}
+	}
+	for i := 0; i < limit; i++ {
+		param := tmpl.params[i]
+		if param == nil || param.IsConst || !types.Equal(trait.GenericArgs[i], t) {
+			continue
+		}
+		if a.typeParamHasCopyBound(tmpl.owner, param, subst) {
+			return true
+		}
+		for _, constraint := range tmpl.where {
+			if constraint == nil || !typeExprIsNamedParam(constraint.Type, param.Name.Text) {
+				continue
+			}
+			for _, ref := range constraint.Bounds {
+				if a.traitRefIsCopyFrom(tmpl.owner, ref, subst) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 type constantIndexResult struct {
@@ -296,6 +512,9 @@ func (c *moveChecker) checkFunction(fn *hir.Function, seen map[*hir.Function]boo
 		return
 	}
 	seen[fn] = true
+	if c.analyzer != nil {
+		c.trait = c.analyzer.ownershipTraitForFunction(fn)
+	}
 	state := newMoveState()
 	// 参数和函数入口绑定都视为已初始化。
 	c.checkBlock(fn.Body, state)
@@ -383,7 +602,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 		}
 		c.applyAccess(access, expr.Position(), state, mode)
 		if mode == useValue && access.kind == accessPlace &&
-			access.typ != nil && !c.typeCtx.IsCopy(access.typ) {
+			access.typ != nil && !c.isCopy(access.typ) {
 			markHIRMove(expr)
 		}
 	case *hir.BorrowExpr:
@@ -430,7 +649,7 @@ func (c *moveChecker) evalExpr(expr hir.Expr, state *moveState, mode useMode) {
 		}
 		moveOld := e.Compound.Kind == hir.CompoundAssignTrait &&
 			e.Compound.Receiver == hir.ReceiverValue &&
-			targetType != nil && !c.typeCtx.IsCopy(targetType)
+			targetType != nil && !c.isCopy(targetType)
 		mode := useBorrow
 		if moveOld {
 			mode = useValue
@@ -548,7 +767,7 @@ func (c *moveChecker) evalCaptureRef(e *hir.CaptureRef, state *moveState, mode u
 	}
 	switch e.Capture.Mode {
 	case hir.CaptureCopy:
-		if mode == useValue && e.Type != nil && !c.typeCtx.IsCopy(e.Type) {
+		if mode == useValue && e.Type != nil && !c.isCopy(e.Type) {
 			c.reporter.Report(report.NewError(
 				e.Position(), report.InvalidMove,
 				"cannot move out of copied capture of type `%s`", e.Type,
@@ -564,7 +783,7 @@ func (c *moveChecker) evalCaptureRef(e *hir.CaptureRef, state *moveState, mode u
 			typ:   e.Type,
 		}
 		c.applyAccess(access, e.Position(), state, mode)
-		if mode == useValue && e.Type != nil && !c.typeCtx.IsCopy(e.Type) {
+		if mode == useValue && e.Type != nil && !c.isCopy(e.Type) {
 			e.Move = true
 		}
 	case hir.CaptureShared, hir.CaptureMut:
@@ -694,7 +913,7 @@ func (c *moveChecker) accessExpr(expr hir.Expr, state *moveState) exprAccess {
 					typ:   e.Type,
 				}
 			}
-			if e.Type != nil && c.typeCtx.IsCopy(e.Type) {
+			if e.Type != nil && c.isCopy(e.Type) {
 				c.requirePlaceInitialized(base.place, e.Base.Position(), state)
 				return exprAccess{kind: accessRvalue, typ: e.Type}
 			}
@@ -819,13 +1038,13 @@ func (c *moveChecker) applyAccess(access exprAccess, pos reader.Position, state 
 	}
 	switch access.kind {
 	case accessPlace:
-		if mode == useValue && access.typ != nil && !c.typeCtx.IsCopy(access.typ) {
+		if mode == useValue && access.typ != nil && !c.isCopy(access.typ) {
 			c.movePlace(access.place, pos, state)
 		} else {
 			c.requirePlaceInitialized(access.place, pos, state)
 		}
 	case accessBorrowed:
-		if mode == useValue && access.typ != nil && !c.typeCtx.IsCopy(access.typ) {
+		if mode == useValue && access.typ != nil && !c.isCopy(access.typ) {
 			c.reporter.Report(report.NewError(
 				pos, report.InvalidMove,
 				"cannot move out of borrowed content of type `%s`", access.typ,
@@ -1143,7 +1362,7 @@ func (c *moveChecker) evalMatch(expr *hir.MatchExpr, state *moveState) {
 			).WithHelp("clone the value or use a value owned by the current scope"))
 		}
 		if moved && source == nil && access.kind == accessRuntimeIndex &&
-			expr.ScrutineeType != nil && !c.typeCtx.IsCopy(expr.ScrutineeType) {
+			expr.ScrutineeType != nil && !c.isCopy(expr.ScrutineeType) {
 			c.reporter.Report(report.NewError(
 				expr.Scrutinee.Position(), report.InvalidMove,
 				"cannot move out of array element with a runtime index",
@@ -1172,7 +1391,7 @@ func (c *moveChecker) applyPattern(pattern hir.Pattern, typ types.Type, source *
 		if p.Local != nil {
 			c.initLocal(p.Local, state)
 		}
-		if typ != nil && !c.typeCtx.IsCopy(typ) {
+		if typ != nil && !c.isCopy(typ) {
 			if source != nil {
 				c.movePlace(*source, p.Pos, state)
 			}
@@ -1276,6 +1495,7 @@ func (a *Analyzer) checkMoves(pkg *hir.Package) {
 	checker := &moveChecker{
 		reporter: a.reporter,
 		typeCtx:  a.typeCtx,
+		analyzer: a,
 		constIdx: make(map[*hir.IndexExpr]constantIndexResult),
 	}
 	checker.checkPackage(pkg)

@@ -1,0 +1,13 @@
+// 测试内容：边界：未被使用的非泛型 trait 默认方法体中的闭包只在验证阶段检查且不进入代码生成
+// 期望：编译并运行成功
+//@ run
+trait Wrapper {
+    fn run(self: &Self) -> i32 {
+        let f = fn() -> i32 {
+            return 2
+        }
+        return f()
+    }
+}
+
+fn main() {}

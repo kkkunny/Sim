@@ -1,0 +1,18 @@
+// 测试内容：边界：关联类型无 Copy 约束时，默认方法体重复按值使用 Self::Item 仍报告移动后使用
+// 期望：编译错误 use-after-move，位置覆盖再次使用的 x
+//@ error use-after-move
+trait Wrapper<T> {
+    type Item
+
+    fn run(self: &Self, x: Self::Item) -> i32 {
+        let a = x
+        let b = ⟦x⟧
+        let _ = a
+        let _ = b
+        return 0
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

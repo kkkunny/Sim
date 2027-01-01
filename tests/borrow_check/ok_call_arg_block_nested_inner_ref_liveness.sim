@@ -1,0 +1,23 @@
+// 测试内容：block 实参内部局部引用仅用于嵌套调用时，不跨后续可变借用实参保持活跃
+// 期望：编译并运行成功
+//@ run
+fn outer(a: i32, b: &mut i32) -> i32 {
+    *b = *b + a
+    return *b
+}
+
+fn inner(r: &i32) -> i32 {
+    return *r
+}
+
+fn main() {
+    let mut x: i32 = 1
+    let v: i32 = outer({ let rr: &i32 = &x; inner(rr) }, &mut x)
+    let ok: bool = v == 2 && x == 2
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

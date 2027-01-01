@@ -1,0 +1,17 @@
+// 测试内容：边界：闭包体内移出可变引用捕获后再次调用确定性 trap
+// 期望：编译成功并因第二次调用 trap
+//@ trap
+fn main() {
+    let mut x: i32 = 1
+    let r: &mut i32 = &mut x
+    let f = fn() -> i32 {
+        let s: &mut i32 = r
+        *s = *s + 1
+        return *s
+    }
+    let a: i32 = f()
+    let b: i32 = f()
+    let _ = a
+    let _ = b
+    {}
+}

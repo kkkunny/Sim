@@ -1,0 +1,14 @@
+// 测试内容：边界：trait 无 Copy 父约束时，默认方法体按值复制抽象 Self 仍报告移动后使用
+// 期望：编译错误 use-after-move，位置覆盖再次使用的 self
+//@ error use-after-move
+trait Wrapper<T> {
+    fn run(self: Self, x: T) -> Self {
+        let a = self
+        let _ = a
+        return ⟦self⟧
+    }
+}
+
+fn require<U: Wrapper::<i32>>() {}
+
+fn main() {}

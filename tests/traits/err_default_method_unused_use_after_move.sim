@@ -1,0 +1,14 @@
+// 测试内容：未被任何 impl 使用的非泛型 trait 默认方法体同样运行移动检查
+// 期望：编译错误 use-after-move，位置覆盖再次使用的变量
+//@ error use-after-move
+trait Wrapper {
+    fn run(self: &Self) {
+        let s: str = "x"
+        let a = s
+        let b = ⟦s⟧
+        let _ = a
+        let _ = b
+    }
+}
+
+fn main() {}
