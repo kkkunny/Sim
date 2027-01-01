@@ -70,6 +70,9 @@ func (g *functionGenerator) constOperandValue(op lir.Operand) (value, error) {
 }
 
 func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
+	if isNilLIRValue(rv) {
+		return value{}, fmt.Errorf("nil rvalue")
+	}
 	switch r := rv.(type) {
 	case *lir.Use:
 		return g.evalOperand(r.Value)

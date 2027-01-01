@@ -1,0 +1,83 @@
+// 测试内容：嵌套自定义 Drop 类型部分移动后跳过中间层与最外层 Drop；match 部分移动同样生效；部分移动后重初始化兄弟字段不恢复祖先 Drop，补全缺失字段后恢复
+// 期望：编译并运行成功
+//@ run
+let mut OUTER: i32 = 0
+let mut INNER: i32 = 0
+let mut GUARD: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        GUARD = GUARD + 1
+    }
+}
+
+type Inner struct {
+    mut a: Guard,
+    mut b: Guard,
+}
+
+impl Drop for Inner {
+    fn drop(self: &mut Self) {
+        INNER = INNER + 1
+    }
+}
+
+type Outer struct {
+    mut inner: Inner,
+}
+
+impl Drop for Outer {
+    fn drop(self: &mut Self) {
+        OUTER = OUTER + 1
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    {
+        let mut o = Outer { inner: Inner { a: Guard { id: 1 }, b: Guard { id: 2 } } }
+        let moved = o.inner.a
+        let seen: i32 = moved.id
+        let _ = seen
+    }
+    check(OUTER == 0 && INNER == 0 && GUARD == 2)
+
+    {
+        let mut o = Outer { inner: Inner { a: Guard { id: 3 }, b: Guard { id: 4 } } }
+        let id: i32 = match o.inner.a {
+            g => g.id,
+        }
+        let _ = id
+    }
+    check(OUTER == 0 && INNER == 0 && GUARD == 4)
+
+    {
+        let mut o = Outer { inner: Inner { a: Guard { id: 5 }, b: Guard { id: 6 } } }
+        let moved = o.inner.a
+        o.inner.b = Guard { id: 7 }
+        let seen: i32 = moved.id
+        let _ = seen
+    }
+    check(OUTER == 0 && INNER == 0 && GUARD == 7)
+
+    {
+        let mut o = Outer { inner: Inner { a: Guard { id: 8 }, b: Guard { id: 9 } } }
+        let moved = o.inner.a
+        o.inner.a = Guard { id: 10 }
+        let seen: i32 = moved.id
+        let _ = seen
+    }
+    check(OUTER == 1 && INNER == 1 && GUARD == 10)
+    {}
+}

@@ -48,6 +48,7 @@ func GeneratePackageWithOptions(ctx *llvm.Context, module *ir.Module, program *l
 // 全程序分析数据，供单模块生成或 Backend 按包生成多个模块时复用。
 type PreparedProgram struct {
 	program            *lir.Program
+	packages           map[*lir.Package]bool
 	allFunctions       []*lir.Function
 	allGlobals         []*lir.Global
 	lirFunctions       map[symbol.Key]*lir.Function
@@ -72,10 +73,12 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 	var allGlobals []*lir.Global
 	seenGlobalSymbols := make(map[symbol.Key]bool)
 	lirGlobals := make(map[symbol.Key]*lir.Global)
+	memberPackages := make(map[*lir.Package]bool, len(program.Packages))
 	for i, pkg := range program.Packages {
 		if pkg == nil {
 			return nil, fmt.Errorf("LIR program package %d is nil", i)
 		}
+		memberPackages[pkg] = true
 		for j, fn := range pkg.Functions {
 			if fn == nil {
 				return nil, fmt.Errorf("LIR package %q function %d is nil", pkg.Path, j)
@@ -99,8 +102,12 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 			allGlobals = append(allGlobals, g)
 		}
 	}
+	if err := lir.ValidateNodeInterfaces(program); err != nil {
+		return nil, err
+	}
 	return &PreparedProgram{
 		program:            program,
+		packages:           memberPackages,
 		allFunctions:       allFunctions,
 		allGlobals:         allGlobals,
 		lirFunctions:       lirFunctions,
@@ -125,27 +132,54 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 	if pkg == nil {
 		return fmt.Errorf("missing LIR package")
 	}
-	return generate(ctx, module, p.program, p, nonNilFunctions(pkg.Functions), nonNilGlobals(pkg.Globals), pkg.Path == "", true, opts)
+	if !p.packages[pkg] {
+		return fmt.Errorf("LIR package %q is not part of the prepared program (foreign package)", pkg.Path)
+	}
+	fns, globals, err := p.preparedPackageEntries(pkg)
+	if err != nil {
+		return err
+	}
+	return generate(ctx, module, p.program, p, fns, globals, pkg.Path == "", true, opts)
 }
 
-func nonNilFunctions(fns []*lir.Function) []*lir.Function {
-	out := make([]*lir.Function, 0, len(fns))
+// preparedPackageEntries 校验包内条目与准备阶段索引一致，拒绝 nil、重复符号
+// 或准备后被替换的条目，避免生成阶段静默丢弃或覆盖函数/全局定义。
+func (p *PreparedProgram) preparedPackageEntries(pkg *lir.Package) ([]*lir.Function, []*lir.Global, error) {
+	fns := make([]*lir.Function, 0, len(pkg.Functions))
+	seenFns := make(map[symbol.Key]bool, len(pkg.Functions))
+	for j, fn := range pkg.Functions {
+		if fn == nil {
+			return nil, nil, fmt.Errorf("LIR package %q function %d is nil", pkg.Path, j)
+		}
+		if seenFns[fn.Symbol] {
+			return nil, nil, fmt.Errorf("duplicate LIR function %s", fn.Symbol)
+		}
+		seenFns[fn.Symbol] = true
+		fns = append(fns, fn)
+	}
 	for _, fn := range fns {
-		if fn != nil {
-			out = append(out, fn)
+		if p.lirFunctions[fn.Symbol] != fn {
+			return nil, nil, fmt.Errorf("LIR package %q function %s is not part of the prepared program", pkg.Path, fn.Symbol)
 		}
 	}
-	return out
-}
-
-func nonNilGlobals(globals []*lir.Global) []*lir.Global {
-	out := make([]*lir.Global, 0, len(globals))
+	globals := make([]*lir.Global, 0, len(pkg.Globals))
+	seenGlobals := make(map[symbol.Key]bool, len(pkg.Globals))
+	for k, g := range pkg.Globals {
+		if g == nil {
+			return nil, nil, fmt.Errorf("LIR package %q global %d is nil", pkg.Path, k)
+		}
+		if seenGlobals[g.Symbol] {
+			return nil, nil, fmt.Errorf("duplicate LIR global %s", g.Symbol)
+		}
+		seenGlobals[g.Symbol] = true
+		globals = append(globals, g)
+	}
 	for _, g := range globals {
-		if g != nil {
-			out = append(out, g)
+		if p.lirGlobals[g.Symbol] != g {
+			return nil, nil, fmt.Errorf("LIR package %q global %s is not part of the prepared program", pkg.Path, g.Symbol)
 		}
 	}
-	return out
+	return fns, globals, nil
 }
 
 func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, prepared *PreparedProgram, localFns []*lir.Function, localGlobals []*lir.Global, includeMain bool, externalSimSymbols bool, opts Options) error {
@@ -204,10 +238,15 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, prepar
 		return err
 	}
 	seenLocalNames := make(map[string]bool, len(localFns))
+	seenLocalSymbols := make(map[symbol.Key]bool, len(localFns))
 	for _, fn := range localFns {
 		if fn == nil {
-			continue
+			return fmt.Errorf("nil LIR function reached codegen")
 		}
+		if seenLocalSymbols[fn.Symbol] {
+			return fmt.Errorf("duplicate LIR function %s reached codegen", fn.Symbol)
+		}
+		seenLocalSymbols[fn.Symbol] = true
 		name := functionSymbol(fn)
 		if seenLocalNames[name] {
 			return fmt.Errorf("duplicate function symbol %q reached codegen", name)

@@ -259,3 +259,171 @@ pub fn apply(cb: (base::Payload) -> i64, p: base::Payload) -> i64 {
 		t.Fatalf("main package module missing callback thunk:\n%s", mainText)
 	}
 }
+
+func TestPrepareProgramAndGenerateRejectTypedNilNodes(t *testing.T) {
+	newProgram := func() *lir.Program {
+		mainFn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		return &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{mainFn}}},
+			Main:     mainFn,
+		}
+	}
+	cases := []struct {
+		name   string
+		mutate func(*lir.Program)
+		want   string
+	}{
+		{
+			name: "typed nil instruction",
+			mutate: func(program *lir.Program) {
+				var inst lir.Inst = (*lir.Call)(nil)
+				program.Main.Blocks[0].Insts = append(program.Main.Blocks[0].Insts, inst)
+			},
+			want: "nil instruction",
+		},
+		{
+			name: "typed nil rvalue",
+			mutate: func(program *lir.Program) {
+				var rv lir.Rvalue = (*lir.Use)(nil)
+				program.Main.Blocks[0].Insts = append(program.Main.Blocks[0].Insts, &lir.Assign{
+					Dest:  lir.LocalPlace(0),
+					Value: rv,
+				})
+			},
+			want: "nil rvalue",
+		},
+		{
+			name: "typed nil terminator",
+			mutate: func(program *lir.Program) {
+				var term lir.Terminator = (*lir.Goto)(nil)
+				program.Main.Blocks[0].Term = term
+			},
+			want: "nil terminator",
+		},
+		{
+			name: "typed nil operand type",
+			mutate: func(program *lir.Program) {
+				var typ types.Type = (*types.Struct)(nil)
+				program.Main.Blocks[0].Insts = append(program.Main.Blocks[0].Insts, &lir.Assign{
+					Dest: lir.LocalPlace(0),
+					Value: &lir.Use{Value: lir.Operand{
+						Kind:  lir.OperandConst,
+						Type:  typ,
+						Const: lir.ConstValue{Kind: lir.ConstInt, Int: 1},
+					}},
+				})
+			},
+			want: "operand has nil type",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			program := newProgram()
+			tc.mutate(program)
+			if _, err := codegen.PrepareProgram(program); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("PrepareProgram error = %v, want containing %q", err, tc.want)
+			}
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "typed-nil")
+			defer module.Close()
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := codegen.Generate(ctx, module, program); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreparedProgramGeneratePackageRejectsInvalidPackage(t *testing.T) {
+	program, mainFn := minimalLIRProgram()
+	mainPkg := program.Packages[0]
+	prepared, err := codegen.PrepareProgram(program)
+	if err != nil {
+		t.Fatalf("PrepareProgram: %v", err)
+	}
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	newModule := func() *ir.Module {
+		module := ir.NewModule(ctx, "invalid-package")
+		module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+		return module
+	}
+
+	foreign := &lir.Package{Path: "", Functions: []*lir.Function{mainFn}}
+	module := newModule()
+	if err := prepared.GeneratePackage(ctx, module, foreign, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), "foreign") {
+		t.Fatalf("foreign package error = %v, want foreign package rejection", err)
+	}
+	module.Close()
+
+	module = newModule()
+	if err := prepared.GeneratePackage(ctx, module, nil, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), "missing LIR package") {
+		t.Fatalf("nil package error = %v, want missing package rejection", err)
+	}
+	module.Close()
+
+	tests := []struct {
+		name    string
+		mutate  func()
+		restore func()
+		want    string
+	}{
+		{
+			name: "nil function",
+			mutate: func() {
+				mainPkg.Functions = append(mainPkg.Functions, nil)
+			},
+			restore: func() { mainPkg.Functions = mainPkg.Functions[:len(mainPkg.Functions)-1] },
+			want:    "function 1 is nil",
+		},
+		{
+			name: "nil global",
+			mutate: func() {
+				mainPkg.Globals = append(mainPkg.Globals, nil)
+			},
+			restore: func() { mainPkg.Globals = mainPkg.Globals[:len(mainPkg.Globals)-1] },
+			want:    "global 0 is nil",
+		},
+		{
+			name: "duplicate function symbol with different export",
+			mutate: func() {
+				mainPkg.Functions = append(mainPkg.Functions, &lir.Function{
+					Symbol:       mainFn.Symbol,
+					ExportSymbol: "other_export",
+					Result:       types.UnitType,
+					External:     true,
+				})
+			},
+			restore: func() { mainPkg.Functions = mainPkg.Functions[:len(mainPkg.Functions)-1] },
+			want:    "duplicate LIR function",
+		},
+		{
+			name: "duplicate global symbol",
+			mutate: func() {
+				g1 := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+				g2 := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+				mainPkg.Globals = []*lir.Global{g1, g2}
+			},
+			restore: func() { mainPkg.Globals = nil },
+			want:    "duplicate LIR global",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.mutate()
+			defer tc.restore()
+			module := newModule()
+			defer module.Close()
+			if err := prepared.GeneratePackage(ctx, module, mainPkg, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("GeneratePackage error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

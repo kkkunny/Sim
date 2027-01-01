@@ -561,8 +561,8 @@ func (f *funcLowerer) emitNodeInitCheck(result lir.Place, node *dropNode, indice
 	}
 	if node.hasFlag {
 		// 带标志的节点维护“整个子树均已初始化”的摘要不变量：
-		// 全量置位/清除与部分初始化回溯都会同步更新该标志，
-		// 因此直接检查摘要即可跳过后代遍历。
+		// 全量置位/清除、部分清除沿路径向上清除祖先摘要以及部分初始化回溯
+		// 都会同步更新该标志，因此直接检查摘要即可跳过后代遍历。
 		continueBlock := f.newBlock("drop.init.next")
 		falseBlock := f.newBlock("drop.init.false")
 		flagOp := lir.PlaceOperand(f.dropFlagPlace(node.flag, indices), types.BoolType)
@@ -863,10 +863,60 @@ func (f *funcLowerer) placeDropRoot(place lir.Place) (*dropNode, []dropStep, boo
 
 func (f *funcLowerer) clearPlaceDrop(place lir.Place) {
 	if root, steps, ok := f.placeDropRoot(place); ok {
-		if node, indices := findDropNode(root, steps); node != nil {
-			f.setNodeFlagsAt(node, false, indices)
+		f.clearDropNodePath(root, steps, nil)
+	}
+}
+
+// clearDropNodePath 清除路径终点子树的所有初始化标志，并沿路径向上清除祖先的
+// “整个子树已初始化”摘要标志，确保部分移动/部分清除不会留下仍为 true 的祖先摘要。
+func (f *funcLowerer) clearDropNodePath(node *dropNode, steps []dropStep, indices []dropIndex) bool {
+	if node == nil || f.terminated {
+		return false
+	}
+	if len(steps) == 0 {
+		f.setNodeFlagsAt(node, false, indices)
+		return true
+	}
+	step := steps[0]
+	found := false
+	if node.array != nil && step.kind == dropPathArray {
+		idx := dropIndex{value: step.index}
+		if step.dynamic {
+			idx = dropIndex{local: step.indexLocal, dynamic: true}
+		}
+		if f.clearDropNodePath(node.array.elem, steps[1:], appendDropIndex(indices, idx)) {
+			found = true
+		}
+	} else {
+		for _, child := range node.children {
+			if f.terminated {
+				break
+			}
+			if child.transparent {
+				if f.clearDropNodePath(child.node, steps, indices) {
+					found = true
+					break
+				}
+				continue
+			}
+			if child.step.kind == step.kind && child.step.index == step.index {
+				if f.clearDropNodePath(child.node, steps[1:], indices) {
+					found = true
+				}
+				break
+			}
 		}
 	}
+	if !found {
+		return false
+	}
+	if node.hasFlag && !f.terminated {
+		f.assign(f.dropFlagPlace(node.flag, indices), &lir.Use{
+			Pos:   f.hirFn.Pos,
+			Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
+		}, f.hirFn.Pos)
+	}
+	return true
 }
 
 func (f *funcLowerer) initPlaceDrop(place lir.Place) {

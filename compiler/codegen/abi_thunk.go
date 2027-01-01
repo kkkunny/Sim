@@ -280,7 +280,7 @@ func collectABICallbackTargets(functions []*lir.Function, funcs map[symbol.Key]*
 			}
 			for _, inst := range block.Insts {
 				call, ok := inst.(*lir.Call)
-				if !ok {
+				if !ok || call == nil {
 					continue
 				}
 				callee := funcs[call.Callee]

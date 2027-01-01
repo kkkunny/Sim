@@ -1325,3 +1325,104 @@ func TestVerifyRejectsNilProgramEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyRejectsTypedNilLIRInterfaces(t *testing.T) {
+	newProgram := func() (*lir.Program, *lir.Function) {
+		fn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Locals: []lir.Local{{ID: 0, Name: "x", Type: types.I32}},
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		return &lir.Program{
+			Types:    types.NewContext(),
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{fn}}},
+			Main:     fn,
+		}, fn
+	}
+	cases := []struct {
+		name   string
+		mutate func(*lir.Function)
+		want   string
+	}{
+		{
+			name: "typed nil instruction",
+			mutate: func(fn *lir.Function) {
+				var inst lir.Inst = (*lir.Call)(nil)
+				fn.Blocks[0].Insts = append(fn.Blocks[0].Insts, inst)
+			},
+			want: "nil instruction",
+		},
+		{
+			name: "typed nil assign instruction",
+			mutate: func(fn *lir.Function) {
+				var inst lir.Inst = (*lir.Assign)(nil)
+				fn.Blocks[0].Insts = append(fn.Blocks[0].Insts, inst)
+			},
+			want: "nil instruction",
+		},
+		{
+			name: "typed nil rvalue",
+			mutate: func(fn *lir.Function) {
+				var rv lir.Rvalue = (*lir.Use)(nil)
+				fn.Blocks[0].Insts = append(fn.Blocks[0].Insts, &lir.Assign{
+					Dest:  lir.LocalPlace(0),
+					Value: rv,
+				})
+			},
+			want: "nil rvalue",
+		},
+		{
+			name: "typed nil binary rvalue",
+			mutate: func(fn *lir.Function) {
+				var rv lir.Rvalue = (*lir.Binary)(nil)
+				fn.Blocks[0].Insts = append(fn.Blocks[0].Insts, &lir.Assign{
+					Dest:  lir.LocalPlace(0),
+					Value: rv,
+				})
+			},
+			want: "nil rvalue",
+		},
+		{
+			name: "typed nil terminator",
+			mutate: func(fn *lir.Function) {
+				var term lir.Terminator = (*lir.Goto)(nil)
+				fn.Blocks[0].Term = term
+			},
+			want: "terminator",
+		},
+		{
+			name: "typed nil branch terminator",
+			mutate: func(fn *lir.Function) {
+				var term lir.Terminator = (*lir.Branch)(nil)
+				fn.Blocks[0].Term = term
+			},
+			want: "terminator",
+		},
+		{
+			name: "typed nil operand type",
+			mutate: func(fn *lir.Function) {
+				var typ types.Type = (*types.Array)(nil)
+				fn.Blocks[0].Insts = append(fn.Blocks[0].Insts, &lir.Assign{
+					Dest: lir.LocalPlace(0),
+					Value: &lir.Use{Value: lir.Operand{
+						Kind:  lir.OperandConst,
+						Type:  typ,
+						Const: lir.ConstValue{Kind: lir.ConstInt, Int: 1},
+					}},
+				})
+			},
+			want: "operand has nil type",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			program, fn := newProgram()
+			tc.mutate(fn)
+			err := lir.Verify(program)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Verify error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

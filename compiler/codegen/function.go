@@ -88,6 +88,9 @@ func (g *functionGenerator) functionBody(fn *lir.Function) error {
 }
 
 func (g *functionGenerator) emitInst(inst lir.Inst) error {
+	if isNilLIRValue(inst) {
+		return fmt.Errorf("nil instruction")
+	}
 	switch i := inst.(type) {
 	case *lir.Assign:
 		v, err := g.evalRvalue(i.Value)
@@ -129,6 +132,9 @@ func (g *functionGenerator) emitInst(inst lir.Inst) error {
 }
 
 func (g *functionGenerator) emitTerm(term lir.Terminator) error {
+	if isNilLIRValue(term) {
+		return fmt.Errorf("nil terminator")
+	}
 	switch t := term.(type) {
 	case *lir.Goto:
 		target, ok := g.blocks[t.Target]

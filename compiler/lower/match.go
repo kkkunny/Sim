@@ -82,9 +82,7 @@ func (f *funcLowerer) clearMatchSource(src *matchSource) {
 	if src == nil || src.cleared || src.root == nil {
 		return
 	}
-	if node, indices := findDropNode(src.root, src.steps); node != nil {
-		f.setNodeFlagsAt(node, false, indices)
-	}
+	f.clearDropNodePath(src.root, src.steps, nil)
 }
 
 type residualDrop struct {

@@ -2,6 +2,8 @@ package codegen_test
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -144,6 +146,22 @@ func findBlock(moduleText, label string) string {
 	return b.String()
 }
 
+const largeBoolMaskThreshold = 2
+
+var largeBoolArrayPattern = regexp.MustCompile(`\[(\d+) x i1\]`)
+
+func largeBoolArrayTypes(text string) []string {
+	var found []string
+	for _, match := range largeBoolArrayPattern.FindAllStringSubmatch(text, -1) {
+		n, err := strconv.ParseUint(match[1], 10, 64)
+		if err != nil || n < largeBoolMaskThreshold {
+			continue
+		}
+		found = append(found, match[0])
+	}
+	return found
+}
+
 func TestGenerateLargeCopyDropMasksStayCompact(t *testing.T) {
 	var source strings.Builder
 	source.WriteString(`let mut DROPS: i32 = 0
@@ -203,9 +221,62 @@ fn main() {
 		t.Fatalf("Generate: %v", err)
 	}
 	text := module.String()
-	for _, forbidden := range []string{"[1000 x i1]", "[256 x i1]", "[64 x i1]"} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("module materialized per-element bool mask type %s", forbidden)
-		}
+	if found := largeBoolArrayTypes(text); len(found) > 0 {
+		t.Fatalf("module materialized per-element bool mask type(s) %v", found)
+	}
+}
+
+func TestGenerateNestedMultidimCopyDropMasksStayCompact(t *testing.T) {
+	program := frontendProgram(t, `let mut DROPS: i32 = 0
+type Nested struct {
+    grid: [8][256]i32,
+    pair: (i32, i32),
+}
+impl Copy for Nested {}
+type Holder struct {
+    mut nested: Nested,
+}
+impl Drop for Holder {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+type Big struct {
+    mut grid: [8][256]i32,
+    mut holder: Holder,
+}
+impl Drop for Big {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 10
+    }
+}
+fn make(v: i32) -> () -> i32 {
+    let mut grid: [8][256]i32
+    let h = Holder { nested: Nested { grid: grid, pair: (v, v + 1) } }
+    return fn() -> i32 { return h.nested.grid[7][255] + h.nested.pair[0] + h.nested.pair[1] }
+}
+fn main() {
+    let mut grid: [8][256]i32
+    let mut big = Big { grid: grid, holder: Holder { nested: Nested { grid: grid, pair: (1, 2) } } }
+    let w = big
+    let f = make(9)
+    let n: i32 = f()
+    let seen: i32 = w.grid[7][255] + w.holder.nested.grid[0][0] + n
+    let _ = seen
+    big.grid = grid
+    big.holder = Holder { nested: Nested { grid: w.holder.nested.grid, pair: (1, 2) } }
+    {}
+}`)
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "nested-compact-masks")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	if found := largeBoolArrayTypes(text); len(found) > 0 {
+		t.Fatalf("module materialized nested per-element bool mask type(s) %v", found)
 	}
 }

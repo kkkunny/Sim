@@ -58,6 +58,9 @@ func Verify(program *Program) error {
 			}
 		}
 	}
+	if err := ValidateNodeInterfaces(program); err != nil {
+		return err
+	}
 	if err := verifyDropGlues(program, funcs); err != nil {
 		return err
 	}
@@ -480,7 +483,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		if block.ID != BlockID(i) {
 			return fmt.Errorf("block id %d out of order (index %d)", block.ID, i)
 		}
-		if block.Term == nil {
+		if isNilInterface(block.Term) {
 			return fmt.Errorf("block %s has no terminator", block.Name)
 		}
 		blocks[block.ID] = block
@@ -511,7 +514,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		return err
 	}
 	checkOperand := func(op Operand) error {
-		if op.Type == nil {
+		if isNilLIRType(op.Type) {
 			return fmt.Errorf("operand has nil type")
 		}
 		if err := verifyType(program.Types, op.Type); err != nil {
@@ -549,7 +552,7 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 		return nil
 	}
 	checkRvalue := func(rv Rvalue, destType types.Type) error {
-		if rv == nil {
+		if isNilInterface(rv) {
 			return fmt.Errorf("nil rvalue")
 		}
 		checkResult := func(result types.Type) error {
@@ -984,6 +987,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 	}
 	for _, block := range fn.Blocks {
 		for _, inst := range block.Insts {
+			if isNilInterface(inst) {
+				return fmt.Errorf("block %s: nil instruction", block.Name)
+			}
 			switch i := inst.(type) {
 			case *Assign:
 				if err := checkPlace(i.Dest); err != nil {
@@ -1098,6 +1104,9 @@ func verifyFunction(program *Program, fn *Function, funcs map[symbol.Key]*Functi
 			default:
 				return fmt.Errorf("block %s: unsupported instruction %T", block.Name, inst)
 			}
+		}
+		if isNilInterface(block.Term) {
+			return fmt.Errorf("block %s: nil terminator", block.Name)
 		}
 		switch t := block.Term.(type) {
 		case *Goto:
