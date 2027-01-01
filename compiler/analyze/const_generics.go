@@ -297,42 +297,39 @@ func (a *Analyzer) resolveGenericArgs(owner *Analyzer, params []*ast.TypeParam, 
 	return args, true
 }
 
+// exprContainsUnboundConst 报告表达式（含嵌套语句、分支、类型实参等）中
+// 是否仍引用尚未绑定的 const 泛型参数。
 func exprContainsUnboundConst(expr ast.Expr, subst map[string]types.Type, constParams map[string]*ast.TypeParam) bool {
 	if expr == nil {
 		return false
 	}
-	switch e := expr.(type) {
-	case *ast.IdentExpr:
-		if constParams[e.Name.Text] != nil {
-			_, bound := subst[e.Name.Text]
-			return !bound
-		}
-	case *ast.PathExpr:
-		if len(e.Path) == 1 && constParams[e.Path[0].Text] != nil {
-			_, bound := subst[e.Path[0].Text]
-			return !bound
-		}
-	case *ast.ConstExpr:
-		return exprContainsUnboundConst(e.Value, subst, constParams)
-	case *ast.GroupExpr:
-		return exprContainsUnboundConst(e.Value, subst, constParams)
-	case *ast.UnaryExpr:
-		return exprContainsUnboundConst(e.Operand, subst, constParams)
-	case *ast.BinaryExpr:
-		return exprContainsUnboundConst(e.Left, subst, constParams) || exprContainsUnboundConst(e.Right, subst, constParams)
-	case *ast.CallExpr:
-		if exprContainsUnboundConst(e.Callee, subst, constParams) {
-			return true
-		}
-		for _, arg := range e.Args {
-			if exprContainsUnboundConst(arg, subst, constParams) {
-				return true
+	found := false
+	// 借助 ast.Walk 复用完整 AST 遍历，覆盖块/控制流/模式/语句/类型实参等所有子节点。
+	file := &ast.File{Decls: []ast.Decl{&ast.ConstDecl{Value: expr}}}
+	ast.Walk(file, ast.Visitor{
+		Expr: func(e ast.Expr) {
+			if found {
+				return
 			}
-		}
-	case *ast.CastExpr:
-		return exprContainsUnboundConst(e.Value, subst, constParams)
-	}
-	return false
+			switch node := e.(type) {
+			case *ast.IdentExpr:
+				if param := constParams[node.Name.Text]; param != nil {
+					if _, bound := subst[node.Name.Text]; !bound {
+						found = true
+					}
+				}
+			case *ast.PathExpr:
+				if len(node.Path) == 1 {
+					if param := constParams[node.Path[0].Text]; param != nil {
+						if _, bound := subst[node.Path[0].Text]; !bound {
+							found = true
+						}
+					}
+				}
+			}
+		},
+	})
+	return found
 }
 
 func (a *Analyzer) bindConstLengthPattern(expr ast.Expr, length uint64, subst map[string]types.Type, constParams map[string]*ast.TypeParam) bool {

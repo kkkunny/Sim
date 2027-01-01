@@ -47,7 +47,7 @@ var setLattice = dataflow.Lattice[setState]{
 }
 
 func TestSolveLoopReportsNonConvergence(t *testing.T) {
-	result := dataflow.SolveLoop(setLattice, setState{0: true}, false, 16, func(header setState) ([]setState, []setState) {
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, 16, func(header setState) ([]setState, []setState) {
 		backs := []setState{cloneSet(header)}
 		backs[0][len(header)] = true
 		return []setState{cloneSet(header)}, backs
@@ -75,7 +75,7 @@ func TestSolveLoopConvergesBeyond64Iterations(t *testing.T) {
 		}
 		return []setState{cloneSet(header)}, []setState{body}
 	}
-	result := dataflow.SolveLoop(setLattice, setState{0: true}, false, 256, step)
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, 256, step)
 	if !result.Converged || result.Iterations <= 64 {
 		t.Fatalf("result = converged=%v iterations=%d, want convergence after 64 iterations", result.Converged, result.Iterations)
 	}
@@ -97,7 +97,7 @@ func TestSolveLoopFiniteLatticeConverges(t *testing.T) {
 		}
 		return []setState{cloneSet(header)}, []setState{body}
 	}
-	result := dataflow.SolveLoop(setLattice, setState{0: true}, false, 10, step)
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, 10, step)
 	if !result.Converged {
 		t.Fatal("finite loop should converge")
 	}

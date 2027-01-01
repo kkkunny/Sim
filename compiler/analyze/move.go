@@ -1257,7 +1257,7 @@ func (c *moveChecker) evalFor(expr *hir.ForExpr, state *moveState) {
 	// 迭代阶段不输出诊断，避免未收敛中间状态的陈旧标签进入诊断收集器。
 	prevReporter := c.reporter
 	c.reporter = report.NewReporter()
-	result := dataflow.SolveLoop(moveLattice, state, expr.Infinite, maxAnalysisLoopIterations, step)
+	result := dataflow.SolveLoop(moveLattice, state, maxAnalysisLoopIterations, step)
 	c.reporter = prevReporter
 	if !result.Converged {
 		c.reporter.Report(report.NewError(

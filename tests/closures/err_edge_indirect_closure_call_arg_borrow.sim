@@ -1,0 +1,15 @@
+// 测试内容：通过引用间接调用闭包时其捕获借用必须覆盖实参求值
+// 期望：编译错误 borrow-conflict，位置覆盖冲突的可变借用实参
+//@ error borrow-conflict
+type P struct { mut n: i32 }
+fn main() {
+    let mut x = P { n: 1 }
+    let f = fn(r: &mut i32) -> i32 {
+        *r = *r + 1
+        return x.n
+    }
+    let rf = &f
+    let v: i32 = (*rf)(⟦&mut x.n⟧)
+    let _ = v
+    {}
+}

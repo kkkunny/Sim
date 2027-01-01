@@ -1,0 +1,15 @@
+// 测试内容：从外层可变捕获复制值时检查外层捕获借用上的读取冲突
+// 期望：编译错误 borrow-conflict，位置覆盖内层闭包创建表达式
+//@ error borrow-conflict
+fn main() {
+    let mut x: i32 = 1
+    let outer = fn() {
+        let r = &mut x
+        let f = ⟦fn() -> i32 { return x }⟧
+        *r = 2
+        let v: i32 = f()
+        let _ = v
+    }
+    outer()
+    {}
+}

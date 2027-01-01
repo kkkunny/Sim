@@ -1,0 +1,18 @@
+// 测试内容：match 分支结果返回的闭包值必须保留其捕获借用
+// 期望：编译错误 borrow-conflict，位置覆盖随后被移动的所有者
+//@ error borrow-conflict
+type P struct { n: i32 }
+fn main() {
+    let mut x = P { n: 1 }
+    let cond = true
+    let f = fn() -> i32 { return x.n }
+    let h = match cond {
+        true => f,
+        false => f,
+    }
+    let y = ⟦x⟧
+    let v: i32 = h()
+    let _ = y
+    let _ = v
+    {}
+}

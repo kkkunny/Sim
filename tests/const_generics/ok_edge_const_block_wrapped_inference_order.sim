@@ -1,0 +1,32 @@
+// 测试内容：块包裹的未绑定 const 参数表达式在可推导参数之前/之后都能正确推导
+// 期望：编译并运行成功
+//@ run
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
+
+fn wrapped_first<const N: usize>(a: Buffer::<{N}>, b: Buffer::<N>) -> usize {
+    let _ = a
+    let _ = b
+    return N
+}
+
+fn wrapped_last<const N: usize>(a: Buffer::<N>, b: Buffer::<{N}>) -> usize {
+    let _ = a
+    let _ = b
+    return N
+}
+
+fn main() {
+    let a: Buffer::<2> = Buffer { data: [1, 2] }
+    let b: Buffer::<2> = Buffer { data: [3, 4] }
+    let c: Buffer::<2> = Buffer { data: [5, 6] }
+    let d: Buffer::<2> = Buffer { data: [7, 8] }
+    let n1: usize = wrapped_first(a, b)
+    let n2: usize = wrapped_last(c, d)
+    if n1 != 2 || n2 != 2 {
+        let boom: i32 = 1 / 0
+        let _ = boom
+    }
+    {}
+}

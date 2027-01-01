@@ -1,0 +1,14 @@
+// 测试内容：闭包被引用借用期间其捕获的所有者借用保持活跃
+// 期望：编译错误 borrow-conflict，位置覆盖被移动的所有者
+//@ error borrow-conflict
+type P struct { mut n: i32 }
+fn main() {
+    let mut p = P { n: 2 }
+    let f = fn() -> i32 { return p.n }
+    let rf = &f
+    let q = ⟦p⟧
+    let v: i32 = (*rf)()
+    let _ = q
+    let _ = v
+    {}
+}

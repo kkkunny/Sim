@@ -6,10 +6,10 @@ import (
 	"github.com/kkkunny/Sim/compiler/dataflow"
 )
 
-func TestSolveLoopInfiniteRetainsEntryExits(t *testing.T) {
-	// 无限循环的首轮退出路径只依赖入口状态；入口必须参与 header 合并，
-	// 否则回边初始化掉元素后会把该退出路径丢掉。
-	result := dataflow.SolveLoop(setLattice, setState{0: true}, true, 16, func(header setState) ([]setState, []setState) {
+func TestSolveLoopRetainsEntryExits(t *testing.T) {
+	// 循环（无论是否可能无限）的首轮退出路径只依赖入口状态；入口必须参与
+	// header 合并，否则回边初始化掉元素后会把该退出路径丢掉。
+	result := dataflow.SolveLoop(setLattice, setState{0: true}, 16, func(header setState) ([]setState, []setState) {
 		backs := cloneSet(header)
 		delete(backs, 0)
 		return []setState{cloneSet(header)}, []setState{backs}

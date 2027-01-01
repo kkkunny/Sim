@@ -244,19 +244,26 @@ func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) li
 		if lr, ok := e.Target.(*hir.LocalRef); ok && isRefLocal(lr.Local) {
 			liveRemove(out, lr.Local)
 		}
-		targetOut := lc.place(e.Target, out, ctx)
+		targetOut := lc.placeWithTarget(e.Target, out, ctx, true)
 		if e.Value == nil {
 			return targetOut
 		}
 		return lc.expr(e.Value, targetOut, ctx)
 	case *hir.CallExpr:
 		out := cloneLive(liveOut)
-		// 函数值局部在实参求值与调用完成期间仍被调用使用，
+		// callee 引用的函数/引用局部在实参求值与调用完成期间仍被调用使用，
+		// 包括间接解引用、if/match/block 等 callee 表达式中的局部；
 		// 不能因为 callee 表达式本身求值结束就被当作死亡而释放其捕获借用。
-		if lr, ok := e.CalleeValue.(*hir.LocalRef); ok && lr.Local != nil {
-			if _, isFn := lr.Local.Type.(*types.Function); isFn {
-				liveAdd(out, lr.Local)
-			}
+		if e.CalleeValue != nil {
+			hir.WalkExpr(e.CalleeValue, hir.Visitor{
+				Expr: func(calleeExpr hir.Expr) {
+					lr, ok := calleeExpr.(*hir.LocalRef)
+					if !ok || lr.Local == nil || !isRefLocal(lr.Local) {
+						return
+					}
+					liveAdd(out, lr.Local)
+				},
+			})
 		}
 		for i := len(e.Args) - 1; i >= 0; i-- {
 			out = lc.expr(e.Args[i], out, ctx)
@@ -361,34 +368,43 @@ func patternRefLocals(pattern hir.Pattern) []*hir.Local {
 }
 
 func (lc *liveChecker) place(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
-	in := lc.placeInner(expr, liveOut, ctx)
+	return lc.placeWithTarget(expr, liveOut, ctx, false)
+}
+
+func (lc *liveChecker) placeWithTarget(expr hir.Expr, liveOut liveSet, ctx liveCtx, assignmentTarget bool) liveSet {
+	in := lc.placeInner(expr, liveOut, ctx, assignmentTarget)
 	if expr != nil {
 		lc.exprLiveIn[expr] = cloneLive(in)
 	}
 	return in
 }
 
-func (lc *liveChecker) placeInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
+func (lc *liveChecker) placeInner(expr hir.Expr, liveOut liveSet, ctx liveCtx, assignmentTarget bool) liveSet {
 	if expr == nil {
 		return cloneLive(liveOut)
 	}
 	switch e := expr.(type) {
 	case *hir.LocalRef:
-		lc.recordExpr(expr, liveOut)
-		return cloneLive(liveOut)
+		out := cloneLive(liveOut)
+		// 读取/借用引用或函数局部（其 place 被取用）时，局部持有的借用
+		// 必须保持活跃；赋值目标除外，因为赋值会结束旧值的借用区域。
+		if !assignmentTarget && isRefLocal(e.Local) {
+			liveAdd(out, e.Local)
+		}
+		return out
 	case *hir.FieldExpr:
 		lc.recordExpr(expr, liveOut)
 		if e.AutoDeref {
 			return lc.expr(e.Base, liveOut, ctx)
 		}
-		return lc.place(e.Base, liveOut, ctx)
+		return lc.placeWithTarget(e.Base, liveOut, ctx, false)
 	case *hir.IndexExpr:
 		lc.recordExpr(expr, liveOut)
 		out := cloneLive(liveOut)
 		if !e.IsTuple && e.Index != nil {
 			out = lc.expr(e.Index, out, ctx)
 		}
-		return lc.place(e.Base, out, ctx)
+		return lc.placeWithTarget(e.Base, out, ctx, false)
 	case *hir.DerefExpr:
 		lc.recordExpr(expr, liveOut)
 		return lc.expr(e.Value, liveOut, ctx)

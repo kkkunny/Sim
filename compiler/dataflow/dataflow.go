@@ -53,11 +53,10 @@ type LoopResult[S any] struct {
 
 // SolveLoop 在结构化循环上迭代前向/通用不动点：
 // 每轮用当前 header 状态执行 step，返回循环退出状态 exits 与回边状态 backs；
-// 下一轮 header 始终由入口状态与所有回边合并得到（无限循环也要保留入口，
-// 否则只有首轮可达的退出路径会丢失）。返回值包含最后一次转移的退出状态合并、
-// 最后一次转移使用的 header 状态（收敛时即不动点状态），以及是否收敛。
-func SolveLoop[S any](lat Lattice[S], entry S, infinite bool, maxIterations int, step func(header S) (exits []S, backs []S)) LoopResult[S] {
-	_ = infinite
+// 下一轮 header 始终由入口状态与所有回边合并得到（无论循环是否可能无限，
+// 都要保留入口，否则只有首轮可达的退出路径会丢失）。返回值包含最后一次转移的
+// 退出状态合并、最后一次转移使用的 header 状态（收敛时即不动点状态），以及是否收敛。
+func SolveLoop[S any](lat Lattice[S], entry S, maxIterations int, step func(header S) (exits []S, backs []S)) LoopResult[S] {
 	return solveLoop(lat, entry, true, maxIterations, step)
 }
 

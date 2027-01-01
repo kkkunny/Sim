@@ -1,0 +1,15 @@
+// 测试内容：match scrutinee 中的临时借用不延伸到分支体
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let mut x: i32 = 1
+    let y: i32 = match *(&x) {
+        1 => { x = 2; 1 },
+        _ => 0,
+    }
+    if y != 1 || x != 2 {
+        let boom: i32 = 1 / 0
+        let _ = boom
+    }
+    {}
+}

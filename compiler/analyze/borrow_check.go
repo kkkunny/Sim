@@ -241,6 +241,7 @@ type borrowChecker struct {
 	scopes          *lexicalScopes
 	constIdx        map[*hir.IndexExpr]constantIndexResult
 	protectedRefs   map[*hir.Local]bool
+	permanentLoans  map[int]bool
 	deferConflicts  bool
 }
 
@@ -292,6 +293,7 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 			modeCaptureLoan: make(map[*hir.Capture]int),
 			captureSiteLoan: make(map[*hir.Capture]map[string]int),
 			constIdx:        make(map[*hir.IndexExpr]constantIndexResult),
+			permanentLoans:  make(map[int]bool),
 		}
 		bc.checkFunction(fn)
 	}
@@ -322,6 +324,7 @@ func (c *borrowChecker) checkFunction(fn *hir.Function) {
 		id := c.newLoanInfo(borrowPlace{local: owner}, cap.Mode == hir.CaptureMut, nil, pos)
 		state.active[id] = true
 		c.modeCaptureLoan[cap] = id
+		c.permanentLoans[id] = true
 	}
 	// 为引用参数建立合成 loan，表示函数调用期间指向外部 place 的借用。
 	for _, param := range fn.Params {
@@ -450,6 +453,9 @@ func (c *borrowChecker) maybeDeactivate(s *borrowState, loan int) {
 	if s == nil || !s.active[loan] {
 		return
 	}
+	if c.permanentLoans[loan] {
+		return
+	}
 	if len(s.holders[loan]) > 0 {
 		return
 	}
@@ -469,14 +475,45 @@ func (c *borrowChecker) removeHolder(s *borrowState, local *hir.Local, loan int)
 	c.maybeDeactivate(s, loan)
 }
 
+// placeUnderActiveLoan 报告局部自身（或其 place 前缀）是否正被某个活动 loan 借用。
+// 被借用的引用/函数局部持有的 loan 不能仅因局部在活跃性分析中死亡就被释放，
+// 否则通过引用间接调用/访问时会丢掉其捕获借用或底层借用。
+func (c *borrowChecker) placeUnderActiveLoan(s *borrowState, local *hir.Local) bool {
+	if s == nil || local == nil {
+		return false
+	}
+	for id := range s.active {
+		info := c.infos[id]
+		if info == nil {
+			continue
+		}
+		for _, place := range info.places {
+			if place.local == local {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c *borrowChecker) releaseDeadRefs(s *borrowState, live liveSet) {
 	if s == nil || live == nil {
 		return
 	}
-	for local, loans := range s.refs {
+	// 先基于调用前的活动 loan 快照确定释放集合，避免 map 遍历顺序导致
+	// 相互引用局部（如 rf 借用 f）的释放结果不确定。
+	var released []*hir.Local
+	for local := range s.refs {
 		if live[local] || c.protectedRefs[local] {
 			continue
 		}
+		if c.placeUnderActiveLoan(s, local) {
+			continue
+		}
+		released = append(released, local)
+	}
+	for _, local := range released {
+		loans := s.refs[local]
 		delete(s.refs, local)
 		for loan := range loans {
 			c.removeHolder(s, local, loan)
@@ -1174,12 +1211,43 @@ func isPlaceHIR(expr hir.Expr) bool {
 	}
 }
 
-func (c *borrowChecker) exprIsRef(expr hir.Expr) bool {
+// exprCarriesLoans 报告表达式结果是否可能携带需要继续传播的借用 loan
+// （引用值以及携带捕获借用的闭包/函数值）。
+func (c *borrowChecker) exprCarriesLoans(expr hir.Expr) bool {
 	if expr == nil {
 		return false
 	}
-	_, ok := exprType(expr).(*types.Ref)
-	return ok
+	switch exprType(expr).(type) {
+	case *types.Ref, *types.Function:
+		return true
+	default:
+		return false
+	}
+}
+
+// evalTempScopedExpr 在独立临时作用域中求值表达式，使条件/scrutinee 的
+// 临时借用不会泄漏到后续分支，同时保留表达式结果本身携带的借用。
+func (c *borrowChecker) evalTempScopedExpr(expr hir.Expr, s *borrowState) borrowRefValue {
+	if expr == nil || s == nil || !s.reachable {
+		return borrowRefValue{}
+	}
+	c.pushTempScope(s)
+	val := c.evalExpr(expr, s)
+	c.popTempScope(s)
+	if s == nil || !s.reachable {
+		return val
+	}
+	for id := range val.loans {
+		if s.active[id] {
+			continue
+		}
+		s.active[id] = true
+		if s.holders[id] == nil {
+			s.holders[id] = make(map[*hir.Local]bool)
+		}
+		c.markTemp(s, id)
+	}
+	return val
 }
 
 func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
@@ -1316,15 +1384,25 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			}
 		}
 	case *hir.CallExpr:
-		if e.CalleeValue != nil {
-			_ = c.evalExpr(e.CalleeValue, s)
-		}
+		// callee 与实参共享调用临时作用域：callee 结果携带的捕获借用必须在
+		// 实参求值期间保持活跃，实参临时借用则随调用结束释放。
 		c.pushTempScope(s)
+		calleeVal := borrowRefValue{}
+		if e.CalleeValue != nil {
+			calleeVal = c.evalExpr(e.CalleeValue, s)
+		}
+		for id := range calleeVal.loans {
+			s.active[id] = true
+			if s.holders[id] == nil {
+				s.holders[id] = make(map[*hir.Local]bool)
+			}
+			c.markTemp(s, id)
+		}
 		for _, arg := range e.Args {
 			_ = c.evalExpr(arg, s)
 		}
 		c.popTempScope(s)
-		if !c.exprIsRef(e) {
+		if !c.exprCarriesLoans(e) {
 			if live, ok := c.live.exprLiveOut[e]; ok {
 				c.releaseDeadRefs(s, live)
 			}
@@ -1358,24 +1436,24 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			_ = c.evalExpr(e.Payload, s)
 		}
 	case *hir.BlockExpr:
-		result = c.checkBlock(e.Block, s, c.exprIsRef(e))
+		result = c.checkBlock(e.Block, s, c.exprCarriesLoans(e))
 	case *hir.IfExpr:
-		_ = c.evalExpr(e.Cond, s)
+		_ = c.evalTempScopedExpr(e.Cond, s)
 		base := s.clone()
 		thenState := base.clone()
-		thenVal := c.checkBlock(e.Then, thenState, c.exprIsRef(e))
+		thenVal := c.checkBlock(e.Then, thenState, c.exprCarriesLoans(e))
 		elseState := base.clone()
 		elseVal := borrowRefValue{}
 		if e.Else != nil {
 			elseVal = c.evalExpr(e.Else, elseState)
 		}
 		*s = *borrowLattice.Join([]*borrowState{thenState, elseState})
-		if c.exprIsRef(e) {
+		if c.exprCarriesLoans(e) {
 			result = thenVal
 			result.merge(elseVal)
 		}
 	case *hir.MatchExpr:
-		scrutVal := c.evalExpr(e.Scrutinee, s)
+		scrutVal := c.evalTempScopedExpr(e.Scrutinee, s)
 		sourceRes := c.resolveMatchSource(e.Scrutinee, s)
 		var sourceLocal *hir.Local
 		if lr, ok := e.Scrutinee.(*hir.LocalRef); ok {
@@ -1393,7 +1471,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			if arm.Value != nil {
 				val = c.evalExpr(arm.Value, armState)
 			}
-			if c.exprIsRef(e) {
+			if c.exprCarriesLoans(e) {
 				result.merge(val)
 			}
 			armStates = append(armStates, armState)
@@ -1406,7 +1484,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 	case *hir.ForExpr:
 		result = c.evalFor(e, s)
 	}
-	if s != nil && s.reachable && !c.exprIsRef(expr) {
+	if s != nil && s.reachable && !c.exprCarriesLoans(expr) {
 		if live, ok := c.live.exprLiveOut[expr]; ok {
 			c.releaseDeadRefs(s, live)
 		}
@@ -1784,6 +1862,15 @@ func (c *borrowChecker) evalClosureCaptureLoans(e *hir.FnExpr, s *borrowState) b
 					result.add(id)
 				}
 			} else if cap.SourceCapture != nil {
+				if src := cap.SourceCapture; src.Mode == hir.CaptureShared || src.Mode == hir.CaptureMut {
+					// 从外层共享/可变捕获复制值时，需要按外层捕获的 owner loan
+					// 检查读取冲突（例如外层已存在对该值的可变借用）。
+					if parentID := c.modeCaptureLoan[src]; parentID > 0 && s.active[parentID] {
+						if !c.checkRefAccess(s, map[int]bool{parentID: true}, accessRead, e.Position()) {
+							continue
+						}
+					}
+				}
 				if loans := c.captureSourceLoans(cap.SourceCapture); len(loans) > 0 {
 					for id := range loans {
 						c.markTemp(s, id)
@@ -2144,7 +2231,7 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) borrowRefValu
 	prevDefer := c.deferConflicts
 	c.reporter = report.NewReporter()
 	c.deferConflicts = true
-	result := dataflow.SolveLoop(borrowLattice, s, expr.Infinite, maxAnalysisLoopIterations, step)
+	result := dataflow.SolveLoop(borrowLattice, s, maxAnalysisLoopIterations, step)
 	c.deferConflicts = prevDefer
 	c.reporter = prevReporter
 	if !result.Converged {
