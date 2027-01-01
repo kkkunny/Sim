@@ -1,0 +1,4 @@
+// 测试内容：边界：父包与同名类型目录同时存在时，仍能解析并加载父包中的 enum 路径
+// 期望：编译并运行成功
+//@ project testdata/same_named_dir
+//@ run

@@ -212,7 +212,10 @@ func TestLineContinuationTokens(t *testing.T) {
 			t.Fatalf("%q: tokens = %+v, want trailing identifier", source, tokens)
 		}
 	}
-	questionContinuations := []string{"a?\n.b", "a?\n+ b", "a?\n::b", "a?\n[0]", "a?\n? b"}
+	questionContinuations := []string{
+		"a?\n.b", "a?\n+ b", "a?\n::b", "a?\n[0]", "a?\n? b",
+		"a?\n> b", "a?\n>> b",
+	}
 	for _, source := range questionContinuations {
 		tokens, diags := scan(source)
 		if len(diags) != 0 {

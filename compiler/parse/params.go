@@ -226,7 +226,7 @@ func (p *Parser) parseTraitRef() *ast.TraitRef {
 	ref := &ast.TraitRef{Segments: segments}
 	if p.current.Kind == token.ColonColon && p.peekToken(1).Kind == token.Lt {
 		p.advance()
-		ref.Args = p.parseTypeArgs()
+		ref.Args = p.parseTypeArgsContext(true)
 		if p.failed {
 			return nil
 		}

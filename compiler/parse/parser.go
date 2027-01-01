@@ -19,6 +19,12 @@ type Parser struct {
 	typeArgExpr               int
 	typeArgStop               bool
 	typeArgPreferConservative bool
+	typeArgBoundContext       bool
+	typeArgSuppressed         token.Token
+	hasTypeArgSuppressed      bool
+	typeArgMemo               map[typeArgMemoKey]typeArgMemoResult
+	typeArgDepth              int
+	typeArgBudget             *typeArgBudget
 }
 
 // parserState 是可供类型实参消歧回退的解析器状态。
@@ -33,6 +39,9 @@ type parserState struct {
 	typeArgExpr               int
 	typeArgStop               bool
 	typeArgPreferConservative bool
+	typeArgBoundContext       bool
+	typeArgSuppressed         token.Token
+	hasTypeArgSuppressed      bool
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
@@ -69,6 +78,9 @@ func (p *Parser) saveState() parserState {
 		typeArgExpr:               p.typeArgExpr,
 		typeArgStop:               p.typeArgStop,
 		typeArgPreferConservative: p.typeArgPreferConservative,
+		typeArgBoundContext:       p.typeArgBoundContext,
+		typeArgSuppressed:         p.typeArgSuppressed,
+		hasTypeArgSuppressed:      p.hasTypeArgSuppressed,
 	}
 }
 
@@ -82,6 +94,9 @@ func (p *Parser) restoreState(state parserState) {
 	p.typeArgExpr = state.typeArgExpr
 	p.typeArgStop = state.typeArgStop
 	p.typeArgPreferConservative = state.typeArgPreferConservative
+	p.typeArgBoundContext = state.typeArgBoundContext
+	p.typeArgSuppressed = state.typeArgSuppressed
+	p.hasTypeArgSuppressed = state.hasTypeArgSuppressed
 }
 
 func (p *Parser) advance() {
@@ -145,13 +160,16 @@ func (p *Parser) resetTypeArgExpr() func() {
 	prevExpr := p.typeArgExpr
 	prevStop := p.typeArgStop
 	prevPrefer := p.typeArgPreferConservative
+	prevBound := p.typeArgBoundContext
 	p.typeArgExpr = 0
 	p.typeArgStop = false
 	p.typeArgPreferConservative = false
+	p.typeArgBoundContext = false
 	return once(func() {
 		p.typeArgExpr = prevExpr
 		p.typeArgStop = prevStop
 		p.typeArgPreferConservative = prevPrefer
+		p.typeArgBoundContext = prevBound
 	})
 }
 

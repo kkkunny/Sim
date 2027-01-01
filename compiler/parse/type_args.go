@@ -7,124 +7,424 @@ import (
 	"github.com/kkkunny/Sim/compiler/token"
 )
 
+const (
+	maxTypeArgDepth    = 1024
+	maxTypeArgAttempts = 20000
+)
+
 type parsedTypeArg struct {
 	typ   ast.TypeExpr
 	expr  ast.Expr
 	final bool
 }
 
+type typeArgBudget struct {
+	attempts int
+}
+
+type typeArgMemoKey struct {
+	cursor      int
+	parenDepth  int
+	noStructLit bool
+	bound       bool
+	prefer      bool
+}
+
+type typeArgMemoResult struct {
+	args    []ast.TypeExpr
+	cursor  int
+	current token.Token
+	failed  bool
+	diags   []report.Diagnostic
+}
+
 // parseTypeArgs 解析 turbofish 或 trait 约束中的 `<TypeArg, ...>` 实参列表。
-// 每个实参在完整列表可以闭合的前提下，尝试将 `>`/`>>` 解释为比较/移位运算符
-// （贪婪）或实参列表结束符（保守）；候选解析只有在其后继 token 能继续外层语法时
-// 才被接受，从而避免吞掉外层调用/列表的闭合符。
+// 每个实参默认按贪婪模式（把 `>`/`>>` 当作比较/移位运算符）解析；只有当候选结果
+// 不能落在实参分隔符上，或作为列表闭合符后的后继语法不合法时，才在同一实参上
+// 回退到保守模式（把 `>`/`>>` 当作列表闭合符）。整个实参列表的结果按起始游标和
+// 上下文缓存，避免嵌套候选重复展开；解析深度与尝试次数均有明确上限。
 func (p *Parser) parseTypeArgs() []ast.TypeExpr {
-	start := p.saveState()
+	return p.parseTypeArgsContext(false)
+}
+
+func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
+	preferConservative := p.typeArgPreferConservative
+	key := typeArgMemoKey{
+		cursor:      p.cursor,
+		parenDepth:  p.parenDepth,
+		noStructLit: p.noStructLit,
+		bound:       bound,
+		prefer:      preferConservative,
+	}
+	if p.typeArgMemo != nil {
+		if res, ok := p.typeArgMemo[key]; ok {
+			p.cursor = res.cursor
+			p.current = res.current
+			p.failed = res.failed
+			for i := range res.diags {
+				d := res.diags[i]
+				p.reporter.Report(&d)
+			}
+			return res.args
+		}
+	}
+	if p.typeArgDepth >= maxTypeArgDepth {
+		p.reporter.Error(p.current.Pos, report.InvalidTypeArguments,
+			"type argument nesting exceeds parser limit")
+		p.failed = true
+		return nil
+	}
+	if p.typeArgBudget == nil {
+		p.typeArgBudget = &typeArgBudget{}
+	}
+	p.typeArgBudget.attempts++
+	if p.typeArgBudget.attempts > maxTypeArgAttempts {
+		p.reporter.Error(p.current.Pos, report.InvalidTypeArguments,
+			"type argument disambiguation exceeds parser attempt limit")
+		p.failed = true
+		return nil
+	}
+	p.typeArgDepth++
+	defer func() {
+		p.typeArgDepth--
+		if p.typeArgDepth == 0 {
+			p.typeArgBudget = nil
+		}
+	}()
+
 	outerReporter := p.reporter
 	outerExpr := p.typeArgExpr
 	outerStop := p.typeArgStop
 	outerPrefer := p.typeArgPreferConservative
+	outerBound := p.typeArgBoundContext
+	outerSupp := p.typeArgSuppressed
+	outerHasSupp := p.hasTypeArgSuppressed
 
-	order := [2]bool{false, true}
-	if outerPrefer {
-		order = [2]bool{true, false}
+	listReporter := report.NewReporter()
+	p.reporter = listReporter
+	p.typeArgExpr = 0
+	p.typeArgStop = false
+	p.typeArgPreferConservative = preferConservative
+	p.typeArgBoundContext = bound
+	p.typeArgSuppressed = token.Token{}
+	p.hasTypeArgSuppressed = false
+	p.failed = false
+
+	args, ok := p.parseTypeArgsListBody()
+	if ok && !p.failed && !p.typeArgContinuationPlausible() {
+		listReporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `>` to close type arguments, found %s", describeToken(p.current))
+		p.failed = true
 	}
-	var fallbackDiags []report.Diagnostic
-	var haveFallbackDiags bool
-
-	for _, stop := range order {
-		p.restoreState(start)
-		p.reporter = report.NewReporter()
-		p.typeArgExpr = 0
-		p.typeArgStop = stop
-		p.typeArgPreferConservative = stop
-
-		args, ok := p.parseTypeArgsAttemptBody()
-		if ok && p.typeArgContinuationPlausible() {
-			diags := p.reporter.Diagnostics()
-			p.reporter = outerReporter
-			p.typeArgExpr = outerExpr
-			p.typeArgStop = outerStop
-			p.typeArgPreferConservative = outerPrefer
-			for _, d := range diags {
-				dd := d
-				outerReporter.Report(&dd)
-			}
-			return args
-		}
-
-		diags := p.reporter.Diagnostics()
-		if !stop && len(diags) > 0 {
-			fallbackDiags = diags
-			haveFallbackDiags = true
-		} else if !haveFallbackDiags && len(diags) > 0 {
-			fallbackDiags = diags
-			haveFallbackDiags = true
-		}
+	ok = ok && !p.failed
+	if !ok && len(listReporter.Diagnostics()) == 0 {
+		listReporter.Error(p.current.Pos, report.ExpectedToken,
+			"expected `>` to close type arguments, found %s", describeToken(p.current))
 	}
+	diags := append([]report.Diagnostic(nil), listReporter.Diagnostics()...)
+
+	endCursor := p.cursor
+	endCurrent := p.current
+	endFailed := p.failed || !ok
 
 	p.reporter = outerReporter
 	p.typeArgExpr = outerExpr
 	p.typeArgStop = outerStop
 	p.typeArgPreferConservative = outerPrefer
-	if haveFallbackDiags {
-		for _, d := range fallbackDiags {
-			dd := d
-			outerReporter.Report(&dd)
-		}
-	} else {
-		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected `>` to close type arguments, found %s", describeToken(p.current))
+	p.typeArgBoundContext = outerBound
+	p.typeArgSuppressed = outerSupp
+	p.hasTypeArgSuppressed = outerHasSupp
+	p.cursor = endCursor
+	p.current = endCurrent
+	p.failed = endFailed
+
+	if p.typeArgMemo == nil {
+		p.typeArgMemo = make(map[typeArgMemoKey]typeArgMemoResult)
+	}
+	res := typeArgMemoResult{
+		cursor:  endCursor,
+		current: endCurrent,
+		failed:  endFailed,
+		diags:   diags,
+	}
+	if ok {
+		res.args = args
+	}
+	p.typeArgMemo[key] = res
+	for i := range diags {
+		d := diags[i]
+		outerReporter.Report(&d)
+	}
+	if ok {
+		return args
 	}
 	p.failed = true
 	return nil
 }
 
-func (p *Parser) parseTypeArgsAttemptBody() ([]ast.TypeExpr, bool) {
+type typeArgCandidate struct {
+	arg     ast.TypeExpr
+	ok      bool
+	end     parserState
+	diags   []report.Diagnostic
+	supp    token.Token
+	hasSupp bool
+}
+
+type typeArgSearchResult struct {
+	args      []ast.TypeExpr
+	ok        bool
+	diags     []report.Diagnostic
+	failState parserState
+}
+
+type typeArgListSearch struct {
+	p            *Parser
+	listReporter *report.Reporter
+	prefer       bool
+	failed       map[typeArgMemoKey]typeArgSearchResult
+}
+
+func appendTypeArgArg(args []ast.TypeExpr, arg ast.TypeExpr) []ast.TypeExpr {
+	out := make([]ast.TypeExpr, len(args), len(args)+1)
+	copy(out, args)
+	return append(out, arg)
+}
+
+func (p *Parser) parseTypeArgsListBody() ([]ast.TypeExpr, bool) {
+	listReporter := p.reporter
 	p.expect(token.Lt, "`<`")
 	if p.failed {
 		return nil, false
 	}
 	p.skipNewlines()
-	var args []ast.TypeExpr
-	for {
-		arg := p.parseTypeArg()
-		if p.failed {
-			return nil, false
+	search := &typeArgListSearch{
+		p:            p,
+		listReporter: listReporter,
+		prefer:       p.typeArgPreferConservative,
+		failed:       make(map[typeArgMemoKey]typeArgSearchResult),
+	}
+	res := search.search(nil, nil)
+	if !res.ok {
+		p.restoreState(res.failState)
+		p.reporter = listReporter
+		p.typeArgStop = false
+		p.failed = true
+		for i := range res.diags {
+			d := res.diags[i]
+			listReporter.Report(&d)
 		}
-		if arg == nil {
-			p.reporter.Error(p.current.Pos, report.ExpectedToken,
-				"expected a type or const expression argument, found %s", describeToken(p.current))
+		return nil, false
+	}
+	for i := range res.diags {
+		d := res.diags[i]
+		listReporter.Report(&d)
+	}
+	return res.args, true
+}
+
+func (p *Parser) parseTypeArgCandidate(argStart parserState, stop bool) typeArgCandidate {
+	p.restoreState(argStart)
+	reporter := report.NewReporter()
+	p.reporter = reporter
+	p.typeArgStop = stop
+	p.typeArgPreferConservative = stop
+	p.typeArgSuppressed = token.Token{}
+	p.hasTypeArgSuppressed = false
+	p.failed = false
+	var arg ast.TypeExpr
+	if p.typeArgBudget != nil {
+		p.typeArgBudget.attempts++
+		if p.typeArgBudget.attempts > maxTypeArgAttempts {
+			reporter.Error(p.current.Pos, report.InvalidTypeArguments,
+				"type argument disambiguation exceeds parser attempt limit")
 			p.failed = true
-			return nil, false
 		}
-		args = append(args, arg)
-		if p.current.Kind == token.Assign {
-			p.reporter.Report(report.NewError(
+	}
+	if !p.failed {
+		arg = p.parseTypeArg()
+	}
+	ok := arg != nil && !p.failed
+	if ok {
+		p.skipNewlines()
+	}
+	end := p.saveState()
+	cand := typeArgCandidate{
+		arg:     arg,
+		ok:      ok,
+		end:     end,
+		diags:   append([]report.Diagnostic(nil), reporter.Diagnostics()...),
+		supp:    p.typeArgSuppressed,
+		hasSupp: p.hasTypeArgSuppressed,
+	}
+	return cand
+}
+
+func (p *Parser) chainedComparisonDiagnostic(op token.Token) report.Diagnostic {
+	return *report.NewError(
+		op.Pos, report.ChainedComparison,
+		"comparison operators cannot be chained without grouping",
+	).WithHelp("group each comparison separately, for example `(a < b) && (b < c)`")
+}
+
+func chooseTypeArgFailure(current, next typeArgSearchResult) typeArgSearchResult {
+	if !current.ok && len(current.diags) == 0 && len(next.diags) > 0 {
+		return next
+	}
+	if !current.ok && len(next.diags) == 0 && next.failState.cursor > current.failState.cursor {
+		cur := current
+		cur.failState = next.failState
+		return cur
+	}
+	if !current.ok && len(current.diags) == 0 && len(next.diags) == 0 &&
+		next.failState.cursor > current.failState.cursor {
+		return next
+	}
+	return current
+}
+
+func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagnostic) typeArgSearchResult {
+	p := s.p
+	key := typeArgMemoKey{
+		cursor:      p.cursor,
+		parenDepth:  p.parenDepth,
+		noStructLit: p.noStructLit,
+		bound:       p.typeArgBoundContext,
+		prefer:      s.prefer,
+	}
+	if res, ok := s.failed[key]; ok {
+		return res
+	}
+	argStart := p.saveState()
+	greedy := p.parseTypeArgCandidate(argStart, false)
+	conservative := p.parseTypeArgCandidate(argStart, true)
+	candidates := [2]typeArgCandidate{greedy, conservative}
+	if s.prefer {
+		candidates = [2]typeArgCandidate{conservative, greedy}
+	}
+	var bestFail typeArgSearchResult
+	haveFail := false
+	recordFail := func(res typeArgSearchResult) {
+		if !haveFail {
+			bestFail = res
+			haveFail = true
+			return
+		}
+		bestFail = chooseTypeArgFailure(bestFail, res)
+	}
+
+	for i := range candidates {
+		cand := candidates[i]
+		if !cand.ok {
+			res := typeArgSearchResult{
+				ok:        false,
+				diags:     cand.diags,
+				failState: cand.end,
+			}
+			if cand.hasSupp && len(res.diags) == 0 {
+				res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
+			}
+			recordFail(res)
+			continue
+		}
+		p.restoreState(cand.end)
+		p.reporter = s.listReporter
+		p.failed = false
+		p.typeArgStop = false
+		p.typeArgSuppressed = cand.supp
+		p.hasTypeArgSuppressed = cand.hasSupp
+		diags := append(append([]report.Diagnostic(nil), pathDiags...), cand.diags...)
+		switch p.current.Kind {
+		case token.Assign:
+			diag := *report.NewError(
 				p.current.Pos, report.InvalidTypeArguments,
 				"associated type equality constraints are not supported",
-			).WithHelp("use a generic method with an associated type projection instead of `Trait::<Item = T>`"))
-			p.failed = true
-			return nil, false
-		}
-		p.skipNewlines()
-		if p.current.Kind == token.Comma {
+			).WithHelp("use a generic method with an associated type projection instead of `Trait::<Item = T>`")
+			recordFail(typeArgSearchResult{
+				ok:        false,
+				diags:     []report.Diagnostic{diag},
+				failState: p.saveState(),
+			})
+			continue
+		case token.Comma:
 			p.advance()
 			p.skipNewlines()
 			if p.current.Kind == token.Gt || p.current.Kind == token.Shr {
-				break
+				if res, ok := s.finish(args, cand.arg, cand, diags); ok {
+					return res
+				}
+				res := typeArgSearchResult{
+					ok:        false,
+					diags:     cand.diags,
+					failState: p.saveState(),
+				}
+				if cand.hasSupp && len(res.diags) == 0 {
+					res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
+				}
+				recordFail(res)
+				continue
 			}
+			nextArgs := appendTypeArgArg(args, cand.arg)
+			res := s.search(nextArgs, diags)
+			if res.ok {
+				return res
+			}
+			if len(res.diags) == 0 && len(cand.diags) > 0 {
+				res.diags = cand.diags
+			}
+			recordFail(res)
+			continue
+		case token.Gt, token.Shr:
+			if res, ok := s.finish(args, cand.arg, cand, diags); ok {
+				return res
+			}
+			res := typeArgSearchResult{
+				ok:        false,
+				diags:     cand.diags,
+				failState: p.saveState(),
+			}
+			if cand.hasSupp && len(res.diags) == 0 {
+				res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
+			}
+			recordFail(res)
+			continue
+		default:
+			recordFail(typeArgSearchResult{
+				ok:        false,
+				diags:     cand.diags,
+				failState: cand.end,
+			})
 			continue
 		}
-		break
 	}
-	p.skipNewlines()
+	if !haveFail {
+		bestFail = typeArgSearchResult{ok: false, failState: p.saveState()}
+	}
+	s.failed[key] = bestFail
+	return bestFail
+}
+
+func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand typeArgCandidate, diags []report.Diagnostic) (typeArgSearchResult, bool) {
+	p := s.p
 	if !p.consumeTypeArgGt() {
-		p.reporter.Error(p.current.Pos, report.ExpectedToken,
-			"expected `>`, found %s", describeToken(p.current))
-		p.failed = true
-		return nil, false
+		return typeArgSearchResult{}, false
 	}
-	return args, true
+	if !p.typeArgContinuationPlausible() {
+		return typeArgSearchResult{}, false
+	}
+	return typeArgSearchResult{
+		args:      appendTypeArgArg(args, arg),
+		ok:        true,
+		diags:     diags,
+		failState: p.saveState(),
+	}, true
+}
+
+func (p *Parser) recordTypeArgSuppressedChain(tok token.Token) {
+	if !p.hasTypeArgSuppressed {
+		p.typeArgSuppressed = tok
+		p.hasTypeArgSuppressed = true
+	}
 }
 
 // typeArgContinuationPlausible 判断闭合实参列表后的 token 是否还能继续外层语法。
@@ -167,7 +467,9 @@ func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
 		token.Minus, token.Plus, token.Bang, token.Star, token.Const,
 		token.If, token.For, token.Match, token.Fn, token.LBrace, token.Self:
 		return parsedTypeArg{expr: p.parseTypeArgExpr(inParen), final: true}
-	case token.BitAnd, token.AndAnd, token.LBracket, token.Type:
+	case token.BitAnd, token.AndAnd, token.LBracket:
+		return p.parseTypeOrExprFallbackArg(inParen)
+	case token.Type:
 		return parsedTypeArg{typ: p.parseType(), final: true}
 	case token.LParen:
 		node := p.parseParenTypeArg()
@@ -183,6 +485,81 @@ func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
 		return p.resolveParsedTypeArg(node, inParen)
 	default:
 		return parsedTypeArg{typ: p.parseType(), final: true}
+	}
+}
+
+func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
+	outerReporter := p.reporter
+	start := p.saveState()
+
+	p.reporter = report.NewReporter()
+	typeReporter := p.reporter
+	p.failed = false
+	typ := p.parseType()
+	typeEnd := p.saveState()
+	typeDiags := append([]report.Diagnostic(nil), typeReporter.Diagnostics()...)
+	if !p.failed && typ != nil && p.typeArgNodeTypeBoundary(inParen) {
+		p.reporter = outerReporter
+		for i := range typeDiags {
+			d := typeDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{typ: typ, final: true}
+	}
+
+	p.restoreState(start)
+	p.reporter = report.NewReporter()
+	exprReporter := p.reporter
+	p.failed = false
+	expr := p.parseTypeArgExpr(inParen)
+	exprEnd := p.saveState()
+	exprDiags := append([]report.Diagnostic(nil), exprReporter.Diagnostics()...)
+	if !p.failed && expr != nil {
+		p.reporter = outerReporter
+		for i := range exprDiags {
+			d := exprDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{expr: expr, final: true}
+	}
+
+	if len(typeDiags) > 0 {
+		p.restoreState(typeEnd)
+		p.reporter = outerReporter
+		p.failed = true
+		for i := range typeDiags {
+			d := typeDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{}
+	}
+	if len(exprDiags) > 0 {
+		p.restoreState(exprEnd)
+		p.reporter = outerReporter
+		p.failed = true
+		for i := range exprDiags {
+			d := exprDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{}
+	}
+	p.restoreState(typeEnd)
+	p.reporter = outerReporter
+	p.failed = true
+	outerReporter.Error(p.current.Pos, report.ExpectedToken,
+		"expected a type or const expression argument, found %s", describeToken(p.current))
+	return parsedTypeArg{}
+}
+
+func (p *Parser) typeArgNodeTypeBoundary(inParen bool) bool {
+	if inParen {
+		return p.current.Kind == token.Comma || p.current.Kind == token.RParen
+	}
+	switch p.current.Kind {
+	case token.Comma, token.Gt, token.Shr, token.Newline, token.Eof, token.Assign:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -216,6 +593,9 @@ func (p *Parser) typeArgCloserFollowedByOperand() bool {
 			continue
 		}
 		if skippedNewline && startsDeclaration(tok.Kind) {
+			return false
+		}
+		if p.typeArgBoundContext && (tok.Kind == token.BitAnd || tok.Kind == token.AndAnd) {
 			return false
 		}
 		return startsExprComparisonOperand(tok.Kind)
@@ -394,8 +774,70 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 }
 
 func (p *Parser) parseParenTypeArg() parsedTypeArg {
-	lparen := p.current
+	outerReporter := p.reporter
 	start := p.saveState()
+
+	p.reporter = report.NewReporter()
+	typeReporter := p.reporter
+	p.failed = false
+	node, ok := p.parseParenTypeArgTypeFirst()
+	typeEnd := p.saveState()
+	typeDiags := append([]report.Diagnostic(nil), typeReporter.Diagnostics()...)
+	if ok && !p.failed {
+		p.reporter = outerReporter
+		for i := range typeDiags {
+			d := typeDiags[i]
+			outerReporter.Report(&d)
+		}
+		return node
+	}
+
+	p.restoreState(start)
+	p.reporter = report.NewReporter()
+	exprReporter := p.reporter
+	p.failed = false
+	expr := p.parseGroup()
+	exprEnd := p.saveState()
+	exprDiags := append([]report.Diagnostic(nil), exprReporter.Diagnostics()...)
+	if !p.failed && expr != nil {
+		p.reporter = outerReporter
+		for i := range exprDiags {
+			d := exprDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{expr: expr}
+	}
+
+	if len(typeDiags) > 0 {
+		p.restoreState(typeEnd)
+		p.reporter = outerReporter
+		p.failed = true
+		for i := range typeDiags {
+			d := typeDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{}
+	}
+	if len(exprDiags) > 0 {
+		p.restoreState(exprEnd)
+		p.reporter = outerReporter
+		p.failed = true
+		for i := range exprDiags {
+			d := exprDiags[i]
+			outerReporter.Report(&d)
+		}
+		return parsedTypeArg{}
+	}
+	p.restoreState(typeEnd)
+	p.reporter = outerReporter
+	p.failed = true
+	outerReporter.Error(p.current.Pos, report.ExpectedToken,
+		"expected `)` in tuple type or tuple literal, found %s", describeToken(p.current))
+	return parsedTypeArg{}
+}
+
+func (p *Parser) parseParenTypeArgTypeFirst() (parsedTypeArg, bool) {
+	lparen := p.current
 	restoreParen := p.enterParen()
 	defer restoreParen()
 	restoreTypeArg := p.resetTypeArgExpr()
@@ -403,7 +845,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 	p.advance()
 	if p.failed || p.current.Kind == token.Illegal {
 		p.failed = true
-		return parsedTypeArg{}
+		return parsedTypeArg{}, false
 	}
 	if p.current.Kind == token.RParen {
 		rparen := p.current
@@ -411,16 +853,16 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		restoreTypeArg()
 		p.advance()
 		if p.current.Kind == token.Arrow {
-			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, nil, rparen), final: true}
+			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, nil, rparen), final: true}, true
 		}
 		return parsedTypeArg{
 			typ:  &ast.TupleType{LParen: lparen, RParen: rparen},
 			expr: &ast.TupleLit{LParen: lparen, RParen: rparen},
-		}
+		}, true
 	}
 	first := p.parseTypeArgNode(true)
 	if p.failed {
-		return parsedTypeArg{}
+		return parsedTypeArg{}, false
 	}
 	if p.current.Kind == token.RParen {
 		rparen := p.current
@@ -432,9 +874,9 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 				p.reporter.Error(rparen.Pos, report.ExpectedToken,
 					"expected `)` or `,` in tuple literal, found `->`")
 				p.failed = true
-				return parsedTypeArg{}
+				return parsedTypeArg{}, false
 			}
-			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, []ast.TypeExpr{first.typ}, rparen), final: true}
+			return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, []ast.TypeExpr{first.typ}, rparen), final: true}, true
 		}
 		node := parsedTypeArg{}
 		if first.typ != nil {
@@ -443,7 +885,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		if first.expr != nil {
 			node.expr = &ast.GroupExpr{LParen: lparen, Value: first.expr, RParen: rparen}
 		}
-		return node
+		return node, true
 	}
 	if p.current.Kind != token.Comma {
 		message := "expected `,` or `)` in tuple type"
@@ -453,7 +895,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
 			"%s, found %s", message, describeToken(p.current))
 		p.failed = true
-		return parsedTypeArg{}
+		return parsedTypeArg{}, false
 	}
 	elems := []parsedTypeArg{first}
 	trailingComma := false
@@ -465,7 +907,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		}
 		elem := p.parseTypeArgNode(true)
 		if p.failed {
-			return parsedTypeArg{}
+			return parsedTypeArg{}, false
 		}
 		elems = append(elems, elem)
 	}
@@ -477,7 +919,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		p.reporter.Error(p.current.Pos, report.ExpectedToken,
 			"%s, found %s", message, describeToken(p.current))
 		p.failed = true
-		return parsedTypeArg{}
+		return parsedTypeArg{}, false
 	}
 	rparen := p.current
 	canType := true
@@ -492,15 +934,8 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 	}
 	if !canType && !canExpr {
 		// 混合元素（例如 `(1, &T)` / `(&T, 1)`）不是合法元组类型或类型元素；
-		// 按表达式重新解析，使后续语义分析给出明确诊断而不是留下空实参。
-		restoreParen()
-		restoreTypeArg()
-		p.restoreState(start)
-		expr := p.parseGroup()
-		if p.failed || expr == nil {
-			return parsedTypeArg{}
-		}
-		return parsedTypeArg{expr: expr}
+		// 交给表达式回退重新解析，使后续语义分析给出明确诊断。
+		return parsedTypeArg{}, false
 	}
 	restoreParen()
 	restoreTypeArg()
@@ -510,7 +945,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		for i, elem := range elems {
 			typElems[i] = elem.typ
 		}
-		return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, typElems, rparen), final: true}
+		return parsedTypeArg{typ: p.parseFunctionTypeTail(lparen, typElems, rparen), final: true}, true
 	}
 	if len(elems) < 2 || (len(elems) == 1 && trailingComma) {
 		if canType {
@@ -519,7 +954,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 			p.reporter.Error(rparen.Pos, report.UnexpectedToken, "unexpected `)` in tuple literal: expected another tuple element")
 		}
 		p.failed = true
-		return parsedTypeArg{}
+		return parsedTypeArg{}, false
 	}
 	var node parsedTypeArg
 	if canType {
@@ -536,7 +971,7 @@ func (p *Parser) parseParenTypeArg() parsedTypeArg {
 		}
 		node.expr = &ast.TupleLit{LParen: lparen, Elems: exprElems, RParen: rparen}
 	}
-	return node
+	return node, true
 }
 
 func (p *Parser) consumeTypeArgGt() bool {

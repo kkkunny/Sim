@@ -136,48 +136,103 @@ func (l *loader) loadDependencies(node *sourcePackage) {
 	refs := collectReferencedPackages(node.file)
 	seen := make(map[string]bool)
 	for _, ref := range refs {
-		pkgPath := l.resolvePackagePath(ref)
-		if pkgPath == "" || seen[pkgPath] {
-			continue
-		}
-		seen[pkgPath] = true
-		if dep, exists := l.nodes[pkgPath]; exists {
-			if dep.state == pkgLoading {
-				l.reporter.Report(report.NewError(
-					ref.pos, report.DependencyCycle,
-					"package dependency cycle involving `%s`", pkgPath,
-				).WithHelp("remove one of the `use` edges so package dependencies form a DAG"))
+		for _, pkgPath := range l.resolvePackagePaths(ref) {
+			if pkgPath == "" || seen[pkgPath] {
+				continue
 			}
-			continue
+			seen[pkgPath] = true
+			if dep, exists := l.nodes[pkgPath]; exists {
+				if dep.state == pkgLoading {
+					l.reporter.Report(report.NewError(
+						ref.pos, report.DependencyCycle,
+						"package dependency cycle involving `%s`", pkgPath,
+					).WithHelp("remove one of the `use` edges so package dependencies form a DAG"))
+				}
+				continue
+			}
+			l.loadPackage(pkgPath)
 		}
-		l.loadPackage(pkgPath)
 	}
 }
 
-// resolvePackagePath 优先采用最长的已存在包前缀，只有更长前缀不存在时才回退到
-// 较短候选，避免把无关的父目录包当作依赖加载。
-func (l *loader) resolvePackagePath(ref pathRef) string {
+// resolvePackagePaths 采用最长的已存在包前缀；当较长前缀与较短的 enum 路径前缀
+// 都可能是分析器使用的包时（例如 `pkg::Type::item` 可能解析为包 `pkg/Type` 的
+// 顶层项，也可能解析为包 `pkg` 的 enum 类型 `Type` 的变体），同时返回两个候选。
+// 较短的候选只有在能够完整解析为合法包时才与较长前缀一并加载，避免把无关的
+// 损坏目录当作依赖。
+func (l *loader) resolvePackagePaths(ref pathRef) []string {
+	var result []string
+	add := func(pkgPath string) {
+		if pkgPath == "" {
+			return
+		}
+		for _, existing := range result {
+			if existing == pkgPath {
+				return
+			}
+		}
+		result = append(result, pkgPath)
+	}
+	hasPrimary := false
 	if ref.pkgPath != "" && l.hasPackage(ref.pkgPath) {
-		return ref.pkgPath
+		add(ref.pkgPath)
+		hasPrimary = true
 	}
 	for _, candidate := range ref.fallbacks {
-		if candidate != "" && l.hasPackage(candidate) {
-			return candidate
+		if candidate == "" || !l.hasPackage(candidate) {
+			continue
 		}
+		if hasPrimary {
+			if strings.HasPrefix(ref.pkgPath, "std/") {
+				continue
+			}
+			if !l.packageProbeValid(candidate) {
+				continue
+			}
+		}
+		add(candidate)
 	}
-	return ""
+	return result
+}
+
+func (l *loader) packageProbeValid(pkgPath string) bool {
+	if strings.HasPrefix(pkgPath, "std/") {
+		return true
+	}
+	savedReporter := l.reporter
+	probeReporter := report.NewReporter()
+	l.reporter = probeReporter
+	file := l.parsePackage(pkgPath)
+	l.reporter = savedReporter
+	return file != nil && len(probeReporter.Diagnostics()) == 0
 }
 
 func (l *loader) hasPackage(pkgPath string) bool {
-	if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
-		return true
+	if strings.HasPrefix(pkgPath, "std/") {
+		if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
+			return true
+		}
 	}
 	dir := l.root
 	if pkgPath != "" {
 		dir = filepath.Join(l.root, filepath.FromSlash(pkgPath))
 	}
-	info, err := os.Stat(dir)
-	return err == nil && info.IsDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+			return true
+		}
+		return false
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(entry.Name(), config.SourceCodeFileExtName) {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *loader) readStdPackage(pkgPath string) (map[string][]byte, bool) {

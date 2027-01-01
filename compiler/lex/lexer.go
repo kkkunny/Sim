@@ -82,7 +82,7 @@ func isQuestionContinuation(kind token.Kind) bool {
 	}
 	switch kind {
 	case token.Dot, token.ColonColon, token.As, token.Question,
-		token.LParen, token.LBracket:
+		token.LParen, token.LBracket, token.Gt, token.Shr:
 		return true
 	default:
 		return false

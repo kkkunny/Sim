@@ -370,3 +370,64 @@ func TestParseProjectPrefersLongestExistingPackagePrefix(t *testing.T) {
 		}
 	})
 }
+
+func TestParseProjectRequiresSourceFilesForProjectPackages(t *testing.T) {
+	t.Run("empty type named directory is not a package", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
+		if err := os.MkdirAll(filepath.Join(opts.ProjectRoot, "a", "Color"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a"] || paths["a/Color"] {
+			t.Fatalf("loaded packages = %+v, want a without empty a/Color directory", paths)
+		}
+	})
+
+	t.Run("non-source files do not make a package", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/Color/README.md", "not a package\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a"] || paths["a/Color"] {
+			t.Fatalf("loaded packages = %+v, want a without non-source a/Color", paths)
+		}
+	})
+
+	t.Run("valid ambiguous candidates are both loaded", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/Color/lib.sim", "pub const MARKER: i32 = 1\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a"] || !paths["a/Color"] {
+			t.Fatalf("loaded packages = %+v, want both a and a/Color", paths)
+		}
+	})
+}

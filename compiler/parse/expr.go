@@ -249,6 +249,10 @@ func (p *Parser) parseRelFrom(left ast.Expr) ast.Expr {
 			(p.typeArgStop || !p.typeArgCloserFollowedByOperand()) {
 			break
 		}
+		if p.current.Kind == token.Gt && p.typeArgExpr > 0 && isUngroupedComparison(left) {
+			p.recordTypeArgSuppressedChain(p.current)
+			break
+		}
 		op := p.current
 		p.advance()
 		if op.Kind == token.Gt {
