@@ -27,7 +27,7 @@ go run ./cmd/sim <stage> <file.sim>
 - `compile` — lower to LLVM, emit an object file, link `main.out` (or `--output`)
   in the current working directory (not next to the source).
 - `debug` — compile and run `examples/main.sim` (or the given file/directory)
-  from a temporary directory.
+  from a temporary directory used as the child's working directory.
 
 CLI path validation runs before creating a session: a missing path, a directory
 passed to `lex`/`parse`, or a file without the `.sim` extension is a usage error
@@ -252,12 +252,14 @@ with LLVM 23 installed.
   - `//@ trap [<Go string literal>]` — compilation must succeed and the
     executable must terminate via a deliberate trap signal: `SIGILL` from
     `llvm.trap` or `SIGABRT` from the standard library `panic`; crashes such as
-    `SIGSEGV` are rejected. `SIGABRT` is accepted only when stderr has the
-    standard library panic format `panic: <msg>\n`; bare aborts, libc
-    assertion/allocator aborts, and arbitrary `printf ...; kill -ABRT` output
-    are rejected. An optional Go string literal (double-quoted interpreted or
-    backtick raw, raw may span lines) requires stderr to equal the decoded
-    message exactly.
+    `SIGSEGV` are rejected. Because any process can abort with forged stderr,
+    every `SIGABRT`/panic test must provide an explicit Go string literal
+    (double-quoted interpreted or backtick raw, raw may span lines) whose
+    decoded bytes equal stderr exactly; the runner rejects a bare `//@ trap`
+    on `SIGABRT` and also requires stderr to have the standard library panic
+    format `panic: <msg>\n`. A bare `//@ trap` is accepted only for `SIGILL`,
+    and an optional literal on `SIGILL` likewise requires exact stderr
+    equality.
   - `//@ error <code>` — compilation must fail with exactly the listed
     diagnostics in order. Use one directive per expected diagnostic.
   - `//@ project <dir>` — compile the project fixture directory `<dir>`

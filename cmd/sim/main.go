@@ -39,7 +39,7 @@ stages:
   analyze  print HIR (file.sim or project directory)
   codegen  print LLVM IR (file.sim or project directory)
   compile  compile to main.out (or --output) in the current directory
-  debug    compile and run examples/main.sim (or the given file/directory) from a temporary directory
+  debug    compile and run examples/main.sim (or the given file/directory) in a temporary directory
 
 project inputs:
   A .sim file must exist and be a regular file; its parent directory is used as the project root.
@@ -491,6 +491,7 @@ func (c *cli) debugSource(path string, opts cliOptions) int {
 	}
 
 	cmd := exec.Command(output)
+	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, c.stdout, c.stderr
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError

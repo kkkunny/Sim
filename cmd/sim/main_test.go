@@ -421,6 +421,34 @@ fn main() {
 	}
 }
 
+func TestRunDebugRunsInTempDirectory(t *testing.T) {
+	if _, err := compile.LookupLinker(); err != nil {
+		t.Skip(err)
+	}
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	dir := t.TempDir()
+	path := writeSim(t, dir, "cwd.sim", `@import(getcwd)
+fn c_getcwd(buf: &mut [1024]u8, size: usize) -> unit
+@import(puts)
+fn c_puts(s: &[1024]u8) -> i32
+
+fn main() {
+    let mut buf: [1024]u8
+    c_getcwd(&mut buf, 1024)
+    let _ = c_puts(&buf)
+}
+`)
+	code, stdout, stderr := runCLI(t, "debug", path)
+	if code != exitOK {
+		t.Fatalf("debug exit code = %d, want %d\nstderr:\n%s", code, exitOK, stderr)
+	}
+	cwd := strings.TrimSpace(stdout)
+	if filepath.Dir(cwd) != filepath.Clean(tmp) || !strings.HasPrefix(filepath.Base(cwd), "sim-debug-") {
+		t.Fatalf("debug child cwd = %q, want a sim-debug-* directory inside %q", cwd, tmp)
+	}
+}
+
 func TestRunDebugCleansTempDirOnCompileFailure(t *testing.T) {
 	if _, err := compile.LookupLinker(); err != nil {
 		t.Skip(err)

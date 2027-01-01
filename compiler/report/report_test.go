@@ -152,6 +152,73 @@ func TestDiagnosticOrderAndDeduplication(t *testing.T) {
 	}
 }
 
+func TestDiagnosticDeduplicationIncludesAllRenderedFields(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\nlet b = 2\n"))
+	pos := sourceRange(t, src, "a")
+	labelPos := sourceRange(t, src, "b")
+	fixPos := src.Position(0, 0)
+	base := func() *Diagnostic {
+		return NewError(pos, TypeMismatch, "duplicate")
+	}
+	full := func() *Diagnostic {
+		return base().
+			WithLabel(labelPos, "secondary").
+			WithNote("note text").
+			WithHelp("help text").
+			WithFix(fixPos, "mut ", "apply fix")
+	}
+
+	reporter := NewReporter()
+	// Exact duplicates still deduplicate, including matching secondary fields.
+	reporter.Report(base())
+	reporter.Report(base())
+	reporter.Report(full())
+	reporter.Report(full())
+
+	// Every rendered field contributes to identity, so differing details are kept.
+	reporter.Report(base().WithLabel(labelPos, "secondary"))
+	reporter.Report(base().WithLabel(pos, "secondary"))
+	reporter.Report(base().WithNote("note text"))
+	reporter.Report(base().WithHelp("help text"))
+	reporter.Report(base().WithFix(fixPos, "mut ", "apply fix"))
+	reporter.Report(base().WithFix(fixPos, "const ", "apply fix"))
+	customCategory := base()
+	customCategory.Category = CategoryG7
+	reporter.Report(customCategory)
+	customSeverity := base()
+	customSeverity.Severity = SeverityWarning
+	reporter.Report(customSeverity)
+
+	diags := reporter.Diagnostics()
+	// bare base (deduped) + distinct full + 2 labeled + note + help + 2 fixes +
+	// custom category + custom severity = 10.
+	if len(diags) != 10 {
+		t.Fatalf("diagnostic count = %d, want 10:\n%s", len(diags), formatTestDiagnostics(reporter))
+	}
+	if diags[0].Message != "duplicate" {
+		t.Fatalf("unexpected ordering: %+v", diags)
+	}
+	var text bytes.Buffer
+	if err := reporter.Print(&text); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	wantRendered := []string{
+		"secondary", "note text", "help text", `insert "mut "`, `insert "const "`,
+		"= category: G7", "warning[type-mismatch]",
+	}
+	for _, want := range wantRendered {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("rendered diagnostics missing %q:\n%s", want, text.String())
+		}
+	}
+}
+
+func formatTestDiagnostics(reporter *Reporter) string {
+	var out bytes.Buffer
+	_ = reporter.Print(&out)
+	return out.String()
+}
+
 func TestWarningDoesNotCountAsError(t *testing.T) {
 	src := reader.New("test.sim", []byte("let a = 1\n"))
 	reporter := NewReporter()

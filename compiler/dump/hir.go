@@ -3,6 +3,7 @@ package dump
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/kkkunny/Sim/compiler/hir"
@@ -76,6 +77,9 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 		}
 		b.WriteString(" }\n")
 	}
+	for _, impl := range pkg.Impls {
+		printHIRImpl(b, impl)
+	}
 	for _, c := range pkg.Consts {
 		fmt.Fprintf(b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
 	}
@@ -109,6 +113,73 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 		b.WriteString(") ")
 		printHIRBlock(b, fn.Body, 0)
 	}
+}
+
+func printHIRImpl(b *strings.Builder, impl *hir.TraitImpl) {
+	if impl == nil {
+		return
+	}
+	b.WriteString("impl ")
+	if !impl.Trait.IsZero() {
+		b.WriteString(impl.Trait.String())
+		b.WriteString(" for ")
+	}
+	if impl.SelfType != nil {
+		b.WriteString(impl.SelfType.String())
+	} else {
+		b.WriteString("<nil>")
+	}
+	b.WriteString(" {")
+	first := true
+	writeSeparator := func() {
+		if !first {
+			b.WriteByte(';')
+		}
+		first = false
+	}
+	methodNames := make([]string, 0, len(impl.Methods))
+	for name := range impl.Methods {
+		methodNames = append(methodNames, name)
+	}
+	sort.Strings(methodNames)
+	for _, name := range methodNames {
+		method := impl.Methods[name]
+		if method == nil || method.Fn == nil {
+			continue
+		}
+		writeSeparator()
+		fmt.Fprintf(b, " fn %s(", name)
+		for i, param := range method.Fn.Params {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
+		}
+		fmt.Fprintf(b, ") -> %s", method.Fn.Result)
+	}
+	typeNames := make([]string, 0, len(impl.AssocTypes))
+	for name := range impl.AssocTypes {
+		typeNames = append(typeNames, name)
+	}
+	sort.Strings(typeNames)
+	for _, name := range typeNames {
+		writeSeparator()
+		fmt.Fprintf(b, " type %s = %s", name, impl.AssocTypes[name])
+	}
+	constNames := make([]string, 0, len(impl.AssocConsts))
+	for name := range impl.AssocConsts {
+		constNames = append(constNames, name)
+	}
+	sort.Strings(constNames)
+	for _, name := range constNames {
+		constDecl := impl.AssocConsts[name]
+		if constDecl == nil {
+			continue
+		}
+		writeSeparator()
+		fmt.Fprintf(b, " const %s: %s", name, constDecl.Type)
+	}
+	b.WriteString(" }\n")
 }
 
 func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {

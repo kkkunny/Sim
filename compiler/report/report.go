@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/kkkunny/Sim/compiler/reader"
 )
@@ -86,8 +87,33 @@ type diagnosticKey struct {
 	begin    int
 	end      int
 	code     Code
+	category Category
 	message  string
 	severity Severity
+	details  string
+}
+
+// diagnosticDetails encodes every secondary rendered field so deduplication
+// never drops labels, notes, help text, or fixes from an otherwise identical
+// primary diagnostic.
+func diagnosticDetails(d *Diagnostic) string {
+	if len(d.Labels) == 0 && len(d.Notes) == 0 && len(d.Helps) == 0 && len(d.Fixes) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, label := range d.Labels {
+		fmt.Fprintf(&b, "label\x00%p\x00%d\x00%d\x00%q\x00", label.Position.Source, label.Position.Begin, label.Position.End, label.Message)
+	}
+	for _, note := range d.Notes {
+		fmt.Fprintf(&b, "note\x00%q\x00", note)
+	}
+	for _, help := range d.Helps {
+		fmt.Fprintf(&b, "help\x00%q\x00", help)
+	}
+	for _, fix := range d.Fixes {
+		fmt.Fprintf(&b, "fix\x00%p\x00%d\x00%d\x00%q\x00%q\x00", fix.Position.Source, fix.Position.Begin, fix.Position.End, fix.Message, fix.Replacement)
+	}
+	return b.String()
 }
 
 // Reporter 收集一次编译会话中的全部诊断
@@ -116,8 +142,10 @@ func (r *Reporter) Report(d *Diagnostic) {
 		begin:    d.Position.Begin,
 		end:      d.Position.End,
 		code:     d.Code,
+		category: d.Category,
 		message:  d.Message,
 		severity: d.Severity,
+		details:  diagnosticDetails(d),
 	}
 	if r.seen == nil {
 		r.seen = make(map[diagnosticKey]bool)

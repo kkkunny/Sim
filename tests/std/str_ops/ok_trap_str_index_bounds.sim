@@ -1,6 +1,6 @@
-// 测试内容：边界：str 字节/下标访问越界时确定性终止
-// 期望：编译成功并因越界 trap
-//@ trap
+// 测试内容：边界：str 下标访问越界时调用标准库 panic 确定性终止
+// 期望：编译成功并因 panic 终止，stderr 输出标准 panic 消息
+//@ trap "panic: str index out of bounds\n"
 fn main() {
     let s: str = "hi"
     let b: u8 = s[9]

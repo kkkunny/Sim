@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -499,9 +500,17 @@ func validateTrapResult(stdout, stderr []byte, err error, expect trapExpectation
 		return fmt.Errorf("expected deliberate trap signal (SIGILL or SIGABRT), got %s\n%s",
 			signal, formatOutput(stdout, stderr))
 	}
-	if signal == syscall.SIGABRT && !isDeliberatePanicStderr(stderr) {
-		return fmt.Errorf("expected SIGABRT from standard library panic with stderr format %q, got stderr %q\n%s",
-			panicStderrPrefix+"<msg>\n", stderr, formatOutput(stdout, stderr))
+	if signal == syscall.SIGABRT {
+		// SIGABRT can be forged by any process, so a panic test must spell out
+		// the exact stderr message it expects via `//@ trap <Go string literal>`.
+		if !expect.hasStderr {
+			return fmt.Errorf("SIGABRT trap requires an explicit expected panic stderr via `//@ trap <Go string literal>` matching %q, got stderr %q\n%s",
+				panicStderrPrefix+"<msg>\n", stderr, formatOutput(stdout, stderr))
+		}
+		if !hasPanicStderrFormat(stderr) {
+			return fmt.Errorf("expected SIGABRT from standard library panic with stderr format %q, got stderr %q\n%s",
+				panicStderrPrefix+"<msg>\n", stderr, formatOutput(stdout, stderr))
+		}
 	}
 	if expect.hasStderr && string(stderr) != expect.stderr {
 		return fmt.Errorf("stderr mismatch:\ngot:  %q\nwant: %q\n%s",
@@ -517,30 +526,13 @@ func isDeliberateTrapSignal(signal syscall.Signal) bool {
 	return signal == syscall.SIGILL || signal == syscall.SIGABRT
 }
 
-// libcAbortPrefixes are common glibc/assertion abort messages that must not be
-// mistaken for the standard library panic format.
-var libcAbortPrefixes = [][]byte{
-	[]byte("Assertion failed"),
-	[]byte("assertion failed"),
-	[]byte("malloc(): "),
-	[]byte("free(): "),
-	[]byte("munmap_chunk(): "),
-	[]byte("corrupted "),
-	[]byte("double free"),
-	[]byte("Aborted"),
-}
-
-// isDeliberatePanicStderr requires the standard library panic format
+// hasPanicStderrFormat requires the standard library panic format
 // `panic: <msg>\n`; SIGABRT alone is not proof of a deliberate panic
-// (assertions/heap corruption also abort).
-func isDeliberatePanicStderr(stderr []byte) bool {
-	if len(stderr) == 0 || stderr[len(stderr)-1] != '\n' {
+// (assertions/heap corruption also abort). Exact stderr matching is still
+// required by validateTrapResult for every SIGABRT test.
+func hasPanicStderrFormat(stderr []byte) bool {
+	if len(stderr) <= len(panicStderrPrefix) || stderr[len(stderr)-1] != '\n' {
 		return false
-	}
-	for _, prefix := range libcAbortPrefixes {
-		if bytes.HasPrefix(stderr, prefix) {
-			return false
-		}
 	}
 	return bytes.HasPrefix(stderr, []byte(panicStderrPrefix))
 }
@@ -802,6 +794,15 @@ func TestParseTestCaseTrapDirective(t *testing.T) {
 		t.Fatalf("raw trap directive = (%v, %v, %q), want (true, true, %q)", tc.trap, tc.hasTrapStderr, tc.trapStderr, "panic: boom\n")
 	}
 
+	rawBare := []byte("// 测试内容：trap\n// 期望：sigill trap\n//@ trap\nfn main() {}\n")
+	tc, err = parseTestCase("ok_trap.sim", rawBare)
+	if err != nil {
+		t.Fatalf("parseTestCase bare trap: %v", err)
+	}
+	if !tc.trap || tc.hasTrapStderr {
+		t.Fatalf("bare trap directive = (%v, %v), want (true, false)", tc.trap, tc.hasTrapStderr)
+	}
+
 	cases := []struct {
 		name string
 		raw  string
@@ -859,16 +860,34 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func parsePIDFile(data []byte) (int, bool) {
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func readPIDFile(path string) (int, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	return parsePIDFile(data)
+}
+
 func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
 		data, err := os.ReadFile(path)
 		if err == nil && len(data) > 0 && data[len(data)-1] == '\n' {
-			text := strings.TrimSpace(string(data))
-			pid, parseErr := strconv.Atoi(text)
-			if parseErr != nil || pid <= 0 {
-				t.Fatalf("invalid pid file %s contents %q: %v", path, text, parseErr)
+			pid, ok := parsePIDFile(data)
+			if !ok {
+				t.Fatalf("invalid pid file %s contents %q", path, strings.TrimSpace(string(data)))
 			}
 			return pid
 		}
@@ -893,37 +912,66 @@ func processTerminated(pid int) bool {
 	// A zombie has terminated even if its parent has not reaped it yet.
 	data, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if readErr != nil {
-		return false
+		// The process was reaped between kill(0) and reading /proc.
+		return errors.Is(readErr, os.ErrNotExist)
 	}
 	closeParen := strings.LastIndexByte(string(data), ')')
 	return closeParen >= 0 && closeParen+2 < len(data) && data[closeParen+2] == 'Z'
 }
 
-func waitProcessTerminated(t *testing.T, pid int, timeout time.Duration) {
-	t.Helper()
+func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
-	for !processTerminated(pid) {
+	for {
+		if processTerminated(pid) {
+			return true
+		}
 		if time.Now().After(deadline) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatalf("descendant process %d is still alive after timeout", pid)
+			return false
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func waitProcessTerminated(t *testing.T, pid int, timeout time.Duration) {
+	t.Helper()
+	if waitProcessTerminatedQuiet(pid, timeout) {
+		return
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Fatalf("descendant process %d is still alive after timeout", pid)
 }
 
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
-	pidFile := filepath.Join(t.TempDir(), "descendant.pid")
+	dir := t.TempDir()
+	shellPIDFile := filepath.Join(dir, "shell.pid")
+	pidFile := filepath.Join(dir, "descendant.pid")
 	script := writeExecutableScript(t, fmt.Sprintf(
-		"sleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
-		shellQuote(pidFile),
+		"printf '%%s\\n' $$ > %s\nsleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
+		shellQuote(shellPIDFile), shellQuote(pidFile),
 	))
 	type runResult struct {
 		stdout []byte
 		stderr []byte
 		err    error
+	}
+	var shellPID, descendantPID atomic.Int64
+	killChildren := func() {
+		if pid := int(shellPID.Load()); pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		if pid := int(descendantPID.Load()); pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if pid, ok := readPIDFile(shellPIDFile); ok {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if pid, ok := readPIDFile(pidFile); ok {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 	resultCh := make(chan runResult, 1)
 	start := time.Now()
@@ -931,11 +979,37 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 		stdout, stderr, err := runExecutableWithTimeout(script, time.Second)
 		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
 	}()
-	pid := waitForPIDFile(t, pidFile, 5*time.Second)
-	watchdog := time.AfterFunc(5*time.Second, func() {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+	watchdog := time.AfterFunc(5*time.Second, killChildren)
+	gotResult := false
+	t.Cleanup(func() {
+		watchdog.Stop()
+		killChildren()
+		if !gotResult {
+			select {
+			case <-resultCh:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		pid := int(descendantPID.Load())
+		if pid <= 0 {
+			if parsed, ok := readPIDFile(pidFile); ok {
+				pid = parsed
+				descendantPID.Store(int64(pid))
+			}
+		}
+		if pid > 0 {
+			if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
+				t.Errorf("descendant process %d was not reaped after cleanup", pid)
+			}
+		}
 	})
+	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	descendantPID.Store(int64(pid))
+	if shell, ok := readPIDFile(shellPIDFile); ok {
+		shellPID.Store(int64(shell))
+	}
 	res := <-resultCh
+	gotResult = true
 	watchdog.Stop()
 	elapsed := time.Since(start)
 	if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
@@ -954,15 +1028,33 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 	if _, err := exec.LookPath("setsid"); err != nil {
 		t.Skip("setsid not available")
 	}
-	pidFile := filepath.Join(t.TempDir(), "escaped.pid")
+	dir := t.TempDir()
+	shellPIDFile := filepath.Join(dir, "shell.pid")
+	pidFile := filepath.Join(dir, "escaped.pid")
 	script := writeExecutableScript(t, fmt.Sprintf(
-		"setsid sleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
-		shellQuote(pidFile),
+		"printf '%%s\\n' $$ > %s\nsetsid sleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
+		shellQuote(shellPIDFile), shellQuote(pidFile),
 	))
 	type runResult struct {
 		stdout []byte
 		stderr []byte
 		err    error
+	}
+	var shellPID, escapedPID atomic.Int64
+	killChildren := func() {
+		if pid := int(shellPID.Load()); pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		if pid := int(escapedPID.Load()); pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if pid, ok := readPIDFile(shellPIDFile); ok {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if pid, ok := readPIDFile(pidFile); ok {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 	resultCh := make(chan runResult, 1)
 	timeout := 500 * time.Millisecond
@@ -971,14 +1063,37 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 		stdout, stderr, err := runExecutableWithTimeout(script, timeout)
 		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
 	}()
-	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	watchdog := time.AfterFunc(5*time.Second, killChildren)
+	gotResult := false
 	t.Cleanup(func() {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		watchdog.Stop()
+		killChildren()
+		if !gotResult {
+			select {
+			case <-resultCh:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		pid := int(escapedPID.Load())
+		if pid <= 0 {
+			if parsed, ok := readPIDFile(pidFile); ok {
+				pid = parsed
+				escapedPID.Store(int64(pid))
+			}
+		}
+		if pid > 0 {
+			if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
+				t.Errorf("escaped descendant %d was not reaped after cleanup", pid)
+			}
+		}
 	})
-	watchdog := time.AfterFunc(5*time.Second, func() {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	})
+	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	escapedPID.Store(int64(pid))
+	if shell, ok := readPIDFile(shellPIDFile); ok {
+		shellPID.Store(int64(shell))
+	}
 	res := <-resultCh
+	gotResult = true
 	watchdog.Stop()
 	elapsed := time.Since(start)
 	if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
@@ -1007,13 +1122,14 @@ func TestValidateTrapResultRuntimeSignals(t *testing.T) {
 		wantErr string
 	}{
 		{name: "segv rejected", body: "kill -SEGV $$\n", wantErr: "segmentation fault"},
-		{name: "abrt without panic message rejected", body: "kill -ABRT $$\n", wantErr: "stderr"},
-		{name: "ordinary abort message rejected", body: "printf 'boom\\n' >&2\nkill -ABRT $$\n", wantErr: "stderr"},
-		{name: "libc assertion abort rejected", body: "printf 'Assertion failed: x\\n' >&2\nkill -ABRT $$\n", wantErr: "stderr"},
-		{name: "libc allocator abort rejected", body: "printf 'malloc(): corrupted top size\\n' >&2\nkill -ABRT $$\n", wantErr: "stderr"},
-		{name: "panic-shaped abrt accepted", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n"},
-		{name: "expected panic message accepted", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n", expect: panicExpect},
+		{name: "abrt without expected message rejected", body: "kill -ABRT $$\n", wantErr: "requires an explicit expected panic stderr"},
+		{name: "panic-shaped abrt without expected message rejected", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n", wantErr: "requires an explicit expected panic stderr"},
+		{name: "ordinary abort message rejected", body: "printf 'boom\\n' >&2\nkill -ABRT $$\n", expect: panicExpect, wantErr: "stderr"},
+		{name: "libc assertion abort rejected", body: "printf 'Assertion failed: x\\n' >&2\nkill -ABRT $$\n", expect: panicExpect, wantErr: "stderr"},
+		{name: "libc allocator abort rejected", body: "printf 'malloc(): corrupted top size\\n' >&2\nkill -ABRT $$\n", expect: panicExpect, wantErr: "stderr"},
+		{name: "exact panic message accepted", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n", expect: panicExpect},
 		{name: "panic message mismatch rejected", body: "printf 'panic: boom\\n' >&2\nkill -ABRT $$\n", expect: trapExpectation{hasStderr: true, stderr: "panic: other\n"}, wantErr: "stderr mismatch"},
+		{name: "non-panic expected message rejected", body: "printf 'boom\\n' >&2\nkill -ABRT $$\n", expect: trapExpectation{hasStderr: true, stderr: "boom\n"}, wantErr: "stderr format"},
 		{name: "sigill accepted", body: "kill -ILL $$\n"},
 		{name: "sigill with expected stderr accepted", body: "kill -ILL $$\n", expect: trapExpectation{hasStderr: true, stderr: ""}},
 		{name: "sigill with unexpected stderr rejected", body: "kill -ILL $$\n", expect: trapExpectation{hasStderr: true, stderr: "unexpected\n"}, wantErr: "stderr mismatch"},

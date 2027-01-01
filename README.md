@@ -38,7 +38,7 @@ go run ./cmd/sim lex     examples/main.sim   # tokens
 go run ./cmd/sim parse   examples/main.sim   # AST
 go run ./cmd/sim analyze examples/main.sim   # HIR
 go run ./cmd/sim codegen examples/main.sim   # LLVM IR
-go run ./cmd/sim debug   examples/main.sim   # compile and run
+go run ./cmd/sim debug   examples/main.sim   # compile and run in a temp directory
 ```
 
 An existing `.sim` file must be a regular file; its parent directory is used as
