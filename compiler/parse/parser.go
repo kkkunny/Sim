@@ -33,9 +33,9 @@ type Parser struct {
 	failMemo                  map[parseMemoKey]parseMemoResult
 	tokenNesting              []int
 	tokenAngleNesting         []int
+	tokenNestingValid         int
+	angleOverrides            *angleOverrideNode
 	lookaheadNextNonNewline   []int
-	scanStructDepth           int
-	scanAngleDepth            int
 	closerSuffixCache         []closerSuffixCacheEntry
 }
 
@@ -43,6 +43,15 @@ type closerSuffixCacheEntry struct {
 	valid bool
 	stop  int
 	count int
+}
+
+// angleOverrideNode 是不可变的泛型闭合/表达式运算符标注链节点，
+// 作为 parserState 的一部分随候选解析回退/前进，避免推测解析污染后续嵌套计数。
+// closers < 0 表示撤销该 token 的显式标注，恢复默认判定。
+type angleOverrideNode struct {
+	idx     int
+	closers int8
+	parent  *angleOverrideNode
 }
 
 type parseMemoEntry uint8
@@ -80,6 +89,7 @@ type parserState struct {
 	typeArgSuppressed         token.Token
 	hasTypeArgSuppressed      bool
 	limitFailed               bool
+	angleOverrides            *angleOverrideNode
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
@@ -91,31 +101,194 @@ func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
 func (p *Parser) scanToken() token.Token {
 	tok := p.lexer.Scan()
 	p.tokens = append(p.tokens, tok)
-	switch tok.Kind {
-	case token.LBrace, token.LBracket, token.LParen:
-		p.scanStructDepth++
-	case token.RBrace, token.RBracket, token.RParen:
-		if p.scanStructDepth > 0 {
-			p.scanStructDepth--
+	return tok
+}
+
+// ensureTokenNesting 按需从已扫描 token 序列推进结构/泛型尖括号嵌套计数，
+// 使 tokenNesting[idx] 与 tokenAngleNesting[idx] 表示 token idx 之前的嵌套深度。
+// 泛型闭合符与表达式运算符的区分由 parser 标注与默认上下文判断共同决定；
+// 标注变化时从对应 token 起失效并按需重算。
+func (p *Parser) ensureTokenNesting(idx int) {
+	if idx <= 0 {
+		return
+	}
+	p.rawTokenAt(idx)
+	for p.tokenNestingValid < idx {
+		k := p.tokenNestingValid
+		structDepth := p.tokenNesting[k] - p.tokenAngleNesting[k]
+		angleDepth := p.tokenAngleNesting[k]
+		tok := p.tokens[k]
+		switch tok.Kind {
+		case token.LBrace, token.LBracket, token.LParen:
+			structDepth++
+		case token.RBrace, token.RBracket, token.RParen:
+			if structDepth > 0 {
+				structDepth--
+			}
+		case token.Lt:
+			if genericAngleOpen(p.tokens, k) {
+				angleDepth++
+			}
+		case token.Gt, token.Ge, token.Shr, token.ShrAssign:
+			if angleDepth > 0 {
+				closers := p.genericCloserCountAt(k, tok)
+				if closers >= angleDepth {
+					angleDepth = 0
+				} else {
+					angleDepth -= closers
+				}
+			}
 		}
-	case token.Lt:
-		if genericAngleOpen(p.tokens, len(p.tokens)-1) {
-			p.scanAngleDepth++
-		}
-	case token.Gt, token.Ge:
-		if p.scanAngleDepth > 0 {
-			p.scanAngleDepth--
-		}
-	case token.Shr, token.ShrAssign:
-		if p.scanAngleDepth >= 2 {
-			p.scanAngleDepth -= 2
-		} else {
-			p.scanAngleDepth = 0
+		p.tokenNesting = append(p.tokenNesting, structDepth+angleDepth)
+		p.tokenAngleNesting = append(p.tokenAngleNesting, angleDepth)
+		p.tokenNestingValid++
+	}
+}
+
+// genericCloserCountAt 返回 token idx 在泛型尖括号上下文中消耗的闭合符数量：
+// 0 表示表达式运算符（`>`/`>=`/`>>`/`>>=`），1/2 表示泛型闭合。
+func (p *Parser) genericCloserCountAt(idx int, tok token.Token) int {
+	defaultClosers := p.defaultGenericCloserCountAt(idx, tok.Kind)
+	for n := p.angleOverrides; n != nil; n = n.parent {
+		if n.idx == idx {
+			if n.closers < 0 {
+				return defaultClosers
+			}
+			return int(n.closers)
 		}
 	}
-	p.tokenNesting = append(p.tokenNesting, p.scanStructDepth+p.scanAngleDepth)
-	p.tokenAngleNesting = append(p.tokenAngleNesting, p.scanAngleDepth)
-	return tok
+	return defaultClosers
+}
+
+func (p *Parser) defaultGenericCloserCountAt(idx int, kind token.Kind) int {
+	switch kind {
+	case token.Gt, token.Ge, token.Shr:
+		if p.closerFollowedByOperandAt(idx, kind, false) {
+			return 0
+		}
+	}
+	return closerRuneCountKind(kind)
+}
+
+func closerRuneCountKind(kind token.Kind) int {
+	switch kind {
+	case token.Gt, token.Ge:
+		return 1
+	case token.Shr, token.ShrAssign:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// noteGenericCloser 记录 parser 已将该 token 作为泛型闭合符消费；
+// 与其默认词法判定不同时更新标注并按需使嵌套缓存失效。
+func (p *Parser) noteGenericCloser(idx int) {
+	if idx < 0 || idx >= len(p.tokens) || p.isSyntheticCurrent() {
+		return
+	}
+	p.setAngleOverride(idx, closerRuneCount(p.tokens[idx]))
+}
+
+// noteExpressionOperator 记录 parser 已将该 token 作为表达式运算符消费。
+func (p *Parser) noteExpressionOperator(idx int) {
+	if p.typeArgLists == 0 || idx < 0 || idx >= len(p.tokens) || p.isSyntheticCurrent() {
+		return
+	}
+	switch p.tokens[idx].Kind {
+	case token.Gt, token.Ge, token.Shr, token.ShrAssign:
+		p.setAngleOverride(idx, 0)
+	}
+}
+
+func (p *Parser) effectiveAngleOverride(idx int) (int8, bool) {
+	for n := p.angleOverrides; n != nil; n = n.parent {
+		if n.idx == idx {
+			if n.closers < 0 {
+				return 0, false
+			}
+			return n.closers, true
+		}
+	}
+	return 0, false
+}
+
+func (p *Parser) setAngleOverride(idx, closers int) {
+	if idx < 0 || idx >= len(p.tokens) {
+		return
+	}
+	defaultClosers := p.defaultGenericCloserCountAt(idx, p.tokens[idx].Kind)
+	old, hadOld := p.effectiveAngleOverride(idx)
+	if closers == defaultClosers {
+		if !hadOld || int(old) == defaultClosers {
+			return
+		}
+		p.angleOverrides = &angleOverrideNode{idx: idx, closers: -1, parent: p.angleOverrides}
+		p.invalidateTokenNesting(idx)
+		return
+	}
+	if hadOld && int(old) == closers {
+		return
+	}
+	p.angleOverrides = &angleOverrideNode{idx: idx, closers: int8(closers), parent: p.angleOverrides}
+	p.invalidateTokenNesting(idx)
+}
+
+func (p *Parser) restoreAngleOverrides(saved *angleOverrideNode) {
+	if p.angleOverrides == saved {
+		return
+	}
+	old := p.angleOverrides
+	p.angleOverrides = saved
+	if idx := minAngleOverrideDiffIndex(old, saved); idx >= 0 {
+		p.invalidateTokenNesting(idx)
+	} else {
+		p.closerSuffixCache = nil
+	}
+}
+
+// minAngleOverrideDiffIndex 返回两条标注链上最早发生差异的 token 下标；
+// 相同节点共享后缀，可先找到公共后缀节点，再取两侧差异分支上的最小下标。
+func minAngleOverrideDiffIndex(a, b *angleOverrideNode) int {
+	if a == b {
+		return -1
+	}
+	inA := make(map[*angleOverrideNode]bool)
+	for n := a; n != nil; n = n.parent {
+		inA[n] = true
+	}
+	var common *angleOverrideNode
+	for n := b; n != nil; n = n.parent {
+		if inA[n] {
+			common = n
+			break
+		}
+	}
+	minIdx := -1
+	update := func(idx int) {
+		if minIdx < 0 || idx < minIdx {
+			minIdx = idx
+		}
+	}
+	for n := a; n != common; n = n.parent {
+		update(n.idx)
+	}
+	for n := b; n != common; n = n.parent {
+		update(n.idx)
+	}
+	return minIdx
+}
+
+func (p *Parser) invalidateTokenNesting(idx int) {
+	p.closerSuffixCache = nil
+	if idx < 0 {
+		idx = 0
+	}
+	if idx < p.tokenNestingValid {
+		p.tokenNestingValid = idx
+		p.tokenNesting = p.tokenNesting[:idx+1]
+		p.tokenAngleNesting = p.tokenAngleNesting[:idx+1]
+	}
 }
 
 func genericAngleOpen(tokens []token.Token, idx int) bool {
@@ -167,6 +340,7 @@ func (p *Parser) saveState() parserState {
 		typeArgSuppressed:         p.typeArgSuppressed,
 		hasTypeArgSuppressed:      p.hasTypeArgSuppressed,
 		limitFailed:               p.limitFailed,
+		angleOverrides:            p.angleOverrides,
 	}
 }
 
@@ -184,6 +358,7 @@ func (p *Parser) restoreState(state parserState) {
 	p.typeArgSuppressed = state.typeArgSuppressed
 	p.hasTypeArgSuppressed = state.hasTypeArgSuppressed
 	p.limitFailed = state.limitFailed
+	p.restoreAngleOverrides(state.angleOverrides)
 }
 
 func (p *Parser) restoreStatePreservingReporter(state parserState) {
@@ -216,14 +391,7 @@ func (p *Parser) copyDiagnostics(diags []report.Diagnostic) {
 }
 
 func closerRuneCount(tok token.Token) int {
-	switch tok.Kind {
-	case token.Gt, token.Ge:
-		return 1
-	case token.Shr, token.ShrAssign:
-		return 2
-	default:
-		return 0
-	}
+	return closerRuneCountKind(tok.Kind)
 }
 
 // hasRemainingGtClosers 按需向前查看 token 流，报告从当前逻辑 token（包含
@@ -319,9 +487,10 @@ func (p *Parser) isSyntheticCurrent() bool {
 }
 
 func (p *Parser) currentNestingDepth() int {
-	if p.cursor < 0 || p.cursor >= len(p.tokenNesting) {
+	if p.cursor < 0 || p.cursor >= len(p.tokens) {
 		return 0
 	}
+	p.ensureTokenNesting(p.cursor)
 	depth := p.tokenNesting[p.cursor]
 	if p.isSyntheticCurrent() && p.cursor < len(p.tokens) {
 		remaining := closerRuneCount(p.current)
@@ -338,21 +507,33 @@ func (p *Parser) currentNestingDepth() int {
 
 func (p *Parser) structNestingAt(idx int) int {
 	total := p.tokenNestingAt(idx)
-	if idx >= 0 && idx < len(p.tokenAngleNesting) {
-		return total - p.tokenAngleNesting[idx]
-	}
-	return total
+	return total - p.tokenAngleNestingAt(idx)
 }
 
 func (p *Parser) tokenNestingAt(idx int) int {
-	if idx < 0 || idx >= len(p.tokenNesting) {
+	if idx < 0 {
+		return 0
+	}
+	p.ensureTokenNesting(idx)
+	if idx >= len(p.tokenNesting) {
 		return 0
 	}
 	return p.tokenNesting[idx]
 }
 
+func (p *Parser) tokenAngleNestingAt(idx int) int {
+	if idx < 0 {
+		return 0
+	}
+	p.ensureTokenNesting(idx)
+	if idx >= len(p.tokenAngleNesting) {
+		return 0
+	}
+	return p.tokenAngleNesting[idx]
+}
+
 func (p *Parser) newlineContinuesGenericArg(idx int) bool {
-	if idx < 0 || idx >= len(p.tokenAngleNesting) || p.tokenAngleNesting[idx] <= 0 {
+	if p.tokenAngleNestingAt(idx) <= 0 {
 		return false
 	}
 	prevIdx := idx - 1
@@ -365,6 +546,13 @@ func (p *Parser) newlineContinuesGenericArg(idx int) bool {
 	switch p.tokens[prevIdx].Kind {
 	case token.Comma, token.Lt:
 		return true
+	case token.Gt, token.Shr:
+		nextIdx := p.nextNonNewlineIndex(idx)
+		next := p.rawTokenAt(nextIdx)
+		if !startsExprComparisonOperand(next.Kind) {
+			return false
+		}
+		return !p.newlineKeywordStartsDeclaration(nextIdx, next)
 	default:
 		return false
 	}

@@ -127,8 +127,8 @@ func TestParseRecursionDepthLimits(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				start := time.Now()
 				_, diags := parseSource(tc.source)
-				if elapsed := time.Since(start); elapsed >= 2*time.Second {
-					t.Fatalf("parsing over-limit recursion took %s, want <2s", elapsed)
+				if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+					t.Fatalf("parsing over-limit recursion took %s, want <%s", elapsed, parsePerfDeadline())
 				}
 				if len(diags) != 1 || diags[0].Code != report.NestingLimit {
 					t.Fatalf("diagnostics = %+v, want one nesting-limit", diags)
@@ -180,8 +180,8 @@ func TestParseTypeArgLookaheadBlankLinesBoundedTime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
 			file, diags := parseSource(tc.source)
-			if elapsed := time.Since(start); elapsed >= 2*time.Second {
-				t.Fatalf("parsing %d-token newline run took %s, want <2s", len(tc.source), elapsed)
+			if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+				t.Fatalf("parsing %d-token newline run took %s, want <%s", len(tc.source), elapsed, parsePerfDeadline())
 			}
 			if len(diags) != tc.wantDiags {
 				t.Fatalf("diagnostics = %+v, want %d", diags, tc.wantDiags)
@@ -231,8 +231,8 @@ func TestParseLongMalformedGenericInTraitBound(t *testing.T) {
 	source := "trait Tr<T> {}\ntype C<T: Tr::<" + strings.Repeat("& ", 3000) + "i32>> = T\n"
 	start := time.Now()
 	_, diags := parseSource(source)
-	if elapsed := time.Since(start); elapsed >= 2*time.Second {
-		t.Fatalf("parsing long malformed bound generic took %s, want <2s", elapsed)
+	if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+		t.Fatalf("parsing long malformed bound generic took %s, want <%s", elapsed, parsePerfDeadline())
 	}
 	if len(diags) == 0 {
 		t.Fatal("expected a diagnostic for over-limit bound generic arguments")
@@ -252,8 +252,8 @@ func TestParseNestedGenericNewlineLookaheadBoundedTime(t *testing.T) {
 		strings.Repeat(">"+strings.Repeat("\n", newlines), depth) + "\n"
 	start := time.Now()
 	file, diags := parseSource(source)
-	if elapsed := time.Since(start); elapsed >= 2*time.Second {
-		t.Fatalf("parsing %d nested generics with %d-token newline runs took %s, want <2s", depth, newlines, elapsed)
+	if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+		t.Fatalf("parsing %d nested generics with %d-token newline runs took %s, want <%s", depth, newlines, elapsed, parsePerfDeadline())
 	}
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -313,8 +313,8 @@ func TestParseOverLimitStructuredRecursionBounded(t *testing.T) {
 			for run := 0; run < 2; run++ {
 				start := time.Now()
 				_, diags := parseSource(tc.source)
-				if elapsed := time.Since(start); elapsed >= 2*time.Second {
-					t.Fatalf("run %d parsing over-limit recursion took %s, want <2s", run, elapsed)
+				if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+					t.Fatalf("run %d parsing over-limit recursion took %s, want <%s", run, elapsed, parsePerfDeadline())
 				}
 				if len(diags) != 1 || diags[0].Code != tc.wantCode {
 					t.Fatalf("run %d diagnostics = %+v, want one %s", run, diags, tc.wantCode)

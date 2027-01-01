@@ -41,8 +41,8 @@ func TestTypeArgCloserFollowedByOperandReusesNewlineRunCache(t *testing.T) {
 					t.Fatalf("call %d: closer followed by operand = false, want true", i)
 				}
 			}
-			if elapsed := time.Since(start); elapsed >= 2*time.Second {
-				t.Fatalf("%d lookahead calls over a %d-newline run took %s, want <2s", calls, newlines, elapsed)
+			if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+				t.Fatalf("%d lookahead calls over a %d-newline run took %s, want <%s", calls, newlines, elapsed, parsePerfDeadline())
 			}
 		})
 	}

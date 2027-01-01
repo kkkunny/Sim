@@ -530,8 +530,8 @@ func TestParseProjectRepeatedAmbiguousReferencesUseCachedProbe(t *testing.T) {
 	if diags := reporter.Diagnostics(); len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	if elapsed >= 2*time.Second {
-		t.Fatalf("loading 800 repeated ambiguous references took %s, want <2s", elapsed)
+	if elapsed >= loadPerfDeadline() {
+		t.Fatalf("loading 800 repeated ambiguous references took %s, want <%s", elapsed, loadPerfDeadline())
 	}
 	paths := make(map[string]bool)
 	for _, input := range inputs {

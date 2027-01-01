@@ -37,8 +37,8 @@ func TestParseAlternatingNestedTypeArgsBoundedWork(t *testing.T) {
 			start := time.Now()
 			_, diags := parseSource(source)
 			elapsed := time.Since(start)
-			if elapsed >= 2*time.Second {
-				t.Fatalf("parsing alternating nested type arguments depth %d took %s, want <2s", tc.depth, elapsed)
+			if elapsed >= parsePerfDeadline() {
+				t.Fatalf("parsing alternating nested type arguments depth %d took %s, want <%s", tc.depth, elapsed, parsePerfDeadline())
 			}
 			if tc.wantDiag && len(diags) == 0 {
 				t.Fatalf("expected a diagnostic for malformed nested type arguments")
@@ -63,8 +63,8 @@ func TestParseTypeArgNestingLimitDiagnostic(t *testing.T) {
 	}
 	start := time.Now()
 	_, diags := parseSource(b.String())
-	if elapsed := time.Since(start); elapsed >= 2*time.Second {
-		t.Fatalf("parsing excessive type argument nesting took %s, want <2s", elapsed)
+	if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+		t.Fatalf("parsing excessive type argument nesting took %s, want <%s", elapsed, parsePerfDeadline())
 	}
 	if len(diags) != 1 || diags[0].Code != report.InvalidTypeArguments {
 		t.Fatalf("diagnostics = %+v, want one invalid-type-arguments", diags)

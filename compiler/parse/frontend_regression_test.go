@@ -286,8 +286,8 @@ func TestParseDeepNestedConstTypeArgsIsFast(t *testing.T) {
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
-	if elapsed >= 2*time.Second {
-		t.Fatalf("parsing depth-%d nested const type arguments took %s, want <2s", depth, elapsed)
+	if elapsed >= parsePerfDeadline() {
+		t.Fatalf("parsing depth-%d nested const type arguments took %s, want <%s", depth, elapsed, parsePerfDeadline())
 	}
 }
 

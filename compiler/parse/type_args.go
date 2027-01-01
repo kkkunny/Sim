@@ -35,12 +35,13 @@ type typeArgMemoKey struct {
 }
 
 type typeArgMemoResult struct {
-	args        []ast.TypeExpr
-	cursor      int
-	current     token.Token
-	failed      bool
-	limitFailed bool
-	diags       []report.Diagnostic
+	args           []ast.TypeExpr
+	cursor         int
+	current        token.Token
+	failed         bool
+	limitFailed    bool
+	diags          []report.Diagnostic
+	angleOverrides *angleOverrideNode
 }
 
 // parseTypeArgs 解析 turbofish 或 trait 约束中的 `<TypeArg, ...>` 实参列表。
@@ -69,6 +70,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 			p.current = res.current
 			p.failed = res.failed
 			p.limitFailed = res.limitFailed
+			p.restoreAngleOverrides(res.angleOverrides)
 			for i := range res.diags {
 				d := res.diags[i]
 				p.reporter.Report(&d)
@@ -147,11 +149,12 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 	p.limitFailed = endLimitFailed
 
 	res := typeArgMemoResult{
-		cursor:      endCursor,
-		current:     endCurrent,
-		failed:      endFailed,
-		limitFailed: p.limitFailed,
-		diags:       diags,
+		cursor:         endCursor,
+		current:        endCurrent,
+		failed:         endFailed,
+		limitFailed:    p.limitFailed,
+		diags:          diags,
+		angleOverrides: p.angleOverrides,
 	}
 	if ok {
 		res.args = args
@@ -549,13 +552,17 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 
 func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand typeArgCandidate, diags []report.Diagnostic) (typeArgSearchResult, bool) {
 	p := s.p
+	savedOverrides := p.angleOverrides
 	if !p.consumeTypeArgGt() {
+		p.restoreAngleOverrides(savedOverrides)
 		return typeArgSearchResult{}, false
 	}
 	if !p.typeArgContinuationPlausible() {
+		p.restoreAngleOverrides(savedOverrides)
 		return typeArgSearchResult{}, false
 	}
 	if !p.hasRemainingGtClosers(p.typeArgLists - 1) {
+		p.restoreAngleOverrides(savedOverrides)
 		return typeArgSearchResult{}, false
 	}
 	return typeArgSearchResult{
@@ -789,21 +796,27 @@ func (p *Parser) parseTypeArgExprFrom(primary ast.Expr, inParen bool) ast.Expr {
 // 但 `const 1` / `fn() {}` / `type` 这类可作为比较右操作数的表达式仍视为操作数，
 // 避免把类型别名结尾的 `>` 误当成与后续声明比较。
 func (p *Parser) typeArgCloserFollowedByOperand() bool {
-	idx := p.cursor + 1
-	tok := p.lookaheadToken(idx)
+	return p.closerFollowedByOperandAt(p.cursor, p.current.Kind, p.typeArgBoundContext)
+}
+
+// closerFollowedByOperandAt 是 typeArgCloserFollowedByOperand 的按 token 下标版本，
+// 同时供 parser 标注与扫描期嵌套判定复用，保证两处对运算符/闭合符的判定一致。
+func (p *Parser) closerFollowedByOperandAt(tokIdx int, kind token.Kind, boundContext bool) bool {
+	idx := tokIdx + 1
+	tok := p.rawTokenAt(idx)
 	skippedNewline := false
 	if tok.Kind == token.Newline {
 		skippedNewline = true
 		idx = p.nextNonNewlineIndex(idx)
-		tok = p.lookaheadToken(idx)
+		tok = p.rawTokenAt(idx)
 	}
 	if skippedNewline && startsDeclaration(tok.Kind) {
-		if p.current.Kind != token.Gt || !startsExprComparisonOperand(tok.Kind) ||
+		if (kind != token.Gt && kind != token.Shr) || !startsExprComparisonOperand(tok.Kind) ||
 			p.newlineKeywordStartsDeclaration(idx, tok) {
 			return false
 		}
 	}
-	if p.typeArgBoundContext && (tok.Kind == token.BitAnd || tok.Kind == token.AndAnd) {
+	if boundContext && (tok.Kind == token.BitAnd || tok.Kind == token.AndAnd) {
 		return false
 	}
 	return startsExprComparisonOperand(tok.Kind)
@@ -1262,11 +1275,14 @@ func (p *Parser) parseParenTypeArgTypeFirst() (parsedTypeArg, bool) {
 }
 
 func (p *Parser) consumeTypeArgGt() bool {
+	idx := p.cursor
 	switch p.current.Kind {
 	case token.Gt:
+		p.noteGenericCloser(idx)
 		p.advance()
 		return true
 	case token.Ge:
+		p.noteGenericCloser(idx)
 		tok := p.current
 		p.current = token.Token{
 			Kind: token.Assign,
@@ -1279,6 +1295,7 @@ func (p *Parser) consumeTypeArgGt() bool {
 		}
 		return true
 	case token.Shr:
+		p.noteGenericCloser(idx)
 		tok := p.current
 		p.current = token.Token{
 			Kind: token.Gt,
@@ -1291,6 +1308,7 @@ func (p *Parser) consumeTypeArgGt() bool {
 		}
 		return true
 	case token.ShrAssign:
+		p.noteGenericCloser(idx)
 		tok := p.current
 		p.current = token.Token{
 			Kind: token.Ge,

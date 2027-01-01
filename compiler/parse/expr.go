@@ -82,6 +82,7 @@ func (p *Parser) parseAssignFrom(left ast.Expr) ast.Expr {
 		return left
 	}
 	op := p.current
+	p.noteExpressionOperator(p.cursor)
 	p.advance()
 	right := p.parseExpr()
 	if p.failed {
@@ -262,6 +263,9 @@ func (p *Parser) parseRelFrom(left ast.Expr) ast.Expr {
 			break
 		}
 		op := p.current
+		if op.Kind == token.Gt || op.Kind == token.Ge {
+			p.noteExpressionOperator(p.cursor)
+		}
 		p.advance()
 		if op.Kind == token.Gt {
 			// `>` 不在词法层统一吞掉换行（它也可能是泛型实参结束符），这里按运算符续行；
@@ -296,6 +300,9 @@ func (p *Parser) parseShiftFrom(left ast.Expr) ast.Expr {
 			break
 		}
 		op := p.current
+		if op.Kind == token.Shr {
+			p.noteExpressionOperator(p.cursor)
+		}
 		p.advance()
 		if op.Kind == token.Shr {
 			// `>>` 也可能是两层泛型实参结束符，按移位运算符使用时在此续行；

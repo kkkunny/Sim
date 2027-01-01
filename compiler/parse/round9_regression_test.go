@@ -76,8 +76,8 @@ func TestParseNestingLimitRecoverySuppressesCascades(t *testing.T) {
 			strings.Repeat("{", 600) + strings.Repeat("}", 600) + ")\n}\n"
 		start := time.Now()
 		_, diags := parseSource(source)
-		if elapsed := time.Since(start); elapsed >= 2*time.Second {
-			t.Fatalf("parsing grouped deep block took %s, want <2s", elapsed)
+		if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+			t.Fatalf("parsing grouped deep block took %s, want <%s", elapsed, parsePerfDeadline())
 		}
 		if len(diags) != 1 || diags[0].Code != report.NestingLimit {
 			t.Fatalf("diagnostics = %+v, want one nesting-limit", diags)
@@ -89,8 +89,8 @@ func TestParseNestingLimitRecoverySuppressesCascades(t *testing.T) {
 			"2" + strings.Repeat(" } }", 550) + " }\nfn after() {}\n"
 		start := time.Now()
 		file, diags := parseSource(source)
-		if elapsed := time.Since(start); elapsed >= 2*time.Second {
-			t.Fatalf("parsing deeply nested if branches took %s, want <2s", elapsed)
+		if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+			t.Fatalf("parsing deeply nested if branches took %s, want <%s", elapsed, parsePerfDeadline())
 		}
 		if len(diags) != 1 || diags[0].Code != report.NestingLimit {
 			t.Fatalf("diagnostics = %+v, want one nesting-limit", diags)
@@ -190,8 +190,8 @@ func TestParseLongCommaListsStayIterative(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
 			file, diags := parseSource(tc.source)
-			if elapsed := time.Since(start); elapsed >= 2*time.Second {
-				t.Fatalf("parsing %d-element comma list took %s, want <2s", count, elapsed)
+			if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+				t.Fatalf("parsing %d-element comma list took %s, want <%s", count, elapsed, parsePerfDeadline())
 			}
 			if len(diags) != 0 {
 				t.Fatalf("unexpected diagnostics: %+v", diags)
@@ -222,8 +222,8 @@ func TestParseTypeArgCloserNewlineRunCandidatesBoundedTime(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
 			file, diags := parseSource(tc.source)
-			if elapsed := time.Since(start); elapsed >= 2*time.Second {
-				t.Fatalf("parsing newline run after type-arg closer candidate took %s, want <2s", elapsed)
+			if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+				t.Fatalf("parsing newline run after type-arg closer candidate took %s, want <%s", elapsed, parsePerfDeadline())
 			}
 			if len(diags) != 0 {
 				t.Fatalf("unexpected diagnostics: %+v", diags)

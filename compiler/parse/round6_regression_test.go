@@ -16,8 +16,8 @@ func TestParseDeepMalformedParenTypeArgsIsFast(t *testing.T) {
 	start := time.Now()
 	_, diags := parseSource(source)
 	elapsed := time.Since(start)
-	if elapsed >= 2*time.Second {
-		t.Fatalf("parsing malformed %d-deep parenthesized type args took %s, want <2s", depth, elapsed)
+	if elapsed >= parsePerfDeadline() {
+		t.Fatalf("parsing malformed %d-deep parenthesized type args took %s, want <%s", depth, elapsed, parsePerfDeadline())
 	}
 	if len(diags) == 0 {
 		t.Fatal("expected diagnostics for malformed parenthesized type argument")
