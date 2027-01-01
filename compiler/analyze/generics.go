@@ -22,12 +22,14 @@ type genericFn struct {
 	params []*ast.TypeParam
 	where  []*ast.Constraint
 	attrs  declAttrInfo
+	active []string
 }
 
 // genericTypeActive 记录正在展开的泛型类型实例，用于区分合法递归与发散变换。
 type genericTypeActive struct {
-	key  string
-	args []types.Type
+	key           string
+	args          []types.Type
+	resolvingBody bool
 }
 
 // genericType 是泛型类型（struct/enum/别名/新类型）模板。
@@ -411,10 +413,19 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 	if trait == nil || t == nil {
 		return false
 	}
-	if a.inGenericCopyValidation {
-		if n, ok := t.(*types.Nominal); ok && n != nil && n.PackagePath == copyProbePackagePath {
-			return true
+	if a.genericImplStore != nil && a.genericImplStore.probeMode {
+		return a.typeImplementsTraitProbe(trait, t)
+	}
+	if n, ok := t.(*types.Nominal); ok && n != nil && n.PackagePath == copyProbePackagePath {
+		if isCopyTrait(trait.Key()) {
+			return a.typeCtx.IsCopy(t)
 		}
+		if a.genericImplStore != nil {
+			if traits := a.genericImplStore.copyProbeTraits[types.Key(n)]; traits != nil {
+				return traits[trait.Key()]
+			}
+		}
+		return false
 	}
 	a.ensurePendingImplsProcessed(a.pkg)
 	if isCopyTrait(trait.Key()) {
@@ -567,6 +578,24 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 	if existing := owner.genericFnInstances[tmpl][key]; existing != nil {
 		return existing
 	}
+	for _, active := range tmpl.active {
+		if active == key {
+			owner.reporter.Report(report.NewError(
+				pos, report.RecursiveType,
+				"generic function `%s` is recursively instantiated with the same type arguments", tmpl.name,
+			).WithHelp("remove the recursive bound or change the type arguments"))
+			return nil
+		}
+	}
+	if len(tmpl.active) >= maxGenericRecursiveInstantiations {
+		owner.reporter.Report(report.NewError(
+			pos, report.RecursiveType,
+			"generic function `%s` exceeds the instantiation recursion limit", tmpl.name,
+		).WithHelp("reduce the recursive generic instantiation depth"))
+		return nil
+	}
+	tmpl.active = append(tmpl.active, key)
+	defer func() { tmpl.active = tmpl.active[:len(tmpl.active)-1] }()
 
 	subst := make(map[string]types.Type, len(tmpl.params))
 	for i, param := range tmpl.params {
@@ -709,11 +738,25 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 	if owner.genericTypeInstances[tmpl] == nil {
 		owner.genericTypeInstances[tmpl] = make(map[string]types.Type)
 	}
+	decl := tmpl.decl
 	if existing := owner.genericTypeInstances[tmpl][key]; existing != nil {
-		return existing
+		resolvingBody := false
+		for _, active := range tmpl.active {
+			if active.key == key && active.resolvingBody {
+				resolvingBody = true
+				break
+			}
+		}
+		if !resolvingBody || owner.indirectDepth > 0 {
+			return existing
+		}
+		owner.reporter.Report(report.NewError(
+			pos, report.RecursiveType,
+			"type `%s` is defined recursively", tmpl.name,
+		).WithHelp("remove the recursive reference or keep the same type arguments; recursive generic expansion has infinite size"))
+		return nil
 	}
 
-	decl := tmpl.decl
 	subst := make(map[string]types.Type, len(tmpl.params))
 	for i, param := range tmpl.params {
 		subst[param.Name.Text] = args[i]
@@ -722,13 +765,11 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 	if checker == nil {
 		checker = owner
 	}
-	if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, nil, subst, pos, true); !ok {
-		return nil
-	}
 
-	// 递归展开按模板跟踪活动实例：相同实参可通过函数类型间接递归；
-	// 变换实参的递归只有在确实增长（如 Loop<T> = Loop<Option<T>>）时拒绝，
-	// 让 List<T> 引用 List<i32> 这类有限递归与声明顺序无关。
+	// 递归展开按模板跟踪活动实例：在解析参数约束前先安装活动标记，
+	// 避免约束中的同名递归引用无限展开；变换实参的递归只有在确实增长
+	// （如 Loop<T> = Loop<Option<T>>）时拒绝，让 List<T> 引用 List<i32>
+	// 这类有限递归与声明顺序无关。
 	for _, active := range tmpl.active {
 		if active.key == key {
 			if owner.indirectDepth > 0 && decl.Assign.Kind != token.Assign {
@@ -764,43 +805,70 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		if _, isFn := decl.Underlying.(*ast.FunctionType); isFn {
 			placeholder := owner.typeCtx.NewFunctionPlaceholder()
 			owner.genericTypeInstances[tmpl][key] = placeholder
+			success := false
+			defer func() {
+				if !success {
+					delete(owner.genericTypeInstances[tmpl], key)
+				}
+			}()
+			if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, nil, subst, pos, true); !ok {
+				return nil
+			}
+			tmpl.active[len(tmpl.active)-1].resolvingBody = true
 			env := owner.enterInstantiation(requester)
 			owner.typeSubst = subst
 			resolved := owner.resolveTypeExprAt(decl.Underlying, typePosForbidden)
 			if resolved == nil {
-				delete(owner.genericTypeInstances[tmpl], key)
 				env.restore()
 				return nil
 			}
 			fnType, ok := resolved.(*types.Function)
 			if !ok {
-				delete(owner.genericTypeInstances[tmpl], key)
 				env.restore()
 				return nil
 			}
 			owner.typeCtx.FillFunctionPlaceholder(placeholder, fnType.Params, fnType.Result)
 			env.restore()
+			success = true
 			return placeholder
 		}
-	}
-
-	env := owner.enterInstantiation(requester)
-	defer env.restore()
-	owner.typeSubst = subst
-
-	if decl.Assign.Kind == token.Assign {
+		env := owner.enterInstantiation(requester)
+		defer env.restore()
+		owner.typeSubst = subst
 		resolved := owner.resolveTypeExprAt(decl.Underlying, typePosForbidden)
-		if resolved != nil {
-			owner.genericTypeInstances[tmpl][key] = resolved
+		if resolved == nil {
+			return nil
+		}
+		owner.genericTypeInstances[tmpl][key] = resolved
+		if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, nil, subst, pos, true); !ok {
+			delete(owner.genericTypeInstances[tmpl], key)
+			return nil
 		}
 		return resolved
 	}
+
+	// 名义泛型类型先发布只含身份与实参的占位符，使同名递归约束引用
+	// 返回同一个占位名义类型，而不是再次进入实例化流程。
 	nominal := owner.typeCtx.GenericNominal(types.NominalKey{PackagePath: owner.packagePath, Name: tmpl.name}, args)
+	owner.genericTypeInstances[tmpl][key] = nominal
+	success := false
+	defer func() {
+		if !success {
+			delete(owner.genericTypeInstances[tmpl], key)
+		}
+	}()
+	if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, nil, subst, pos, true); !ok {
+		return nil
+	}
 	if nominal.Underlying != nil {
-		owner.genericTypeInstances[tmpl][key] = nominal
 		checker.applyGenericMarkerImpls(nominal, pos)
+		success = true
 		return nominal
 	}
+	tmpl.active[len(tmpl.active)-1].resolvingBody = true
+	env := owner.enterInstantiation(requester)
+	defer env.restore()
+	owner.typeSubst = subst
 	var underlying types.Type
 	switch {
 	case decl.Struct != nil:
@@ -844,6 +912,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 	owner.typeCtx.SetNominalInfo(nominal, info)
 	owner.genericTypeInstances[tmpl][key] = nominal
 	checker.applyGenericMarkerImpls(nominal, pos)
+	success = true
 	return nominal
 }
 
@@ -1606,10 +1675,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	if checker == nil {
 		checker = owner
 	}
-	okBounds, bound := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true)
-	if !okBounds {
-		return nil
-	}
 	for _, active := range tmpl.active {
 		if active.key == key {
 			return nil
@@ -1634,6 +1699,8 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	tmpl.active = append(tmpl.active, genericTraitActive{key: key, args: append([]types.Type(nil), args...)})
 	defer func() { tmpl.active = tmpl.active[:len(tmpl.active)-1] }()
 
+	// 先发布缓存占位，使同名递归约束解析到当前正在实例化的 trait，
+	// 再做约束检查，避免 self-referential bound 无限递归。
 	trait := &hir.Trait{
 		Name:        tmpl.name,
 		NamePos:     tmpl.decl.Name.Pos,
@@ -1644,6 +1711,16 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		GenericArgs: append([]types.Type(nil), args...),
 	}
 	owner.genericTraitInstances[tmpl][key] = trait
+	success := false
+	defer func() {
+		if !success {
+			delete(owner.genericTraitInstances[tmpl], key)
+		}
+	}()
+	okBounds, bound := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true)
+	if !okBounds {
+		return nil
+	}
 	owner.symbols.AddTrait(trait)
 
 	env := owner.enterInstantiation(requester)
@@ -1731,6 +1808,7 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
 		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
 	}
+	success = true
 	return trait
 }
 
@@ -1763,6 +1841,7 @@ type genericMethod struct {
 	receiver    hir.ReceiverKind
 	baseSubst   map[string]types.Type
 	defaultBody bool
+	active      []string
 }
 
 func receiverKindFromAST(decl *ast.FnDecl) hir.ReceiverKind {
@@ -1987,6 +2066,24 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	if existing := owner.genericMethodInstances[gm][key]; existing != nil {
 		return existing
 	}
+	for _, active := range gm.active {
+		if active == key {
+			owner.reporter.Report(report.NewError(
+				pos, report.RecursiveType,
+				"generic method `%s` is recursively instantiated with the same type arguments", gm.name,
+			).WithHelp("remove the recursive bound or change the type arguments"))
+			return nil
+		}
+	}
+	if len(gm.active) >= maxGenericRecursiveInstantiations {
+		owner.reporter.Report(report.NewError(
+			pos, report.RecursiveType,
+			"generic method `%s` exceeds the instantiation recursion limit", gm.name,
+		).WithHelp("reduce the recursive generic instantiation depth"))
+		return nil
+	}
+	gm.active = append(gm.active, key)
+	defer func() { gm.active = gm.active[:len(gm.active)-1] }()
 	subst := copyTypeSubst(gm.baseSubst)
 	for i, p := range gm.decl.TypeParams {
 		subst[p.Name.Text] = args[i]

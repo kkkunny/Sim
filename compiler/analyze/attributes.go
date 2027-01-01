@@ -103,14 +103,26 @@ func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo 
 			targetOK := false
 			switch d := decl.(type) {
 			case *ast.FnDecl:
-				targetOK = d.Body == nil
+				if len(d.TypeParams) > 0 {
+					a.reportAttrTarget(attr, "`@import` cannot be used on a generic function")
+				} else if d.Body == nil {
+					targetOK = true
+				} else {
+					a.reportAttrTarget(attr, "`@import` can only be used on a top-level function without a body or an immutable top-level `let` without an initializer")
+				}
 			case *ast.LetDecl:
 				targetOK = d.Value == nil && !d.Mut
-			}
-			if !targetOK {
+				if !targetOK {
+					a.reportAttrTarget(attr, "`@import` can only be used on a top-level function without a body or an immutable top-level `let` without an initializer")
+				}
+			default:
 				a.reportAttrTarget(attr, "`@import` can only be used on a top-level function without a body or an immutable top-level `let` without an initializer")
 			}
-			info.importValid = argOK && targetOK
+			symbolOK := true
+			if argOK && targetOK {
+				symbolOK = a.validateABIAttrSymbol(attr, false)
+			}
+			info.importValid = argOK && targetOK && symbolOK
 		case "export":
 			info.exportPresent = true
 			argOK := true
@@ -122,11 +134,21 @@ func (a *Analyzer) validateAttrs(attrs []*ast.Attr, decl ast.Decl) declAttrInfo 
 				info.exportSymbol = attr.Arg.Text
 			}
 			declFn, ok := decl.(*ast.FnDecl)
-			targetOK := ok && declFn.Body != nil
-			if !targetOK {
+			targetOK := false
+			if !ok {
 				a.reportAttrTarget(attr, "`@export` can only be used on a top-level function with a body")
+			} else if len(declFn.TypeParams) > 0 {
+				a.reportAttrTarget(attr, "`@export` cannot be used on a generic function")
+			} else if declFn.Body == nil {
+				a.reportAttrTarget(attr, "`@export` can only be used on a top-level function with a body")
+			} else {
+				targetOK = true
 			}
-			info.exportValid = argOK && targetOK
+			symbolOK := true
+			if argOK && targetOK {
+				symbolOK = a.validateABIAttrSymbol(attr, true)
+			}
+			info.exportValid = argOK && targetOK && symbolOK
 		default:
 			pos := attr.Name.Pos
 			if attr.Name.Text == "" {

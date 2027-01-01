@@ -1,0 +1,18 @@
+// 测试内容：边界：重复出现的内部元组/数组 Copy 类型不会误判为递归环，可多次复制使用
+// 期望：编译并运行成功
+//@ run
+fn main() {
+    let pair: (i32, i32) = (1, 2)
+    let t: ((i32, i32), (i32, i32)) = (pair, pair)
+    let a = t
+    let b = t
+    let arr: [2](i32, i32) = [pair, pair]
+    let x = arr
+    let y = arr
+    if a[0][0] != 1 || b[1][1] != 2 || x[0][0] != 1 || y[1][1] != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

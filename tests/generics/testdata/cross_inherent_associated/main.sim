@@ -1,0 +1,13 @@
+use lib as lib
+
+fn main() {
+    let p: lib::Point = lib::Point::make(3)
+    let b: lib::Box::<i32> = lib::Box::<i32>::make(4)
+    let q: lib::Point = lib::Maker::make(5)
+    if p.x != 3 || b.value != 4 || q.x != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

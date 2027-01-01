@@ -213,13 +213,18 @@ func (a *Analyzer) resolveSelfAssociatedType(t *ast.TypePath) types.Type {
 		if typ, ok := a.currentImpl.AssocTypes[name]; ok {
 			return typ
 		}
+		if a.currentTrait == nil {
+			a.reporter.Report(report.NewError(
+				t.Position(), report.InvalidSelfContext,
+				"inherent impl has no associated type `%s`", name,
+			).WithHelp("`Self::%s` is only allowed in trait implementations; use a concrete type name or declare the item in a trait impl", name))
+			return nil
+		}
 		// 临时校验 impl 可能尚未包含缺失的关联类型；此时回退到 trait 声明投影，
 		// 由 missing-trait-item 报告缺失，而不是在 trait 声明或方法签名处级联报错。
-		if a.currentTrait != nil {
-			for _, assoc := range a.currentTrait.AssocTypes {
-				if assoc.Name == name {
-					return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
-				}
+		for _, assoc := range a.currentTrait.AssocTypes {
+			if assoc.Name == name {
+				return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
 			}
 		}
 		a.reporter.Report(report.NewError(
@@ -245,6 +250,13 @@ func (a *Analyzer) resolveSelfAssociatedType(t *ast.TypePath) types.Type {
 			t.Position(), report.UnknownAssociatedItem,
 			"trait `%s` has no associated type `%s`", a.currentTrait.Name, name,
 		).WithHelp("declare `type %s` in the trait", name))
+		return nil
+	}
+	if a.implSelf != nil {
+		a.reporter.Report(report.NewError(
+			t.Position(), report.InvalidSelfContext,
+			"inherent impl has no associated type `%s`", name,
+		).WithHelp("`Self::%s` is only allowed in trait implementations; use a concrete type name or declare the item in a trait impl", name))
 		return nil
 	}
 	a.reporter.Report(report.NewError(
@@ -446,6 +458,14 @@ func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 			expr.Position(), report.InvalidArrayLength,
 			"array length must not be negative",
 		).WithHelp("use a non-negative integer for the array length"))
+		return 0, false
+	}
+	maxLength := uint64(^uint(0) >> 1)
+	if value.Int > maxLength {
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.InvalidArrayLength,
+			"array length %d exceeds the maximum supported length %d", value.Int, maxLength,
+		).WithHelp("use an array length that fits in the target platform's signed word size"))
 		return 0, false
 	}
 	return value.Int, true

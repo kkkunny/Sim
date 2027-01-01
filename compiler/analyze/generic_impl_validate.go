@@ -428,7 +428,7 @@ func (a *Analyzer) genericImplAssocBounds(gi *genericImpl) map[string][]hir.Trai
 			if ref == nil {
 				continue
 			}
-			if trait := owner.resolveTraitRef(ref); trait != nil {
+			if trait := a.resolveTraitRefLightweight(owner, ref, subst); trait != nil {
 				bounds = append(bounds, trait.Key())
 			}
 		}
@@ -607,7 +607,60 @@ func (a *Analyzer) findGenericTypeTemplateForCopyTarget(gi *genericImpl, n *type
 	return a.findGenericTypeTemplateForNominal(gi.owner, n)
 }
 
+func typeContainsProxyPattern(t types.Type, proxies map[string]types.Type, visiting map[types.Type]bool) bool {
+	if t == nil {
+		return false
+	}
+	if n, ok := isPatternVar(t); ok {
+		_, exists := proxies[n.Name]
+		return exists
+	}
+	if visiting[t] {
+		return false
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
+	switch t := t.(type) {
+	case *types.Nominal:
+		for _, arg := range t.TypeArgs {
+			if typeContainsProxyPattern(arg, proxies, visiting) {
+				return true
+			}
+		}
+	case *types.Tuple:
+		for _, elem := range t.Elems {
+			if typeContainsProxyPattern(elem, proxies, visiting) {
+				return true
+			}
+		}
+	case *types.Array:
+		return typeContainsProxyPattern(t.Elem, proxies, visiting)
+	case *types.ArrayPattern:
+		return typeContainsProxyPattern(t.Elem, proxies, visiting)
+	case *types.Ref:
+		return typeContainsProxyPattern(t.Elem, proxies, visiting)
+	case *types.Function:
+		for _, param := range t.Params {
+			if typeContainsProxyPattern(param, proxies, visiting) {
+				return true
+			}
+		}
+		return typeContainsProxyPattern(t.Result, proxies, visiting)
+	}
+	return false
+}
+
 func substituteCopyPatternProxies(ctx *types.Context, t types.Type, proxies map[string]types.Type) types.Type {
+	if t == nil || len(proxies) == 0 {
+		return t
+	}
+	if !typeContainsProxyPattern(t, proxies, make(map[types.Type]bool)) {
+		return t
+	}
+	return substituteCopyPatternProxiesVisited(ctx, t, proxies, make(map[types.Type]types.Type))
+}
+
+func substituteCopyPatternProxiesVisited(ctx *types.Context, t types.Type, proxies map[string]types.Type, memo map[types.Type]types.Type) types.Type {
 	if t == nil {
 		return nil
 	}
@@ -617,15 +670,19 @@ func substituteCopyPatternProxies(ctx *types.Context, t types.Type, proxies map[
 		}
 		return t
 	}
+	if existing, ok := memo[t]; ok {
+		return existing
+	}
 	switch t := t.(type) {
 	case *types.Nominal:
 		if len(t.TypeArgs) == 0 {
 			return t
 		}
+		memo[t] = t
 		args := make([]types.Type, len(t.TypeArgs))
 		changed := false
 		for i, arg := range t.TypeArgs {
-			args[i] = substituteCopyPatternProxies(ctx, arg, proxies)
+			args[i] = substituteCopyPatternProxiesVisited(ctx, arg, proxies, memo)
 			if args[i] != arg {
 				changed = true
 			}
@@ -633,17 +690,23 @@ func substituteCopyPatternProxies(ctx *types.Context, t types.Type, proxies map[
 		if !changed {
 			return t
 		}
+		var result types.Type
 		if t.PackagePath == prelude.PackagePath && prelude.IsGenericName(t.Name) {
 			if n, ok := prelude.Instantiate(ctx, t.Name, args); ok {
-				return n
+				result = n
 			}
 		}
-		return ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
+		if result == nil {
+			result = ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
+		}
+		memo[t] = result
+		return result
 	case *types.Tuple:
+		memo[t] = t
 		elems := make([]types.Type, len(t.Elems))
 		changed := false
 		for i, elem := range t.Elems {
-			elems[i] = substituteCopyPatternProxies(ctx, elem, proxies)
+			elems[i] = substituteCopyPatternProxiesVisited(ctx, elem, proxies, memo)
 			if elems[i] != elem {
 				changed = true
 			}
@@ -651,42 +714,50 @@ func substituteCopyPatternProxies(ctx *types.Context, t types.Type, proxies map[
 		if !changed {
 			return t
 		}
-		return ctx.Tuple(elems)
+		result := ctx.Tuple(elems)
+		memo[t] = result
+		return result
 	case *types.Array:
-		elem := substituteCopyPatternProxies(ctx, t.Elem, proxies)
+		memo[t] = t
+		elem := substituteCopyPatternProxiesVisited(ctx, t.Elem, proxies, memo)
 		if elem == t.Elem {
 			return t
 		}
-		return ctx.Array(t.Length, elem)
+		result := ctx.Array(t.Length, elem)
+		memo[t] = result
+		return result
 	case *types.ArrayPattern:
-		elem := substituteCopyPatternProxies(ctx, t.Elem, proxies)
+		memo[t] = t
+		elem := substituteCopyPatternProxiesVisited(ctx, t.Elem, proxies, memo)
 		if elem == t.Elem {
 			return t
 		}
-		return ctx.ArrayPattern(t.LengthParam, t.LengthType, elem)
+		result := ctx.ArrayPattern(t.LengthParam, t.LengthType, elem)
+		memo[t] = result
+		return result
 	case *types.Ref:
-		elem := substituteCopyPatternProxies(ctx, t.Elem, proxies)
+		memo[t] = t
+		elem := substituteCopyPatternProxiesVisited(ctx, t.Elem, proxies, memo)
 		if elem == t.Elem {
 			return t
 		}
-		return ctx.Ref(elem, t.Mutable)
+		result := ctx.Ref(elem, t.Mutable)
+		memo[t] = result
+		return result
 	case *types.Function:
-		params := make([]types.Type, len(t.Params))
-		changed := false
-		for i, param := range t.Params {
-			params[i] = substituteCopyPatternProxies(ctx, param, proxies)
-			if params[i] != param {
-				changed = true
-			}
-		}
-		result := substituteCopyPatternProxies(ctx, t.Result, proxies)
-		if result != t.Result {
-			changed = true
-		}
-		if !changed {
+		if !typeContainsProxyPattern(t, proxies, make(map[types.Type]bool)) {
+			memo[t] = t
 			return t
 		}
-		return ctx.Function(params, result)
+		placeholder := ctx.NewFunctionPlaceholder()
+		memo[t] = placeholder
+		params := make([]types.Type, len(t.Params))
+		for i, param := range t.Params {
+			params[i] = substituteCopyPatternProxiesVisited(ctx, param, proxies, memo)
+		}
+		result := substituteCopyPatternProxiesVisited(ctx, t.Result, proxies, memo)
+		ctx.FillFunctionPlaceholder(placeholder, params, result)
+		return placeholder
 	default:
 		return t
 	}
@@ -776,18 +847,51 @@ func (a *Analyzer) clearGenericCopyMarkers(gi *genericImpl, targetNom *types.Nom
 // checkGenericCopyImpls 在模板登记先于类型解析的阶段结束后，对未实例化的泛型
 // Copy impl 做结构化校验：字段/负载/底层必须为 Copy，类型参数只有带 Copy 约束
 // 才能出现在存储位置。无效声明一律报 not-copy，不再在实例化时静默忽略。
+func (a *Analyzer) validateGenericCopyImplQuiet(gi *genericImpl) bool {
+	saved := a.reporter
+	a.reporter = report.NewReporter()
+	defer func() { a.reporter = saved }()
+	return a.validateGenericCopyImpl(gi)
+}
+
 func (a *Analyzer) checkGenericCopyImpls() {
 	if a.genericImplStore == nil {
 		return
 	}
 	a.premarkConcreteCopyImpls()
+	var pending []*genericImpl
 	for _, gi := range a.genericImplStore.impls {
 		if gi == nil || gi.inherent || gi.owner != a || gi.trait == nil || !isCopyTrait(gi.trait.Key()) {
 			continue
 		}
+		gi.copyRejected = false
+		gi.copyAccepted = false
+		pending = append(pending, gi)
+	}
+	// 先按依赖顺序做静默不动点求解：只接受字段/负载/底层全部可证明为 Copy
+	// 的泛型 Copy impl，且只有已接受的 impl 才会在探针实例化时设置 marker，
+	// 从而消除声明顺序差异并避免信任尚未校验的 Copy 实现。
+	progress := true
+	for progress {
+		progress = false
+		for _, gi := range pending {
+			if gi.copyAccepted {
+				continue
+			}
+			if a.validateGenericCopyImplQuiet(gi) {
+				gi.copyAccepted = true
+				progress = true
+				a.refreshGenericTypeMarkers()
+			}
+		}
+	}
+	for _, gi := range pending {
+		if gi.copyAccepted {
+			continue
+		}
+		gi.copyRejected = true
 		targetNom, _ := gi.target.(*types.Nominal)
 		if !a.validateGenericCopyImpl(gi) {
-			gi.copyRejected = true
 			a.clearGenericCopyMarkers(gi, targetNom)
 		}
 	}
@@ -836,6 +940,7 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 			proxies[patternVarName] = proxy
 		}
 	}
+	a.registerCopyProbeDeclaredTraits(gi, tmpl, targetNom, proxies)
 
 	var inspecting *types.Nominal
 	if tmpl != nil {
@@ -910,4 +1015,126 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 		}
 	}
 	return valid
+}
+
+func (a *Analyzer) resolveTraitRefQuietForCopy(owner *Analyzer, ref *ast.TraitRef, subst map[string]types.Type) *hir.Trait {
+	if owner == nil || ref == nil {
+		return nil
+	}
+	savedSubst := owner.typeSubst
+	savedReporter := owner.reporter
+	owner.typeSubst = subst
+	owner.reporter = report.NewReporter()
+	trait := owner.resolveTraitRef(ref)
+	owner.typeSubst = savedSubst
+	owner.reporter = savedReporter
+	return trait
+}
+
+// registerCopyProbeDeclaredTraits 记录每个 Copy 探针在 impl/目标类型声明中明确
+// 声明的 trait 约束（含父 trait 传递），使泛型 Copy 校验中的 trait 检查只信任
+// 探针的 Copy 标记与已声明约束，而不是无条件放行任意 trait。
+func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *genericType, targetNom *types.Nominal, proxies map[string]types.Type) {
+	if a.genericImplStore == nil || gi == nil || targetNom == nil {
+		return
+	}
+	if a.genericImplStore.copyProbeTraits == nil {
+		a.genericImplStore.copyProbeTraits = make(map[string]map[hir.TraitKey]bool)
+	}
+	owner := gi.owner
+	if owner == nil {
+		owner = a
+	}
+	for _, p := range gi.params {
+		if p == nil || p.IsConst {
+			continue
+		}
+		pv, ok := gi.subst[p.Name.Text]
+		if !ok {
+			continue
+		}
+		pn, ok := isPatternVar(pv)
+		if !ok {
+			continue
+		}
+		proxy, ok := proxies[pn.Name]
+		if !ok {
+			continue
+		}
+		proxyNom, ok := proxy.(*types.Nominal)
+		if !ok || proxyNom == nil {
+			continue
+		}
+		declared := make(map[hir.TraitKey]bool)
+		var addTrait func(*hir.Trait, map[hir.TraitKey]bool)
+		addTrait = func(trait *hir.Trait, seen map[hir.TraitKey]bool) {
+			if trait == nil {
+				return
+			}
+			trait = substituteTraitPatternProxies(a.typeCtx, trait, proxies)
+			key := trait.Key()
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			declared[key] = true
+			for _, parentKey := range trait.Supertraits {
+				if parent := a.traitByKeyForCopyProbe(parentKey); parent != nil {
+					addTrait(parent, seen)
+				}
+			}
+		}
+		refs := append([]*ast.TraitRef(nil), p.Bounds...)
+		for _, constraint := range gi.where {
+			if constraint == nil || !typeExprIsNamedParam(constraint.Type, p.Name.Text) {
+				continue
+			}
+			refs = append(refs, constraint.Bounds...)
+		}
+		for _, ref := range refs {
+			if ref == nil {
+				continue
+			}
+			if trait := a.resolveTraitRefQuietForCopy(owner, ref, gi.subst); trait != nil {
+				addTrait(trait, make(map[hir.TraitKey]bool))
+			}
+		}
+		if tmpl == nil || tmpl.owner == nil || len(targetNom.TypeArgs) == 0 {
+			continue
+		}
+		subst := make(map[string]types.Type, len(tmpl.params))
+		for j, tp := range tmpl.params {
+			if tp != nil && j < len(targetNom.TypeArgs) {
+				subst[tp.Name.Text] = targetNom.TypeArgs[j]
+			}
+		}
+		for j, arg := range targetNom.TypeArgs {
+			if j >= len(tmpl.params) || tmpl.params[j] == nil {
+				continue
+			}
+			argPV, ok := isPatternVar(arg)
+			if !ok || argPV.Name != pn.Name {
+				continue
+			}
+			for _, ref := range tmpl.params[j].Bounds {
+				if ref == nil {
+					continue
+				}
+				if trait := a.resolveTraitRefQuietForCopy(tmpl.owner, ref, subst); trait != nil {
+					addTrait(trait, make(map[hir.TraitKey]bool))
+				}
+			}
+		}
+		a.genericImplStore.copyProbeTraits[types.Key(proxyNom)] = declared
+	}
+}
+
+func (a *Analyzer) traitByKeyForCopyProbe(key hir.TraitKey) *hir.Trait {
+	if trait := a.traitByKey(key); trait != nil {
+		return trait
+	}
+	if a.genericImplStore != nil {
+		return a.genericImplStore.probeTraits[key]
+	}
+	return nil
 }

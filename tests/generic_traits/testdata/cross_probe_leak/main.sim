@@ -1,0 +1,11 @@
+use lib as lib
+
+trait Foo<T> {
+    type A: lib::Has::<Option::<T>>;
+}
+
+impl<T> Foo::<T> for lib::Marker {
+    type A = lib::Marker
+}
+
+fn main() {}

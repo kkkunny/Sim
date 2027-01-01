@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"math"
+	"math/big"
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/token"
@@ -49,6 +50,36 @@ func floatLiteralValue(tok token.Token, target types.Float) (float64, bool) {
 		return float64(tok.Lit.Float32), !tok.Lit.Float32Overflow
 	}
 	return tok.Lit.Float64, !tok.Lit.Float64Overflow
+}
+
+// integerToFloatLiteral 将整数字面量精确转换为目标浮点值；只有目标浮点类型能
+// 无损表示该整数时才成功。
+func integerToFloatLiteral(value uint64, negative bool, target types.Float) (float64, bool) {
+	var f float64
+	if target.Bits == 32 {
+		f32 := float32(value)
+		if math.IsInf(float64(f32), 0) {
+			return 0, false
+		}
+		f = float64(f32)
+	} else {
+		f = float64(value)
+		if math.IsInf(f, 0) {
+			return 0, false
+		}
+	}
+	if negative {
+		f = -f
+	}
+	exact := new(big.Rat).SetInt(new(big.Int).SetUint64(value))
+	if negative {
+		exact.Neg(exact)
+	}
+	got := new(big.Rat).SetFloat64(f)
+	if got == nil || got.Cmp(exact) != 0 {
+		return 0, false
+	}
+	return f, true
 }
 
 func intValueFits(value uint64, target types.Int) bool {

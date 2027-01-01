@@ -5,16 +5,24 @@ import (
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
+type cSymbolDecl struct {
+	pos reader.Position
+}
+
 // typeMetaStore 保存程序级类型源码位置元数据，供所有包的 Analyzer 共享。
 type typeMetaStore struct {
 	structFieldPos map[*types.Struct][]reader.Position
 	enumVariantPos map[*types.Enum][]reader.Position
+	exportedC      map[string]cSymbolDecl
+	importedC      map[string]cSymbolDecl
 }
 
 func newTypeMetaStore() *typeMetaStore {
 	return &typeMetaStore{
 		structFieldPos: make(map[*types.Struct][]reader.Position),
 		enumVariantPos: make(map[*types.Enum][]reader.Position),
+		exportedC:      make(map[string]cSymbolDecl),
+		importedC:      make(map[string]cSymbolDecl),
 	}
 }
 

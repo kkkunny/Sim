@@ -1,0 +1,24 @@
+// 测试内容：泛型 impl 的关联类型约束探针不会实例化真实泛型 impl 或泄漏隐藏函数
+// 期望：编译并运行成功
+//@ run
+trait Has<T> {
+    fn f(self: &Self, x: T) -> T;
+}
+
+type Marker struct {}
+
+impl<T> Has::<Option::<T>> for Marker {
+    fn f(self: &Self, x: Option::<T>) -> Option::<T> {
+        return x
+    }
+}
+
+trait Foo<T> {
+    type A: Has::<Option::<T>>;
+}
+
+impl<T> Foo::<T> for Marker {
+    type A = Marker
+}
+
+fn main() {}

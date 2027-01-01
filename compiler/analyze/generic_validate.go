@@ -709,10 +709,15 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 				continue
 			}
 			seen[nameTok.Text] = true
+			mark := a.reporter.Mark()
 			if len(fn.Decl.TypeParams) > 0 {
 				a.validateGenericFnDeclShape(fn.Decl, combineTypeParams(gi.params, fn.Decl.TypeParams), true)
 			} else {
 				a.validateGenericFnDeclShape(fn.Decl, gi.params, true)
+			}
+			if !mark.Changed() {
+				dummies := dummyMethodTypeArgs(a.typeCtx, len(fn.Decl.TypeParams))
+				a.resolveGenericImplFnSignature(gi, fn.Decl, nil, nil, dummies)
 			}
 		}
 		return

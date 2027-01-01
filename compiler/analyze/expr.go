@@ -24,13 +24,21 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 	switch e := expr.(type) {
 	case *ast.IntegerLit:
 		if floatType, ok := expectedType.(types.Float); ok {
+			var value float64
 			if e.Value.Lit.IntOverflow {
 				a.reporter.Report(report.NewError(
 					e.Value.Pos, report.IntegerLiteralOutOfRange,
 					"integer literal `%s` does not fit in `%s`", e.Value.Text, floatType,
 				).WithHelp("choose a wider target type or adjust the literal value"))
+			} else if exact, ok := integerToFloatLiteral(e.Value.Lit.Int, false, floatType); !ok {
+				a.reporter.Report(report.NewError(
+					e.Value.Pos, report.IntegerLiteralOutOfRange,
+					"integer literal `%s` cannot be represented exactly in `%s`", e.Value.Text, floatType,
+				).WithHelp("choose a wider or lower-precision target type, or write an explicit floating-point literal"))
+			} else {
+				value = exact
 			}
-			result = &hir.FloatLit{Pos: e.Position(), Type: floatType, Value: float64(e.Value.Lit.Int)}
+			result = &hir.FloatLit{Pos: e.Position(), Type: floatType, Value: value}
 			actual = floatType
 			break
 		}
@@ -284,11 +292,63 @@ func (a *Analyzer) analyzeExprWith(expr ast.Expr, expected expectation) (hir.Exp
 		if coerced, ok := a.coerceImplicitRef(expr.Position(), result, actual, expectedType); ok {
 			result = coerced
 			actual = expectedType
+		} else if coerced, coercedType, ok := a.coerceImplicitEnumSum(expr, result, actual, expectedType); ok {
+			result = coerced
+			actual = coercedType
 		} else {
 			a.reportTypeMismatch(expr.Position(), expected, actual)
 		}
 	}
 	return result, actual
+}
+
+// coerceImplicitEnumSum 落实 D16 的和类型注入：期望类型为 enum 且恰有一个
+// 负载类型等于表达式类型（或唯一负载可适配字面量）时，自动包装为对应变体。
+func (a *Analyzer) coerceImplicitEnumSum(expr ast.Expr, value hir.Expr, actual, expected types.Type) (hir.Expr, types.Type, bool) {
+	if expr == nil || value == nil || actual == nil || expected == nil {
+		return nil, nil, false
+	}
+	_, en, ok := types.AsEnum(expected)
+	if !ok || en == nil {
+		return nil, nil, false
+	}
+	payloadCount := 0
+	singleIdx := -1
+	matchCount := 0
+	matchIdx := -1
+	for i, variant := range en.Variants {
+		if variant.Type == nil {
+			continue
+		}
+		payloadCount++
+		singleIdx = i
+		if types.Equal(variant.Type, actual) {
+			matchCount++
+			matchIdx = i
+		}
+	}
+	if matchCount == 1 {
+		if a.isRestrictedExpr(value) {
+			a.reportRestrictedEscape(expr.Position(), "be stored in an enum payload")
+		}
+		return &hir.EnumLit{Pos: expr.Position(), Type: expected, VariantIndex: matchIdx, Payload: value}, expected, true
+	}
+	if matchCount > 1 || payloadCount != 1 || !isAdaptableLiteralExpr(expr) {
+		return nil, nil, false
+	}
+	payloadType := en.Variants[singleIdx].Type
+	savedReporter := a.reporter
+	quiet := report.NewReporter()
+	a.reporter = quiet
+	adapted, adaptedType := a.analyzeExprWith(expr, expectation{typ: payloadType})
+	a.reporter = savedReporter
+	if quiet.HasErrors() || adapted == nil || adaptedType == nil || !types.Equal(adaptedType, payloadType) {
+		return nil, nil, false
+	}
+	if a.isRestrictedExpr(adapted) {
+		a.reportRestrictedEscape(expr.Position(), "be stored in an enum payload")
+	}
+	return &hir.EnumLit{Pos: expr.Position(), Type: expected, VariantIndex: singleIdx, Payload: adapted}, expected, true
 }
 
 func (a *Analyzer) analyzeConstExpr(expr *ast.ConstExpr, expected expectation) (hir.Expr, types.Type) {
@@ -369,12 +429,26 @@ func isNumericType(t types.Type) bool {
 	}
 }
 
+func isBuiltinNumericType(t types.Type) bool {
+	return isNumericType(t)
+}
+
 func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 	target := a.resolveTypeExpr(expr.Type)
 	if target == nil {
 		return nil, nil
 	}
-	value, source := a.analyzeExpr(expr.Value, nil)
+	var value hir.Expr
+	var source types.Type
+	if targetNom, ok := target.(*types.Nominal); ok && targetNom.Underlying != nil && isAdaptableLiteralExpr(expr.Value) {
+		switch targetNom.Underlying.(type) {
+		case types.Int, types.Float, types.Str, types.Bool:
+			value, source = a.analyzeExprWith(expr.Value, expectation{typ: targetNom.Underlying})
+		}
+	}
+	if value == nil {
+		value, source = a.analyzeExpr(expr.Value, nil)
+	}
 	if value == nil || source == nil {
 		return nil, nil
 	}
@@ -382,17 +456,25 @@ func (a *Analyzer) analyzeCast(expr *ast.CastExpr) (hir.Expr, types.Type) {
 	dstBase := types.Underlying(target)
 	allowed := false
 	if !types.Equal(srcBase, types.UnitType) && !types.Equal(dstBase, types.UnitType) {
-		if types.Equal(srcBase, dstBase) {
+		switch {
+		case types.Equal(source, target):
 			allowed = true
-		} else if isNumericType(srcBase) && isNumericType(dstBase) {
+		case isBuiltinNumericType(source) && isBuiltinNumericType(target):
 			allowed = true
+		default:
+			if srcNom, ok := source.(*types.Nominal); ok && srcNom.Underlying != nil && types.Equal(srcNom.Underlying, target) {
+				allowed = true
+			}
+			if dstNom, ok := target.(*types.Nominal); ok && dstNom.Underlying != nil && types.Equal(dstNom.Underlying, source) {
+				allowed = true
+			}
 		}
 	}
 	if !allowed {
 		a.reporter.Report(report.NewError(
 			expr.Position(), report.InvalidCast,
 			"cannot convert `%s` to `%s` with `as`", source, target,
-		).WithHelp("`as` only allows numeric conversions and conversions between identical underlying types"))
+		).WithHelp("`as` only allows conversions between built-in numeric types and between a nominal type and its declared underlying type; convert nominal types through their underlying type first"))
 		return nil, nil
 	}
 	return &hir.CastExpr{

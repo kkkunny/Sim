@@ -1,0 +1,11 @@
+pub trait Has<T> {
+    fn f(self: &Self, x: T) -> T;
+}
+
+pub type Marker struct {}
+
+impl<T> Has::<Option::<T>> for Marker {
+    fn f(self: &Self, x: Option::<T>) -> Option::<T> {
+        return x
+    }
+}

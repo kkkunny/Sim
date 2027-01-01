@@ -1,0 +1,4 @@
+// 测试内容：跨包固有 impl 的关联函数与 trait 关联函数调用不会被误判为 enum 构造
+// 期望：编译并运行成功
+//@ project testdata/cross_inherent_associated
+//@ run

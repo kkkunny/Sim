@@ -211,13 +211,21 @@ func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.E
 	if expr.Op.Kind == token.Minus {
 		if lit, ok := expr.Operand.(*ast.IntegerLit); ok {
 			if floatType, ok := expected.(types.Float); ok {
+				var value float64
 				if lit.Value.Lit.IntOverflow {
 					a.reporter.Report(report.NewError(
 						expr.Position(), report.IntegerLiteralOutOfRange,
 						"negative integer literal `-%s` does not fit in `%s`", lit.Value.Text, floatType,
 					).WithHelp("choose a wider target type or adjust the literal value"))
+				} else if exact, ok := integerToFloatLiteral(lit.Value.Lit.Int, true, floatType); !ok {
+					a.reporter.Report(report.NewError(
+						expr.Position(), report.IntegerLiteralOutOfRange,
+						"negative integer literal `-%s` cannot be represented exactly in `%s`", lit.Value.Text, floatType,
+					).WithHelp("choose a wider or lower-precision target type, or write an explicit floating-point literal"))
+				} else {
+					value = exact
 				}
-				return &hir.FloatLit{Pos: expr.Position(), Type: floatType, Value: -float64(lit.Value.Lit.Int)}, floatType
+				return &hir.FloatLit{Pos: expr.Position(), Type: floatType, Value: value}, floatType
 			}
 			target := types.I64
 			if intType, ok := expected.(types.Int); ok {

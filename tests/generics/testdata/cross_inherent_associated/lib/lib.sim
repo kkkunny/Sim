@@ -1,0 +1,29 @@
+pub type Point struct {
+    pub x: i32,
+}
+
+impl Point {
+    fn make(x: i32) -> Point {
+        return Point { x: x }
+    }
+}
+
+pub type Box<T> struct {
+    pub value: T,
+}
+
+impl<T> Box::<T> {
+    fn make(value: T) -> Box::<T> {
+        return Box { value: value }
+    }
+}
+
+pub trait Maker {
+    fn make(x: i32) -> Self;
+}
+
+impl Maker for Point {
+    fn make(x: i32) -> Self {
+        return Point { x: x }
+    }
+}

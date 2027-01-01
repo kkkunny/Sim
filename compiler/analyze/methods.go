@@ -82,6 +82,9 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 		if result, typ, handled := a.tryQualifiedTraitAssociatedCall(expr, path, typeArgs, expected); handled {
 			return result, typ, true
 		}
+		if result, typ, handled := a.tryQualifiedTypeAssociatedCall(expr, path, typeArgs, expected); handled {
+			return result, typ, true
+		}
 		if result, typ, handled := a.tryQualifiedEnumConstruction(expr, path, typeArgs, expected); handled {
 			return result, typ, true
 		}
@@ -311,6 +314,73 @@ func (a *Analyzer) tryQualifiedTraitAssociatedCall(expr *ast.CallExpr, path []to
 	}
 	result, typ := a.analyzeTraitAssociatedCall(expr, trait, path[len(path)-1], path, expected)
 	return result, typ, true
+}
+
+func (a *Analyzer) tryQualifiedTypeAssociatedCall(expr *ast.CallExpr, path []token.Token, typeArgs []ast.TypeExpr, expected types.Type) (hir.Expr, types.Type, bool) {
+	if len(path) < 3 {
+		return nil, nil, false
+	}
+	exp, typeTok, ok := a.resolveExternalPackage(path[:len(path)-1])
+	if !ok {
+		return nil, nil, false
+	}
+	itemTok := path[len(path)-1]
+	var selfType types.Type
+	if tmpl, ok := exp.GenericTypes[typeTok.Text]; ok && tmpl != nil {
+		if tmpl.decl != nil && !tmpl.decl.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.PrivateItem,
+				"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return nil, nil, true
+		}
+		if len(typeArgs) == 0 {
+			return nil, nil, false
+		}
+		if len(typeArgs) != len(tmpl.params) {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.InvalidTypeArguments,
+				"generic type `%s` expects %d type argument(s), found %d", typeTok.Text, len(tmpl.params), len(typeArgs),
+			))
+			return nil, nil, true
+		}
+		args, ok := a.resolveGenericArgs(tmpl.owner, tmpl.params, typeArgs)
+		if !ok {
+			return nil, nil, true
+		}
+		selfType = tmpl.owner.instantiateGenericType(tmpl, args, a, pathPosition(path))
+	} else if exported, ok := exp.Types[typeTok.Text]; ok {
+		if !exported.Pub {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.PrivateItem,
+				"type `%s` in package `%s` is private", typeTok.Text, exp.Path,
+			).WithHelp("mark the type with `pub` or use it inside its declaring package"))
+			return nil, nil, true
+		}
+		if len(typeArgs) > 0 {
+			a.reporter.Report(report.NewError(
+				pathPosition(path[:len(path)-1]), report.InvalidTypeArguments,
+				"type `%s` does not take type arguments", typeTok.Text,
+			).WithHelp("remove the `::<...>` type arguments"))
+			return nil, nil, true
+		}
+		selfType = exported.Type
+	} else {
+		return nil, nil, false
+	}
+	if selfType == nil {
+		return nil, nil, true
+	}
+	a.instantiateGenericInherentImplsFor(selfType)
+	if method := a.findInherentAssocFn(selfType, itemTok.Text); method != nil {
+		result, typ := a.analyzeCallTarget(expr, method.Fn, typeTok.Text+"::"+itemTok.Text)
+		return result, typ, true
+	}
+	if gm := a.findGenericInherentAssocFn(selfType, itemTok.Text); gm != nil {
+		result, typ := a.analyzeGenericMethodCall(expr, nil, nil, nil, gm, selfType, expected)
+		return result, typ, true
+	}
+	return nil, nil, false
 }
 
 func (a *Analyzer) tryQualifiedEnumConstruction(expr *ast.CallExpr, path []token.Token, typeArgs []ast.TypeExpr, expected types.Type) (hir.Expr, types.Type, bool) {

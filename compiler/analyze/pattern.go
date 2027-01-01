@@ -95,6 +95,7 @@ func (a *Analyzer) analyzeLiteralPattern(pattern *ast.LiteralPattern, expected t
 				Int:  n,
 			}, true
 		case types.Float:
+			var f float64
 			if value.Lit.IntOverflow {
 				a.reporter.Report(report.NewError(
 					pos, report.IntegerLiteralOutOfRange,
@@ -102,9 +103,14 @@ func (a *Analyzer) analyzeLiteralPattern(pattern *ast.LiteralPattern, expected t
 				).WithHelp("choose a wider target type or adjust the literal value"))
 				return nil, false
 			}
-			f := float64(value.Lit.Int)
-			if negative {
-				f = -f
+			var ok bool
+			f, ok = integerToFloatLiteral(value.Lit.Int, negative, target)
+			if !ok {
+				a.reporter.Report(report.NewError(
+					pos, report.IntegerLiteralOutOfRange,
+					"integer literal `%s%s` cannot be represented exactly in `%s`", sign.Text, value.Text, target,
+				).WithHelp("choose a wider or lower-precision target type, or use a floating-point literal"))
+				return nil, false
 			}
 			return &hir.LiteralPattern{
 				Pos:   pos,

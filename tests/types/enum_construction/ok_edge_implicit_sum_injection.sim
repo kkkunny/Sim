@@ -1,0 +1,39 @@
+// 测试内容：期望 enum 类型时唯一匹配负载变体自动注入（let、赋值、返回、传参）
+// 期望：编译并运行成功
+//@ run
+type E enum {
+    A,
+    B: i32,
+}
+
+fn make(x: i32) -> E {
+    return x
+}
+
+fn consume(e: E) -> i32 {
+    return match e {
+        E::A => 0 as i32,
+        E::B(v) => v,
+    }
+}
+
+fn main() {
+    let e1: E = 42
+    let e2: E = make(7)
+    let mut e3: E = E::A
+    e3 = 9
+    let n1: i32 = consume(e1)
+    let n2: i32 = consume(e2)
+    let n3: i32 = consume(e3)
+    let opt: Option::<i32> = 5
+    let ov: i32 = match opt {
+        Option::None => 0 as i32,
+        Option::Some(v) => v,
+    }
+    if n1 != 42 || n2 != 7 || n3 != 9 || ov != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+        {}
+    }
+    {}
+}

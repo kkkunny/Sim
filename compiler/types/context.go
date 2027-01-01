@@ -570,6 +570,7 @@ func (c *Context) isCopy(t Type, visiting map[Type]bool) bool {
 			return false
 		}
 		visiting[t] = true
+		defer delete(visiting, t)
 		for _, elem := range t.Elems {
 			if !c.isCopy(elem, visiting) {
 				return false
@@ -581,6 +582,7 @@ func (c *Context) isCopy(t Type, visiting map[Type]bool) bool {
 			return false
 		}
 		visiting[t] = true
+		defer delete(visiting, t)
 		return c.isCopy(t.Elem, visiting)
 	case *Nominal:
 		if t == nil {
@@ -595,6 +597,7 @@ func (c *Context) isCopy(t Type, visiting map[Type]bool) bool {
 				return false
 			}
 			visiting[t] = true
+			defer delete(visiting, t)
 			for _, arg := range t.TypeArgs {
 				if !c.isCopy(arg, visiting) {
 					return false

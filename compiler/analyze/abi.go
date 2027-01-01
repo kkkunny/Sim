@@ -13,29 +13,81 @@ func isABIFunction(fn *hir.Function) bool {
 	return fn != nil && (fn.External || fn.ExportSymbol != "")
 }
 
-func isABIScalarType(t types.Type) bool { return abi.IsScalarType(t) }
-
-func isABIReprCStruct(ctx *types.Context, t types.Type) bool { return abi.IsReprCStructType(ctx, t) }
-
-func isABIOpaqueType(ctx *types.Context, t types.Type) bool { return abi.IsOpaqueType(ctx, t) }
-
 func isABIValueType(ctx *types.Context, t types.Type) bool { return abi.IsValueType(ctx, t) }
 
 func isABIFieldType(ctx *types.Context, t types.Type) bool { return abi.IsFieldType(ctx, t) }
 
-func isABIRefParamType(t types.Type) bool { return abi.IsRefParamType(t) }
-
-func isABIFunctionPointerParamType(ctx *types.Context, t types.Type) bool {
-	return abi.IsFunctionPointerParamType(ctx, t)
-}
-
-func isABIFunctionPointerType(ctx *types.Context, ft *types.Function) bool {
-	return abi.IsFunctionPointerType(ctx, ft)
-}
-
 func isABIParamType(ctx *types.Context, t types.Type) bool { return abi.IsParamType(ctx, t) }
 
 func isABIReturnType(ctx *types.Context, t types.Type) bool { return abi.IsReturnType(ctx, t) }
+
+// validateABIAttrSymbol 校验 C ABI 符号名的保留与唯一性：`main` 为入口包装保留，
+// `@export` 符号必须唯一且不能与程序中任何 `@import` 符号冲突。返回 false 表示
+// 属性语义无效，调用方应使该属性不生效。
+func (a *Analyzer) validateABIAttrSymbol(attr *ast.Attr, isExport bool) bool {
+	if attr == nil || !attr.HasArg || a.typeMeta == nil {
+		return true
+	}
+	symbol := attr.Arg.Text
+	attrName := "@import"
+	if isExport {
+		attrName = "@export"
+	}
+	if symbol == "main" {
+		a.reporter.Report(report.NewError(
+			attr.Arg.Pos, report.InvalidAttributeArgument,
+			"%s cannot use reserved C symbol `main`", attrName,
+		).WithHelp("choose a different C symbol name; `main` is reserved for the program entry wrapper"))
+		return false
+	}
+	if a.typeMeta.exportedC == nil {
+		a.typeMeta.exportedC = make(map[string]cSymbolDecl)
+	}
+	if a.typeMeta.importedC == nil {
+		a.typeMeta.importedC = make(map[string]cSymbolDecl)
+	}
+	if isExport {
+		if prev, ok := a.typeMeta.exportedC[symbol]; ok {
+			diag := report.NewError(
+				attr.Arg.Pos, report.DuplicateDeclaration,
+				"C symbol `%s` is already exported", symbol,
+			)
+			if prev.pos.Source != nil {
+				diag.WithLabel(prev.pos, "previous `@export(%s)` is here", symbol)
+			}
+			a.reporter.Report(diag)
+			return false
+		}
+		if prev, ok := a.typeMeta.importedC[symbol]; ok {
+			diag := report.NewError(
+				attr.Arg.Pos, report.DuplicateDeclaration,
+				"C symbol `%s` is both imported and exported", symbol,
+			)
+			if prev.pos.Source != nil {
+				diag.WithLabel(prev.pos, "previous `@import(%s)` is here", symbol)
+			}
+			a.reporter.Report(diag)
+			return false
+		}
+		a.typeMeta.exportedC[symbol] = cSymbolDecl{pos: attr.Arg.Pos}
+		return true
+	}
+	if prev, ok := a.typeMeta.exportedC[symbol]; ok {
+		diag := report.NewError(
+			attr.Arg.Pos, report.DuplicateDeclaration,
+			"C symbol `%s` is both imported and exported", symbol,
+		)
+		if prev.pos.Source != nil {
+			diag.WithLabel(prev.pos, "previous `@export(%s)` is here", symbol)
+		}
+		a.reporter.Report(diag)
+		return false
+	}
+	if _, ok := a.typeMeta.importedC[symbol]; !ok {
+		a.typeMeta.importedC[symbol] = cSymbolDecl{pos: attr.Arg.Pos}
+	}
+	return true
+}
 
 func (a *Analyzer) validateReprCStructFields(sym *typeSymbol, decl *ast.TypeDecl, underlying types.Type) {
 	st, ok := underlying.(*types.Struct)

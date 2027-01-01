@@ -473,9 +473,21 @@ func (a *Analyzer) implSignatureMatches(trait *hir.Trait, tm *hir.TraitMethod, f
 }
 
 func (a *Analyzer) substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl) types.Type {
+	return a.substituteTraitTypeVisited(t, selfType, impl, make(map[types.Type]bool))
+}
+
+func (a *Analyzer) substituteTraitTypeVisited(t types.Type, selfType types.Type, impl *hir.TraitImpl, visiting map[types.Type]bool) types.Type {
+	if t == nil {
+		return nil
+	}
 	if types.Equal(t, types.SelfType) {
 		return selfType
 	}
+	if visiting[t] {
+		return t
+	}
+	visiting[t] = true
+	defer delete(visiting, t)
 	switch t := t.(type) {
 	case *types.Projection:
 		if impl != nil {
@@ -491,7 +503,7 @@ func (a *Analyzer) substituteTraitType(t types.Type, selfType types.Type, impl *
 		args := make([]types.Type, len(t.TypeArgs))
 		changed := false
 		for i, arg := range t.TypeArgs {
-			args[i] = a.substituteTraitType(arg, selfType, impl)
+			args[i] = a.substituteTraitTypeVisited(arg, selfType, impl, visiting)
 			if !types.Equal(args[i], arg) {
 				changed = true
 			}
@@ -501,21 +513,21 @@ func (a *Analyzer) substituteTraitType(t types.Type, selfType types.Type, impl *
 		}
 		return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
 	case *types.Ref:
-		return a.typeCtx.Ref(a.substituteTraitType(t.Elem, selfType, impl), t.Mutable)
+		return a.typeCtx.Ref(a.substituteTraitTypeVisited(t.Elem, selfType, impl, visiting), t.Mutable)
 	case *types.Tuple:
 		elems := make([]types.Type, len(t.Elems))
 		for i, e := range t.Elems {
-			elems[i] = a.substituteTraitType(e, selfType, impl)
+			elems[i] = a.substituteTraitTypeVisited(e, selfType, impl, visiting)
 		}
 		return a.typeCtx.Tuple(elems)
 	case *types.Array:
-		return a.typeCtx.Array(t.Length, a.substituteTraitType(t.Elem, selfType, impl))
+		return a.typeCtx.Array(t.Length, a.substituteTraitTypeVisited(t.Elem, selfType, impl, visiting))
 	case *types.Function:
 		params := make([]types.Type, len(t.Params))
 		for i, p := range t.Params {
-			params[i] = a.substituteTraitType(p, selfType, impl)
+			params[i] = a.substituteTraitTypeVisited(p, selfType, impl, visiting)
 		}
-		return a.typeCtx.Function(params, a.substituteTraitType(t.Result, selfType, impl))
+		return a.typeCtx.Function(params, a.substituteTraitTypeVisited(t.Result, selfType, impl, visiting))
 	default:
 		return t
 	}
