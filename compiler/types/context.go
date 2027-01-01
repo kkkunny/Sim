@@ -1,7 +1,5 @@
 package types
 
-import "sort"
-
 // NominalKey 是名义类型在程序中的稳定身份：声明它的包路径与名字。
 type NominalKey struct {
 	PackagePath string
@@ -31,6 +29,8 @@ type Context struct {
 	nominals          map[string]*Nominal
 	canonicalNominals map[*Nominal]struct{}
 	infos             map[*Nominal]NominalInfo
+	declInfoOwners    map[string]map[*Nominal]NominalInfo
+	declInfoBest      map[string]declInfoChoice
 	tuples            map[string]*Tuple
 	arrays            map[string]*Array
 	arrayPatterns     map[string]*ArrayPattern
@@ -59,6 +59,12 @@ func (c *Context) ensure() {
 	}
 	if c.infos == nil {
 		c.infos = make(map[*Nominal]NominalInfo)
+	}
+	if c.declInfoOwners == nil {
+		c.declInfoOwners = make(map[string]map[*Nominal]NominalInfo)
+	}
+	if c.declInfoBest == nil {
+		c.declInfoBest = make(map[string]declInfoChoice)
 	}
 	if c.tuples == nil {
 		c.tuples = make(map[string]*Tuple)
@@ -215,6 +221,7 @@ func (c *Context) reindexCaches() {
 	} else if c.infos != nil {
 		c.infos = make(map[*Nominal]NominalInfo)
 	}
+	c.rebuildDeclInfoIndex()
 
 	c.tuples = reindexCache(c.tuples, func(t *Tuple) string { return Key(t) }, c.order)
 	for key, t := range c.tuples {
@@ -278,11 +285,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			rawKey := Key(v)
 			if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
 				visiting[t] = existing
-				if c.infos[existing] == (NominalInfo{}) {
-					if info := c.nominalInfoForCopy(v); info != (NominalInfo{}) {
-						c.infos[existing] = info
-					}
-				}
+				c.applyCopyInfoFrom(existing, v)
 				return existing
 			}
 			n := &Nominal{PackagePath: v.PackagePath, Name: v.Name, variant: true}
@@ -292,21 +295,21 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			key := Key(n)
 			if existing, ok := c.nominals[key]; ok && Key(existing) == key {
 				visiting[t] = existing
+				c.applyCopyInfoFrom(existing, v)
 				return existing
 			}
 			n.setCachedTypeKey(key)
 			c.nominals[key] = n
 			c.canonicalNominals[n] = struct{}{}
 			c.mark(n)
-			if info := c.nominalInfoForCopy(v); info != (NominalInfo{}) {
-				c.infos[n] = info
-			}
+			c.applyCopyInfoFrom(n, v)
 			return n
 		}
 		rawKey := Key(v)
 		if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
 			visiting[t] = existing
 			c.mergeNominalUnderlying(existing, v, visiting)
+			c.applyCopyInfoFrom(existing, v)
 			return existing
 		}
 		n := &Nominal{PackagePath: v.PackagePath, Name: v.Name}
@@ -316,6 +319,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 		if existing, ok := c.nominals[key]; ok && Key(existing) == key {
 			visiting[t] = existing
 			c.mergeNominalUnderlying(existing, v, visiting)
+			c.applyCopyInfoFrom(existing, v)
 			return existing
 		}
 		n.setCachedTypeKey(key)
@@ -323,6 +327,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 		c.canonicalNominals[n] = struct{}{}
 		c.mark(n)
 		c.mergeNominalUnderlying(n, v, visiting)
+		c.applyCopyInfoFrom(n, v)
 		return n
 	case *Struct:
 		if v == nil {
@@ -654,8 +659,132 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 	}
 }
 
+type declInfoChoice struct {
+	owner      *Nominal
+	nonVariant bool
+	key        string
+	info       NominalInfo
+}
+
+func nominalDeclInfoKey(n *Nominal) string {
+	if n == nil {
+		return ""
+	}
+	probe := &Nominal{PackagePath: n.PackagePath, Name: n.Name, TypeArgs: n.TypeArgs}
+	return Key(probe)
+}
+
+func declInfoChoiceFor(owner *Nominal, info NominalInfo) declInfoChoice {
+	return declInfoChoice{
+		owner:      owner,
+		nonVariant: owner != nil && !owner.variant,
+		key:        Key(owner),
+		info:       info,
+	}
+}
+
+func betterDeclInfoChoice(candidate, current declInfoChoice) bool {
+	if current.owner == nil {
+		return true
+	}
+	if candidate.nonVariant != current.nonVariant {
+		return candidate.nonVariant
+	}
+	return candidate.key < current.key
+}
+
+func (c *Context) setNominalInfoRaw(n *Nominal, info NominalInfo) {
+	if n == nil {
+		return
+	}
+	c.ensure()
+	if old, ok := c.infos[n]; ok && old != (NominalInfo{}) {
+		c.removeDeclInfoOwner(n)
+	}
+	if info == (NominalInfo{}) {
+		delete(c.infos, n)
+		return
+	}
+	c.infos[n] = info
+	key := nominalDeclInfoKey(n)
+	owners := c.declInfoOwners[key]
+	if owners == nil {
+		owners = make(map[*Nominal]NominalInfo)
+		c.declInfoOwners[key] = owners
+	}
+	owners[n] = info
+	candidate := declInfoChoiceFor(n, info)
+	current := c.declInfoBest[key]
+	if betterDeclInfoChoice(candidate, current) {
+		c.declInfoBest[key] = candidate
+	}
+}
+
+func (c *Context) removeDeclInfoOwner(n *Nominal) {
+	key := nominalDeclInfoKey(n)
+	owners := c.declInfoOwners[key]
+	if owners == nil {
+		return
+	}
+	delete(owners, n)
+	if len(owners) == 0 {
+		delete(c.declInfoOwners, key)
+		delete(c.declInfoBest, key)
+		return
+	}
+	best := c.declInfoBest[key]
+	if best.owner != n {
+		return
+	}
+	best = declInfoChoice{}
+	for owner, info := range owners {
+		candidate := declInfoChoiceFor(owner, info)
+		if betterDeclInfoChoice(candidate, best) {
+			best = candidate
+		}
+	}
+	if best.owner == nil {
+		delete(c.declInfoBest, key)
+	} else {
+		c.declInfoBest[key] = best
+	}
+}
+
+func (c *Context) rebuildDeclInfoIndex() {
+	c.declInfoOwners = make(map[string]map[*Nominal]NominalInfo)
+	c.declInfoBest = make(map[string]declInfoChoice)
+	for n, info := range c.infos {
+		if n == nil || info == (NominalInfo{}) {
+			continue
+		}
+		key := nominalDeclInfoKey(n)
+		owners := c.declInfoOwners[key]
+		if owners == nil {
+			owners = make(map[*Nominal]NominalInfo)
+			c.declInfoOwners[key] = owners
+		}
+		owners[n] = info
+		candidate := declInfoChoiceFor(n, info)
+		if betterDeclInfoChoice(candidate, c.declInfoBest[key]) {
+			c.declInfoBest[key] = candidate
+		}
+	}
+}
+
+func (c *Context) applyCopyInfoFrom(dst, src *Nominal) {
+	if dst == nil {
+		return
+	}
+	if c.infos[dst] != (NominalInfo{}) {
+		return
+	}
+	if info := c.nominalInfoForCopy(src); info != (NominalInfo{}) {
+		c.setNominalInfoRaw(dst, info)
+	}
+}
+
 // nominalInfoForCopy 在规范化结构副本时安全读取元数据：优先命中当前身份，
-// 再回退到同一声明（同名同实参）的规范名义类型，避免副本缺少 infos 条目时丢属性。
+// 再回退到同一声明（同名同实参）的规范名义类型索引，避免副本缺少 infos 条目时丢属性。
 func (c *Context) nominalInfoForCopy(n *Nominal) NominalInfo {
 	if n == nil {
 		return NominalInfo{}
@@ -663,56 +792,14 @@ func (c *Context) nominalInfoForCopy(n *Nominal) NominalInfo {
 	if info := c.infos[n]; info != (NominalInfo{}) {
 		return info
 	}
-	if _, canonical := c.canonicalNominals[n]; canonical {
-		return c.infos[n]
-	}
 	key := computeKey(n)
 	if canonical, ok := c.nominals[key]; ok && canonical != nil && Key(canonical) == key {
 		if info := c.infos[canonical]; info != (NominalInfo{}) {
 			return info
 		}
 	}
-	// 回退：同一名义声明的其它规范实例（例如非变体声明或旧变体）携带的声明元数据。
-	// 按规范键排序保证多候选时结果确定，并优先选择非变体声明本身。
-	type infoCandidate struct {
-		nonVariant bool
-		key        string
-		info       NominalInfo
-	}
-	var candidates []infoCandidate
-	for canonical, info := range c.infos {
-		if canonical == nil || info == (NominalInfo{}) {
-			continue
-		}
-		if canonical.PackagePath != n.PackagePath || canonical.Name != n.Name {
-			continue
-		}
-		if len(canonical.TypeArgs) != len(n.TypeArgs) {
-			continue
-		}
-		match := true
-		for i := range canonical.TypeArgs {
-			if !Equal(canonical.TypeArgs[i], n.TypeArgs[i]) {
-				match = false
-				break
-			}
-		}
-		if match {
-			candidates = append(candidates, infoCandidate{
-				nonVariant: !canonical.variant,
-				key:        Key(canonical),
-				info:       info,
-			})
-		}
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].nonVariant != candidates[j].nonVariant {
-			return candidates[i].nonVariant
-		}
-		return candidates[i].key < candidates[j].key
-	})
-	if len(candidates) > 0 {
-		return candidates[0].info
+	if choice, ok := c.declInfoBest[nominalDeclInfoKey(n)]; ok {
+		return choice.info
 	}
 	return NominalInfo{}
 }
@@ -769,7 +856,7 @@ func (c *Context) SetNominalInfo(n *Nominal, info NominalInfo) {
 		}
 	}
 	c.canonicalNominals[canonical] = struct{}{}
-	c.infos[canonical] = info
+	c.setNominalInfoRaw(canonical, info)
 }
 
 func (c *Context) IsMustUse(t Type) bool {

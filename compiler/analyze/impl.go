@@ -160,7 +160,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		}
 		preTypes[it] = value
 		impl.AssocTypes[it.Name.Text] = value
-		a.queueAssocTypeCheck(a, trait.Name, assocDecl, value, it.Value.Position())
+		a.queueAssocTypeCheck(a, trait.Name, assocDecl, value, it.Value.Position(), nil)
 	}
 	seen := make(map[string]bool)
 	for _, item := range decl.Items {
@@ -633,9 +633,13 @@ func (a *Analyzer) isLocalNominal(t types.Type) bool {
 
 func (a *Analyzer) findInherentMethod(selfType types.Type, name string) *hir.Method {
 	for _, m := range a.globalMethods {
-		if m.Inherent && !m.Generic && m.Name == name && types.Equal(m.SelfType, selfType) {
-			return m
+		if m == nil || !m.Inherent || m.Generic || m.Name != name || !types.Equal(m.SelfType, selfType) {
+			continue
 		}
+		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+			continue
+		}
+		return m
 	}
 	return nil
 }

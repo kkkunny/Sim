@@ -594,7 +594,7 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 			continue
 		}
 		if constraint.Type != nil {
-			a.validateTypeExprShape(constraint.Type, gi.params)
+			a.validateTypeExprShapeCtx(constraint.Type, gi.params, true)
 		}
 		for _, ref := range constraint.Bounds {
 			a.validateTraitRefShape(ref, gi.params)
@@ -772,7 +772,7 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 			}
 		case *ast.ImplAssocType:
 			if it.Value != nil {
-				a.validateTypeExprShape(it.Value, gi.params)
+				a.validateTypeExprShapeCtx(it.Value, gi.params, true)
 			}
 			if !info.assocTypes[nameTok.Text] {
 				a.reporter.Report(report.NewError(
@@ -783,7 +783,7 @@ func (a *Analyzer) validateGenericImplItems(gi *genericImpl) {
 		case *ast.ImplConst:
 			mark := a.reporter.Mark()
 			if it.Type != nil {
-				a.validateTypeExprShape(it.Type, gi.params)
+				a.validateTypeExprShapeCtx(it.Type, gi.params, true)
 			}
 			if !info.consts[nameTok.Text] {
 				a.reporter.Report(report.NewError(

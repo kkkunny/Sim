@@ -48,9 +48,15 @@ func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
 
 func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
 	for _, impl := range a.globalImpls {
-		if impl != nil && sameTrait(impl.Trait, trait) && types.Equal(impl.SelfType, selfType) {
-			return impl
+		if impl == nil || !sameTrait(impl.Trait, trait) || !types.Equal(impl.SelfType, selfType) {
+			continue
 		}
+		if a.isValidationOnlyImpl(impl) && !a.inValidationOnlyContext() {
+			// 验证期生成的实例不得直接满足真实调用；让 findGenericTraitImpl
+			// 按真实假设重新校验模板约束或报告缺失实现。
+			continue
+		}
+		return impl
 	}
 	if impl := a.findGenericTraitImpl(trait, selfType); impl != nil {
 		return impl
@@ -69,9 +75,13 @@ func (a *Analyzer) findTraitMethod(trait *hir.Trait, name string) *hir.TraitMeth
 
 func (a *Analyzer) findInherentAssocFn(selfType types.Type, name string) *hir.Method {
 	for _, m := range a.globalMethods {
-		if m.Inherent && !m.Generic && m.Receiver == hir.ReceiverNone && m.Name == name && types.Equal(m.SelfType, selfType) {
-			return m
+		if m == nil || !m.Inherent || m.Generic || m.Receiver != hir.ReceiverNone || m.Name != name || !types.Equal(m.SelfType, selfType) {
+			continue
 		}
+		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+			continue
+		}
+		return m
 	}
 	return nil
 }
@@ -429,10 +439,21 @@ func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Toke
 		return nil, nil
 	}
 	// trait 默认方法体内，Self 是抽象的，调用当前 trait 及其父 trait 的关联函数槽位。
-	for _, trait := range a.traitSlotTraitsForType(types.SelfType) {
-		if tm := a.findTraitMethod(trait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
-			return a.analyzeCallTarget(expr, tm.Fn, trait.Name+"::"+name.Text)
+	candidates := a.collectTraitSlotMethodCandidates(a.traitSlotTraitsForType(types.SelfType), name.Text, false)
+	if len(candidates) == 1 {
+		c := candidates[0]
+		return a.analyzeCallTarget(expr, c.method.Fn, c.trait.Name+"::"+name.Text)
+	}
+	if len(candidates) > 1 {
+		names := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			names = append(names, c.trait.Name)
 		}
+		a.reporter.Report(report.NewError(
+			pathPosition(path), report.AmbiguousMethod,
+			"associated function `%s` is ambiguous; candidates: %s", name.Text, joinNames(names),
+		).WithHelp("use fully qualified call syntax `Trait::%s(...)`", name.Text))
+		return nil, nil
 	}
 	a.reporter.Report(report.NewError(
 		pathPosition(path), report.UnknownAssociatedFunction,
@@ -515,10 +536,14 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 	}
 	var inherent *hir.Method
 	for _, m := range a.globalMethods {
-		if m.Inherent && !m.Generic && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {
-			inherent = m
-			break
+		if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
+			continue
 		}
+		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+			continue
+		}
+		inherent = m
+		break
 	}
 	if inherent != nil {
 		return a.buildMethodCall(expr, field, recv, recvType, inherent)
@@ -528,9 +553,13 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 	}
 	a.instantiateGenericInherentImplsFor(base)
 	for _, m := range a.globalMethods {
-		if m.Inherent && !m.Generic && m.Receiver != hir.ReceiverNone && m.Name == field.Field.Text && types.Equal(m.SelfType, base) {
-			return a.buildMethodCall(expr, field, recv, recvType, m)
+		if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
+			continue
 		}
+		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+			continue
+		}
+		return a.buildMethodCall(expr, field, recv, recvType, m)
 	}
 	if gm := a.findGenericInherentMethod(base, field.Field.Text); gm != nil {
 		return a.analyzeGenericMethodCall(expr, field, recv, recvType, gm, base, expected)
@@ -542,10 +571,21 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 	}
 	// trait 默认方法或验证辅助实例在 trait 上下文中按当前 trait 及其父 trait / 假设槽位解析。
 	if a.currentImpl == nil && (a.implSelf == nil || types.Equal(a.implSelf, types.SelfType)) && types.Equal(base, types.SelfType) {
-		for _, trait := range a.traitSlotTraitsForType(base) {
-			if tm := a.findTraitMethod(trait, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
-				return a.buildTraitSlotCall(expr, field, recv, recvType, trait, tm)
+		candidates := a.collectTraitSlotMethodCandidates(a.traitSlotTraitsForType(base), field.Field.Text, true)
+		if len(candidates) == 1 {
+			c := candidates[0]
+			return a.buildTraitSlotCall(expr, field, recv, recvType, c.trait, c.method)
+		}
+		if len(candidates) > 1 {
+			names := make([]string, 0, len(candidates))
+			for _, c := range candidates {
+				names = append(names, c.trait.Name)
 			}
+			a.reporter.Report(report.NewError(
+				field.Field.Pos, report.AmbiguousMethod,
+				"method `%s` is ambiguous for type `%s`; candidates: %s", field.Field.Text, base, joinNames(names),
+			).WithHelp("use fully qualified call syntax `Trait::%s(receiver, ...)`", field.Field.Text))
+			return nil, nil
 		}
 	}
 	a.instantiateGenericTraitImplsFor(base)
@@ -670,11 +710,22 @@ func (a *Analyzer) projectionBoundTraits(p *types.Projection) []*hir.Trait {
 }
 
 func (a *Analyzer) analyzeProjectionBoundMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, proj *types.Projection) (hir.Expr, types.Type, bool) {
-	for _, trait := range a.projectionBoundTraits(proj) {
-		if tm := a.findTraitMethod(trait, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
-			result, typ := a.buildTraitSlotCall(expr, field, recv, recvType, trait, tm)
-			return result, typ, true
+	candidates := a.collectTraitSlotMethodCandidates(a.projectionBoundTraits(proj), field.Field.Text, true)
+	if len(candidates) == 1 {
+		c := candidates[0]
+		result, typ := a.buildTraitSlotCall(expr, field, recv, recvType, c.trait, c.method)
+		return result, typ, true
+	}
+	if len(candidates) > 1 {
+		names := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			names = append(names, c.trait.Name)
 		}
+		a.reporter.Report(report.NewError(
+			field.Field.Pos, report.AmbiguousMethod,
+			"method `%s` is ambiguous for type `%s`; candidates: %s", field.Field.Text, proj, joinNames(names),
+		).WithHelp("use fully qualified call syntax `Trait::%s(receiver, ...)`", field.Field.Text))
+		return nil, nil, true
 	}
 	return nil, nil, false
 }
@@ -684,10 +735,13 @@ func (a *Analyzer) collectMethodCandidates(base types.Type, name string) ([]*hir
 	var genericCandidates []*genericMethod
 	seenTraits := make(map[hir.TraitKey]bool)
 	for _, m := range a.globalMethods {
-		if m.Inherent || m.Generic || m.Trait.IsZero() || m.Receiver == hir.ReceiverNone {
+		if m == nil || m.Inherent || m.Generic || m.Trait.IsZero() || m.Receiver == hir.ReceiverNone {
 			continue
 		}
 		if m.Name != name || !types.Equal(m.SelfType, base) {
+			continue
+		}
+		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
 			continue
 		}
 		trait := a.traitByKey(m.Trait)
@@ -753,6 +807,68 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 		break
 	}
 	return false
+}
+
+type traitSlotMethodCandidate struct {
+	trait  *hir.Trait
+	method *hir.TraitMethod
+}
+
+// collectTraitSlotMethodCandidates 收集 trait 槽位链中同名的全部候选方法：
+// 当前 trait 或子 trait 明确覆盖父 trait 同名方法时视为唯一；无支配关系的多个
+// 候选（例如两个父 trait 或两个验证假设 trait 都定义同名方法）必须报告歧义。
+func (a *Analyzer) collectTraitSlotMethodCandidates(traits []*hir.Trait, name string, wantReceiver bool) []traitSlotMethodCandidate {
+	var all []traitSlotMethodCandidate
+	seen := make(map[hir.TraitKey]bool)
+	for _, trait := range traits {
+		if trait == nil || seen[trait.Key()] {
+			continue
+		}
+		tm := a.findTraitMethod(trait, name)
+		if tm == nil {
+			continue
+		}
+		if wantReceiver && tm.Receiver == hir.ReceiverNone {
+			continue
+		}
+		if !wantReceiver && tm.Receiver != hir.ReceiverNone {
+			continue
+		}
+		seen[trait.Key()] = true
+		all = append(all, traitSlotMethodCandidate{trait: trait, method: tm})
+	}
+	if len(all) <= 1 {
+		return all
+	}
+	dominates := func(winner, loser traitSlotMethodCandidate) bool {
+		if winner.trait == nil || loser.trait == nil {
+			return false
+		}
+		if winner.trait.Key() == loser.trait.Key() {
+			return false
+		}
+		if a.currentTrait != nil && winner.trait.Key() == a.currentTrait.Key() {
+			return true
+		}
+		return a.traitHasSupertrait(winner.trait, loser.trait)
+	}
+	var result []traitSlotMethodCandidate
+	for i, cand := range all {
+		dominated := false
+		for j, other := range all {
+			if i == j {
+				continue
+			}
+			if dominates(other, cand) {
+				dominated = true
+				break
+			}
+		}
+		if !dominated {
+			result = append(result, cand)
+		}
+	}
+	return result
 }
 
 // traitSlotTraitsForType 返回抽象类型（尤其是 Self）方法查找可用的 trait 槽位链：

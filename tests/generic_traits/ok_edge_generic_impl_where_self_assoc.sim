@@ -1,0 +1,15 @@
+// 测试内容：泛型 impl 的 trait/impl where 约束可引用 Self::Assoc 投影并按关联类型取值校验
+// 期望：编译并运行成功
+//@ run
+trait Wrapper<T> where Self::Item: Copy {
+    type Item;
+    fn go(self: &Self);
+}
+type Holder<T> struct {
+    pub v: T,
+}
+impl<T: Copy> Wrapper::<T> for Holder::<T> where Self::Item: Copy {
+    type Item = T;
+    fn go(self: &Self) {}
+}
+fn main() {}

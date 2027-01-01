@@ -14,6 +14,7 @@ type validationRegistry struct {
 	owner            map[*hir.Function]*Analyzer
 	realHidden       map[*hir.Function]bool
 	analyzers        []*Analyzer
+	dirty            map[*Analyzer]bool
 	promotionVersion uint64
 }
 
@@ -22,6 +23,7 @@ func newValidationRegistry() *validationRegistry {
 		active:     make(map[*hir.Function]bool),
 		owner:      make(map[*hir.Function]*Analyzer),
 		realHidden: make(map[*hir.Function]bool),
+		dirty:      make(map[*Analyzer]bool),
 	}
 }
 
@@ -48,7 +50,7 @@ func (r *validationRegistry) ownerOf(fn *hir.Function) *Analyzer {
 		if a == nil {
 			continue
 		}
-		if a.hiddenFunctionSeen[fn] || a.validationFunctionSeen[fn] || a.validationOnlyActive[fn] {
+		if a.hiddenFunctionSeen[fn] || a.validationFunctionSeen[fn] || a.isValidationActive(fn) {
 			r.owner[fn] = a
 			return a
 		}
@@ -84,9 +86,6 @@ func (a *Analyzer) ensureValidationRegistry() *validationRegistry {
 		a.validationRegistry = newValidationRegistry()
 		a.validationRegistry.registerAnalyzer(a)
 	}
-	if a.validationOnlyActive == nil {
-		a.validationOnlyActive = a.validationRegistry.active
-	}
 	return a.validationRegistry
 }
 
@@ -95,7 +94,6 @@ func (a *Analyzer) markValidationOnlyActive(fn *hir.Function) {
 		return
 	}
 	reg := a.ensureValidationRegistry()
-	a.validationOnlyActive = reg.active
 	if reg.owner[fn] == nil {
 		reg.owner[fn] = a
 	}
@@ -109,7 +107,44 @@ func (a *Analyzer) isValidationActive(fn *hir.Function) bool {
 	if a.validationRegistry != nil {
 		return a.validationRegistry.active[fn]
 	}
-	return a.validationOnlyActive != nil && a.validationOnlyActive[fn]
+	return false
+}
+
+func (a *Analyzer) clearValidationActive(fn *hir.Function) {
+	if a == nil || fn == nil {
+		return
+	}
+	if a.validationRegistry != nil {
+		delete(a.validationRegistry.active, fn)
+	}
+}
+
+func (r *validationRegistry) markDirty(a *Analyzer) {
+	if r == nil || a == nil {
+		return
+	}
+	if r.dirty == nil {
+		r.dirty = make(map[*Analyzer]bool)
+	}
+	r.dirty[a] = true
+}
+
+func (r *validationRegistry) takeDirty() []*Analyzer {
+	if r == nil || len(r.dirty) == 0 {
+		return nil
+	}
+	out := make([]*Analyzer, 0, len(r.dirty))
+	for a := range r.dirty {
+		out = append(out, a)
+	}
+	clear(r.dirty)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].packagePath != out[j].packagePath {
+			return out[i].packagePath < out[j].packagePath
+		}
+		return false
+	})
+	return out
 }
 
 // registerHiddenFunction 是所有真实隐藏函数（闭包、零值占位、泛型实例化、
@@ -161,6 +196,7 @@ func (a *Analyzer) appendRealHiddenFunction(fn *hir.Function) {
 	a.hiddenFunctions = append(a.hiddenFunctions, fn)
 	a.hasNewFunctions = true
 	reg := a.ensureValidationRegistry()
+	reg.markDirty(a)
 	reg.realHidden[fn] = true
 	if reg.owner[fn] == nil {
 		reg.owner[fn] = a
@@ -482,7 +518,6 @@ func (a *Analyzer) promoteValidationFunctionGraphWithIndex(fn *hir.Function, ind
 		return
 	}
 	reg := a.ensureValidationRegistry()
-	a.validationOnlyActive = reg.active
 	if index == nil {
 		index = reg.functionIndex()
 	}
@@ -509,6 +544,7 @@ func (a *Analyzer) promoteValidationFunctionGraphWithIndex(fn *hir.Function, ind
 			owner.appendRealHiddenFunction(cur)
 		} else {
 			reg.realHidden[cur] = true
+			reg.markDirty(owner)
 		}
 		if owner.symbols != nil {
 			owner.symbols.AddFunction(cur)
@@ -531,7 +567,6 @@ func (a *Analyzer) syncHiddenFunctions() bool {
 		return false
 	}
 	reg := a.ensureValidationRegistry()
-	a.validationOnlyActive = reg.active
 	oldVersion := reg.promotionVersion
 	oldHiddenLen := len(a.hiddenFunctions)
 	oldPkgHiddenLen := len(a.pkg.HiddenFunctions)
@@ -723,6 +758,44 @@ func (a *Analyzer) syncHiddenFunctions() bool {
 	return changed
 }
 
+// syncValidationHiddenFunctions 以脏分析器工作队列同步所有包的隐藏函数视图。
+// 跨包提升会把新隐藏函数追加到其他分析器，因而被标记为脏并重新同步，直到
+// 工作队列为空；promotion 严格缩小 active/增加 realHidden 集合，保证有限步收敛。
+func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistry) {
+	if reg == nil {
+		return
+	}
+	total := 0
+	for _, a := range analyzers {
+		if a == nil {
+			continue
+		}
+		reg.markDirty(a)
+		total += len(a.hiddenFunctions) + len(a.validationFunctions) + len(a.hiddenFunctionSeen) + len(a.validationFunctionSeen)
+		if a.pkg != nil {
+			total += len(a.pkg.HiddenFunctions) + len(a.pkg.Methods) + len(a.pkg.Impls)
+		}
+	}
+	limit := 4*total + 4*len(analyzers) + 32
+	processed := 0
+	for {
+		dirty := reg.takeDirty()
+		if len(dirty) == 0 {
+			return
+		}
+		for _, a := range dirty {
+			if a == nil {
+				continue
+			}
+			processed++
+			if processed > limit {
+				panic("analyze: validation hidden-function sync did not converge")
+			}
+			a.syncHiddenFunctions()
+		}
+	}
+}
+
 func promotionFunctionOrderKey(fn *hir.Function) string {
 	if fn == nil {
 		return ""
@@ -764,9 +837,14 @@ func typeContainsAbstractSelf(t types.Type) bool {
 }
 
 func functionContainsAbstractSelf(fn *hir.Function) bool {
-	if fn == nil {
+	return functionContainsAbstractSelfSeen(fn, make(map[*hir.Function]bool))
+}
+
+func functionContainsAbstractSelfSeen(fn *hir.Function, seen map[*hir.Function]bool) bool {
+	if fn == nil || seen[fn] {
 		return false
 	}
+	seen[fn] = true
 	found := false
 	walkHIRFunctionFields(fn, hirFunctionReflectHooks{
 		onType: func(t types.Type) {
@@ -775,7 +853,7 @@ func functionContainsAbstractSelf(fn *hir.Function) bool {
 			}
 		},
 		onNestedFunction: func(nested *hir.Function) {
-			if !found && nested != nil && typeContainsAbstractSelf(nested.Result) {
+			if !found && nested != nil && functionContainsAbstractSelfSeen(nested, seen) {
 				found = true
 			}
 		},

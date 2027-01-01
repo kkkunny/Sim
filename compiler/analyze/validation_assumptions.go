@@ -2,8 +2,10 @@ package analyze
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
@@ -155,6 +157,8 @@ func (a *Analyzer) buildTraitAssumptions(trait *hir.Trait, methodWhere []hir.Tra
 			return
 		}
 		visited[current.Key()] = true
+		a.addTraitToAssumptions(ass, types.SelfType, current)
+		a.addWhereConstraintsToAssumptions(ass, current.Where)
 		for _, assoc := range current.AssocTypes {
 			if assoc == nil {
 				continue
@@ -198,10 +202,9 @@ func (a *Analyzer) assumptionsImplyTraitKey(ass *validationAssumptions, typ type
 	}
 	target := a.traitByKeyForProbe(targetKey)
 	if target == nil {
-		// 内建 marker trait（Copy/Drop）可能尚未登记到符号表。
-		if targetKey.Builtin && targetKey.Name == "Copy" {
-			target = &hir.Trait{PackagePath: targetKey.PackagePath, Name: targetKey.Name, Builtin: true}
-		} else {
+		// 内建 marker trait（Copy/Drop 等）可能尚未登记到符号表。
+		target = builtinTraitFallback(targetKey)
+		if target == nil {
 			return false
 		}
 	}
@@ -209,7 +212,11 @@ func (a *Analyzer) assumptionsImplyTraitKey(ass *validationAssumptions, typ type
 		if sameTrait(assumedKey, target) {
 			return true
 		}
-		if assumed := a.traitByKeyForProbe(assumedKey); assumed != nil && a.traitHasSupertrait(assumed, target) {
+		assumed := a.traitByKeyForProbe(assumedKey)
+		if assumed == nil {
+			assumed = builtinTraitFallback(assumedKey)
+		}
+		if assumed != nil && a.traitHasSupertrait(assumed, target) {
 			return true
 		}
 	}
@@ -244,6 +251,108 @@ func (a *Analyzer) assumedTraitsForType(ass *validationAssumptions, typ types.Ty
 		result = append(result, trait)
 	}
 	return result
+}
+
+func builtinTraitFallback(key hir.TraitKey) *hir.Trait {
+	if !key.Builtin || key.Name == "" {
+		return nil
+	}
+	if _, ok := prelude.LookupBuiltinTrait(key.Name); !ok {
+		return nil
+	}
+	return &hir.Trait{PackagePath: key.PackagePath, Name: key.Name, Builtin: true}
+}
+
+func addTraitKeyClosure(keys map[hir.TraitKey]bool, trait *hir.Trait, lookup func(hir.TraitKey) *hir.Trait) {
+	if keys == nil || trait == nil {
+		return
+	}
+	var add func(*hir.Trait)
+	add = func(t *hir.Trait) {
+		if t == nil || keys[t.Key()] {
+			return
+		}
+		keys[t.Key()] = true
+		for _, parentKey := range t.Supertraits {
+			if parent := lookup(parentKey); parent != nil {
+				add(parent)
+			}
+		}
+	}
+	add(trait)
+}
+
+// validationAssumptionSignature 生成当前请求方验证假设上下文的确定性签名，
+// 用于判断缓存泛型实例是否在相同假设上下文下创建。
+func validationAssumptionSignature(a *Analyzer) string {
+	if a == nil {
+		return ""
+	}
+	var b strings.Builder
+	if a.typeAssumptions != nil && len(a.typeAssumptions.byType) > 0 {
+		keys := make([]string, 0, len(a.typeAssumptions.byType))
+		for key := range a.typeAssumptions.byType {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		b.WriteString("A{")
+		for _, key := range keys {
+			set := a.typeAssumptions.byType[key]
+			traits := make([]string, 0, len(set))
+			for traitKey := range set {
+				traits = append(traits, traitKey.String())
+			}
+			sort.Strings(traits)
+			b.WriteString(key)
+			b.WriteByte('=')
+			b.WriteString(strings.Join(traits, ","))
+			b.WriteByte(';')
+		}
+		b.WriteByte('}')
+	}
+	if len(a.boundTraits) > 0 {
+		traits := make([]string, 0, len(a.boundTraits))
+		for traitKey := range a.boundTraits {
+			traits = append(traits, traitKey.String())
+		}
+		sort.Strings(traits)
+		b.WriteString("B{")
+		b.WriteString(strings.Join(traits, ","))
+		b.WriteByte('}')
+	}
+	if a.inCopyProbeMode() {
+		b.WriteString("P")
+	}
+	if a.inGenericCopyValidation {
+		b.WriteString("V")
+	}
+	if a.inValidationOnlyContext() {
+		b.WriteString("O")
+	}
+	return b.String()
+}
+
+func setGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K, key, sig string) {
+	if keys == nil {
+		return
+	}
+	m := keys[tmpl]
+	if m == nil {
+		m = make(map[string]string)
+		keys[tmpl] = m
+	}
+	m[key] = sig
+}
+
+func getGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K, key string) string {
+	if keys == nil {
+		return ""
+	}
+	m := keys[tmpl]
+	if m == nil {
+		return ""
+	}
+	return m[key]
 }
 
 func (a *Analyzer) recordFunctionAssumptions(fn *hir.Function) {

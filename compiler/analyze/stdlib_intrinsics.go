@@ -62,7 +62,7 @@ func intrinsicCacheKey(name string, params []types.Type, result types.Type) stri
 func (a *Analyzer) intrinsicFunction(name string, params []types.Type, result types.Type) *hir.Function {
 	key := intrinsicCacheKey(name, params, result)
 	if fn := a.intrinsicFns[key]; fn != nil {
-		if !a.inValidationOnlyContext() && a.validationOnlyActive[fn] {
+		if !a.inValidationOnlyContext() && a.isValidationActive(fn) {
 			a.promoteValidationFunctionGraph(fn)
 		}
 		return fn
@@ -187,7 +187,7 @@ func (a *Analyzer) analyzeArrayCloneIntrinsic(expr *ast.CallExpr, expected types
 	method := impl.Methods["clone"]
 	key := "array_clone:" + types.Key(arr)
 	fn := a.intrinsicFns[key]
-	if fn != nil && !a.inValidationOnlyContext() && a.validationOnlyActive[fn] {
+	if fn != nil && !a.inValidationOnlyContext() && a.isValidationActive(fn) {
 		a.promoteValidationFunctionGraph(fn)
 	}
 	if fn == nil {

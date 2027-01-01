@@ -1,0 +1,15 @@
+// 测试内容：父 trait 的 where 约束（Self: Copy）会传播为子 trait 默认方法体的验证假设
+// 期望：编译并运行成功
+//@ run
+trait Base where Self: Copy {
+    fn base(self: &Self) -> i32;
+}
+trait Sub: Base {
+    fn run(self: Self) -> Self {
+        let a = self
+        let _ = a
+        return self
+    }
+}
+fn require<U: Sub>() {}
+fn main() {}

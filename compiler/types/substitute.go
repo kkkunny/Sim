@@ -395,12 +395,17 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 		cp.PackagePath = rebuilt.PackagePath
 		cp.Name = rebuilt.Name
 		cp.TypeArgs = append([]Type(nil), rebuilt.TypeArgs...)
-		// 回调显式提供底层类型时采用它（即使返回的是普通名义类型）；
-		// 但若回调只是原样携带原底层类型，仍需继续重写其中的可替换子类型。
 		if !isNilType(rebuilt.Underlying) {
 			cp.Underlying = rebuilt.Underlying
-			if rebuilt.Underlying != x.Underlying || !hasReplacement(rebuilt.Underlying, s.replace, s.edges) {
+			// 回调可能原样携带原底层类型的结构副本（指针不同）；只要其中仍含
+			// 可替换子类型或与原始底层结构相等，就必须继续重写而不是当作新底层。
+			carriedOriginal := rebuilt.Underlying == x.Underlying || Equal(rebuilt.Underlying, x.Underlying)
+			if carriedOriginal {
+				underlyingFromRebuilt = false
+			} else if !hasReplacement(rebuilt.Underlying, s.replace, s.edges) {
 				underlyingFromRebuilt = true
+			} else {
+				underlyingFromRebuilt = false
 			}
 		} else if !x.variant {
 			cp.Underlying = rebuilt.Underlying
@@ -419,16 +424,26 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 	s.nominalOrigin[cp] = x
 	s.setMemo(x, cp)
 	underlyingChanged := false
-	if !underlyingFromRebuilt && allowUnderlying {
-		rewritten := s.rewrite(x.Underlying)
-		if rewritten != x.Underlying {
-			cp.Underlying = rewritten
-			underlyingChanged = true
-		} else if rebuilt == nil {
-			cp.Underlying = x.Underlying
+	if allowUnderlying && !underlyingFromRebuilt {
+		source := x.Underlying
+		if rebuilt != nil {
+			if !isNilType(rebuilt.Underlying) {
+				source = rebuilt.Underlying
+			} else if !x.variant {
+				source = nil
+			}
+		}
+		if !isNilType(source) {
+			rewritten := s.rewrite(source)
+			if rewritten != source {
+				cp.Underlying = rewritten
+				underlyingChanged = true
+			} else {
+				cp.Underlying = source
+			}
 		}
 	}
-	if underlyingChanged || (rebuilt != nil && rebuilt.variant && !sameTypePointer(rebuilt.Underlying, x.Underlying)) {
+	if underlyingChanged || (rebuilt != nil && rebuilt.variant && !Equal(rebuilt.Underlying, x.Underlying)) {
 		cp.variant = true
 	}
 	if !argsChanged && !underlyingChanged && rebuilt == nil {
@@ -440,10 +455,6 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 	return cp
 }
 
-func sameTypePointer(a, b Type) bool {
-	return a == b
-}
-
 func (s *substitution) preserveNominalInfo(original, target *Nominal) {
 	if original == nil || target == nil || original == target {
 		return
@@ -453,7 +464,7 @@ func (s *substitution) preserveNominalInfo(original, target *Nominal) {
 		return
 	}
 	if s.ctx.NominalInfo(target) == (NominalInfo{}) {
-		s.ctx.infos[target] = info
+		s.ctx.setNominalInfoRaw(target, info)
 	}
 }
 

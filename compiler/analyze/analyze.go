@@ -20,128 +20,134 @@ type loopInfo struct {
 // analyzerState 保存单个包分析期间的全部可变状态。每次开始分析包时通过
 // newAnalyzerState 整体重置，避免复用 Analyzer 时残留上一个包的声明、导入或检查状态。
 type analyzerState struct {
-	scope                   *localScope
-	functions               map[string]*hir.Function
-	consts                  map[string]*constSymbol
-	constsOrder             []*constSymbol
-	typeSymbols             map[string]*typeSymbol
-	typeOrder               []*typeSymbol
-	traitSymbols            map[string]*traitSymbol
-	traitOrder              []*traitSymbol
-	imports                 map[string]*packageExports
-	globConsts              map[string]*hir.Const
-	globals                 map[string]*globalSymbol
-	globalsOrder            []*globalSymbol
-	globGlobals             map[string]*hir.Global
-	globTypes               map[string]types.Type
-	globTraits              map[string]*hir.Trait
-	builtinTraits           map[string]*hir.Trait
-	globFunctions           map[string]*hir.Function
-	constMode               bool
-	currentFunction         *hir.Function
-	currentTrait            *hir.Trait
-	currentImpl             *hir.TraitImpl
-	implSelf                types.Type
-	pendingTraitMethods     []pendingTraitMethod
-	pendingImpls            []*ast.ImplDecl
-	pendingImplMethods      []pendingImplMethod
-	pendingAssocTypeChecks  []assocTypeCheck
-	implProcessed           map[*ast.ImplDecl]bool
-	implsProcessing         bool
-	pendingSupertraitChecks []*hir.TraitImpl
-	pendingCopyChecks       []*hir.TraitImpl
-	loops                   []*loopInfo
-	hiddenFunctions         []*hir.Function
-	hiddenFunctionSeen      map[*hir.Function]bool
-	validationFunctions     []*hir.Function
-	validationFunctionSeen  map[*hir.Function]bool
-	validationOnlyActive    map[*hir.Function]bool
-	validationOnlyDepth     int
-	zeroFunctions           map[types.Type]*hir.Function
-	hiddenCounter           int
-	closureParents          map[*hir.Function]*hir.Function
-	ownershipTraitCache     map[*hir.Function]*hir.Trait
-	captures                map[*hir.Function]map[*hir.Local]*hir.Capture
-	restrictedLocals        map[*hir.Local]bool
-	indirectDepth           int
-	allowABIFunctionValue   int
-	pkg                     *hir.Package
-	typeSubst               map[string]types.Type
-	genericFuncs            map[string]*genericFn
-	genericTypes            map[string]*genericType
-	genericTraits           map[string]*genericTrait
-	genericFuncOrder        []*genericFn
-	genericTypeOrder        []*genericType
-	genericTraitOrder       []*genericTrait
-	genericImplSeq          int
-	globGenericFuncs        map[string]*genericFn
-	globGenericTypes        map[string]*genericType
-	globGenericTraits       map[string]*genericTrait
-	genericFnInstances      map[*genericFn]map[string]*hir.Function
-	genericTypeInstances    map[*genericType]map[string]types.Type
-	genericTypeStates       map[*genericType]string
-	genericTraitInstances   map[*genericTrait]map[string]*hir.Trait
-	genericTraitStates      map[string]int
-	genericMethodInstances  map[*genericMethod]map[string]*hir.Method
-	genericImplInstances    map[*genericImpl]map[string]*hir.TraitImpl
-	boundTraits             map[hir.TraitKey]bool
-	typeAssumptions         *validationAssumptions
-	hasNewFunctions         bool
-	genericImplSolving      map[string]bool
-	pendingFnDecls          map[*hir.Function]*ast.FnDecl
-	fnBodyStates            map[*hir.Function]fnBodyState
-	analyzedImplMethodDecls map[*ast.FnDecl]bool
-	constParamTypes         map[*ast.TypeParam]types.Type
-	constParamChecked       map[*ast.TypeParam]bool
-	compileTimeDepth        int
-	intrinsicFns            map[string]*hir.Function
-	inGenericCopyValidation bool
+	scope                       *localScope
+	functions                   map[string]*hir.Function
+	consts                      map[string]*constSymbol
+	constsOrder                 []*constSymbol
+	typeSymbols                 map[string]*typeSymbol
+	typeOrder                   []*typeSymbol
+	traitSymbols                map[string]*traitSymbol
+	traitOrder                  []*traitSymbol
+	imports                     map[string]*packageExports
+	globConsts                  map[string]*hir.Const
+	globals                     map[string]*globalSymbol
+	globalsOrder                []*globalSymbol
+	globGlobals                 map[string]*hir.Global
+	globTypes                   map[string]types.Type
+	globTraits                  map[string]*hir.Trait
+	builtinTraits               map[string]*hir.Trait
+	globFunctions               map[string]*hir.Function
+	constMode                   bool
+	currentFunction             *hir.Function
+	currentTrait                *hir.Trait
+	currentImpl                 *hir.TraitImpl
+	implSelf                    types.Type
+	pendingTraitMethods         []pendingTraitMethod
+	pendingImpls                []*ast.ImplDecl
+	pendingImplMethods          []pendingImplMethod
+	pendingAssocTypeChecks      []assocTypeCheck
+	implProcessed               map[*ast.ImplDecl]bool
+	implsProcessing             bool
+	pendingSupertraitChecks     []*hir.TraitImpl
+	pendingCopyChecks           []*hir.TraitImpl
+	loops                       []*loopInfo
+	hiddenFunctions             []*hir.Function
+	hiddenFunctionSeen          map[*hir.Function]bool
+	validationFunctions         []*hir.Function
+	validationFunctionSeen      map[*hir.Function]bool
+	validationOnlyDepth         int
+	zeroFunctions               map[types.Type]*hir.Function
+	hiddenCounter               int
+	closureParents              map[*hir.Function]*hir.Function
+	ownershipTraitCache         map[*hir.Function]*hir.Trait
+	captures                    map[*hir.Function]map[*hir.Local]*hir.Capture
+	restrictedLocals            map[*hir.Local]bool
+	indirectDepth               int
+	allowABIFunctionValue       int
+	pkg                         *hir.Package
+	typeSubst                   map[string]types.Type
+	genericFuncs                map[string]*genericFn
+	genericTypes                map[string]*genericType
+	genericTraits               map[string]*genericTrait
+	genericFuncOrder            []*genericFn
+	genericTypeOrder            []*genericType
+	genericTraitOrder           []*genericTrait
+	genericImplSeq              int
+	globGenericFuncs            map[string]*genericFn
+	globGenericTypes            map[string]*genericType
+	globGenericTraits           map[string]*genericTrait
+	genericFnInstances          map[*genericFn]map[string]*hir.Function
+	genericFnAssumptionKeys     map[*genericFn]map[string]string
+	genericTypeInstances        map[*genericType]map[string]types.Type
+	genericTypeStates           map[*genericType]string
+	genericTraitInstances       map[*genericTrait]map[string]*hir.Trait
+	genericTraitAssumptionKeys  map[*genericTrait]map[string]string
+	genericTraitStates          map[string]int
+	genericMethodInstances      map[*genericMethod]map[string]*hir.Method
+	genericMethodAssumptionKeys map[*genericMethod]map[string]string
+	genericImplInstances        map[*genericImpl]map[string]*hir.TraitImpl
+	genericImplAssumptionKeys   map[*genericImpl]map[string]string
+	boundTraits                 map[hir.TraitKey]bool
+	typeAssumptions             *validationAssumptions
+	hasNewFunctions             bool
+	genericImplSolving          map[string]bool
+	pendingFnDecls              map[*hir.Function]*ast.FnDecl
+	fnBodyStates                map[*hir.Function]fnBodyState
+	analyzedImplMethodDecls     map[*ast.FnDecl]bool
+	constParamTypes             map[*ast.TypeParam]types.Type
+	constParamChecked           map[*ast.TypeParam]bool
+	compileTimeDepth            int
+	intrinsicFns                map[string]*hir.Function
+	inGenericCopyValidation     bool
 }
 
 func newAnalyzerState() analyzerState {
 	return analyzerState{
-		functions:               make(map[string]*hir.Function),
-		consts:                  make(map[string]*constSymbol),
-		typeSymbols:             make(map[string]*typeSymbol),
-		traitSymbols:            make(map[string]*traitSymbol),
-		imports:                 make(map[string]*packageExports),
-		globConsts:              make(map[string]*hir.Const),
-		globals:                 make(map[string]*globalSymbol),
-		globGlobals:             make(map[string]*hir.Global),
-		globTypes:               make(map[string]types.Type),
-		globTraits:              make(map[string]*hir.Trait),
-		builtinTraits:           make(map[string]*hir.Trait),
-		globFunctions:           make(map[string]*hir.Function),
-		implProcessed:           make(map[*ast.ImplDecl]bool),
-		hiddenFunctionSeen:      make(map[*hir.Function]bool),
-		validationFunctionSeen:  make(map[*hir.Function]bool),
-		validationOnlyActive:    make(map[*hir.Function]bool),
-		zeroFunctions:           make(map[types.Type]*hir.Function),
-		closureParents:          make(map[*hir.Function]*hir.Function),
-		ownershipTraitCache:     make(map[*hir.Function]*hir.Trait),
-		captures:                make(map[*hir.Function]map[*hir.Local]*hir.Capture),
-		restrictedLocals:        make(map[*hir.Local]bool),
-		genericFuncs:            make(map[string]*genericFn),
-		genericTypes:            make(map[string]*genericType),
-		genericTraits:           make(map[string]*genericTrait),
-		globGenericFuncs:        make(map[string]*genericFn),
-		globGenericTypes:        make(map[string]*genericType),
-		globGenericTraits:       make(map[string]*genericTrait),
-		genericFnInstances:      make(map[*genericFn]map[string]*hir.Function),
-		genericTypeInstances:    make(map[*genericType]map[string]types.Type),
-		genericTypeStates:       make(map[*genericType]string),
-		genericTraitInstances:   make(map[*genericTrait]map[string]*hir.Trait),
-		genericTraitStates:      make(map[string]int),
-		genericMethodInstances:  make(map[*genericMethod]map[string]*hir.Method),
-		genericImplInstances:    make(map[*genericImpl]map[string]*hir.TraitImpl),
-		boundTraits:             make(map[hir.TraitKey]bool),
-		genericImplSolving:      make(map[string]bool),
-		pendingFnDecls:          make(map[*hir.Function]*ast.FnDecl),
-		fnBodyStates:            make(map[*hir.Function]fnBodyState),
-		analyzedImplMethodDecls: make(map[*ast.FnDecl]bool),
-		constParamTypes:         make(map[*ast.TypeParam]types.Type),
-		constParamChecked:       make(map[*ast.TypeParam]bool),
-		intrinsicFns:            make(map[string]*hir.Function),
+		functions:                   make(map[string]*hir.Function),
+		consts:                      make(map[string]*constSymbol),
+		typeSymbols:                 make(map[string]*typeSymbol),
+		traitSymbols:                make(map[string]*traitSymbol),
+		imports:                     make(map[string]*packageExports),
+		globConsts:                  make(map[string]*hir.Const),
+		globals:                     make(map[string]*globalSymbol),
+		globGlobals:                 make(map[string]*hir.Global),
+		globTypes:                   make(map[string]types.Type),
+		globTraits:                  make(map[string]*hir.Trait),
+		builtinTraits:               make(map[string]*hir.Trait),
+		globFunctions:               make(map[string]*hir.Function),
+		implProcessed:               make(map[*ast.ImplDecl]bool),
+		hiddenFunctionSeen:          make(map[*hir.Function]bool),
+		validationFunctionSeen:      make(map[*hir.Function]bool),
+		zeroFunctions:               make(map[types.Type]*hir.Function),
+		closureParents:              make(map[*hir.Function]*hir.Function),
+		ownershipTraitCache:         make(map[*hir.Function]*hir.Trait),
+		captures:                    make(map[*hir.Function]map[*hir.Local]*hir.Capture),
+		restrictedLocals:            make(map[*hir.Local]bool),
+		genericFuncs:                make(map[string]*genericFn),
+		genericTypes:                make(map[string]*genericType),
+		genericTraits:               make(map[string]*genericTrait),
+		globGenericFuncs:            make(map[string]*genericFn),
+		globGenericTypes:            make(map[string]*genericType),
+		globGenericTraits:           make(map[string]*genericTrait),
+		genericFnInstances:          make(map[*genericFn]map[string]*hir.Function),
+		genericFnAssumptionKeys:     make(map[*genericFn]map[string]string),
+		genericTypeInstances:        make(map[*genericType]map[string]types.Type),
+		genericTypeStates:           make(map[*genericType]string),
+		genericTraitInstances:       make(map[*genericTrait]map[string]*hir.Trait),
+		genericTraitAssumptionKeys:  make(map[*genericTrait]map[string]string),
+		genericTraitStates:          make(map[string]int),
+		genericMethodInstances:      make(map[*genericMethod]map[string]*hir.Method),
+		genericMethodAssumptionKeys: make(map[*genericMethod]map[string]string),
+		genericImplInstances:        make(map[*genericImpl]map[string]*hir.TraitImpl),
+		genericImplAssumptionKeys:   make(map[*genericImpl]map[string]string),
+		boundTraits:                 make(map[hir.TraitKey]bool),
+		genericImplSolving:          make(map[string]bool),
+		pendingFnDecls:              make(map[*hir.Function]*ast.FnDecl),
+		fnBodyStates:                make(map[*hir.Function]fnBodyState),
+		analyzedImplMethodDecls:     make(map[*ast.FnDecl]bool),
+		constParamTypes:             make(map[*ast.TypeParam]types.Type),
+		constParamChecked:           make(map[*ast.TypeParam]bool),
+		intrinsicFns:                make(map[string]*hir.Function),
 	}
 }
 
@@ -179,7 +185,6 @@ func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir
 	}
 	a.validationRegistry = newValidationRegistry()
 	a.validationRegistry.registerAnalyzer(a)
-	a.validationOnlyActive = a.validationRegistry.active
 	return a
 }
 
@@ -208,7 +213,6 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 		a.validationRegistry = newValidationRegistry()
 	}
 	a.validationRegistry.registerAnalyzer(a)
-	a.validationOnlyActive = a.validationRegistry.active
 	if a.typeMeta == nil {
 		a.typeMeta = newTypeMetaStore()
 	}
@@ -248,7 +252,6 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.hiddenFunctionSeen = make(map[*hir.Function]bool)
 	a.validationFunctions = nil
 	a.validationFunctionSeen = make(map[*hir.Function]bool)
-	a.validationOnlyActive = make(map[*hir.Function]bool)
 	a.validationOnlyDepth = 0
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
 	a.hiddenCounter = 0
@@ -589,6 +592,8 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.checkCopyImpls()
 	a.refreshGenericTypeMarkers()
 	a.checkCopyDropConflicts()
+	a.checkImplTraitWhere()
+	a.checkGenericImplTraitWhere()
 
 	for _, sym := range a.globalsOrder {
 		a.resolveGlobal(sym)
@@ -670,7 +675,7 @@ func (a *Analyzer) runFinalPasses(pkg *hir.Package) {
 
 func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {
 	a.recordFunctionAssumptions(fn)
-	if fn != nil && a.validationOnlyDepth == 0 && a.validationOnlyActive[fn] {
+	if fn != nil && a.validationOnlyDepth == 0 && a.isValidationActive(fn) {
 		restoreValidation := a.enterValidationOnlyContext()
 		defer restoreValidation()
 	}

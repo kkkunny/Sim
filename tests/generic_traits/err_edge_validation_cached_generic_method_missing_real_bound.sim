@@ -1,0 +1,33 @@
+// 测试内容：验证期创建的泛型方法缓存实例在真实调用点仍需重新校验方法约束
+// 期望：编译错误 missing-trait-impl，位置覆盖真实泛型方法调用表达式
+//@ error missing-trait-impl
+type Foo struct {
+    pub s: str,
+}
+type Box<T> struct {
+    pub v: T,
+}
+impl<T> Box::<T> {
+    fn copy_me<U: Copy>(self: &Self, u: U) -> U {
+        let a = u
+        let b = u
+        let _ = b
+        return a
+    }
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        let f: Foo = Foo { s: "y" }
+        let g: Foo = b.copy_me::<Foo>(f)
+        let _ = g
+        return 0
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+    let f: Foo = Foo { s: "y" }
+    let g: Foo = ⟦b.copy_me::<Foo>(f)⟧
+    let _ = g
+}

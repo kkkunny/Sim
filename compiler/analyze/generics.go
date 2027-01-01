@@ -448,6 +448,9 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 		if impl == nil || !types.Equal(impl.SelfType, t) {
 			continue
 		}
+		if a.isValidationOnlyImpl(impl) && !a.inValidationOnlyContext() {
+			continue
+		}
 		implTrait := a.traitByKey(impl.Trait)
 		if implTrait != nil && a.traitHasSupertrait(implTrait, trait) {
 			return true
@@ -462,6 +465,10 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 }
 
 func (a *Analyzer) checkTemplateBoundsAssumptions(tmplOwner *Analyzer, params []*ast.TypeParam, where []*ast.Constraint, subst map[string]types.Type, pos reader.Position, reportMissing bool) (bool, map[hir.TraitKey]bool, *validationAssumptions) {
+	return a.checkTemplateBoundsAssumptionsMode(tmplOwner, params, where, subst, pos, reportMissing, false)
+}
+
+func (a *Analyzer) checkTemplateBoundsAssumptionsMode(tmplOwner *Analyzer, params []*ast.TypeParam, where []*ast.Constraint, subst map[string]types.Type, pos reader.Position, reportMissing bool, skipSelfWhere bool) (bool, map[hir.TraitKey]bool, *validationAssumptions) {
 	bounds := make(map[string][]*hir.Trait)
 	assumptions := newValidationAssumptions()
 	restoreSubst := tmplOwner.swapTypeSubst(subst)
@@ -507,15 +514,16 @@ func (a *Analyzer) checkTemplateBoundsAssumptions(tmplOwner *Analyzer, params []
 			if arg == nil {
 				continue
 			}
-			a.addTraitToAssumptions(assumptions, arg, trait)
-			if !a.typeImplementsTrait(trait, arg) {
-				ok = false
-				if reportMissing {
-					a.reporter.Report(report.NewError(
-						pos, report.MissingTraitImpl,
-						"type `%s` does not implement trait `%s` required by `%s`", arg, trait.Name, param.Name.Text,
-					).WithHelp("implement `%s` for `%s` or relax the bound", trait.Name, arg))
-				}
+			if a.typeImplementsTrait(trait, arg) {
+				a.addTraitToAssumptions(assumptions, arg, trait)
+				continue
+			}
+			ok = false
+			if reportMissing {
+				a.reporter.Report(report.NewError(
+					pos, report.MissingTraitImpl,
+					"type `%s` does not implement trait `%s` required by `%s`", arg, trait.Name, param.Name.Text,
+				).WithHelp("implement `%s` for `%s` or relax the bound", trait.Name, arg))
 			}
 		}
 	}
@@ -538,15 +546,22 @@ func (a *Analyzer) checkTemplateBoundsAssumptions(tmplOwner *Analyzer, params []
 				continue
 			}
 			addTrait(trait)
-			a.addTraitToAssumptions(assumptions, typ, trait)
-			if !a.typeImplementsTrait(trait, typ) {
-				ok = false
-				if reportMissing {
-					a.reporter.Report(report.NewError(
-						pos, report.MissingTraitImpl,
-						"type `%s` does not implement trait `%s`", typ, trait.Name,
-					).WithHelp("implement `%s` for `%s` or add the required implementation", trait.Name, typ))
-				}
+			if skipSelfWhere && typeContainsAbstractSelf(typ) {
+				// trait 声明上依赖 Self/投影的 where 是实现者的前置条件：
+				// trait 实例化本身不要求抽象 Self 已有 impl，只把它作为验证假设。
+				a.addTraitToAssumptions(assumptions, typ, trait)
+				continue
+			}
+			if a.typeImplementsTrait(trait, typ) {
+				a.addTraitToAssumptions(assumptions, typ, trait)
+				continue
+			}
+			ok = false
+			if reportMissing {
+				a.reporter.Report(report.NewError(
+					pos, report.MissingTraitImpl,
+					"type `%s` does not implement trait `%s`", typ, trait.Name,
+				).WithHelp("implement `%s` for `%s` or add the required implementation", trait.Name, typ))
 			}
 		}
 	}
@@ -567,15 +582,35 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 		return nil
 	}
 	key := typeArgKey(args)
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for i, param := range tmpl.params {
+		subst[param.Name.Text] = args[i]
+	}
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	assumptionSig := validationAssumptionSignature(checker)
 	if owner.genericFnInstances[tmpl] == nil {
 		owner.genericFnInstances[tmpl] = make(map[string]*hir.Function)
 	}
 	if existing := owner.genericFnInstances[tmpl][key]; existing != nil {
+		if getGenericAssumptionKey(owner.genericFnAssumptionKeys, tmpl, key) != assumptionSig {
+			okBounds, _, _ := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, tmpl.where, subst, pos, true)
+			if !okBounds {
+				return nil
+			}
+			setGenericAssumptionKey(owner.genericFnAssumptionKeys, tmpl, key, assumptionSig)
+		}
 		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) &&
-			owner.validationOnlyActive[existing] {
+			owner.isValidationActive(existing) {
 			owner.promoteValidationFunctionGraph(existing)
 		}
 		return existing
+	}
+	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, tmpl.where, subst, pos, true)
+	if !okBounds {
+		return nil
 	}
 	for _, active := range tmpl.active {
 		if active == key {
@@ -596,41 +631,18 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 	tmpl.active = append(tmpl.active, key)
 	defer func() { tmpl.active = tmpl.active[:len(tmpl.active)-1] }()
 
-	subst := make(map[string]types.Type, len(tmpl.params))
-	for i, param := range tmpl.params {
-		subst[param.Name.Text] = args[i]
-	}
-	checker := requester
-	if checker == nil {
-		checker = owner
-	}
-	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, tmpl.where, subst, pos, true)
-	if !okBounds {
-		return nil
-	}
-
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
 	restoreSubst := owner.swapTypeSubst(subst)
 	defer restoreSubst()
-	mergedBounds := make(map[hir.TraitKey]bool)
-	for k := range env.boundTraits {
-		mergedBounds[k] = true
-	}
-	if requester != nil {
-		for k := range requester.boundTraits {
-			mergedBounds[k] = true
-		}
-	}
+	mergedBounds := make(map[hir.TraitKey]bool, len(bound))
 	for k := range bound {
 		mergedBounds[k] = true
 	}
 	owner.boundTraits = mergedBounds
-	assumptions := mergeValidationAssumptions(env.assumptions, boundAssumptions)
-	if requester != nil {
-		assumptions = mergeValidationAssumptions(assumptions, requester.typeAssumptions)
-	}
-	owner.typeAssumptions = assumptions
+	// 泛型函数体只依赖模板自身声明的约束/where；调用方假设不能泄漏到
+	// 缓存的实例体中，否则验证期临时假设会污染真实调用。
+	owner.typeAssumptions = boundAssumptions
 
 	fn := &hir.Function{
 		NamePos:        tmpl.decl.Name.Pos,
@@ -705,6 +717,7 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 	owner.hasNewFunctions = true
 	owner.registerHiddenFunction(fn)
 	owner.genericFnInstances[tmpl][key] = fn
+	setGenericAssumptionKey(owner.genericFnAssumptionKeys, tmpl, key, assumptionSig)
 	if tmpl.decl.Body == nil {
 		fn.Body = &hir.Block{Pos: tmpl.decl.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
 	} else {
@@ -795,7 +808,14 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		return nil
 	}
 	tmpl.active = append(tmpl.active, genericTypeActive{key: key, args: append([]types.Type(nil), args...)})
-	defer func() { tmpl.active = tmpl.active[:len(tmpl.active)-1] }()
+	activePopped := false
+	popActive := func() {
+		if !activePopped {
+			tmpl.active = tmpl.active[:len(tmpl.active)-1]
+			activePopped = true
+		}
+	}
+	defer popActive()
 
 	// 直接函数类型别名需要先发布占位符，使函数类型内部对自身的引用
 	// 指向同一个递归函数类型，而不是 nil Underlying 的名义占位类型。
@@ -860,6 +880,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		return nil
 	}
 	if nominal.Underlying != nil {
+		popActive()
 		checker.applyGenericMarkerImpls(nominal, pos)
 		success = true
 		return nominal
@@ -911,6 +932,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 	}
 	owner.typeCtx.SetNominalInfo(nominal, info)
 	owner.genericTypeInstances[tmpl][key] = nominal
+	popActive()
 	checker.applyGenericMarkerImpls(nominal, pos)
 	success = true
 	return nominal
@@ -1643,12 +1665,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		return nil
 	}
 	key := typeArgKey(args)
-	if owner.genericTraitInstances[tmpl] == nil {
-		owner.genericTraitInstances[tmpl] = make(map[string]*hir.Trait)
-	}
-	if existing := owner.genericTraitInstances[tmpl][key]; existing != nil {
-		return existing
-	}
 	subst := make(map[string]types.Type, len(tmpl.params))
 	for i, param := range tmpl.params {
 		subst[param.Name.Text] = args[i]
@@ -1656,6 +1672,32 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	checker := requester
 	if checker == nil {
 		checker = owner
+	}
+	if owner.genericTraitInstances[tmpl] == nil {
+		owner.genericTraitInstances[tmpl] = make(map[string]*hir.Trait)
+	}
+	assumptionSig := validationAssumptionSignature(checker)
+	if existing := owner.genericTraitInstances[tmpl][key]; existing != nil {
+		activeRecursive := false
+		for _, active := range tmpl.active {
+			if active.key == key {
+				activeRecursive = true
+				break
+			}
+		}
+		if activeRecursive {
+			return existing
+		}
+		if getGenericAssumptionKey(owner.genericTraitAssumptionKeys, tmpl, key) != assumptionSig {
+			restoreCtx := owner.swapTypeResolution(subst, existing, nil, nil)
+			okBounds, _, _ := checker.checkTemplateBoundsAssumptionsMode(owner, tmpl.params, tmpl.where, subst, pos, true, true)
+			restoreCtx()
+			if !okBounds {
+				return nil
+			}
+			setGenericAssumptionKey(owner.genericTraitAssumptionKeys, tmpl, key, assumptionSig)
+		}
+		return existing
 	}
 	for _, active := range tmpl.active {
 		if active.key == key {
@@ -1699,27 +1741,44 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 			delete(owner.genericTraitInstances[tmpl], key)
 		}
 	}()
-	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, tmpl.where, subst, pos, true)
+	// 在任何 where/成员/关联类型解析前建立 trait 与替换上下文，并预先登记
+	// 关联类型名称，使 `Self` 与 `Self::Item` 投影在约束检查中可解析。
+	env := owner.enterInstantiation(requester)
+	defer env.restore()
+	owner.typeSubst = subst
+	owner.currentTrait = trait
+	owner.currentImpl = nil
+	owner.implSelf = nil
+	assocByName := make(map[string]*hir.TraitAssocType)
+	for _, item := range tmpl.decl.Items {
+		at, ok := item.(*ast.TraitAssocType)
+		if !ok || at == nil {
+			continue
+		}
+		if _, exists := assocByName[at.Name.Text]; exists {
+			continue
+		}
+		assoc := &hir.TraitAssocType{Name: at.Name.Text, NamePos: at.Name.Pos, Pos: at.Position()}
+		assocByName[at.Name.Text] = assoc
+		trait.AssocTypes = append(trait.AssocTypes, assoc)
+	}
+	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptionsMode(owner, tmpl.params, tmpl.where, subst, pos, true, true)
 	if !okBounds {
 		return nil
 	}
 	owner.symbols.AddTrait(trait)
+	if owner.traitDeclStore != nil {
+		owner.traitDeclStore.traitDecls[trait] = tmpl.decl
+		owner.traitDeclStore.traitParams[trait] = tmpl.params
+		owner.traitDeclStore.traitOwners[trait] = owner
+	}
 
-	env := owner.enterInstantiation(requester)
-	defer env.restore()
-	mergedBounds := make(map[hir.TraitKey]bool)
-	for k := range env.boundTraits {
-		mergedBounds[k] = true
-	}
-	if requester != nil {
-		for k := range requester.boundTraits {
-			mergedBounds[k] = true
-		}
-	}
+	mergedBounds := make(map[hir.TraitKey]bool, len(bound))
 	for k := range bound {
 		mergedBounds[k] = true
 	}
 	owner.boundTraits = mergedBounds
+	owner.typeAssumptions = boundAssumptions
 	if owner.traitDeclStore != nil {
 		boundsCopy := make(map[hir.TraitKey]bool, len(mergedBounds))
 		for k := range mergedBounds {
@@ -1731,8 +1790,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		}
 		owner.traitDeclStore.traitAssumptions[trait] = boundAssumptions.clone()
 	}
-	owner.typeSubst = subst
-	owner.currentTrait = trait
 
 	trait.Supertraits = owner.resolveTraitRefs(tmpl.decl.Supertraits)
 	seen := make(map[string]bool)
@@ -1773,13 +1830,11 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 			owner.traitDeclStore.decls[method] = it.Decl
 			owner.traitDeclStore.substs[method] = copyTypeSubst(subst)
 		case *ast.TraitAssocType:
-			assoc := &hir.TraitAssocType{
-				Name:    it.Name.Text,
-				NamePos: it.Name.Pos,
-				Pos:     it.Position(),
-				Bounds:  owner.resolveTraitRefs(it.Bounds),
+			assoc := assocByName[it.Name.Text]
+			if assoc == nil {
+				continue
 			}
-			trait.AssocTypes = append(trait.AssocTypes, assoc)
+			assoc.Bounds = owner.resolveTraitRefs(it.Bounds)
 		case *ast.TraitConst:
 			if assoc := owner.analyzeTraitConst(trait, it); assoc != nil {
 				trait.AssocConsts = append(trait.AssocConsts, assoc)
@@ -1796,6 +1851,7 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		}
 	}
 	success = true
+	setGenericAssumptionKey(owner.genericTraitAssumptionKeys, tmpl, key, assumptionSig)
 	if owner.traitDeclStore != nil && owner.traitDeclStore.validationActive {
 		owner.traitDeclStore.enqueueTraitDefaultTasks(owner, trait)
 	}
@@ -1874,6 +1930,7 @@ func (a *Analyzer) registerTraitGenericMethod(trait *hir.Trait, decl *ast.FnDecl
 	}
 	fn := &hir.Function{
 		Name:           decl.Name.Text,
+		SymbolName:     traitMethodSymbolName(trait, decl.Name.Text),
 		NamePos:        decl.Name.Pos,
 		PackagePath:    a.packagePath,
 		ExplicitResult: decl.Result != nil,
@@ -1926,9 +1983,13 @@ func (a *Analyzer) findGenericInherentAssocFn(selfType types.Type, name string) 
 
 func (a *Analyzer) concreteTraitMethodExists(selfType types.Type, traitKey hir.TraitKey, name string) bool {
 	for _, m := range a.globalMethods {
-		if m != nil && !m.Inherent && !m.Generic && m.Name == name && m.Trait == traitKey && types.Equal(m.SelfType, selfType) {
-			return true
+		if m == nil || m.Inherent || m.Generic || m.Name != name || m.Trait != traitKey || !types.Equal(m.SelfType, selfType) {
+			continue
 		}
+		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -2038,19 +2099,45 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 		effSelf = types.SelfType
 	}
 	key := types.Key(effSelf) + "|" + typeArgKey(args)
+	subst := copyTypeSubst(gm.baseSubst)
+	for i, p := range gm.decl.TypeParams {
+		subst[p.Name.Text] = args[i]
+	}
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	assumptionSig := validationAssumptionSignature(checker)
 	if owner.genericMethodInstances[gm] == nil {
 		owner.genericMethodInstances[gm] = make(map[string]*hir.Method)
 	}
 	if existing := owner.genericMethodInstances[gm][key]; existing != nil {
+		if getGenericAssumptionKey(owner.genericMethodAssumptionKeys, gm, key) != assumptionSig {
+			savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
+			owner.currentTrait, owner.currentImpl, owner.implSelf = gm.trait, gm.impl, effSelf
+			okBounds, _, _ := checker.checkTemplateBoundsAssumptions(owner, gm.decl.TypeParams, gm.decl.Where, subst, pos, true)
+			owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
+			if !okBounds {
+				return nil
+			}
+			setGenericAssumptionKey(owner.genericMethodAssumptionKeys, gm, key, assumptionSig)
+		}
 		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) {
 			if owner.isValidationOnlyMethod(existing) {
 				owner.clearValidationMethodMarker(existing)
 			}
-			if existing.Fn != nil && owner.validationOnlyActive[existing.Fn] {
+			if existing.Fn != nil && owner.isValidationActive(existing.Fn) {
 				owner.promoteValidationFunctionGraph(existing.Fn)
 			}
 		}
 		return existing
+	}
+	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
+	owner.currentTrait, owner.currentImpl, owner.implSelf = gm.trait, gm.impl, effSelf
+	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, gm.decl.TypeParams, gm.decl.Where, subst, pos, true)
+	owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
+	if !okBounds {
+		return nil
 	}
 	for _, active := range gm.active {
 		if active == key {
@@ -2070,44 +2157,22 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	}
 	gm.active = append(gm.active, key)
 	defer func() { gm.active = gm.active[:len(gm.active)-1] }()
-	subst := copyTypeSubst(gm.baseSubst)
-	for i, p := range gm.decl.TypeParams {
-		subst[p.Name.Text] = args[i]
-	}
-	checker := requester
-	if checker == nil {
-		checker = owner
-	}
-	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
-	owner.currentTrait, owner.currentImpl, owner.implSelf = gm.trait, gm.impl, effSelf
-	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, gm.decl.TypeParams, gm.decl.Where, subst, pos, true)
-	owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
-	if !okBounds {
-		return nil
-	}
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
-	mergedBounds := make(map[hir.TraitKey]bool)
-	for k := range env.boundTraits {
-		mergedBounds[k] = true
-	}
-	if requester != nil {
-		for k := range requester.boundTraits {
-			mergedBounds[k] = true
-		}
-	}
+	mergedBounds := make(map[hir.TraitKey]bool, len(bound))
 	for k := range bound {
 		mergedBounds[k] = true
+	}
+	if gm.trait != nil {
+		addTraitKeyClosure(mergedBounds, gm.trait, owner.traitByKeyForProbe)
 	}
 	owner.boundTraits = mergedBounds
 	owner.typeSubst = subst
 	owner.currentTrait = gm.trait
 	owner.currentImpl = gm.impl
 	owner.implSelf = effSelf
-	assumptions := mergeValidationAssumptions(env.assumptions, boundAssumptions)
-	if requester != nil {
-		assumptions = mergeValidationAssumptions(assumptions, requester.typeAssumptions)
-	}
+	// 方法体只继承自身模板约束与所属 trait 上下文，不合并调用方假设。
+	assumptions := boundAssumptions
 	if gm.trait != nil {
 		assumptions = mergeValidationAssumptions(assumptions, owner.buildTraitAssumptions(gm.trait, nil))
 	}
@@ -2149,6 +2214,7 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 		gm.impl.Methods[gm.name] = method
 	}
 	owner.genericMethodInstances[gm][key] = method
+	setGenericAssumptionKey(owner.genericMethodAssumptionKeys, gm, key, assumptionSig)
 	if gm.decl.Body != nil {
 		if gm.defaultBody {
 			owner.markTraitDefaultAnalyzed(gm.trait, gm.decl)

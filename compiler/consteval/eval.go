@@ -104,15 +104,31 @@ func (ev *Evaluator) abrupt() bool {
 	return ev.returning || ev.breaking || ev.continuing
 }
 
-func cloneConstValue(v hir.ConstValue) hir.ConstValue {
+// cloneConstValue 复制常量值并为每个聚合节点计入步数预算，避免大型聚合的
+// 读取/赋值/绑定通过深拷贝绕过 MaxSteps 限制。
+func (ev *Evaluator) cloneConstValue(pos reader.Position, v hir.ConstValue) (hir.ConstValue, error) {
+	return ev.cloneConstValueDepth(pos, v, 0)
+}
+
+func (ev *Evaluator) cloneConstValueDepth(pos reader.Position, v hir.ConstValue, depth uint32) (hir.ConstValue, error) {
+	if depth >= ev.limits.MaxDepth {
+		return hir.ConstValue{}, ev.fail(pos, ErrorDepthLimit, "compile-time evaluation exceeded nesting limit")
+	}
+	if err := ev.step(pos); err != nil {
+		return hir.ConstValue{}, err
+	}
 	if len(v.Elems) > 0 {
 		elems := make([]hir.ConstValue, len(v.Elems))
 		for i, elem := range v.Elems {
-			elems[i] = cloneConstValue(elem)
+			cloned, err := ev.cloneConstValueDepth(pos, elem, depth+1)
+			if err != nil {
+				return hir.ConstValue{}, err
+			}
+			elems[i] = cloned
 		}
 		v.Elems = elems
 	}
-	return v
+	return v, nil
 }
 
 func (ev *Evaluator) fail(pos reader.Position, kind ErrorKind, format string, args ...any) error {
@@ -135,36 +151,49 @@ func (ev *Evaluator) popScope() {
 	ev.scopes = ev.scopes[:len(ev.scopes)-1]
 }
 
-func (ev *Evaluator) lookupLocal(local *hir.Local) (hir.ConstValue, bool) {
+func (ev *Evaluator) lookupLocal(local *hir.Local, pos reader.Position) (hir.ConstValue, bool, error) {
 	if local == nil {
-		return hir.ConstValue{}, false
+		return hir.ConstValue{}, false, nil
 	}
 	for i := len(ev.scopes) - 1; i >= 0; i-- {
 		if v, ok := ev.scopes[i][local]; ok {
-			return cloneConstValue(v), true
+			cloned, err := ev.cloneConstValue(pos, v)
+			if err != nil {
+				return hir.ConstValue{}, false, err
+			}
+			return cloned, true, nil
 		}
 	}
-	return hir.ConstValue{}, false
+	return hir.ConstValue{}, false, nil
 }
 
-func (ev *Evaluator) bindLocal(local *hir.Local, value hir.ConstValue) {
+func (ev *Evaluator) bindLocal(local *hir.Local, value hir.ConstValue, pos reader.Position) error {
 	if local == nil || len(ev.scopes) == 0 {
-		return
+		return nil
 	}
-	ev.scopes[len(ev.scopes)-1][local] = cloneConstValue(value)
+	cloned, err := ev.cloneConstValue(pos, value)
+	if err != nil {
+		return err
+	}
+	ev.scopes[len(ev.scopes)-1][local] = cloned
+	return nil
 }
 
-func (ev *Evaluator) setLocal(local *hir.Local, value hir.ConstValue) bool {
+func (ev *Evaluator) setLocal(local *hir.Local, value hir.ConstValue, pos reader.Position) (bool, error) {
 	if local == nil {
-		return false
+		return false, nil
+	}
+	cloned, err := ev.cloneConstValue(pos, value)
+	if err != nil {
+		return false, err
 	}
 	for i := len(ev.scopes) - 1; i >= 0; i-- {
 		if _, ok := ev.scopes[i][local]; ok {
-			ev.scopes[i][local] = cloneConstValue(value)
-			return true
+			ev.scopes[i][local] = cloned
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
@@ -197,11 +226,13 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		if e.Value.Kind == 0 {
 			return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "constant has no evaluated value")
 		}
-		return cloneConstValue(e.Value), nil
+		return ev.cloneConstValue(pos, e.Value)
 	case *hir.GlobalRef:
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "global variable `%s` is not a compile-time value", e.Target.Name)
 	case *hir.LocalRef:
-		if value, ok := ev.lookupLocal(e.Local); ok {
+		if value, ok, err := ev.lookupLocal(e.Local, pos); err != nil {
+			return hir.ConstValue{}, err
+		} else if ok {
 			return value, nil
 		}
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "local `%s` is not a compile-time value", localName(e.Local))
@@ -346,7 +377,7 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		if e.FieldIndex < 0 || e.FieldIndex >= len(base.Elems) {
 			return hir.ConstValue{}, ev.fail(pos, ErrorType, "field index %d is out of range", e.FieldIndex)
 		}
-		return cloneConstValue(base.Elems[e.FieldIndex]), nil
+		return ev.cloneConstValue(pos, base.Elems[e.FieldIndex])
 	case *hir.IndexExpr:
 		if e.Base == nil {
 			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "index base is missing")
@@ -375,7 +406,7 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		if idx < 0 || idx >= len(base.Elems) {
 			return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "index %d is out of range", idx)
 		}
-		return cloneConstValue(base.Elems[idx]), nil
+		return ev.cloneConstValue(pos, base.Elems[idx])
 	case *hir.CallExpr:
 		return ev.evalCall(e)
 	case *hir.AssignExpr:
@@ -518,7 +549,10 @@ func (ev *Evaluator) evalMatch(e *hir.MatchExpr) (hir.ConstValue, error) {
 		}
 		ev.pushScope()
 		for local, value := range bindings {
-			ev.bindLocal(local, value)
+			if err := ev.bindLocal(local, value, arm.Value.Position()); err != nil {
+				ev.popScope()
+				return hir.ConstValue{}, err
+			}
 		}
 		value, err := ev.evalExpr(arm.Value)
 		ev.popScope()
@@ -542,7 +576,11 @@ func (ev *Evaluator) matchPatternInto(pattern hir.Pattern, value hir.ConstValue,
 		return true, nil
 	case *hir.BindingPattern:
 		if p.Local != nil {
-			bindings[p.Local] = cloneConstValue(value)
+			cloned, err := ev.cloneConstValue(p.Position(), value)
+			if err != nil {
+				return false, err
+			}
+			bindings[p.Local] = cloned
 		}
 		return true, nil
 	case *hir.LiteralPattern:
@@ -735,7 +773,10 @@ func constPlaceValueContainer(value *hir.ConstValue, step constPlaceStep, pos re
 }
 
 func (ev *Evaluator) readConstPlace(local *hir.Local, steps []constPlaceStep, pos reader.Position) (hir.ConstValue, error) {
-	value, ok := ev.lookupLocal(local)
+	value, ok, err := ev.lookupLocal(local, pos)
+	if err != nil {
+		return hir.ConstValue{}, err
+	}
 	if !ok {
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
 	}
@@ -744,19 +785,25 @@ func (ev *Evaluator) readConstPlace(local *hir.Local, steps []constPlaceStep, po
 		if err != nil {
 			return hir.ConstValue{}, err
 		}
-		value = cloneConstValue((*elems)[step.index])
+		value, err = ev.cloneConstValue(pos, (*elems)[step.index])
+		if err != nil {
+			return hir.ConstValue{}, err
+		}
 	}
 	return value, nil
 }
 
 func (ev *Evaluator) writeConstPlace(local *hir.Local, steps []constPlaceStep, value hir.ConstValue, pos reader.Position) error {
-	root, ok := ev.lookupLocal(local)
+	root, ok, err := ev.lookupLocal(local, pos)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
 	}
 	if len(steps) == 0 {
-		ev.setLocal(local, value)
-		return nil
+		_, err := ev.setLocal(local, value, pos)
+		return err
 	}
 	cur := &root
 	for _, step := range steps {
@@ -766,9 +813,13 @@ func (ev *Evaluator) writeConstPlace(local *hir.Local, steps []constPlaceStep, v
 		}
 		cur = &(*elems)[step.index]
 	}
-	*cur = cloneConstValue(value)
-	ev.setLocal(local, root)
-	return nil
+	cloned, err := ev.cloneConstValue(pos, value)
+	if err != nil {
+		return err
+	}
+	*cur = cloned
+	_, err = ev.setLocal(local, root, pos)
+	return err
 }
 
 func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
@@ -848,7 +899,14 @@ func (ev *Evaluator) invokeResolvedCall(e *hir.CallExpr, fn *hir.Function, args 
 	ev.pushScope()
 	for i, param := range fn.Params {
 		if param != nil && param.Local != nil {
-			ev.bindLocal(param.Local, args[i])
+			if err := ev.bindLocal(param.Local, args[i], pos); err != nil {
+				ev.popScope()
+				delete(ev.activeCalls, e.Callee)
+				ev.returning, ev.returnValue = savedReturning, savedReturnValue
+				ev.breaking, ev.breakValue = savedBreaking, savedBreakValue
+				ev.continuing = savedContinuing
+				return hir.ConstValue{}, err
+			}
 		}
 	}
 	_, _, err := ev.evalBlock(fn.Body, false)
@@ -924,7 +982,9 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 			if ev.abrupt() {
 				return hir.ConstValue{}, false, nil
 			}
-			ev.bindLocal(s.Local, value)
+			if err := ev.bindLocal(s.Local, value, s.Position()); err != nil {
+				return hir.ConstValue{}, false, err
+			}
 			if isTail {
 				return hir.ConstValue{}, false, nil
 			}

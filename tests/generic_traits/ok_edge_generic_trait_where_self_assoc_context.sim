@@ -1,0 +1,20 @@
+// 测试内容：泛型 trait 的 where 约束可使用 Self 与 Self::Assoc 投影而不产生上下文错误
+// 期望：编译并运行成功
+//@ run
+trait Consume<T> {
+    fn take(self: &Self, x: T);
+}
+trait Caller<T> where Self: Consume::<Self::Item> {
+    type Item;
+    fn go(self: &Self);
+}
+trait Wrapper<T> where Self: Copy {
+    fn run(self: Self) -> Self {
+        let a = self
+        let _ = a
+        return self
+    }
+}
+fn require1<U: Caller::<i32>>() {}
+fn require2<U: Wrapper::<i32>>() {}
+fn main() {}

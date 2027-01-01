@@ -188,7 +188,10 @@ func (g *Global) Key() SymbolKey {
 }
 
 type Function struct {
-	Name            string
+	Name string
+	// SymbolName 用于内部符号身份（例如 trait 方法占位函数）避免与同名顶层声明冲突；
+	// 为空时 Key 使用 Name。
+	SymbolName      string
 	NamePos         reader.Position
 	PackagePath     string
 	Pub             bool
@@ -211,7 +214,11 @@ type Function struct {
 }
 
 func (f *Function) Key() SymbolKey {
-	return SymbolKey{PackagePath: f.PackagePath, Name: f.Name}
+	name := f.Name
+	if f.SymbolName != "" {
+		name = f.SymbolName
+	}
+	return SymbolKey{PackagePath: f.PackagePath, Name: name}
 }
 
 type CaptureMode uint8
@@ -451,6 +458,14 @@ type FunctionValueExpr struct {
 func (*FunctionValueExpr) exprNode()                   {}
 func (e *FunctionValueExpr) Position() reader.Position { return e.Pos }
 
+// FunctionSymbol 返回该 HIR 节点引用的函数符号，用于依赖/提升遍历区分函数与常量/全局。
+func (e *FunctionValueExpr) FunctionSymbol() SymbolKey {
+	if e == nil {
+		return SymbolKey{}
+	}
+	return e.Target
+}
+
 type CallExpr struct {
 	Pos         reader.Position
 	Callee      SymbolKey
@@ -462,6 +477,14 @@ type CallExpr struct {
 
 func (*CallExpr) exprNode()                   {}
 func (e *CallExpr) Position() reader.Position { return e.Pos }
+
+// FunctionSymbol 返回调用目标函数符号。
+func (e *CallExpr) FunctionSymbol() SymbolKey {
+	if e == nil {
+		return SymbolKey{}
+	}
+	return e.Callee
+}
 
 // CompoundAssignKind 区分复合赋值的内建数值运算与 trait 运算符调用。
 type CompoundAssignKind uint8
@@ -480,6 +503,14 @@ type CompoundAssign struct {
 	Callee     SymbolKey
 	CalleeType *types.Function
 	Receiver   ReceiverKind
+}
+
+// FunctionSymbol 返回复合赋值运算符调用的函数符号。
+func (e *CompoundAssign) FunctionSymbol() SymbolKey {
+	if e == nil {
+		return SymbolKey{}
+	}
+	return e.Callee
 }
 
 type AssignExpr struct {

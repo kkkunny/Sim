@@ -165,9 +165,13 @@ func (a *Analyzer) typeIsCopy(t types.Type) bool {
 
 func (a *Analyzer) typeIsDrop(t types.Type) bool {
 	for _, impl := range a.globalImpls {
-		if impl != nil && isDropTrait(impl.Trait) && types.Equal(impl.SelfType, t) {
-			return true
+		if impl == nil || !isDropTrait(impl.Trait) || !types.Equal(impl.SelfType, t) {
+			continue
 		}
+		if a.isValidationOnlyImpl(impl) && !a.inValidationOnlyContext() {
+			continue
+		}
+		return true
 	}
 	return false
 }

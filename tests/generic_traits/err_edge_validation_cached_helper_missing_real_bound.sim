@@ -1,0 +1,22 @@
+// 测试内容：验证期缓存实例不得绕过真实调用点的泛型约束重新检查
+// 期望：编译错误 missing-trait-impl，位置覆盖缺少 Copy 约束的调用表达式
+//@ error missing-trait-impl
+trait W where Self: Copy {
+    fn run(self: Self) -> Self {
+        return copy_generic::<Self>(self)
+    }
+}
+fn copy_generic<U: Copy>(u: U) -> U {
+    let a = u
+    let b = u
+    let _ = b
+    return a
+}
+trait V {
+    fn run(self: Self) -> Self {
+        return ⟦copy_generic::<Self>(self)⟧
+    }
+}
+fn require1<U: W>() {}
+fn require2<U: V>() {}
+fn main() {}

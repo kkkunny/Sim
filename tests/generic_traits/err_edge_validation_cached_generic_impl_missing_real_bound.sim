@@ -1,0 +1,27 @@
+// 测试内容：验证期生成的泛型 impl 实例不得直接满足真实调用点的 trait 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖真实调用表达式
+//@ error missing-trait-impl
+type Foo struct {
+    pub s: str,
+}
+type Box<T> struct {
+    pub v: T,
+}
+trait Show {
+    fn show(self: &Self) -> i32
+}
+impl<T: Copy> Show for Box::<T> {
+    fn show(self: &Self) -> i32 { return 1 }
+}
+fn show_it<U: Show>(x: &U) -> i32 { return x.show() }
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return show_it(&b)
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+    let _ = ⟦show_it(&b)⟧
+}

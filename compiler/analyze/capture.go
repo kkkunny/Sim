@@ -354,6 +354,9 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 	trait := a.ownershipTraitForFunction(fn)
 	assumptions := a.ownershipAssumptionsForFunction(fn)
 	reqMap := make(map[*hir.Capture]*capRequirement)
+	// nil 键保存当前闭包父链的默认 trait/假设上下文，供扫描生成的未预登记
+	// 捕获需求回退使用；真实捕获指针均非 nil。
+	reqMap[nil] = &capRequirement{trait: trait, assumptions: assumptions}
 	for _, cap := range fn.Captures {
 		reqMap[cap] = &capRequirement{trait: trait, assumptions: assumptions}
 	}
@@ -404,7 +407,7 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 				cap.Mode = hir.CaptureMove
 			case r.mut:
 				cap.Mode = hir.CaptureMut
-			case a.isCopyForOwnership(cap.Type, trait):
+			case a.isCopyForOwnershipWithAssumptions(cap.Type, trait, assumptions):
 				cap.Mode = hir.CaptureCopy
 			case fn.Escapes:
 				cap.Mode = hir.CaptureMove
@@ -430,6 +433,10 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 	r := reqMap[cap]
 	if r == nil {
 		r = &capRequirement{}
+		if defaults := reqMap[nil]; defaults != nil {
+			r.trait = defaults.trait
+			r.assumptions = defaults.assumptions
+		}
 		reqMap[cap] = r
 	}
 	if _, isRef := cap.Type.(*types.Ref); isRef {

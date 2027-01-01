@@ -30,6 +30,10 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 		return
 	}
 	sym.resolved = true
+	if a.traitDeclStore != nil {
+		a.traitDeclStore.traitDecls[sym.hir] = sym.decl
+		a.traitDeclStore.traitOwners[sym.hir] = a
+	}
 	restoreTrait := a.swapCurrentTrait(sym.hir)
 	defer restoreTrait()
 	sym.hir.Supertraits = a.resolveTraitRefs(sym.decl.Supertraits)
@@ -305,9 +309,21 @@ func joinTokenText(segments []token.Token, sep string) string {
 	return result
 }
 
+func traitMethodSymbolName(trait *hir.Trait, method string) string {
+	if trait == nil {
+		return "$trait$" + method
+	}
+	name := "$trait$" + trait.Name
+	if trait.TypeArgs != "" {
+		name += "<" + trait.TypeArgs + ">"
+	}
+	return name + "$" + method
+}
+
 func (a *Analyzer) analyzeTraitMethodSignature(trait *hir.Trait, decl *ast.FnDecl) (*hir.Function, hir.ReceiverKind) {
 	fn := &hir.Function{
 		Name:           decl.Name.Text,
+		SymbolName:     traitMethodSymbolName(trait, decl.Name.Text),
 		NamePos:        decl.Name.Pos,
 		PackagePath:    a.packagePath,
 		ExplicitResult: decl.Result != nil,

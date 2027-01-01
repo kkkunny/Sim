@@ -1,0 +1,15 @@
+// 测试内容：两个父 trait 提供同名关联函数时，Self::m() 必须报告歧义
+// 期望：编译错误 ambiguous-method，位置覆盖关联函数路径
+//@ error ambiguous-method
+trait A {
+    fn m() -> i32;
+}
+trait B {
+    fn m() -> i32;
+}
+trait C: A & B {
+    fn run(self: &Self) -> i32 {
+        return ⟦Self::m⟧()
+    }
+}
+fn main() {}

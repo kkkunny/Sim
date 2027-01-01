@@ -1,0 +1,26 @@
+// 测试内容：验证期以临时假设创建的具体泛型实例不得满足真实调用点的缺失约束
+// 期望：编译错误 missing-trait-impl，位置覆盖真实调用表达式
+//@ error missing-trait-impl
+type Foo struct {
+    pub s: str,
+}
+fn copy_generic<U: Copy>(u: U) -> U {
+    let a = u
+    let b = u
+    let _ = b
+    return a
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let f: Foo = Foo { s: "x" }
+        let g: Foo = copy_generic::<Foo>(f)
+        let _ = g
+        return 0
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let f: Foo = Foo { s: "y" }
+    let g: Foo = ⟦copy_generic::<Foo>(f)⟧
+    let _ = g
+}

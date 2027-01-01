@@ -1,0 +1,14 @@
+// 测试内容：泛型 impl 的 where 约束可引用 Self，且满足 trait 的 where 前置条件
+// 期望：编译并运行成功
+//@ run
+trait W where Self: Copy {
+    fn run(self: &Self) -> i32;
+}
+type Box<T> struct {
+    pub v: T,
+}
+impl<T: Copy> Copy for Box::<T> {}
+impl<T: Copy> W for Box::<T> where Self: Copy {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+fn main() {}

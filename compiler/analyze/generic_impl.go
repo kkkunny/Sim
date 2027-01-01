@@ -153,6 +153,26 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 	}
 	switch t := expr.(type) {
 	case *ast.TypeName:
+		if t.Name.Kind == token.SelfType {
+			if len(t.Args) != 0 {
+				a.reporter.Report(report.NewError(
+					t.Name.Pos, report.InvalidTypeArguments,
+					"type `Self` does not take type arguments",
+				).WithHelp("remove the `::<...>` type arguments"))
+				return nil
+			}
+			if a.implSelf != nil {
+				return a.implSelf
+			}
+			if a.currentImpl != nil || a.currentTrait != nil {
+				return types.SelfType
+			}
+			a.reporter.Report(report.NewError(
+				t.Name.Pos, report.InvalidSelfContext,
+				"`Self` is only allowed inside trait or impl declarations",
+			).WithHelp("use a concrete type name here"))
+			return nil
+		}
 		if len(t.Args) == 0 {
 			if v, ok := vars[t.Name.Text]; ok {
 				return v
@@ -262,6 +282,50 @@ func (a *Analyzer) buildTypePattern(expr ast.TypeExpr, vars map[string]types.Typ
 		}
 		return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: pkg, Name: name}, args)
 	case *ast.TypePath:
+		if len(t.Segments) >= 1 && t.Segments[0].Kind == token.SelfType {
+			if len(t.Segments) != 2 {
+				a.reporter.Report(report.NewError(
+					t.Position(), report.UnknownAssociatedItem,
+					"expected `Self::AssociatedType`",
+				).WithHelp("associated types are accessed by a single name after `Self::`"))
+				return nil
+			}
+			name := t.Segments[1].Text
+			if a.currentImpl != nil {
+				if typ, ok := a.currentImpl.AssocTypes[name]; ok {
+					return typ
+				}
+				if a.currentTrait != nil {
+					for _, assoc := range a.currentTrait.AssocTypes {
+						if assoc != nil && assoc.Name == name {
+							return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
+						}
+					}
+				}
+				a.reporter.Report(report.NewError(
+					t.Position(), report.InvalidSelfContext,
+					"inherent impl has no associated type `%s`", name,
+				).WithHelp("`Self::%s` is only allowed in trait implementations; use a concrete type name or declare the item in a trait impl", name))
+				return nil
+			}
+			if a.currentTrait != nil {
+				for _, assoc := range a.currentTrait.AssocTypes {
+					if assoc != nil && assoc.Name == name {
+						return a.typeCtx.Projection(a.currentTrait.PackagePath+"::"+a.currentTrait.Name, name)
+					}
+				}
+				a.reporter.Report(report.NewError(
+					t.Position(), report.UnknownAssociatedItem,
+					"trait `%s` has no associated type `%s`", a.currentTrait.Name, name,
+				).WithHelp("declare `type %s = ...` in the impl", name))
+				return nil
+			}
+			a.reporter.Report(report.NewError(
+				t.Position(), report.InvalidSelfContext,
+				"`Self` is only allowed inside trait or impl declarations",
+			).WithHelp("use a concrete type name here"))
+			return nil
+		}
 		exp, nameTok, ok := a.resolveExternalPackage(t.Segments)
 		if !ok {
 			a.reporter.Report(report.NewError(
@@ -1921,6 +1985,9 @@ type traitDefaultKey struct {
 type traitDeclStore struct {
 	decls               map[*hir.TraitMethod]*ast.FnDecl
 	substs              map[*hir.TraitMethod]map[string]types.Type
+	traitDecls          map[*hir.Trait]*ast.TraitDecl
+	traitParams         map[*hir.Trait][]*ast.TypeParam
+	traitOwners         map[*hir.Trait]*Analyzer
 	traitBounds         map[*hir.Trait]map[hir.TraitKey]bool
 	traitAssumptions    map[*hir.Trait]*validationAssumptions
 	functionAssumptions map[*hir.Function]*validationAssumptions
@@ -1935,6 +2002,9 @@ func newTraitDeclStore() *traitDeclStore {
 	return &traitDeclStore{
 		decls:               make(map[*hir.TraitMethod]*ast.FnDecl),
 		substs:              make(map[*hir.TraitMethod]map[string]types.Type),
+		traitDecls:          make(map[*hir.Trait]*ast.TraitDecl),
+		traitParams:         make(map[*hir.Trait][]*ast.TypeParam),
+		traitOwners:         make(map[*hir.Trait]*Analyzer),
 		traitBounds:         make(map[*hir.Trait]map[hir.TraitKey]bool),
 		traitAssumptions:    make(map[*hir.Trait]*validationAssumptions),
 		functionAssumptions: make(map[*hir.Function]*validationAssumptions),
@@ -1979,10 +2049,32 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	}
 	owner := gi.owner
 	key := typeArgKey(args)
+	subst := make(map[string]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		subst[p.Name.Text] = args[i]
+	}
+	checker := requester
+	if checker == nil {
+		checker = owner
+	}
+	assumptionSig := validationAssumptionSignature(checker)
 	if owner.genericImplInstances[gi] == nil {
 		owner.genericImplInstances[gi] = make(map[string]*hir.TraitImpl)
 	}
 	if existing := owner.genericImplInstances[gi][key]; existing != nil {
+		if getGenericAssumptionKey(owner.genericImplAssumptionKeys, gi, key) != assumptionSig {
+			existingTrait := owner.traitByKey(existing.Trait)
+			if existingTrait == nil && gi.trait != nil {
+				existingTrait = gi.trait
+			}
+			restoreCtx := owner.swapTypeResolution(subst, existingTrait, existing, existing.SelfType)
+			okBounds, _, _ := checker.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, false)
+			restoreCtx()
+			if !okBounds {
+				return nil
+			}
+			setGenericAssumptionKey(owner.genericImplAssumptionKeys, gi, key, assumptionSig)
+		}
 		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) {
 			if owner.isValidationOnlyImpl(existing) {
 				owner.clearValidationImplMarker(existing)
@@ -1994,7 +2086,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				if owner.isValidationOnlyMethod(method) {
 					owner.clearValidationMethodMarker(method)
 				}
-				if method.Fn != nil && owner.validationOnlyActive[method.Fn] {
+				if method.Fn != nil && owner.isValidationActive(method.Fn) {
 					owner.promoteValidationFunctionGraph(method.Fn)
 				}
 			}
@@ -2018,10 +2110,6 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			AssocTypes:  make(map[string]types.Type),
 			AssocConsts: make(map[string]*hir.Const),
 		}
-	}
-	subst := make(map[string]types.Type, len(gi.params))
-	for i, p := range gi.params {
-		subst[p.Name.Text] = args[i]
 	}
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
@@ -2049,40 +2137,34 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		AssocTypes:  make(map[string]types.Type),
 		AssocConsts: make(map[string]*hir.Const),
 	}
-	owner.markValidationImpl(impl)
 	if trait != nil {
 		impl.Trait = trait.Key()
 	}
 	owner.genericImplInstances[gi][key] = impl
-	owner.hasNewFunctions = true
-	if owner.pkg != nil {
-		owner.pkg.Impls = append(owner.pkg.Impls, impl)
-	}
-	owner.globalImpls = append(owner.globalImpls, impl)
+	success := false
+	defer func() {
+		if !success {
+			delete(owner.genericImplInstances[gi], key)
+		}
+	}()
 	owner.currentImpl = impl
 	owner.currentTrait = trait
 	owner.implSelf = target
-	boundMap := make(map[hir.TraitKey]bool)
-	for k := range owner.boundTraits {
+	okTemplateBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, false)
+	if !okTemplateBounds {
+		return nil
+	}
+	owner.markValidationImpl(impl)
+	boundMap := make(map[hir.TraitKey]bool, len(bound))
+	for k := range bound {
 		boundMap[k] = true
 	}
-	if requester != nil {
-		for k := range requester.boundTraits {
-			boundMap[k] = true
-		}
-	}
-	okTemplateBounds, bound, boundAssumptions := a.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, false)
-	_ = okTemplateBounds
-	if len(bound) > 0 {
-		for k := range bound {
-			boundMap[k] = true
-		}
+	if trait != nil {
+		addTraitKeyClosure(boundMap, trait, owner.traitByKeyForProbe)
 	}
 	owner.boundTraits = boundMap
-	assumptions := mergeValidationAssumptions(env.assumptions, boundAssumptions)
-	if requester != nil {
-		assumptions = mergeValidationAssumptions(assumptions, requester.typeAssumptions)
-	}
+	// impl 体只继承模板自身约束与实现 trait 的上下文，不合并调用方假设。
+	assumptions := boundAssumptions
 	if trait != nil {
 		assumptions = mergeValidationAssumptions(assumptions, owner.buildTraitAssumptions(trait, nil))
 	}
@@ -2102,6 +2184,13 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			}
 		}
 	}
+	owner.hasNewFunctions = true
+	if owner.pkg != nil {
+		owner.pkg.Impls = append(owner.pkg.Impls, impl)
+	}
+	owner.globalImpls = append(owner.globalImpls, impl)
+	setGenericAssumptionKey(owner.genericImplAssumptionKeys, gi, key, assumptionSig)
+	success = true
 	type pendingImplBody struct {
 		decl             *ast.FnDecl
 		fn               *hir.Function
@@ -2201,7 +2290,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		if targetAnalyzer == nil {
 			targetAnalyzer = owner
 		}
-		owner.queueAssocTypeCheck(targetAnalyzer, trait.Name, assocDecl, value, it.Value.Position())
+		owner.queueAssocTypeCheck(targetAnalyzer, trait.Name, assocDecl, value, it.Value.Position(), owner.typeAssumptions)
 	}
 	seen := make(map[string]bool)
 	for _, item := range gi.decl.Items {
@@ -2581,7 +2670,7 @@ func (a *Analyzer) templateGenericSupertraits(gi *genericImpl) []*hir.Trait {
 				subst[p.Name.Text] = gi.traitArgs[i]
 			}
 		}
-		restoreSubst := owner.swapTypeSubst(subst)
+		restoreSubst := owner.swapTypeResolution(subst, a.validationTraitContext(gi), a.validationTraitImpl(gi), gi.target)
 		defer restoreSubst()
 		var result []*hir.Trait
 		for _, ref := range tmpl.decl.Supertraits {
@@ -2741,7 +2830,7 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 	}
 
 	owner := gi.owner
-	restoreContext := owner.swapTypeResolution(probeSubst, nil, nil, nil)
+	restoreContext := owner.swapTypeResolution(probeSubst, a.validationTraitContext(gi), a.validationTraitImpl(gi), gi.target)
 	restoreReporter := owner.swapReporter(report.NewReporter())
 	defer restoreReporter()
 	defer restoreContext()
@@ -2951,6 +3040,8 @@ func (a *Analyzer) checkGenericImplAssocBoundsForImpl(gi *genericImpl) {
 	if len(synthetic) > 0 {
 		a.globalImpls = append(a.globalImpls, synthetic...)
 	}
+	restoreCtx := a.swapTypeResolution(gi.subst, a.validationTraitContext(gi), a.validationTraitImpl(gi), gi.target)
+	defer restoreCtx()
 	for _, item := range gi.decl.Items {
 		it, ok := item.(*ast.ImplAssocType)
 		if !ok {
@@ -2986,6 +3077,190 @@ func (a *Analyzer) checkGenericImplAssocBoundsForImpl(gi *genericImpl) {
 		}
 	}
 	a.removeSyntheticTraitImpls(synthetic)
+}
+
+// buildTypePatternWithVarsQuiet 在安静报告器下以显式变量表构造模式类型，
+// 供复用 trait 模板参数/impl 模式变量的 where 约束静态检查使用。
+func (a *Analyzer) buildTypePatternWithVarsQuiet(expr ast.TypeExpr, vars map[string]types.Type, params []*ast.TypeParam) types.Type {
+	if a == nil || expr == nil {
+		return nil
+	}
+	restore := a.swapReporter(report.NewReporter())
+	defer restore()
+	return a.buildTypePattern(expr, vars, constParamsMap(params))
+}
+
+func (a *Analyzer) traitWhereConstraintsForImpl(trait *hir.Trait, self types.Type, impl *hir.TraitImpl) []hir.TraitConstraint {
+	if a == nil || trait == nil || a.traitDeclStore == nil {
+		return nil
+	}
+	decl := a.traitDeclStore.traitDecls[trait]
+	if decl == nil || len(decl.Where) == 0 {
+		return nil
+	}
+	owner := a.traitDeclStore.traitOwners[trait]
+	if owner == nil {
+		owner = a
+	}
+	params := a.traitDeclStore.traitParams[trait]
+	subst := make(map[string]types.Type, len(params))
+	for i, p := range params {
+		if p != nil && i < len(trait.GenericArgs) {
+			subst[p.Name.Text] = trait.GenericArgs[i]
+		}
+	}
+	restore := owner.swapTypeResolution(subst, trait, impl, self)
+	defer restore()
+	restoreReporter := owner.swapReporter(report.NewReporter())
+	defer restoreReporter()
+	return owner.resolveWhereConstraints(decl.Where)
+}
+
+func (a *Analyzer) checkImplTraitWhere() {
+	if a == nil || len(a.pendingSupertraitChecks) == 0 {
+		return
+	}
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
+	for _, impl := range a.pendingSupertraitChecks {
+		if impl == nil {
+			continue
+		}
+		trait := a.traitByKey(impl.Trait)
+		if trait == nil {
+			continue
+		}
+		for _, constraint := range a.traitWhereConstraintsForImpl(trait, impl.SelfType, impl) {
+			if constraint.Type == nil {
+				continue
+			}
+			for _, boundKey := range constraint.Bounds {
+				bound := a.traitByKey(boundKey)
+				if bound == nil {
+					bound = builtinTraitFallback(boundKey)
+				}
+				if bound == nil {
+					continue
+				}
+				if a.typeImplementsTrait(bound, constraint.Type) {
+					continue
+				}
+				a.reporter.Report(report.NewError(
+					impl.TargetPos, report.MissingTraitImpl,
+					"implementation of trait `%s` for `%s` requires where constraint `%s` to implement trait `%s`",
+					trait.Name, impl.SelfType, constraint.Type, bound.Name,
+				).WithHelp("implement `%s` for `%s` or add the required where bound to the impl",
+					bound.Name, constraint.Type))
+			}
+		}
+	}
+}
+
+func (a *Analyzer) checkGenericImplTraitWhere() {
+	if a == nil || a.genericImplStore == nil {
+		return
+	}
+	savedProbeMode := a.genericImplStore.probeMode
+	a.genericImplStore.probeMode = true
+	defer func() { a.genericImplStore.probeMode = savedProbeMode }()
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent || gi.owner != a {
+			continue
+		}
+		var decl *ast.TraitDecl
+		var params []*ast.TypeParam
+		var owner *Analyzer
+		var trait *hir.Trait
+		if gi.traitTmpl != nil {
+			if gi.traitTmpl.builtin {
+				continue
+			}
+			decl = gi.traitTmpl.decl
+			params = gi.traitTmpl.params
+			owner = gi.traitTmpl.owner
+			trait = a.validationTraitContext(gi)
+		} else if gi.trait != nil {
+			if a.traitDeclStore == nil {
+				continue
+			}
+			decl = a.traitDeclStore.traitDecls[gi.trait]
+			params = a.traitDeclStore.traitParams[gi.trait]
+			owner = a.traitDeclStore.traitOwners[gi.trait]
+			trait = gi.trait
+		}
+		if decl == nil || len(decl.Where) == 0 || owner == nil {
+			continue
+		}
+		a.checkGenericImplTraitWhereFor(gi, decl, params, owner, trait)
+	}
+}
+
+func (a *Analyzer) checkGenericImplTraitWhereFor(gi *genericImpl, decl *ast.TraitDecl, params []*ast.TypeParam, owner *Analyzer, trait *hir.Trait) {
+	if gi == nil || owner == nil || a.genericImplStore == nil {
+		return
+	}
+	savedProbeTraits := a.genericImplStore.probeTraits
+	a.genericImplStore.probeTraits = make(map[hir.TraitKey]*hir.Trait)
+	defer func() { a.genericImplStore.probeTraits = savedProbeTraits }()
+	probes, synthetic := a.buildGenericImplAssocProbes(gi)
+	if len(synthetic) > 0 {
+		a.globalImpls = append(a.globalImpls, synthetic...)
+		defer func() { a.removeSyntheticTraitImpls(synthetic) }()
+	}
+	patternVars := copyTypeSubst(gi.subst)
+	for i, p := range params {
+		if p != nil && i < len(gi.traitArgs) {
+			patternVars[p.Name.Text] = gi.traitArgs[i]
+		}
+	}
+	substArgs := make(map[string]types.Type, len(gi.params))
+	for _, p := range gi.params {
+		if p == nil {
+			continue
+		}
+		arg := gi.subst[p.Name.Text]
+		if arg != nil {
+			arg = substituteCopyPatternProxies(a.typeCtx, arg, probes)
+		}
+		substArgs[p.Name.Text] = arg
+	}
+	probeGI := *gi
+	probeGI.subst = patternVars
+	tempImpl := a.validationTraitImpl(gi)
+	restoreCtx := owner.swapTypeResolution(patternVars, trait, tempImpl, gi.target)
+	defer restoreCtx()
+	for _, constraint := range decl.Where {
+		if constraint == nil || constraint.Type == nil {
+			continue
+		}
+		pattern := a.buildTypePatternWithVarsQuiet(constraint.Type, patternVars, gi.params)
+		if pattern == nil {
+			continue
+		}
+		probedTyp := substituteCopyPatternProxies(a.typeCtx, pattern, probes)
+		for _, ref := range constraint.Bounds {
+			if ref == nil {
+				continue
+			}
+			bound := a.probeResolveTraitRef(&probeGI, ref, substArgs)
+			if bound == nil {
+				continue
+			}
+			if a.typeImplementsTrait(bound, probedTyp) {
+				continue
+			}
+			a.reporter.Report(report.NewError(
+				gi.decl.Target.Position(), report.MissingTraitImpl,
+				"implementation of trait `%s` for `%s` requires where constraint `%s` to implement trait `%s`",
+				gi.traitName(), gi.displayTarget(), formatGenericPatternType(pattern, gi.patternNames), bound.Name,
+			).WithHelp("implement `%s` for `%s` or add the required where bound to the impl",
+				bound.Name, formatGenericPatternType(pattern, gi.patternNames)))
+		}
+	}
 }
 
 func (a *Analyzer) checkGenericImplSupertraits() {

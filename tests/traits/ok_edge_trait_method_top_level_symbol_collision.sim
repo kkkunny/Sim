@@ -1,0 +1,21 @@
+// 测试内容：trait 方法占位函数与同名顶层函数具有独立符号身份，调用不冲突
+// 期望：编译并运行成功
+//@ run
+trait T {
+    fn f(self: &Self) -> i32 {
+        return 1
+    }
+}
+type S struct {}
+impl T for S {}
+fn f() -> i32 { return 2 }
+fn main() {
+    let s = S {}
+    let a: i32 = s.f()
+    let b: i32 = f()
+    if a + b != 3 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

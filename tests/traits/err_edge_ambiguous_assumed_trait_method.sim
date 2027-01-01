@@ -1,0 +1,15 @@
+// 测试内容：两个 where 假设 trait 提供同名方法时，默认方法体内的 self.m() 必须报告歧义
+// 期望：编译错误 ambiguous-method，位置覆盖方法名
+//@ error ambiguous-method
+trait A {
+    fn m(self: &Self) -> i32 { return 1 }
+}
+trait B {
+    fn m(self: &Self) -> i32 { return 2 }
+}
+trait C {
+    fn run(self: &Self) -> i32 where Self: A, Self: B {
+        return self.⟦m⟧()
+    }
+}
+fn main() {}

@@ -1,0 +1,18 @@
+// 测试内容：泛型 Drop impl 在类型实例化后生成真实 drop 方法并在作用域结束触发
+// 期望：编译成功，泛型实例作用域结束时执行 Drop 并触发 trap
+//@ trap
+type DropBox<T> struct {
+    pub value: T,
+}
+impl<T: Copy> Drop for DropBox::<T> {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+fn main() {
+    let d: DropBox::<i32> = DropBox { value: 1 }
+    let n: i32 = d.value
+    let _ = n
+    {}
+}

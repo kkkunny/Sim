@@ -1,0 +1,16 @@
+// 测试内容：trait where 的验证假设不得泄漏到无约束泛型辅助函数实例体中
+// 期望：编译错误 use-after-move，位置覆盖辅助函数内再次按值使用的参数
+//@ error use-after-move
+trait W where Self: Copy {
+    fn run(self: Self) -> Self {
+        return helper::<Self>(self)
+    }
+}
+fn helper<T>(x: T) -> T {
+    let a = x
+    let b = ⟦x⟧
+    let _ = b
+    return a
+}
+fn require<U: W>() {}
+fn main() {}

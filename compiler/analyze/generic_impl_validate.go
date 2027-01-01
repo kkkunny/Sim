@@ -33,6 +33,8 @@ func (a *Analyzer) validationTraitImpl(gi *genericImpl) *hir.TraitImpl {
 		SelfType:   gi.target,
 		AssocTypes: make(map[string]types.Type),
 	}
+	restore := a.swapTypeResolution(gi.subst, a.validationTraitContext(gi), impl, gi.target)
+	defer restore()
 	for _, item := range gi.decl.Items {
 		it, ok := item.(*ast.ImplAssocType)
 		if !ok || it.Value == nil {
@@ -606,21 +608,21 @@ func (a *Analyzer) instantiateGenericTypeQuietly(tmpl *genericType, args []types
 	}
 	owner := tmpl.owner
 	savedOwnerReporter := owner.reporter
+	savedOwnerValidation := owner.inGenericCopyValidation
 	savedReporter := a.reporter
+	savedValidation := a.inGenericCopyValidation
 	quiet := report.NewReporter()
 	owner.reporter = quiet
-	savedOwnerValidation := owner.inGenericCopyValidation
 	owner.inGenericCopyValidation = true
-	savedValidation := a.inGenericCopyValidation
-	a.inGenericCopyValidation = true
 	if a != owner {
+		a.inGenericCopyValidation = true
 		a.reporter = quiet
 	}
 	defer func() {
 		owner.reporter = savedOwnerReporter
 		owner.inGenericCopyValidation = savedOwnerValidation
-		a.inGenericCopyValidation = savedValidation
 		if a != owner {
+			a.inGenericCopyValidation = savedValidation
 			a.reporter = savedReporter
 		}
 	}()

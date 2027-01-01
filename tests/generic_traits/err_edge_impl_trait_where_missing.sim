@@ -1,0 +1,13 @@
+// 测试内容：具体 impl 必须满足 trait 声明的 where 前置条件，否则报告缺失实现
+// 期望：编译错误 missing-trait-impl，位置覆盖 impl 目标类型
+//@ error missing-trait-impl
+trait W where Self: Copy {
+    fn run(self: &Self) -> i32;
+}
+type NoCopy struct {
+    pub s: str,
+}
+impl W for ⟦NoCopy⟧ {
+    fn run(self: &Self) -> i32 { return 0 }
+}
+fn main() {}

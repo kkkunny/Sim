@@ -56,6 +56,11 @@ func walkHIRFunctionFields(fn *hir.Function, hooks hirFunctionReflectHooks) {
 				}
 				return
 			}
+			if ref, ok := v.Interface().(interface{ FunctionSymbol() hir.SymbolKey }); ok {
+				if hooks.onSymbol != nil {
+					hooks.onSymbol(ref.FunctionSymbol())
+				}
+			}
 		}
 		switch v.Kind() {
 		case reflect.Pointer:
@@ -80,9 +85,8 @@ func walkHIRFunctionFields(fn *hir.Function, hooks hirFunctionReflectHooks) {
 			walk(v.Elem(), false)
 		case reflect.Struct:
 			if v.Type() == hirSymbolKeyReflectType {
-				if hooks.onSymbol != nil {
-					hooks.onSymbol(v.Interface().(hir.SymbolKey))
-				}
+				// 符号字段按 HIR 节点的显式 FunctionSymbol 标记处理，ConstRef/GlobalRef
+				// 的常量/全局目标不属于函数依赖。
 				return
 			}
 			if v.Type().PkgPath() != hirPackagePath {

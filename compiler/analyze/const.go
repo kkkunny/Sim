@@ -124,7 +124,7 @@ func (a *Analyzer) analyzePendingTraitMethod(item pendingTraitMethod) {
 	body := a.analyzeFunctionBody(item.decl, fn)
 	a.restoreCompileTimeContext(ctx)
 	if body == nil {
-		delete(a.validationOnlyActive, fn)
+		a.clearValidationActive(fn)
 		a.fnBodyStates[fn] = fnBodyFailed
 		return
 	}
