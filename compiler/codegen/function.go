@@ -35,7 +35,7 @@ func (g *functionGenerator) functionBody(fn *lir.Function) error {
 	entry := g.blocks[fn.Blocks[0].ID]
 	g.builder.MoveToEnd(entry)
 	for _, local := range fn.Locals {
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, local.Type)
+		t, err := g.shared.mapper.typeOf(local.Type)
 		if err != nil {
 			return fmt.Errorf("local %s type: %w", local.Name, err)
 		}
@@ -299,7 +299,7 @@ func (g *functionGenerator) emitCallIndirect(call *lir.CallIndirect) error {
 	paramTypes := make([]llvm.AnyType, 0, len(call.CalleeType.Params)+1)
 	paramTypes = append(paramTypes, g.ctx.Ptr(0))
 	for i, param := range call.CalleeType.Params {
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, param)
+		t, err := g.shared.mapper.typeOf(param)
 		if err != nil {
 			return fmt.Errorf("parameter %d: %w", i, err)
 		}
@@ -319,7 +319,7 @@ func (g *functionGenerator) emitCallIndirect(call *lir.CallIndirect) error {
 	if unitResult {
 		retType = g.ctx.Void()
 	} else {
-		retType, err = llvmTypeOf(g.ctx, g.layout, g.shared.tctx, call.CalleeType.Result)
+		retType, err = g.shared.mapper.typeOf(call.CalleeType.Result)
 		if err != nil {
 			return fmt.Errorf("return type: %w", err)
 		}
@@ -357,7 +357,7 @@ func (g *functionGenerator) emitCallRaw(call *lir.CallRaw) error {
 			return err
 		}
 		args[i] = v
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, arg.Type)
+		t, err := g.shared.mapper.typeOf(arg.Type)
 		if err != nil {
 			return err
 		}
@@ -368,7 +368,7 @@ func (g *functionGenerator) emitCallRaw(call *lir.CallRaw) error {
 	if unitResult {
 		retType = g.ctx.Void()
 	} else {
-		retType, err = llvmTypeOf(g.ctx, g.layout, g.shared.tctx, call.Result)
+		retType, err = g.shared.mapper.typeOf(call.Result)
 		if err != nil {
 			return err
 		}

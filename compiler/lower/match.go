@@ -8,9 +8,11 @@ import (
 )
 
 type matchSource struct {
-	root    *dropNode
-	steps   []dropStep
-	cleared bool
+	root     *dropNode
+	steps    []dropStep
+	local    lir.LocalID
+	hasLocal bool
+	cleared  bool
 }
 
 func (s *matchSource) withStep(step dropStep) *matchSource {
@@ -43,7 +45,11 @@ func isMatchPlaceExpr(expr hir.Expr) bool {
 }
 
 func (f *funcLowerer) patternMovesValue(pattern hir.Pattern, typ types.Type) bool {
-	if pattern == nil || typ == nil || f.l.tctx.IsCopy(typ) {
+	return patternMovesValue(f.l.tctx, pattern, typ)
+}
+
+func patternMovesValue(tctx *types.Context, pattern hir.Pattern, typ types.Type) bool {
+	if pattern == nil || typ == nil || tctx.IsCopy(typ) {
 		return false
 	}
 	switch p := pattern.(type) {
@@ -55,7 +61,7 @@ func (f *funcLowerer) patternMovesValue(pattern hir.Pattern, typ types.Type) boo
 			return false
 		}
 		for i, elem := range p.Elems {
-			if i < len(tuple.Elems) && f.patternMovesValue(elem, tuple.Elems[i]) {
+			if i < len(tuple.Elems) && patternMovesValue(tctx, elem, tuple.Elems[i]) {
 				return true
 			}
 		}
@@ -72,15 +78,32 @@ func (f *funcLowerer) patternMovesValue(pattern hir.Pattern, typ types.Type) boo
 		if variant.Type == nil {
 			return false
 		}
-		return f.patternMovesValue(p.Payload, variant.Type)
+		return patternMovesValue(tctx, p.Payload, variant.Type)
 	default:
 		return false
 	}
 }
 
+// matchPatternNeedsPartialDrop 报告该匹配模式是否会清除 source 所在 place 的
+// 子路径（而不是整个 place）。顶层变体/绑定模式只清除整个 source；顶层元组模式
+// 会逐个清除子路径；带投影的 source 只要发生整体清除也属于根局部量的部分路径。
+func matchPatternNeedsPartialDrop(tctx *types.Context, pattern hir.Pattern, typ types.Type, projected bool) bool {
+	if !patternMovesValue(tctx, pattern, typ) {
+		return false
+	}
+	if projected {
+		return true
+	}
+	_, isTuple := pattern.(*hir.TuplePattern)
+	return isTuple
+}
+
 func (f *funcLowerer) clearMatchSource(src *matchSource) {
 	if src == nil || src.cleared || src.root == nil {
 		return
+	}
+	if len(src.steps) > 0 && src.root.wholeGlue && src.hasLocal {
+		src.root = f.expandCollapsedDrop(src.local, src.root)
 	}
 	f.clearDropNodePath(src.root, src.steps, nil)
 }
@@ -166,6 +189,24 @@ func (f *funcLowerer) appendResidualDrops(out *[]residualDrop, pattern hir.Patte
 	}
 }
 
+// matchTempNeedsPartialDrop 报告临时 scrutinee 的 match 是否会按字段路径清除
+// 部分 drop 状态。顶层元组模式移动绑定会清除子路径，需要完整字段标志树；
+// 顶层绑定/通配/字面量/变体模式只清除整值，可由折叠根标志处理。
+func matchTempNeedsPartialDrop(e *hir.MatchExpr, f *funcLowerer, typ types.Type) bool {
+	if e == nil {
+		return false
+	}
+	for _, arm := range e.Arms {
+		if arm == nil {
+			continue
+		}
+		if matchPatternNeedsPartialDrop(f.l.tctx, arm.Pattern, typ, false) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 	pos := e.Position()
 	scrutineeType := e.ScrutineeType
@@ -195,7 +236,7 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 		}
 		basePlace = place
 		if root, steps, ok := f.placeDropRoot(place); ok && root != nil {
-			source = &matchSource{root: root, steps: steps}
+			source = &matchSource{root: root, steps: steps, local: place.Local, hasLocal: true}
 		}
 	} else {
 		op, has := f.lowerExpr(e.Scrutinee)
@@ -213,9 +254,15 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 		if f.l.needsDrop(scrutineeType) {
 			tempLocal = &hir.Local{Name: "$match", Pos: pos, Type: scrutineeType}
 			f.locals[tempLocal] = localID
+			if matchTempNeedsPartialDrop(e, f, scrutineeType) {
+				if f.forcePartialDropLocals == nil {
+					f.forcePartialDropLocals = make(map[*hir.Local]bool)
+				}
+				f.forcePartialDropLocals[tempLocal] = true
+			}
 			f.ensureLocalDrop(tempLocal)
 			f.initLocalDrop(tempLocal)
-			source = &matchSource{root: f.dropTrees[tempLocal]}
+			source = &matchSource{root: f.dropTrees[tempLocal], local: localID, hasLocal: true}
 			f.addLocalToScope(tempLocal)
 		}
 	}

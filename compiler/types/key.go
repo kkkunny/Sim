@@ -68,13 +68,16 @@ func writeConstValueKey(b *strings.Builder, v ConstValue) {
 	}
 }
 
-type typeGraphNode struct {
-	label string
-	edges []int
+// GraphNode 描述规范类型图中的一个节点：Label 是节点自身的语义标签，Edges
+// 按确定字段顺序指向子类型节点。CanonicalGraphKey 将其按双模拟等价类最小化后
+// 规范序列化，供 types.Key 与 LIR 指纹共享同一套图规范化实现。
+type GraphNode struct {
+	Label string
+	Edges []int
 }
 
 type typeGraph struct {
-	nodes []typeGraphNode
+	nodes []GraphNode
 	ids   map[Type]int
 }
 
@@ -88,15 +91,15 @@ func (g *typeGraph) node(t Type) int {
 	}
 	id := len(g.nodes)
 	g.ids[t] = id
-	g.nodes = append(g.nodes, typeGraphNode{})
+	g.nodes = append(g.nodes, GraphNode{})
 	label, children := typeNodeShape(t)
-	g.nodes[id].label = label
+	g.nodes[id].Label = label
 	if len(children) > 0 {
 		edges := make([]int, len(children))
 		for i, child := range children {
 			edges[i] = g.node(child)
 		}
-		g.nodes[id].edges = edges
+		g.nodes[id].Edges = edges
 	}
 	return id
 }
@@ -263,20 +266,32 @@ func typeNodeShape(t Type) (string, []Type) {
 	}
 }
 
-// canonicalGraphKey 将类型图按双模拟等价类最小化，从根节点按固定边顺序序列化。
-// 回引使用当前遍历路径上的相对深度（而非指针地址或全局编号），所以最小化后
-// 同构的根得到相同键，且与分配顺序、指针值及图共享方式无关。
-func canonicalGraphKey(root int, nodes []typeGraphNode) string {
+// CanonicalGraphKey 将带标签有向图按双模拟等价类最小化，并从 root 按固定边顺序
+// 规范序列化。小规模图保留历史嵌套回引编码（HIR dump 解码依赖该格式）；当展开
+// 规模超过预算时改用线性邻接表编码，避免共享 DAG/递归环造成指数级展开。两种编码
+// 都是共享方式无关且确定性的；完整节点不会在紧凑编码中重复展开。
+func CanonicalGraphKey(root int, nodes []GraphNode) string {
+	class, classCount, representative := minimizeGraphClasses(root, nodes)
+	if key, ok := writeLegacyGraphKey(root, class, classCount, representative, nodes); ok {
+		return key
+	}
+	return writeCompactGraphKey(root, class, classCount, representative, nodes)
+}
+
+func minimizeGraphClasses(root int, nodes []GraphNode) ([]int, int, []int) {
 	n := len(nodes)
+	if n == 0 || root < 0 || root >= n {
+		return nil, 0, nil
+	}
 	class := make([]int, n)
 	labelClass := make(map[string]int)
 	classCount := 0
 	for i := range nodes {
-		id, ok := labelClass[nodes[i].label]
+		id, ok := labelClass[nodes[i].Label]
 		if !ok {
 			id = classCount
 			classCount++
-			labelClass[nodes[i].label] = id
+			labelClass[nodes[i].Label] = id
 		}
 		class[i] = id
 	}
@@ -287,8 +302,8 @@ func canonicalGraphKey(root int, nodes []typeGraphNode) string {
 		for i := range nodes {
 			var b strings.Builder
 			writeKeyUint(&b, uint64(class[i]))
-			writeKeyUint(&b, uint64(len(nodes[i].edges)))
-			for _, to := range nodes[i].edges {
+			writeKeyUint(&b, uint64(len(nodes[i].Edges)))
+			for _, to := range nodes[i].Edges {
 				writeKeyUint(&b, uint64(class[to]))
 			}
 			sig := b.String()
@@ -308,33 +323,114 @@ func canonicalGraphKey(root int, nodes []typeGraphNode) string {
 		classCount = count
 	}
 
-	representative := make(map[int]int, classCount)
+	representative := make([]int, classCount)
+	for i := range representative {
+		representative[i] = -1
+	}
 	for i := range nodes {
-		if _, ok := representative[class[i]]; !ok {
+		if representative[class[i]] < 0 {
 			representative[class[i]] = i
 		}
 	}
+	return class, classCount, representative
+}
 
+const legacyGraphKeyNodeBudget = 512
+
+// writeLegacyGraphKey 复现历史嵌套序列化格式，但带有展开节点预算；超限时返回
+// ok=false，由线性编码接管。预算保证任何图上的最坏工作量有界。
+func writeLegacyGraphKey(root int, class []int, classCount int, representative []int, nodes []GraphNode) (string, bool) {
+	if len(class) == 0 || classCount == 0 || root < 0 || root >= len(class) {
+		return "", true
+	}
+	rootClass := class[root]
 	var b strings.Builder
 	active := make(map[int]int)
+	visited := 0
+	ok := true
 	var write func(classID int)
 	write = func(classID int) {
-		if depth, ok := active[classID]; ok {
+		if !ok {
+			return
+		}
+		if depth, exists := active[classID]; exists {
+			visited++
+			if visited > legacyGraphKeyNodeBudget {
+				ok = false
+				return
+			}
 			b.WriteByte('@')
 			b.WriteString(strconv.Itoa(len(active) - depth))
 			b.WriteByte(';')
 			return
 		}
+		visited++
+		if visited > legacyGraphKeyNodeBudget {
+			ok = false
+			return
+		}
 		active[classID] = len(active)
 		node := nodes[representative[classID]]
-		writeKeyPart(&b, node.label)
-		writeKeyUint(&b, uint64(len(node.edges)))
-		for _, to := range node.edges {
+		writeKeyPart(&b, node.Label)
+		writeKeyUint(&b, uint64(len(node.Edges)))
+		for _, to := range node.Edges {
 			write(class[to])
+			if !ok {
+				return
+			}
 		}
 		delete(active, classID)
 	}
-	write(class[root])
+	write(rootClass)
+	if !ok {
+		return "", false
+	}
+	return b.String(), true
+}
+
+// writeCompactGraphKey 从 root 按固定边顺序为等价类分配规范编号，然后每个类只
+// 序列化一次，输出规模与可达等价类数量成线性。共享 DAG 与递归环都不会重复展开。
+func writeCompactGraphKey(root int, class []int, classCount int, representative []int, nodes []GraphNode) string {
+	if len(class) == 0 || classCount == 0 || root < 0 || root >= len(class) {
+		return ""
+	}
+	rootClass := class[root]
+	canonical := make([]int, classCount)
+	for i := range canonical {
+		canonical[i] = -1
+	}
+	canonical[rootClass] = 0
+	order := []int{rootClass}
+	type frame struct {
+		classID int
+		next    int
+	}
+	stack := []frame{{classID: rootClass}}
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		node := nodes[representative[top.classID]]
+		if top.next >= len(node.Edges) {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		toClass := class[node.Edges[top.next]]
+		top.next++
+		if canonical[toClass] >= 0 {
+			continue
+		}
+		canonical[toClass] = len(order)
+		order = append(order, toClass)
+		stack = append(stack, frame{classID: toClass})
+	}
+	var b strings.Builder
+	for _, c := range order {
+		node := nodes[representative[c]]
+		writeKeyPart(&b, node.Label)
+		writeKeyUint(&b, uint64(len(node.Edges)))
+		for _, to := range node.Edges {
+			writeKeyUint(&b, uint64(canonical[class[to]]))
+		}
+	}
 	return b.String()
 }
 
@@ -498,13 +594,13 @@ func scalarTypeKey(t Type) (string, bool) {
 // computeKey 从类型图计算规范键，不读取也不写入任何缓存。
 func computeKey(t Type) string {
 	g := newTypeGraph()
-	root := g.node(t)
-	return canonicalGraphKey(root, g.nodes)
+	g.node(t)
+	return CanonicalGraphKey(0, g.nodes)
 }
 
 // Key 返回类型的稳定规范键，用于泛型实例缓存与去重。
 // 键只依赖类型图的结构与字面量，不包含指针地址；递归类型图按双模拟等价类最小化后
-// 以固定顺序和相对路径回引编码，因此相同类型无论创建顺序、指针或共享方式如何都得到相同键。
+// 以规范节点编号线性序列化，因此相同类型无论创建顺序、指针或共享方式如何都得到相同键。
 // 由 types.Context 驻留的规范类型会命中其缓存键；手工副本按需回退到完整计算。
 func Key(t Type) string {
 	if key, ok := scalarTypeKey(t); ok {

@@ -820,9 +820,11 @@ func syncNominalState(dst, src *Nominal) {
 }
 
 // NominalInfo 查询名义类型的语义属性。规范实例按指针直接命中；手工副本回退到
-// 规范键查找，保证结构等价副本仍能读取规范实例的属性。
+// 规范键查找，保证结构等价副本仍能读取规范实例的属性。若函数占位符字段被直接
+// 修改而尚未触发下一次驻留同步，规范键索引可能暂时过期；此时按当前结构只读扫描
+// 已驻留名义类型以匹配等价实例。
 // 查询是只读的：不调用 syncPlaceholders，也不写入任何缓存键或驻留索引，
-// 因此可在只读程序上并发调用。
+// 因此可在只读程序上并发调用。需要回填函数占位符时应优先使用 FillFunctionPlaceholder。
 func (c *Context) NominalInfo(n *Nominal) NominalInfo {
 	if n == nil {
 		return NominalInfo{}
@@ -832,11 +834,16 @@ func (c *Context) NominalInfo(n *Nominal) NominalInfo {
 	}
 	// 非规范副本的 cachedKey 可能来自修改前的旧身份，必须按当前字段重新计算。
 	key := computeKey(n)
-	canonical, ok := c.nominals[key]
-	if !ok || canonical == nil || computeKey(canonical) != key {
-		return NominalInfo{}
+	if canonical, ok := c.nominals[key]; ok && canonical != nil && computeKey(canonical) == key {
+		return c.infos[canonical]
 	}
-	return c.infos[canonical]
+	for _, canonical := range c.nominals {
+		if canonical == nil || computeKey(canonical) != key {
+			continue
+		}
+		return c.infos[canonical]
+	}
+	return NominalInfo{}
 }
 
 func (c *Context) SetNominalInfo(n *Nominal, info NominalInfo) {
@@ -973,6 +980,8 @@ func (c *Context) Function(params []Type, result Type) *Function {
 
 // NewFunctionPlaceholder 创建未驻留的函数类型占位符，仅供递归函数类型别名在解析期间回填。
 // 占位符会被上下文追踪，字段回填后下一次驻留操作会自动重建受影响的缓存键。
+// 调用方应优先使用 FillFunctionPlaceholder 回填参数与结果；直接写入 Params/Result
+// 仅保证只读查询（含 NominalInfo）能看到新结构，驻留缓存直到下一次驻留操作才重建。
 func (c *Context) NewFunctionPlaceholder() *Function {
 	c.ensure()
 	c.syncPlaceholders()

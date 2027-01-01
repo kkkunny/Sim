@@ -10,12 +10,46 @@ import (
 
 // Verify 检查 LIR 的结构与类型不变量：具体类型、局部量/块引用、
 // 操作数与 place 类型、调用签名/返回值、聚合与枚举构造、终结指令与全局初始化常量。
+// 验证成功后计算并记录程序语义指纹，供代码生成准备阶段复用。
 func Verify(program *Program) error {
+	_, err := VerifyWithFingerprint(program)
+	return err
+}
+
+// VerifyWithFingerprint 与 Verify 执行同样的完整验证，并返回成功时的程序语义指纹。
+func VerifyWithFingerprint(program *Program) (uint64, error) {
 	if err := verify(program); err != nil {
-		return err
+		return 0, err
 	}
-	program.rememberVerifiedFingerprint(Fingerprint(program))
-	return nil
+	fingerprint := Fingerprint(program)
+	functions := make([]*Function, 0, len(program.Functions()))
+	for _, pkg := range program.Packages {
+		if pkg == nil {
+			continue
+		}
+		for _, fn := range pkg.Functions {
+			if fn != nil {
+				functions = append(functions, fn)
+			}
+		}
+	}
+	var globals []*Global
+	for _, pkg := range program.Packages {
+		if pkg == nil {
+			continue
+		}
+		for _, g := range pkg.Globals {
+			if g != nil {
+				globals = append(globals, g)
+			}
+		}
+	}
+	program.rememberVerifiedSnapshot(
+		fingerprint,
+		FunctionFingerprints(program, functions),
+		GlobalTypeFingerprints(program, globals),
+	)
+	return fingerprint, nil
 }
 
 func verify(program *Program) error {
@@ -141,7 +175,7 @@ func verifyDropGlues(program *Program, funcs map[symbol.Key]*Function) error {
 			return fmt.Errorf("drop types entry has an empty type key")
 		}
 		if _, ok := program.DropGlues[key]; !ok {
-			return fmt.Errorf("drop types entry %q has no matching drop glue", key)
+			return fmt.Errorf("drop types entry %q has no matching drop glue: missing drop glue", key)
 		}
 	}
 	return nil

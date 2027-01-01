@@ -17,7 +17,7 @@ func (g *functionGenerator) evalOperand(op lir.Operand) (value, error) {
 		if err != nil {
 			return value{}, err
 		}
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, op.Type)
+		t, err := g.shared.mapper.typeOf(op.Type)
 		if err != nil {
 			return value{}, err
 		}
@@ -59,7 +59,7 @@ func (g *functionGenerator) constOperandValue(op lir.Operand) (value, error) {
 	case lir.ConstNull:
 		return g.ctx.ConstNull(g.ctx.Ptr(0)).Dyn(), nil
 	case lir.ConstArray, lir.ConstTuple, lir.ConstStruct, lir.ConstEnum:
-		constant, err := buildGlobalConstant(g.ctx, g.layout, g.shared.tctx, op.Type, op.Const)
+		constant, err := buildGlobalConstant(g.shared.mapper, op.Type, op.Const)
 		if err != nil {
 			return value{}, err
 		}
@@ -99,7 +99,7 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		}
 		return g.castValue(r.SourceType, r.Type, operand)
 	case *lir.Aggregate:
-		t, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.Type)
+		t, err := g.shared.mapper.typeOf(r.Type)
 		if err != nil {
 			return value{}, err
 		}
@@ -152,7 +152,7 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		if err != nil {
 			return value{}, err
 		}
-		pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.Type)
+		pairType, err := g.shared.mapper.typeOf(r.Type)
 		if err != nil {
 			return value{}, err
 		}
@@ -165,7 +165,7 @@ func (g *functionGenerator) evalRvalue(rv lir.Rvalue) (value, error) {
 		if err != nil {
 			return value{}, err
 		}
-		elemType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, r.ElemType)
+		elemType, err := g.shared.mapper.typeOf(r.ElemType)
 		if err != nil {
 			return value{}, err
 		}
@@ -218,7 +218,7 @@ func (g *functionGenerator) enumConstruct(r *lir.EnumConstruct) (value, error) {
 		return value{}, fmt.Errorf("enum literal %s has invalid variant index %d", r.Type, r.VariantIndex)
 	}
 	variant := en.Variants[r.VariantIndex]
-	info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.tctx, en)
+	info, err := g.shared.mapper.enumInfo(en)
 	if err != nil {
 		return value{}, err
 	}
@@ -285,7 +285,7 @@ func (g *functionGenerator) functionOperandValue(op lir.Operand) (value, error) 
 	if err != nil {
 		return value{}, err
 	}
-	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, ft)
+	pairType, err := g.shared.mapper.typeOf(ft)
 	if err != nil {
 		return value{}, err
 	}
@@ -350,7 +350,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 			if proj.Index >= uint64(len(st.Fields)) {
 				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("field index %d out of range for %s", proj.Index, curType)
 			}
-			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			container, err := g.shared.mapper.typeOf(curType)
 			if err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}
@@ -365,7 +365,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 			if proj.Index >= uint64(len(tuple.Elems)) {
 				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("tuple index %d out of range for %s", proj.Index, curType)
 			}
-			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			container, err := g.shared.mapper.typeOf(curType)
 			if err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}
@@ -380,7 +380,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 			if proj.Index >= arr.Length {
 				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("array index %d out of range for %s", proj.Index, curType)
 			}
-			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			container, err := g.shared.mapper.typeOf(curType)
 			if err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}
@@ -407,7 +407,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 			if err := g.branchOnTrap(outOfBounds); err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}
-			container, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			container, err := g.shared.mapper.typeOf(curType)
 			if err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}
@@ -427,7 +427,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("variant %d of %s has no payload", proj.Index, curType)
 			}
 			if len(en.Variants) > 1 {
-				info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.tctx, en)
+				info, err := g.shared.mapper.enumInfo(en)
 				if err != nil {
 					return llvm.Value[llvm.PtrT]{}, err
 				}
@@ -444,7 +444,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 			if len(en.Variants) <= 1 {
 				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("enum %s has no tag", curType)
 			}
-			info, err := enumLLVMInfoOf(g.ctx, g.layout, g.shared.tctx, en)
+			info, err := g.shared.mapper.enumInfo(en)
 			if err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}
@@ -454,7 +454,7 @@ func (g *functionGenerator) placeAddress(place lir.Place) (llvm.Value[llvm.PtrT]
 			if _, ok := types.Underlying(curType).(*types.Function); !ok {
 				return llvm.Value[llvm.PtrT]{}, fmt.Errorf("function projection on non-function %s", curType)
 			}
-			pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, curType)
+			pairType, err := g.shared.mapper.typeOf(curType)
 			if err != nil {
 				return llvm.Value[llvm.PtrT]{}, err
 			}

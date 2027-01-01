@@ -44,16 +44,17 @@ type closureLayout struct {
 }
 
 type lowerer struct {
-	program         *hir.Program
-	out             *lir.Program
-	tctx            *types.Context
-	packages        map[string]*lir.Package
-	hirFuncs        map[symbol.Key]*hir.Function
-	lirFuncs        map[symbol.Key]*lir.Function
-	hirOrder        []*hir.Function
-	dropMethods     []dropMethod
-	dropMethodIndex map[string]symbol.Key
-	needsDropCache  map[types.Type]bool
+	program          *hir.Program
+	out              *lir.Program
+	tctx             *types.Context
+	packages         map[string]*lir.Package
+	hirFuncs         map[symbol.Key]*hir.Function
+	lirFuncs         map[symbol.Key]*lir.Function
+	hirOrder         []*hir.Function
+	dropMethods      []dropMethod
+	dropMethodIndex  map[string]symbol.Key
+	needsDropCache   map[types.Type]bool
+	partialDropCache map[*hir.Function]*partialDropTargets
 
 	glueEntries      []dropGlueEntry
 	glueProcessed    int
@@ -91,6 +92,7 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		closureLayouts:   make(map[*hir.Function]*closureLayout),
 		partialCopyCache: make(map[*hir.Function]map[string]bool),
 		needsDropCache:   make(map[types.Type]bool),
+		partialDropCache: make(map[*hir.Function]*partialDropTargets),
 		rawPtrType:       &types.Ptr{},
 	}
 	l.out = &lir.Program{
@@ -250,55 +252,129 @@ func (l *lowerer) needsDrop(t types.Type) bool {
 	if cached, ok := l.needsDropCache[t]; ok {
 		return cached
 	}
-	result := l.needsDropVisiting(t, make(map[types.Type]bool))
-	l.needsDropCache[t] = result
-	return result
+	return l.computeNeedsDrop(t)
 }
 
-func (l *lowerer) needsDropVisiting(t types.Type, visiting map[types.Type]bool) bool {
-	if t == nil || visiting[t] {
+// computeNeedsDrop 用一次图闭包计算从 root 可达且尚未缓存的类型节点的 needsDrop，
+// 并通过反向边把“需要析构”性质传播给所有祖先。等价类中的共享 DAG 与递归环都只
+// 访问一次，避免按路径重复展开。
+func (l *lowerer) computeNeedsDrop(root types.Type) bool {
+	index := make(map[types.Type]int)
+	var nodes []types.Type
+	var edges [][2]int
+	var seeds []int
+	add := func(t types.Type) int {
+		if i, ok := index[t]; ok {
+			return i
+		}
+		i := len(nodes)
+		index[t] = i
+		nodes = append(nodes, t)
+		return i
+	}
+	add(root)
+	for qi := 0; qi < len(nodes); qi++ {
+		cur := nodes[qi]
+		if l.needsDropDirect(cur) {
+			seeds = append(seeds, qi)
+			continue
+		}
+		for _, child := range l.needsDropChildren(cur) {
+			if child == nil {
+				continue
+			}
+			if cached, ok := l.needsDropCache[child]; ok {
+				if cached {
+					seeds = append(seeds, qi)
+				}
+				continue
+			}
+			ci := add(child)
+			edges = append(edges, [2]int{qi, ci})
+		}
+	}
+	reverse := make([][]int, len(nodes))
+	for _, edge := range edges {
+		reverse[edge[1]] = append(reverse[edge[1]], edge[0])
+	}
+	result := make([]bool, len(nodes))
+	queue := make([]int, 0, len(seeds))
+	for _, seed := range seeds {
+		if !result[seed] {
+			result[seed] = true
+			queue = append(queue, seed)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, parent := range reverse[cur] {
+			if !result[parent] {
+				result[parent] = true
+				queue = append(queue, parent)
+			}
+		}
+	}
+	for i, t := range nodes {
+		l.needsDropCache[t] = result[i]
+	}
+	return result[0]
+}
+
+func (l *lowerer) needsDropDirect(t types.Type) bool {
+	if t == nil {
 		return false
 	}
-	visiting[t] = true
-	defer delete(visiting, t)
 	if _, ok := l.dropMethodFor(t); ok {
 		return true
 	}
-	switch t := t.(type) {
-	case *types.Nominal:
-		if t.Underlying == nil {
-			return false
-		}
-		return l.needsDropVisiting(t.Underlying, visiting)
-	case *types.Struct:
-		for _, field := range t.Fields {
-			if l.needsDropVisiting(field.Type, visiting) {
-				return true
-			}
-		}
-		return false
-	case *types.Enum:
-		for _, variant := range t.Variants {
-			if variant.Type != nil && l.needsDropVisiting(variant.Type, visiting) {
-				return true
-			}
-		}
-		return false
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if l.needsDropVisiting(elem, visiting) {
-				return true
-			}
-		}
-		return false
-	case *types.Array:
-		return t.Length > 0 && l.needsDropVisiting(t.Elem, visiting)
-	case *types.Function:
-		return true
-	case types.Str:
+	switch t.(type) {
+	case *types.Function, types.Str:
 		return true
 	default:
 		return false
+	}
+}
+
+func (l *lowerer) needsDropChildren(t types.Type) []types.Type {
+	switch t := t.(type) {
+	case *types.Nominal:
+		if t == nil || t.Underlying == nil {
+			return nil
+		}
+		return []types.Type{t.Underlying}
+	case *types.Struct:
+		if t == nil {
+			return nil
+		}
+		children := make([]types.Type, len(t.Fields))
+		for i, field := range t.Fields {
+			children[i] = field.Type
+		}
+		return children
+	case *types.Enum:
+		if t == nil {
+			return nil
+		}
+		children := make([]types.Type, 0, len(t.Variants))
+		for _, variant := range t.Variants {
+			if variant.Type != nil {
+				children = append(children, variant.Type)
+			}
+		}
+		return children
+	case *types.Tuple:
+		if t == nil {
+			return nil
+		}
+		return t.Elems
+	case *types.Array:
+		if t == nil || t.Length == 0 {
+			return nil
+		}
+		return []types.Type{t.Elem}
+	default:
+		return nil
 	}
 }
 

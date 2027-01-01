@@ -238,6 +238,20 @@ func (p *Program) rememberVerifiedFingerprint(fingerprint uint64) {
 	}
 	p.verifiedMu.Lock()
 	p.verifiedFingerprint = fingerprint
+	p.verifiedFunctionFingerprints = nil
+	p.verifiedGlobalTypeFingerprints = nil
+	p.verified = true
+	p.verifiedMu.Unlock()
+}
+
+func (p *Program) rememberVerifiedSnapshot(fingerprint uint64, functionFingerprints map[*Function]uint64, globalFingerprints map[*Global]uint64) {
+	if p == nil {
+		return
+	}
+	p.verifiedMu.Lock()
+	p.verifiedFingerprint = fingerprint
+	p.verifiedFunctionFingerprints = functionFingerprints
+	p.verifiedGlobalTypeFingerprints = globalFingerprints
 	p.verified = true
 	p.verifiedMu.Unlock()
 }
@@ -250,6 +264,46 @@ func (p *Program) hasVerifiedFingerprint(fingerprint uint64) bool {
 	ok := p.verified && p.verifiedFingerprint == fingerprint
 	p.verifiedMu.RUnlock()
 	return ok
+}
+
+// VerifiedSnapshot 返回最近一次完整 Verify 成功时记录的指纹与逐函数/全局类型摘要。
+// 返回值是防御性浅拷贝；若没有完整快照则 ok=false。
+func VerifiedSnapshot(program *Program) (fingerprint uint64, functionFingerprints map[*Function]uint64, globalFingerprints map[*Global]uint64, ok bool) {
+	if program == nil {
+		return 0, nil, nil, false
+	}
+	program.verifiedMu.RLock()
+	if !program.verified || program.verifiedFunctionFingerprints == nil || program.verifiedGlobalTypeFingerprints == nil {
+		program.verifiedMu.RUnlock()
+		return 0, nil, nil, false
+	}
+	fingerprint = program.verifiedFingerprint
+	functionFingerprints = make(map[*Function]uint64, len(program.verifiedFunctionFingerprints))
+	for fn, fp := range program.verifiedFunctionFingerprints {
+		functionFingerprints[fn] = fp
+	}
+	globalFingerprints = make(map[*Global]uint64, len(program.verifiedGlobalTypeFingerprints))
+	for g, fp := range program.verifiedGlobalTypeFingerprints {
+		globalFingerprints[g] = fp
+	}
+	program.verifiedMu.RUnlock()
+	return fingerprint, functionFingerprints, globalFingerprints, true
+}
+
+// VerifiedFingerprint 返回最近一次完整 Verify 成功时记录的语义指纹。它不重新
+// 计算当前程序指纹，调用方只能把结果当作验证凭证；程序在此之后被原地修改时，
+// 后续 Validate/Generate 的全指纹比对仍会检测到漂移。
+func VerifiedFingerprint(program *Program) (uint64, bool) {
+	if program == nil {
+		return 0, false
+	}
+	program.verifiedMu.RLock()
+	fingerprint, ok := program.verifiedFingerprint, program.verified
+	program.verifiedMu.RUnlock()
+	if !ok {
+		return 0, false
+	}
+	return fingerprint, true
 }
 
 func validateNodeInterfaces(program *Program, tc *typeChecker) error {

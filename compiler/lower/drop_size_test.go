@@ -25,8 +25,8 @@ func containsLargeBoolArray(typ types.Type) bool {
 		}
 		found := false
 		types.VisitChildren(t, func(child types.TypeChild) bool {
-			// 与旧实现一致：ArrayPattern 只检查元素类型，不把长度参数类型当作
-			// 运行期布尔掩码数组。
+			// ArrayPattern.LengthType 是 const 泛型长度参数的类型，只存在于编译期，
+			// 不生成运行期 bool 掩码存储，因此不纳入掩码数组检测。
 			if child.Edge == types.EdgeArrayPatternLengthType {
 				return true
 			}

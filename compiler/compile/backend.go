@@ -108,7 +108,7 @@ func (b *Backend) Generate(ctx *llvm.Context, program *lir.Program) (*ir.Module,
 
 // GenerateModules 按 LIR 包分别生成 LLVM 模块（每个包一个编译单元）。
 func (b *Backend) GenerateModules(ctx *llvm.Context, program *lir.Program) ([]*ir.Module, error) {
-	prepared, err := codegen.PrepareProgram(program)
+	prepared, err := codegen.PrepareVerifiedProgram(program)
 	if err != nil {
 		return nil, fmt.Errorf("prepare LLVM codegen: %w", err)
 	}

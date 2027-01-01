@@ -129,13 +129,13 @@ func (s *sharedCodegen) ensureABIWrapper(sig *types.Function) (ir.Function, erro
 	paramTypes := make([]llvm.AnyType, 0, len(sig.Params)+1)
 	paramTypes = append(paramTypes, s.ctx.Ptr(0))
 	for i, param := range sig.Params {
-		t, err := llvmTypeOf(s.ctx, s.layout, s.tctx, param)
+		t, err := s.mapper.typeOf(param)
 		if err != nil {
 			return ir.Function{}, fmt.Errorf("callback parameter %d: %w", i, err)
 		}
 		paramTypes = append(paramTypes, t)
 	}
-	retType, err := llvmTypeOf(s.ctx, s.layout, s.tctx, sig.Result)
+	retType, err := s.mapper.typeOf(sig.Result)
 	if err != nil {
 		return ir.Function{}, fmt.Errorf("callback return type: %w", err)
 	}
@@ -444,7 +444,7 @@ func (g *functionGenerator) releaseABIParamValue(param types.Type, v value, name
 	if err != nil {
 		return err
 	}
-	llvmType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, param)
+	llvmType, err := g.shared.mapper.typeOf(param)
 	if err != nil {
 		return err
 	}
@@ -487,7 +487,7 @@ func (g *functionGenerator) abiRawFunctionPointerToValue(raw value, sig *types.F
 		return value{}, err
 	}
 	g.builder.Store(rawPtr.Dyn(), rawField)
-	pairType, err := llvmTypeOf(g.ctx, g.layout, g.shared.tctx, sig)
+	pairType, err := g.shared.mapper.typeOf(sig)
 	if err != nil {
 		return value{}, err
 	}

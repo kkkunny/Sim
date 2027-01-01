@@ -64,6 +64,7 @@ type dropNode struct {
 	enumPayload bool
 	funcValue   bool
 	strValue    bool
+	wholeGlue   bool
 	flag        dropFlag
 	hasFlag     bool
 	children    []dropChild
@@ -85,15 +86,148 @@ func appendDropDim(dims []uint64, dim uint64) []uint64 {
 	return out
 }
 
+const maxDropTreeNodes = 4096
+
 type dropNodeBuilder struct {
 	l           *lowerer
 	alloc       func(name string, dims []uint64) dropFlag
 	partialCopy map[string]bool
+	nodeCount   int
 }
 
 func (f *funcLowerer) buildDropNode(typ types.Type, name string, dims []uint64) *dropNode {
 	b := &dropNodeBuilder{l: f.l, alloc: f.newDropFlag, partialCopy: f.l.partialCopyAggregates(f.hirFn)}
 	return b.build(typ, name, dims, false)
+}
+
+func (f *funcLowerer) buildCollapsedDropNode(typ types.Type, name string, dims []uint64) *dropNode {
+	if typ == nil || !f.l.needsDrop(typ) {
+		return nil
+	}
+	return &dropNode{
+		typ:       typ,
+		wholeGlue: true,
+		flag:      f.newDropFlag(name, dims),
+		hasFlag:   true,
+	}
+}
+
+type partialDropTargets struct {
+	locals   map[*hir.Local]bool
+	captures map[*hir.Capture]bool
+}
+
+func (l *lowerer) partialDropTargets(fn *hir.Function) *partialDropTargets {
+	if fn == nil {
+		return &partialDropTargets{}
+	}
+	if cached, ok := l.partialDropCache[fn]; ok {
+		return cached
+	}
+	targets := &partialDropTargets{
+		locals:   make(map[*hir.Local]bool),
+		captures: make(map[*hir.Capture]bool),
+	}
+	rootPlace := func(expr hir.Expr) (local *hir.Local, capture *hir.Capture, projected bool) {
+		cur := expr
+		for cur != nil {
+			switch e := cur.(type) {
+			case *hir.FieldExpr:
+				if e == nil {
+					return nil, nil, false
+				}
+				projected = true
+				cur = e.Base
+			case *hir.IndexExpr:
+				if e == nil {
+					return nil, nil, false
+				}
+				projected = true
+				cur = e.Base
+			default:
+				switch root := cur.(type) {
+				case *hir.LocalRef:
+					if root != nil {
+						local = root.Local
+					}
+				case *hir.CaptureRef:
+					if root != nil {
+						capture = root.Capture
+					}
+				}
+				return local, capture, projected
+			}
+		}
+		return nil, nil, false
+	}
+	markPlaceRoot := func(expr hir.Expr, requireProjection bool) {
+		local, capture, projected := rootPlace(expr)
+		if requireProjection && !projected {
+			return
+		}
+		if local != nil {
+			targets.locals[local] = true
+		}
+		if capture != nil {
+			targets.captures[capture] = true
+		}
+	}
+	hir.WalkFunction(fn, hir.Visitor{Expr: func(expr hir.Expr) {
+		switch e := expr.(type) {
+		case *hir.FieldExpr:
+			if e != nil && e.Move {
+				markPlaceRoot(e, true)
+			}
+		case *hir.IndexExpr:
+			if e != nil && e.Move {
+				markPlaceRoot(e, true)
+			}
+		case *hir.AssignExpr:
+			if e != nil && e.Target != nil {
+				markPlaceRoot(e.Target, true)
+			}
+		case *hir.MatchExpr:
+			if e == nil || e.Scrutinee == nil {
+				return
+			}
+			local, capture, projected := rootPlace(e.Scrutinee)
+			if local == nil && capture == nil {
+				return
+			}
+			for _, arm := range e.Arms {
+				if arm == nil {
+					continue
+				}
+				if matchPatternNeedsPartialDrop(l.tctx, arm.Pattern, e.ScrutineeType, projected) {
+					if local != nil {
+						targets.locals[local] = true
+					}
+					if capture != nil {
+						targets.captures[capture] = true
+					}
+					break
+				}
+			}
+		}
+	}})
+	l.partialDropCache[fn] = targets
+	return targets
+}
+
+func (f *funcLowerer) canCollapseLocalDrop(local *hir.Local) bool {
+	if local == nil || local.Type == nil || !f.l.needsDrop(local.Type) {
+		return false
+	}
+	if _, ok := f.l.dropMethodFor(local.Type); ok {
+		return false
+	}
+	if f.forcePartialDropLocals[local] {
+		return false
+	}
+	if f.l.partialDropTargets(f.hirFn).locals[local] {
+		return false
+	}
+	return true
 }
 
 func isCopyAggregate(tctx *types.Context, typ types.Type) bool {
@@ -174,6 +308,10 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 	hasDrop := b.l.needsDrop(typ)
 	if !hasDrop && !trackInit {
 		return nil
+	}
+	b.nodeCount++
+	if b.nodeCount > maxDropTreeNodes {
+		fail("drop state expansion for %T exceeds %d nodes", typ, maxDropTreeNodes)
 	}
 	node := &dropNode{typ: typ}
 	if method, ok := b.l.dropMethodFor(typ); ok {
@@ -310,7 +448,12 @@ func (f *funcLowerer) ensureLocalDrop(local *hir.Local) {
 	if !ok {
 		f.fail("unknown local %s while building drop state", local.Name)
 	}
-	node := f.buildDropNode(local.Type, local.Name, nil)
+	var node *dropNode
+	if f.canCollapseLocalDrop(local) {
+		node = f.buildCollapsedDropNode(local.Type, local.Name, nil)
+	} else {
+		node = f.buildDropNode(local.Type, local.Name, nil)
+	}
 	f.dropTrees[local] = node
 	if node != nil {
 		f.dropRoots[id] = node
@@ -470,29 +613,33 @@ func (f *funcLowerer) dropNodeAt(place lir.Place, node *dropNode, indices []drop
 		f.assign(f.dropFlagPlace(node.flag, indices), &lir.Use{
 			Pos: pos, Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: false}, types.BoolType),
 		}, pos)
-		if node.hasMethod {
-			if nodeHasTrackedChildren(node) {
-				cond := f.emitNodeChildrenInitialized(node, indices, pos)
-				callBlock := f.newBlock("drop.method")
-				skipBlock := f.newBlock("drop.method.skip")
-				f.branch(cond, callBlock, skipBlock, pos)
-				f.start(callBlock)
-				f.dropMethodCall(node.method, place, node.typ, pos)
-				if !f.terminated {
-					f.jump(skipBlock, pos)
-				}
-				f.start(skipBlock)
-			} else {
-				f.dropMethodCall(node.method, place, node.typ, pos)
-			}
-		}
-		if node.enumPayload && !f.terminated {
-			if en := enumTypeOf(node.typ); en != nil {
-				f.emitDropGlueCall(en, place, pos)
-			}
-		}
-		if (node.funcValue || node.strValue) && !f.terminated {
+		if node.wholeGlue {
 			f.emitDropGlueCall(node.typ, place, pos)
+		} else {
+			if node.hasMethod {
+				if nodeHasTrackedChildren(node) {
+					cond := f.emitNodeChildrenInitialized(node, indices, pos)
+					callBlock := f.newBlock("drop.method")
+					skipBlock := f.newBlock("drop.method.skip")
+					f.branch(cond, callBlock, skipBlock, pos)
+					f.start(callBlock)
+					f.dropMethodCall(node.method, place, node.typ, pos)
+					if !f.terminated {
+						f.jump(skipBlock, pos)
+					}
+					f.start(skipBlock)
+				} else {
+					f.dropMethodCall(node.method, place, node.typ, pos)
+				}
+			}
+			if node.enumPayload && !f.terminated {
+				if en := enumTypeOf(node.typ); en != nil {
+					f.emitDropGlueCall(en, place, pos)
+				}
+			}
+			if (node.funcValue || node.strValue) && !f.terminated {
+				f.emitDropGlueCall(node.typ, place, pos)
+			}
 		}
 		if !f.terminated {
 			f.jump(mergeBlock, pos)
@@ -842,6 +989,16 @@ func findDropNodeAt(node *dropNode, steps []dropStep, indices []dropIndex) (*dro
 	return nil, nil
 }
 
+// expandCollapsedDrop 在不应出现部分路径操作时拒绝折叠根节点：所有可能进行
+// 部分 move/赋值/match 清理的局部量在建立 drop 状态前就已被标记为展开树。
+func (f *funcLowerer) expandCollapsedDrop(localID lir.LocalID, root *dropNode) *dropNode {
+	if root == nil || !root.wholeGlue {
+		return root
+	}
+	f.fail("internal lowering error: partial drop operation on collapsed root for %T", root.typ)
+	return root
+}
+
 func (f *funcLowerer) placeDropRoot(place lir.Place) (*dropNode, []dropStep, bool) {
 	if place.IsGlobal {
 		return nil, nil, false
@@ -863,6 +1020,9 @@ func (f *funcLowerer) placeDropRoot(place lir.Place) (*dropNode, []dropStep, boo
 
 func (f *funcLowerer) clearPlaceDrop(place lir.Place) {
 	if root, steps, ok := f.placeDropRoot(place); ok {
+		if len(steps) > 0 && root.wholeGlue {
+			root = f.expandCollapsedDrop(place.Local, root)
+		}
 		f.clearDropNodePath(root, steps, nil)
 	}
 }
@@ -921,6 +1081,9 @@ func (f *funcLowerer) clearDropNodePath(node *dropNode, steps []dropStep, indice
 
 func (f *funcLowerer) initPlaceDrop(place lir.Place) {
 	if root, steps, ok := f.placeDropRoot(place); ok {
+		if len(steps) > 0 && root.wholeGlue {
+			root = f.expandCollapsedDrop(place.Local, root)
+		}
 		f.initNodePath(root, steps, nil)
 	}
 }
@@ -989,6 +1152,9 @@ func (f *funcLowerer) dropPlaceOld(place lir.Place, typ types.Type, pos reader.P
 		return
 	}
 	if root, steps, ok := f.placeDropRoot(place); ok {
+		if len(steps) > 0 && root.wholeGlue {
+			root = f.expandCollapsedDrop(place.Local, root)
+		}
 		if node, indices := findDropNode(root, steps); node != nil {
 			f.dropNodeAt(place, node, indices)
 		}
@@ -1012,6 +1178,10 @@ func (f *funcLowerer) ensureTempOwner(local lir.LocalID, typ types.Type, pos rea
 	owner := &hir.Local{Name: "$temp", Pos: pos, Type: typ}
 	f.locals[owner] = local
 	f.tempOwners[local] = owner
+	if f.forcePartialDropLocals == nil {
+		f.forcePartialDropLocals = make(map[*hir.Local]bool)
+	}
+	f.forcePartialDropLocals[owner] = true
 	f.ensureLocalDrop(owner)
 	f.initLocalDrop(owner)
 	f.addLocalToScope(owner)

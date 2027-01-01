@@ -10,7 +10,8 @@ import (
 )
 
 // buildGlobalConstant 将递归的 LIR 常量值按类型构造为 LLVM 常量。
-func buildGlobalConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, typ types.Type, value lir.ConstValue) (llvm.AnyValue, error) {
+func buildGlobalConstant(m *typeMapper, typ types.Type, value lir.ConstValue) (llvm.AnyValue, error) {
+	ctx := m.ctx
 	if typ == nil {
 		return nil, fmt.Errorf("constant has nil type")
 	}
@@ -49,20 +50,20 @@ func buildGlobalConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types
 		if uint64(len(value.Elems)) != arr.Length {
 			return nil, fmt.Errorf("array initializer has %d element(s), want %d for %s", len(value.Elems), arr.Length, typ)
 		}
-		arrayType, err := llvmTypeOf(ctx, layout, tctx, typ)
+		arrayType, err := m.typeOf(typ)
 		if err != nil {
 			return nil, err
 		}
 		if len(value.Elems) == 0 {
 			return ctx.ConstZero(arrayType.DynType()).Dyn(), nil
 		}
-		elemLLVM, err := llvmTypeOf(ctx, layout, tctx, arr.Elem)
+		elemLLVM, err := m.typeOf(arr.Elem)
 		if err != nil {
 			return nil, err
 		}
 		elems := make([]llvm.AnyValue, len(value.Elems))
 		for i, elem := range value.Elems {
-			v, err := buildGlobalConstant(ctx, layout, tctx, arr.Elem, elem)
+			v, err := buildGlobalConstant(m, arr.Elem, elem)
 			if err != nil {
 				return nil, fmt.Errorf("array element %d: %w", i, err)
 			}
@@ -79,7 +80,7 @@ func buildGlobalConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types
 		}
 		elems := make([]llvm.AnyValue, len(value.Elems))
 		for i, elem := range value.Elems {
-			v, err := buildGlobalConstant(ctx, layout, tctx, tuple.Elems[i], elem)
+			v, err := buildGlobalConstant(m, tuple.Elems[i], elem)
 			if err != nil {
 				return nil, fmt.Errorf("tuple element %d: %w", i, err)
 			}
@@ -96,7 +97,7 @@ func buildGlobalConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types
 		}
 		fields := make([]llvm.AnyValue, len(value.Elems))
 		for i, field := range value.Elems {
-			v, err := buildGlobalConstant(ctx, layout, tctx, st.Fields[i].Type, field)
+			v, err := buildGlobalConstant(m, st.Fields[i].Type, field)
 			if err != nil {
 				return nil, fmt.Errorf("struct field %s: %w", st.Fields[i].Name, err)
 			}
@@ -108,13 +109,15 @@ func buildGlobalConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types
 		if !ok {
 			return nil, fmt.Errorf("enum initializer has non-enum type %s", typ)
 		}
-		return buildEnumConstant(ctx, layout, tctx, en, typ, value)
+		return buildEnumConstant(m, en, typ, value)
 	default:
 		return nil, fmt.Errorf("unsupported global initializer kind %d", value.Kind)
 	}
 }
 
-func buildEnumConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, en *types.Enum, typ types.Type, value lir.ConstValue) (llvm.AnyValue, error) {
+func buildEnumConstant(m *typeMapper, en *types.Enum, typ types.Type, value lir.ConstValue) (llvm.AnyValue, error) {
+	ctx := m.ctx
+	layout := m.layout
 	if len(en.Variants) == 0 {
 		return nil, fmt.Errorf("cannot initialize empty enum %s", typ)
 	}
@@ -128,7 +131,7 @@ func buildEnumConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.C
 	if variant.Type != nil && len(value.Elems) != 1 {
 		return nil, fmt.Errorf("enum variant %s requires one payload value", variant.Name)
 	}
-	info, err := enumLLVMInfoOf(ctx, layout, tctx, en)
+	info, err := m.enumInfo(en)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +139,7 @@ func buildEnumConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.C
 		if variant.Type == nil {
 			return ctx.ConstZero(info.llvmType.DynType()).Dyn(), nil
 		}
-		return buildGlobalConstant(ctx, layout, tctx, variant.Type, value.Elems[0])
+		return buildGlobalConstant(m, variant.Type, value.Elems[0])
 	}
 	tagType := ctx.Int(en.TagBits)
 	tag := ctx.ConstInt(tagType, variant.Discriminant).Dyn()
@@ -150,7 +153,7 @@ func buildEnumConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.C
 	unionBytes := info.unionCount * elemBytes
 	payload := make([]byte, unionBytes)
 	if variant.Type != nil {
-		if err := writeConstBytes(ctx, layout, tctx, variant.Type, value.Elems[0], payload, 0); err != nil {
+		if err := writeConstBytes(m, variant.Type, value.Elems[0], payload, 0); err != nil {
 			return nil, fmt.Errorf("enum %s payload: %w", typ, err)
 		}
 	}
@@ -168,7 +171,8 @@ func buildEnumConstant(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.C
 
 // writeConstBytes 按目标数据布局把小端标量/聚合常量编码到 buf 的 off 偏移处。
 // 当前唯一支持的 ABI 策略 x86-64 System V 为小端。
-func writeConstBytes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, typ types.Type, value lir.ConstValue, buf []byte, off uint64) error {
+func writeConstBytes(m *typeMapper, typ types.Type, value lir.ConstValue, buf []byte, off uint64) error {
+	layout := m.layout
 	base := types.Underlying(typ)
 	switch t := base.(type) {
 	case types.Bool:
@@ -204,13 +208,13 @@ func writeConstBytes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		if uint64(len(value.Elems)) != t.Length {
 			return fmt.Errorf("array value has %d element(s), want %d for %s", len(value.Elems), t.Length, typ)
 		}
-		elemLLVM, err := llvmTypeOf(ctx, layout, tctx, t.Elem)
+		elemLLVM, err := m.typeOf(t.Elem)
 		if err != nil {
 			return err
 		}
 		stride := layout.ABISizeOfType(elemLLVM)
 		for i, elem := range value.Elems {
-			if err := writeConstBytes(ctx, layout, tctx, t.Elem, elem, buf, off+uint64(i)*stride); err != nil {
+			if err := writeConstBytes(m, t.Elem, elem, buf, off+uint64(i)*stride); err != nil {
 				return fmt.Errorf("array element %d: %w", i, err)
 			}
 		}
@@ -222,13 +226,13 @@ func writeConstBytes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		if len(value.Elems) != len(t.Elems) {
 			return fmt.Errorf("tuple value has %d element(s), want %d for %s", len(value.Elems), len(t.Elems), typ)
 		}
-		stLLVM, err := llvmTypeOf(ctx, layout, tctx, typ)
+		stLLVM, err := m.typeOf(typ)
 		if err != nil {
 			return err
 		}
 		for i, elem := range value.Elems {
 			fieldOff := off + layout.OffsetOfElement(stLLVM, uint32(i))
-			if err := writeConstBytes(ctx, layout, tctx, t.Elems[i], elem, buf, fieldOff); err != nil {
+			if err := writeConstBytes(m, t.Elems[i], elem, buf, fieldOff); err != nil {
 				return fmt.Errorf("tuple element %d: %w", i, err)
 			}
 		}
@@ -240,13 +244,13 @@ func writeConstBytes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		if len(value.Elems) != len(t.Fields) {
 			return fmt.Errorf("struct value has %d field(s), want %d for %s", len(value.Elems), len(t.Fields), typ)
 		}
-		stLLVM, err := llvmTypeOf(ctx, layout, tctx, typ)
+		stLLVM, err := m.typeOf(typ)
 		if err != nil {
 			return err
 		}
 		for i, field := range value.Elems {
 			fieldOff := off + layout.OffsetOfElement(stLLVM, uint32(i))
-			if err := writeConstBytes(ctx, layout, tctx, t.Fields[i].Type, field, buf, fieldOff); err != nil {
+			if err := writeConstBytes(m, t.Fields[i].Type, field, buf, fieldOff); err != nil {
 				return fmt.Errorf("struct field %s: %w", t.Fields[i].Name, err)
 			}
 		}
@@ -272,12 +276,12 @@ func writeConstBytes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 			return fmt.Errorf("enum variant %s requires one payload value", variant.Name)
 		}
 		if len(t.Variants) == 1 {
-			return writeConstBytes(ctx, layout, tctx, variant.Type, value.Elems[0], buf, off)
+			return writeConstBytes(m, variant.Type, value.Elems[0], buf, off)
 		}
 		if err := writeUintBytes(variant.Discriminant, uint64((t.TagBits+7)/8), buf, off, typ); err != nil {
 			return err
 		}
-		info, err := enumLLVMInfoOf(ctx, layout, tctx, t)
+		info, err := m.enumInfo(t)
 		if err != nil {
 			return err
 		}
@@ -285,7 +289,7 @@ func writeConstBytes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		if info.hasUnion {
 			unionOff += layout.OffsetOfElement(info.llvmType, 1)
 		}
-		return writeConstBytes(ctx, layout, tctx, variant.Type, value.Elems[0], buf, unionOff)
+		return writeConstBytes(m, variant.Type, value.Elems[0], buf, unionOff)
 	case *types.Ptr, *types.Ref, *types.Function:
 		if value.Kind != lir.ConstNull {
 			return fmt.Errorf("unsupported non-null pointer constant for %s", typ)

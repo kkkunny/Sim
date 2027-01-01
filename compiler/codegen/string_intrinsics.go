@@ -10,7 +10,7 @@ import (
 )
 
 func (g *functionGenerator) strLLVMType() (llvm.AnyType, error) {
-	return llvmTypeOf(g.ctx, g.layout, g.shared.tctx, types.StrType)
+	return g.shared.mapper.typeOf(types.StrType)
 }
 
 func (g *functionGenerator) makeString(ptr llvm.Value[llvm.PtrT], length llvm.Value[llvm.IntT]) (value, error) {

@@ -141,8 +141,9 @@ type WalkVisitor struct {
 	Edge    func(parent Type, child TypeChild) bool
 }
 
-// Walk 按声明字段顺序深度优先遍历从 t 可达的类型图，并对每条活动路径做环检测。
-// 返回值在遍历被 WalkStop 提前终止时为 false，否则为 true。
+// Walk 按声明字段顺序深度优先遍历从 t 可达的类型图。每个可达节点只访问一次：
+// 已完成的节点不会因共享 DAG 的另一条路径重复展开；当前活动路径上的回边调用
+// OnCycle（默认直接跳过该边）。返回值在遍历被 WalkStop 提前终止时为 false，否则为 true。
 func Walk(t Type, visitor WalkVisitor) bool {
 	if isNilType(t) {
 		return true
@@ -153,7 +154,7 @@ func Walk(t Type, visitor WalkVisitor) bool {
 
 type typeWalker struct {
 	visitor WalkVisitor
-	active  map[Type]bool
+	state   map[Type]uint8 // 1 active, 2 completed
 }
 
 func (w *typeWalker) walk(node WalkNode) bool {
@@ -161,32 +162,50 @@ func (w *typeWalker) walk(node WalkNode) bool {
 	if isNilType(t) {
 		return true
 	}
-	if w.active != nil && w.active[t] {
-		if w.visitor.OnCycle != nil && w.visitor.OnCycle(node) == WalkStop {
+	if w.state != nil {
+		switch w.state[t] {
+		case 2:
+			return true
+		case 1:
+			if w.visitor.OnCycle != nil && w.visitor.OnCycle(node) == WalkStop {
+				return false
+			}
+			return true
+		}
+	}
+	if w.state == nil && !hasTypeChildren(t) {
+		// 标量根节点走零分配快速路径。
+		action := WalkContinue
+		if w.visitor.Visit != nil {
+			action = w.visitor.Visit(node)
+		}
+		if action == WalkStop {
 			return false
+		}
+		if w.visitor.Leave != nil {
+			w.visitor.Leave(node)
 		}
 		return true
 	}
+	if w.state == nil {
+		w.state = make(map[Type]uint8)
+	}
+	w.state[t] = 1
 	action := WalkContinue
 	if w.visitor.Visit != nil {
 		action = w.visitor.Visit(node)
 	}
 	if action == WalkStop {
+		delete(w.state, t)
 		return false
 	}
-	if action == WalkSkipChildren {
+	if action == WalkSkipChildren || !hasTypeChildren(t) {
+		w.state[t] = 2
 		if w.visitor.Leave != nil {
 			w.visitor.Leave(node)
 		}
 		return true
 	}
-	if !hasTypeChildren(t) {
-		if w.visitor.Leave != nil {
-			w.visitor.Leave(node)
-		}
-		return true
-	}
-	marked := false
 	stopped := false
 	VisitChildren(t, func(child TypeChild) bool {
 		if !w.visitor.Edges.Has(child.Edge) {
@@ -195,25 +214,17 @@ func (w *typeWalker) walk(node WalkNode) bool {
 		if w.visitor.Edge != nil && !w.visitor.Edge(t, child) {
 			return true
 		}
-		if !marked {
-			if w.active == nil {
-				w.active = make(map[Type]bool)
-			}
-			w.active[t] = true
-			marked = true
-		}
 		if !w.walk(WalkNode{Type: child.Type, Parent: t, Edge: child.Edge, Index: child.Index}) {
 			stopped = true
 			return false
 		}
 		return true
 	})
-	if marked {
-		delete(w.active, t)
-	}
 	if stopped {
+		delete(w.state, t)
 		return false
 	}
+	w.state[t] = 2
 	if w.visitor.Leave != nil {
 		w.visitor.Leave(node)
 	}

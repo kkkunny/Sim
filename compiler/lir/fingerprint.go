@@ -46,6 +46,86 @@ const (
 	fnvPrime  uint64 = 1099511628211
 )
 
+// FunctionFingerprint 计算单个函数（含其签名、局部量、基本块与可达类型图）的
+// 语义摘要，用于在跳过全程序指纹的按包生成快照中检测函数体原地修改。
+func FunctionFingerprint(program *Program, fn *Function) uint64 {
+	if program == nil || fn == nil {
+		return 0
+	}
+	var tctx *types.Context
+	if program.Types != nil {
+		tctx = program.Types
+	}
+	h := newProgramHasher(tctx)
+	h.hashReflect(reflect.ValueOf(fn))
+	return h.hash
+}
+
+// FunctionFingerprints 一次性计算多个函数的语义摘要，并在函数间共享类型哈希缓存。
+func FunctionFingerprints(program *Program, functions []*Function) map[*Function]uint64 {
+	result := make(map[*Function]uint64, len(functions))
+	if program == nil {
+		return result
+	}
+	var tctx *types.Context
+	if program.Types != nil {
+		tctx = program.Types
+	}
+	shared := newProgramHasher(tctx)
+	for _, fn := range functions {
+		if fn == nil {
+			continue
+		}
+		h := &programHasher{
+			hash:        fnvOffset,
+			tctx:        tctx,
+			typeHashes:  shared.typeHashes,
+			typeAcyclic: shared.typeAcyclic,
+			typeActive:  shared.typeActive,
+			ptrActive:   make(map[uintptr]int),
+		}
+		h.hashReflect(reflect.ValueOf(fn))
+		result[fn] = h.hash
+	}
+	return result
+}
+
+// GlobalTypeFingerprints 一次性计算所有全局量类型的语义摘要，并共享类型哈希缓存。
+func GlobalTypeFingerprints(program *Program, globals []*Global) map[*Global]uint64 {
+	result := make(map[*Global]uint64, len(globals))
+	if program == nil {
+		return result
+	}
+	var tctx *types.Context
+	if program.Types != nil {
+		tctx = program.Types
+	}
+	shared := newProgramHasher(tctx)
+	for _, g := range globals {
+		if g == nil {
+			continue
+		}
+		h := &programHasher{
+			hash:        fnvOffset,
+			tctx:        tctx,
+			typeHashes:  shared.typeHashes,
+			typeAcyclic: shared.typeAcyclic,
+			typeActive:  shared.typeActive,
+			ptrActive:   make(map[uintptr]int),
+		}
+		h.hashType(g.Type)
+		result[g] = h.hash
+	}
+	return result
+}
+
+// TypeFingerprint 计算单个类型及其可达类型图的语义摘要。
+func TypeFingerprint(tctx *types.Context, t types.Type) uint64 {
+	h := newProgramHasher(tctx)
+	h.hashType(t)
+	return h.hash
+}
+
 func newProgramHasher(tctx *types.Context) *programHasher {
 	return &programHasher{
 		hash:        fnvOffset,
@@ -190,13 +270,8 @@ func (h *programHasher) hashAcyclicType(t types.Type) (uint64, bool) {
 	return sub.hash, true
 }
 
-type fingerprintTypeNode struct {
-	label string
-	edges []int
-}
-
 type fingerprintTypeGraph struct {
-	nodes []fingerprintTypeNode
+	nodes []types.GraphNode
 	ids   map[types.Type]int
 	tctx  *types.Context
 }
@@ -207,13 +282,13 @@ func (g *fingerprintTypeGraph) node(t types.Type) int {
 	}
 	id := len(g.nodes)
 	g.ids[t] = id
-	g.nodes = append(g.nodes, fingerprintTypeNode{})
+	g.nodes = append(g.nodes, types.GraphNode{})
 	if leaf, ok := typeLeafHash(t); ok {
 		if t == nil {
-			g.nodes[id] = fingerprintTypeNode{label: "<niltype>"}
+			g.nodes[id] = types.GraphNode{Label: "<niltype>"}
 		} else {
 			v := reflect.ValueOf(t)
-			g.nodes[id] = fingerprintTypeNode{label: "<typedniltype>:" + v.Type().PkgPath() + "\x00" + v.Type().String()}
+			g.nodes[id] = types.GraphNode{Label: "<typedniltype>:" + v.Type().PkgPath() + "\x00" + v.Type().String()}
 		}
 		_ = leaf
 		return id
@@ -224,7 +299,7 @@ func (g *fingerprintTypeGraph) node(t types.Type) int {
 	for i, child := range children {
 		edges[i] = g.node(child)
 	}
-	g.nodes[id] = fingerprintTypeNode{label: label, edges: edges}
+	g.nodes[id] = types.GraphNode{Label: label, Edges: edges}
 	return id
 }
 
@@ -285,7 +360,6 @@ func encodeTypeLabel(t types.Type, tctx *types.Context) string {
 		writeFPBool(&b, v.IsVariant())
 		writeKeyPart(&b, v.PackagePath)
 		writeKeyPart(&b, v.Name)
-		writeFPBool(&b, v.TypeArgs == nil)
 		writeFPUint(&b, uint64(len(v.TypeArgs)))
 		var info types.NominalInfo
 		if tctx != nil {
@@ -298,7 +372,6 @@ func encodeTypeLabel(t types.Type, tctx *types.Context) string {
 		writeFPBool(&b, info.CopyIfArgs)
 	case *types.Tuple:
 		b.WriteString("Tuple;")
-		writeFPBool(&b, v.Elems == nil)
 		writeFPUint(&b, uint64(len(v.Elems)))
 	case *types.Array:
 		b.WriteString("Array;")
@@ -309,7 +382,6 @@ func encodeTypeLabel(t types.Type, tctx *types.Context) string {
 	case *types.Struct:
 		b.WriteString("Struct;")
 		writeKeyPart(&b, v.PackagePath)
-		writeFPBool(&b, v.Fields == nil)
 		writeFPUint(&b, uint64(len(v.Fields)))
 		for _, field := range v.Fields {
 			writeKeyPart(&b, field.Name)
@@ -320,7 +392,6 @@ func encodeTypeLabel(t types.Type, tctx *types.Context) string {
 		b.WriteString("Enum;")
 		writeKeyPart(&b, v.PackagePath)
 		writeFPUint(&b, uint64(v.TagBits))
-		writeFPBool(&b, v.Variants == nil)
 		writeFPUint(&b, uint64(len(v.Variants)))
 		for _, variant := range v.Variants {
 			writeKeyPart(&b, variant.Name)
@@ -337,7 +408,6 @@ func encodeTypeLabel(t types.Type, tctx *types.Context) string {
 		writeKeyPart(&b, v.Name)
 	case *types.Function:
 		b.WriteString("Function;")
-		writeFPBool(&b, v.Params == nil)
 		writeFPUint(&b, uint64(len(v.Params)))
 	case *types.ConstArg:
 		b.WriteString("ConstArg;")
@@ -428,79 +498,10 @@ func typeChildren(t types.Type) []types.Type {
 	}
 }
 
-// canonicalTypeGraphKey 将类型图按双模拟等价类最小化，从根节点按固定边顺序
-// 序列化。回引使用当前遍历路径上的相对深度，因此结果与分配顺序、指针值及
-// 图共享方式无关。
-func canonicalTypeGraphKey(root int, nodes []fingerprintTypeNode) string {
-	n := len(nodes)
-	class := make([]int, n)
-	labelClass := make(map[string]int)
-	classCount := 0
-	for i := range nodes {
-		id, ok := labelClass[nodes[i].label]
-		if !ok {
-			id = classCount
-			classCount++
-			labelClass[nodes[i].label] = id
-		}
-		class[i] = id
-	}
-	for {
-		signatures := make(map[string]int)
-		next := make([]int, n)
-		count := 0
-		for i := range nodes {
-			var b strings.Builder
-			writeFPUint(&b, uint64(class[i]))
-			writeFPUint(&b, uint64(len(nodes[i].edges)))
-			for _, to := range nodes[i].edges {
-				writeFPUint(&b, uint64(class[to]))
-			}
-			sig := b.String()
-			id, ok := signatures[sig]
-			if !ok {
-				id = count
-				count++
-				signatures[sig] = id
-			}
-			next[i] = id
-		}
-		class = next
-		if count == classCount {
-			classCount = count
-			break
-		}
-		classCount = count
-	}
-
-	representative := make(map[int]int, classCount)
-	for i := range nodes {
-		if _, ok := representative[class[i]]; !ok {
-			representative[class[i]] = i
-		}
-	}
-
-	var b strings.Builder
-	active := make(map[int]int)
-	var write func(classID int)
-	write = func(classID int) {
-		if depth, ok := active[classID]; ok {
-			b.WriteByte('@')
-			b.WriteString(strconv.Itoa(len(active) - depth))
-			b.WriteByte(';')
-			return
-		}
-		active[classID] = len(active)
-		node := nodes[representative[classID]]
-		writeKeyPart(&b, node.label)
-		writeFPUint(&b, uint64(len(node.edges)))
-		for _, to := range node.edges {
-			write(class[to])
-		}
-		delete(active, classID)
-	}
-	write(class[root])
-	return b.String()
+// canonicalTypeGraphKey 复用 types.CanonicalGraphKey 的等价类最小化与线性规范
+// 序列化，保证共享 DAG/递归环不会造成重复展开。
+func canonicalTypeGraphKey(root int, nodes []types.GraphNode) string {
+	return types.CanonicalGraphKey(root, nodes)
 }
 
 func (h *programHasher) hashCanonicalTypeGraph(t types.Type) uint64 {

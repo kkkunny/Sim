@@ -15,12 +15,12 @@ func isABIFunction(fn *lir.Function) bool {
 }
 
 // abiLLVMTypeOf 返回非 @repr(c) struct 值在 C ABI 边界上的 LLVM 表示。
-func abiLLVMTypeOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, t types.Type) (llvm.AnyType, error) {
-	switch t := t.(type) {
+func abiLLVMTypeOf(m *typeMapper, t types.Type) (llvm.AnyType, error) {
+	switch t.(type) {
 	case *types.Function:
-		return ctx.Ptr(0), nil
+		return m.ctx.Ptr(0), nil
 	default:
-		return llvmTypeOf(ctx, layout, tctx, t)
+		return m.typeOf(t)
 	}
 }
 
@@ -104,16 +104,16 @@ func (s *abiPieceState) mergeSSE(end int, isDouble bool) {
 	}
 }
 
-func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, t types.Type) (*abiStructInfo, error) {
-	if !abi.IsReprCStructType(tctx, t) {
+func abiStructInfoOf(m *typeMapper, t types.Type) (*abiStructInfo, error) {
+	if !abi.IsReprCStructType(m.tctx, t) {
 		return nil, nil
 	}
-	llvmType, err := llvmTypeOf(ctx, layout, tctx, t)
+	llvmType, err := m.typeOf(t)
 	if err != nil {
 		return nil, err
 	}
-	size := layout.ABISizeOfType(llvmType)
-	align := layout.ABIAlignOfType(llvmType)
+	size := m.layout.ABISizeOfType(llvmType)
+	align := m.layout.ABIAlignOfType(llvmType)
 	if align == 0 {
 		align = 1
 	}
@@ -124,7 +124,7 @@ func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 	}
 	nPieces := int((size + 7) / 8)
 	states := make([]abiPieceState, nPieces)
-	if err := classifyStruct(ctx, layout, tctx, t, 0, states); err != nil {
+	if err := classifyStruct(m, t, 0, states); err != nil {
 		return nil, err
 	}
 	for _, state := range states {
@@ -133,59 +133,59 @@ func abiStructInfoOf(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 		case 1:
 			info.sseRegs++
 			if state.sseDouble {
-				pieceType = ctx.Float(llvm.FloatDouble)
+				pieceType = m.ctx.Float(llvm.FloatDouble)
 			} else if state.sseFloats >= 2 {
-				pieceType = ctx.Vec(ctx.Float(llvm.FloatSingle), 2)
+				pieceType = m.ctx.Vec(m.ctx.Float(llvm.FloatSingle), 2)
 			} else {
-				pieceType = ctx.Float(llvm.FloatSingle)
+				pieceType = m.ctx.Float(llvm.FloatSingle)
 			}
 		case 2:
 			info.gpRegs++
 			switch {
 			case state.usedEnd <= 1:
-				pieceType = ctx.Int(8)
+				pieceType = m.ctx.Int(8)
 			case state.usedEnd <= 2:
-				pieceType = ctx.Int(16)
+				pieceType = m.ctx.Int(16)
 			case state.usedEnd <= 4:
-				pieceType = ctx.Int(32)
+				pieceType = m.ctx.Int(32)
 			default:
-				pieceType = ctx.Int(64)
+				pieceType = m.ctx.Int(64)
 			}
 		default:
 			info.gpRegs++
-			pieceType = ctx.Int(8)
+			pieceType = m.ctx.Int(8)
 		}
 		info.pieces = append(info.pieces, abiStructPiece{llvmType: pieceType})
 	}
 	return info, nil
 }
 
-func classifyStruct(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, t types.Type, base uint64, states []abiPieceState) error {
+func classifyStruct(m *typeMapper, t types.Type, base uint64, states []abiPieceState) error {
 	n, ok := t.(*types.Nominal)
-	if !ok || !tctx.IsReprC(t) {
+	if !ok || !m.tctx.IsReprC(t) {
 		return fmt.Errorf("type %s is not a @repr(c) struct", t)
 	}
 	st, ok := n.Underlying.(*types.Struct)
 	if !ok {
 		return fmt.Errorf("type %s is not a struct", t)
 	}
-	structLLVM, err := llvmTypeOf(ctx, layout, tctx, t)
+	structLLVM, err := m.typeOf(t)
 	if err != nil {
 		return err
 	}
 	for i, field := range st.Fields {
-		fieldOff := base + layout.OffsetOfElement(structLLVM, uint32(i))
-		if abi.IsReprCStructType(tctx, field.Type) {
-			if err := classifyStruct(ctx, layout, tctx, field.Type, fieldOff, states); err != nil {
+		fieldOff := base + m.layout.OffsetOfElement(structLLVM, uint32(i))
+		if abi.IsReprCStructType(m.tctx, field.Type) {
+			if err := classifyStruct(m, field.Type, fieldOff, states); err != nil {
 				return err
 			}
 			continue
 		}
-		fieldLLVM, err := llvmTypeOf(ctx, layout, tctx, field.Type)
+		fieldLLVM, err := m.typeOf(field.Type)
 		if err != nil {
 			return err
 		}
-		fieldSize := layout.StoreSizeOfType(fieldLLVM)
+		fieldSize := m.layout.StoreSizeOfType(fieldLLVM)
 		if fieldSize == 0 {
 			fieldSize = 1
 		}
@@ -195,7 +195,7 @@ func classifyStruct(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Cont
 		case types.Bool, types.Int:
 			classifyFieldRange(fieldOff, fieldSize, states, false, false)
 		case *types.Nominal:
-			if tctx.IsOpaque(ft) {
+			if m.tctx.IsOpaque(ft) {
 				classifyFieldRange(fieldOff, fieldSize, states, false, false)
 			} else {
 				return fmt.Errorf("@repr(c) field type %s has no x86-64 ABI classification", field.Type)
@@ -227,16 +227,16 @@ func classifyFieldRange(off, size uint64, states []abiPieceState, sse, isDouble 
 	}
 }
 
-func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Context, params []types.Type, result types.Type) (*abiCallPlan, error) {
+func abiPlanForTypes(m *typeMapper, params []types.Type, result types.Type) (*abiCallPlan, error) {
 	plan := &abiCallPlan{}
 	rp := abiResultPlan{typ: result}
-	if info, err := abiStructInfoOf(ctx, layout, tctx, result); err != nil {
+	if info, err := abiStructInfoOf(m, result); err != nil {
 		return nil, err
 	} else if info != nil {
 		rp.structInf = info
 		if info.memory {
 			rp.kind = abiValueStructMem
-			rp.llvmType = ctx.Void()
+			rp.llvmType = m.ctx.Void()
 			plan.sret = true
 		} else {
 			rp.kind = abiValueStructReg
@@ -247,15 +247,15 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 				for i, piece := range info.pieces {
 					pieceTypes[i] = piece.llvmType
 				}
-				rp.llvmType = ctx.Struct(pieceTypes, false)
+				rp.llvmType = m.ctx.Struct(pieceTypes, false)
 			}
 		}
 	} else if isUnitType(result) {
 		rp.kind = abiValueVoid
-		rp.llvmType = ctx.Void()
+		rp.llvmType = m.ctx.Void()
 	} else {
 		rp.kind = abiValueScalar
-		lt, err := abiLLVMTypeOf(ctx, layout, tctx, result)
+		lt, err := abiLLVMTypeOf(m, result)
 		if err != nil {
 			return nil, err
 		}
@@ -286,16 +286,16 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 				}
 			}
 		}
-		if info, err := abiStructInfoOf(ctx, layout, tctx, param); err != nil {
+		if info, err := abiStructInfoOf(m, param); err != nil {
 			return nil, err
 		} else if info != nil {
 			pp.structInf = info
 			if info.memory {
 				pp.kind = abiValueStructMem
-				pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+				pp.llvmTypes = []llvm.AnyType{m.ctx.Ptr(0)}
 			} else if info.gpRegs > 6-usedGP || info.sseRegs > 8-usedSSE {
 				pp.kind = abiValueStructMem
-				pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+				pp.llvmTypes = []llvm.AnyType{m.ctx.Ptr(0)}
 			} else {
 				pp.kind = abiValueStructReg
 				for _, piece := range info.pieces {
@@ -305,15 +305,15 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 			}
 		} else if _, ok := param.(*types.Function); ok {
 			pp.kind = abiValueFunctionPtr
-			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0)}
+			pp.llvmTypes = []llvm.AnyType{m.ctx.Ptr(0)}
 			registerSlots(1, 0)
 		} else if _, ok := param.(types.Str); ok {
 			pp.kind = abiValueStr
-			pp.llvmTypes = []llvm.AnyType{ctx.Ptr(0), ctx.Int(64)}
+			pp.llvmTypes = []llvm.AnyType{m.ctx.Ptr(0), m.ctx.Int(64)}
 			registerSlots(2, 0)
 		} else {
 			pp.kind = abiValueScalar
-			lt, err := abiLLVMTypeOf(ctx, layout, tctx, param)
+			lt, err := abiLLVMTypeOf(m, param)
 			if err != nil {
 				return nil, err
 			}
@@ -329,7 +329,7 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 
 	idx := 0
 	if plan.sret {
-		plan.paramTypes = append(plan.paramTypes, ctx.Ptr(0))
+		plan.paramTypes = append(plan.paramTypes, m.ctx.Ptr(0))
 		idx++
 	}
 	for i := range plan.params {
@@ -341,7 +341,7 @@ func abiPlanForTypes(ctx *llvm.Context, layout *llvm.DataLayout, tctx *types.Con
 }
 
 func (s *sharedCodegen) planABI(params []types.Type, result types.Type) (*abiCallPlan, error) {
-	return abiPlanForTypes(s.ctx, s.layout, s.tctx, params, result)
+	return abiPlanForTypes(s.mapper, params, result)
 }
 
 func (s *sharedCodegen) planABIForFunction(fn *lir.Function) (*abiCallPlan, error) {

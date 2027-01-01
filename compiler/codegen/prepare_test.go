@@ -1218,15 +1218,11 @@ func TestPreparedProgramRejectsPostPrepareTypeContextMetadataAndNestedTypeMutati
 		}
 		mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn}}
 		program := &lir.Program{
-			Types:    tctx,
-			Packages: []*lir.Package{mainPkg},
-			Main:     mainFn,
-			DropGlues: map[string]symbol.Key{
-				types.Key(nominal): {Name: "$drop_payload"},
-			},
-			DropTypes: map[string]bool{
-				types.Key(nominal): true,
-			},
+			Types:     tctx,
+			Packages:  []*lir.Package{mainPkg},
+			Main:      mainFn,
+			DropGlues: map[string]symbol.Key{},
+			DropTypes: map[string]bool{},
 		}
 		return &fixture{
 			program:    program,
