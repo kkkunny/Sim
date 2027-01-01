@@ -251,13 +251,16 @@ clear, orthogonal language and avoid special cases in the compiler.
   atomically replaces the output executable. `TargetMachine.ApplyTo` must run
   before IR generation for every module, and final linking invokes only the
   system linker driver on the emitted objects.
-- `examples/main.sim` — minimal smoke-test program (`fn main() {}`).
+- `examples/main.sim` — minimal smoke-test program exercising integer
+  arithmetic bindings (`1 + 2 * 3`, `20 / 3 % 4`) in `main`.
 
 ## Testing
 
-Run the full suite with `go test ./...`. Formatting/vet helpers are available
-through `make fmt`, `make fmt-check`, and `make vet`; CI runs all three checks
-with LLVM 23 installed.
+Run the full suite with `go test ./...`, and run concurrent compiler/runner
+tests under the race detector with `go test -race ./...`. Formatting/vet
+helpers are available through `make fmt`, `make fmt-check`, and `make vet`; CI
+runs formatting, vet, the full test suite, and `go test -race ./...` with LLVM
+23 installed.
 
 - Go unit tests beside compiler packages (`compiler/*/*_test.go`) cover internal
   algorithms and invariants.
@@ -308,12 +311,19 @@ with LLVM 23 installed.
   - Executed tests run in their own process group and are killed as a group
     after a 10 second timeout, with `WaitDelay` bounding pipe close so
     descendants cannot keep the runner blocked.
-- The `tests/` runner harness (`runner_test.go`, `harness_test.go`,
-  `runner_unit_test.go`, `process_test.go`) auto-discovers `.sim` files and
-  enforces headers, filename prefixes, directive/prefix agreement, and
-  per-directory positive, negative, and boundary coverage. Extend the runner
-  when a new runtime behavior (e.g. traps or compile flags) needs a new
-  directive; do not add undocumented directives.
+- The `tests/` package auto-discovers `.sim` files and enforces headers,
+  filename prefixes, directive/prefix agreement, and per-directory positive,
+  negative, and boundary coverage. Its runner harness spans `runner_test.go`
+  (discovery and test execution), `harness_test.go` (compile/run helpers and
+  process timeout cleanup), `runner_unit_test.go` (parser, runner, and
+  documentation-contract unit tests), and `process_test.go` (process-group,
+  `WaitDelay`, and trap validation tests). `docs_test.go` checks
+  `docs/examples.md`: positive snippets must analyze, lower, and generate LLVM
+  modules (snippets defining `main` are also linked), implemented negative
+  examples must fail with their expected categories, and the exact set of
+  unimplemented skipped sections is asserted. Extend the runner when a new
+  runtime behavior (e.g. traps or compile flags) needs a new directive; do not
+  add undocumented directives.
 - A feature is not complete (do not tick its TODO item) until its positive,
   negative, and boundary tests are committed and passing. Fixing a bug starts
   with a minimal `.sim` regression test.

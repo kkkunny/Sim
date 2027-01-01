@@ -153,7 +153,8 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 		t.Fatal("dump.HIR produced no output for exhaustive HIR program")
 	}
 	for _, want := range []string{
-		"fn all(", "Color::Green", "match (a, b, s, c)", "for b", "break 42",
+		"fn helper(x: i32) -> i32 {", "fn all(x: i32) -> i32 {", "fn main() -> unit {",
+		"Color::Green", "match (a, b, s, c)", "for b", "break 42",
 		"continue", "return", "Point { x: a, y: 2 } @eval[1,0]", "&a", "*r", "as i64",
 		"let _ =", "fn defaulted(self: &Self) -> i32 {", "return 9",
 		"fn name(self: &Point) -> i32 {", "return self.x",
@@ -164,11 +165,12 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 		}
 	}
 	for _, hidden := range []struct {
-		name string
-		body string
+		name   string
+		result string
+		body   string
 	}{
-		{name: "fn $closure$", body: "return k"},
-		{name: "fn $generic$identity$", body: "return marker"},
+		{name: "fn $closure$", result: ") -> i32 {", body: "return k"},
+		{name: "fn $generic$identity$", result: ") -> i32 {", body: "return marker"},
 	} {
 		idx := strings.Index(output, hidden.name)
 		if idx < 0 {
@@ -178,6 +180,9 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 		snippet := output[idx:]
 		if next := strings.Index(snippet[len(hidden.name):], "\nfn "); next >= 0 {
 			snippet = snippet[:len(hidden.name)+next]
+		}
+		if !strings.Contains(snippet, hidden.result) {
+			t.Errorf("HIR dump hidden function %q missing non-unit return %q:\n%s", hidden.name, hidden.result, snippet)
 		}
 		if !strings.Contains(snippet, hidden.body) {
 			t.Errorf("HIR dump hidden function %q missing body %q:\n%s", hidden.name, hidden.body, snippet)

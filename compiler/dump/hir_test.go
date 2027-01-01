@@ -68,7 +68,7 @@ impl Named for Point { fn name(self: &Point) -> i32 {
 const LIMIT: i32 = {Kind:1 Int:4 Bool:false Float:0 Str: Elems:[] VariantIndex:0 Type:<nil>}
 let EXT: i32 @import(c_ext)
 let mut COUNTER: i32 = {Kind:1 Int:3 Bool:false Float:0 Str: Elems:[] VariantIndex:0 Type:<nil>}
-fn main() {
+fn main() -> unit {
     let p: Point = Point { x: LIMIT, y: 2 } @eval[0,1]
     let n: i32 = $method$0(&p)
     let choice: Color = Color::Blue(7)
@@ -136,6 +136,7 @@ func TestDumpHIRGolden(t *testing.T) {
 		"trait Named", "impl Named for Point", "const LIMIT", "let EXT: i32 @import(c_ext)",
 		"let mut COUNTER", "match choice { Color::Red", "match (n, i) { (0, _)",
 		"Color::Blue(v)", "for (i < 3)", "continue", "break", "return", "let _ = n",
+		"fn main() -> unit {",
 	} {
 		if !strings.Contains(got.String(), want) {
 			t.Errorf("HIR dump output missing %q", want)

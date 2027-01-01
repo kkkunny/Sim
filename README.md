@@ -57,5 +57,10 @@ path errors exit with status 2.
 compiler does not generate C; LLVM emits the object directly and the system
 linker driver links it into an executable.
 
-Run tests with `go test ./...`, or use `make fmt`, `make fmt-check`, and
-`make vet` for formatting and static checks.
+Run tests with `go test ./...`. CI also runs `go test -race ./...` so
+concurrent compiler and runner tests are covered by the race detector.
+`tests/docs_test.go` analyzes, lowers, and generates LLVM modules for positive
+snippets in `docs/examples.md` (linking snippets that define `main`), verifies
+implemented negative examples fail with their documented categories, and
+asserts the exact set of unimplemented skipped sections. Use `make fmt`,
+`make fmt-check`, and `make vet` for formatting and static checks.

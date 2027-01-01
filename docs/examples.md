@@ -122,11 +122,9 @@ fn demo() {
 
 ### 1.7 泛型、const 泛型与编译期条件
 
-```sim
-type Buffer<const N: usize> struct {
-    pub data: [N]u8,
-}
+#### 1.7.1 泛型函数与约束
 
+```sim
 fn identity<T>(x: T) -> T {
     return x
 }
@@ -134,13 +132,25 @@ fn identity<T>(x: T) -> T {
 fn max<T: PartialOrd & Copy>(a: T, b: T) -> T {
     return if a > b { a } else { b }
 }
+```
+
+#### 1.7.2 const 泛型与条件类型
+
+```sim
+type Buffer<const N: usize> struct {
+    pub data: [N]u8,
+}
 
 fn choose<const COND: bool>() -> type {
     return if const COND { i32 } else { i64 }
 }
 
 type Chosen = const choose::<true>()      // Chosen = i32
+```
 
+#### 1.7.3 std::meta 类型内省与构造（待实现）
+
+```sim
 const SIZE: usize = size_of(Buffer::<2>)   // const 初始化本身是编译期上下文
 type Pair = const struct_of([("a", i32), ("b", i64)])
 ```
@@ -289,8 +299,11 @@ fn main() {
 ### 2.1 隐式数值转换（G2）
 
 ```sim
-let a: i32 = 1
-let b: i64 = a          // ERROR G2: i32 -> i64 需要 as
+fn bad() {
+    let a: i32 = 1
+    let b: i64 = a          // ERROR G2: i32 -> i64 需要 as
+    let _ = b
+}
 ```
 
 ### 2.2 返回引用（G5 / E2）
@@ -492,11 +505,12 @@ fn bad5() {
 }
 ```
 
-### 2.18 `break` 带值规则错误（G7）
+### 2.18 `break` 带值规则错误（G2 / G7）
 
 ```sim
 fn bad1() -> i32 {
     for x in [1, 2] {
+        let _ = x
         break x;              // ERROR G7: for-in 循环不允许带值 break
     }
     return 0
@@ -508,7 +522,7 @@ fn bad2() {
             break 1;          // 类型 i32
         }
         if false {
-            break "x";        // ERROR G7: break 值类型不一致
+            break "x";        // ERROR G2: break 值类型不一致
         }
     }
 }
@@ -519,7 +533,7 @@ fn bad3() {
             break;            // unit
         }
         if false {
-            break 1;          // ERROR G7: unit 与 i32 类型不一致
+            break 1;          // ERROR G2: unit 与 i32 类型不一致
         }
     }
 }

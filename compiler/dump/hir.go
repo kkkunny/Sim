@@ -190,7 +190,7 @@ func printHIRFunction(b *strings.Builder, fn *hir.Function) {
 		}
 		fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
 	}
-	b.WriteByte(')')
+	fmt.Fprintf(b, ") -> %s", fn.Result)
 	if fn.Body == nil {
 		b.WriteByte('\n')
 		return

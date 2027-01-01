@@ -433,18 +433,62 @@ func TestDocsQuestionContinuationIsConditional(t *testing.T) {
 		"仅当紧跟换行的下一 token",
 		"若下一 token 是换行（空行或仅含注释的行）或其他 token",
 		"`?` 不会跨空行续行",
-		"`!`、`->`、`=>` 不触发自动续行",
+		"`=` 及复合赋值、`,`、`.`、`::`、`->`、`=>`。",
+		"仅作前缀运算符的 `!` 不触发自动续行",
+		"其中 `->`/`=>` 在普通位置触发自动续行，但紧跟 `?` 后不续行",
 	} {
 		if !strings.Contains(text, want) {
-			t.Errorf("docs/lexical.md missing conditional continuation rule %q", want)
+			t.Errorf("docs/lexical.md missing continuation rule %q", want)
 		}
 	}
 	for _, old := range []string{
+		"`!`、`->`、`=>` 不触发自动续行",
 		"`->`、`=>`、`?`。",
 		"以及上述二元/赋值运算符、`!`、`,`、`->`、`=>`",
 	} {
 		if strings.Contains(text, old) {
-			t.Errorf("docs/lexical.md still lists prefix-only tokens as line continuations: %q", old)
+			t.Errorf("docs/lexical.md still has stale continuation rule: %q", old)
 		}
+	}
+}
+
+func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
+	read := func(path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", path))
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return strings.Join(strings.Fields(string(raw)), " ")
+	}
+	agents := read("AGENTS.md")
+	for _, want := range []string{
+		"`go test -race ./...`",
+		"`docs_test.go`",
+		"`runner_test.go`",
+		"`harness_test.go`",
+		"`runner_unit_test.go`",
+		"`process_test.go`",
+		"`examples/main.sim`",
+		"1 + 2 * 3",
+		"20 / 3 % 4",
+	} {
+		if !strings.Contains(agents, want) {
+			t.Errorf("AGENTS.md missing testing/example note %q", want)
+		}
+	}
+	readme := read("README.md")
+	for _, want := range []string{
+		"`go test -race ./...`",
+		"`tests/docs_test.go`",
+		"`docs/examples.md`",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md missing testing note %q", want)
+		}
+	}
+	ci := read(".github/workflows/ci.yml")
+	if !strings.Contains(ci, "go test -race ./...") {
+		t.Error("CI workflow race step must run `go test -race ./...`")
 	}
 }

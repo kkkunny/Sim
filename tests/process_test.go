@@ -285,19 +285,27 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 		t.Skip("setsid not available")
 	}
 	dir := t.TempDir()
+	shellPIDFile := filepath.Join(dir, "shell.pid")
 	pidFile := filepath.Join(dir, "escaped.pid")
 	script := writeExecutableScript(t, fmt.Sprintf(
-		"setsid sleep 30 &\nprintf '%%s\\n' $! > %s\nprintf 'done\\n'\nexit 0\n",
-		shellQuote(pidFile),
+		"printf '%%s\\n' $$ > %s\nsetsid sleep 30 &\nprintf '%%s\\n' $! > %s\nprintf 'done\\n'\nexit 0\n",
+		shellQuote(shellPIDFile), shellQuote(pidFile),
 	))
 	type runResult struct {
 		stdout []byte
 		stderr []byte
 		err    error
 	}
-	var escapedPID atomic.Int64
-	killEscaped := func() {
+	var shellPID, escapedPID atomic.Int64
+	killChildren := func() {
+		if pid := int(shellPID.Load()); pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
 		if pid := int(escapedPID.Load()); pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if pid, ok := readPIDFile(shellPIDFile); ok {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 		if pid, ok := readPIDFile(pidFile); ok {
@@ -310,15 +318,20 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 		stdout, stderr, err := runExecutableWithTimeout(script, 5*time.Second)
 		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
 	}()
-	watchdog := time.AfterFunc(5*time.Second, killEscaped)
+	watchdog := time.AfterFunc(5*time.Second, killChildren)
 	gotResult := false
 	t.Cleanup(func() {
 		watchdog.Stop()
-		killEscaped()
+		killChildren()
 		if !gotResult {
 			select {
 			case <-resultCh:
 			case <-time.After(2 * time.Second):
+			}
+		}
+		if shell := int(shellPID.Load()); shell > 0 {
+			if !waitProcessTerminatedQuiet(shell, 2*time.Second) {
+				t.Errorf("shell process %d was not reaped after cleanup", shell)
 			}
 		}
 		pid := int(escapedPID.Load())
@@ -336,6 +349,9 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 	})
 	pid := waitForPIDFile(t, pidFile, 5*time.Second)
 	escapedPID.Store(int64(pid))
+	if shell, ok := readPIDFile(shellPIDFile); ok {
+		shellPID.Store(int64(shell))
+	}
 	res := <-resultCh
 	gotResult = true
 	watchdog.Stop()
