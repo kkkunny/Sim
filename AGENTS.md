@@ -320,16 +320,24 @@ runs formatting, vet, the full test suite, and `go test -race ./...` with LLVM
   filename prefixes, directive/prefix agreement, and per-directory positive,
   negative, and boundary coverage. Its runner harness spans `runner_test.go`
   (discovery and test execution), `harness_test.go` (compile/run helpers and
-  process timeout cleanup), `runner_unit_test.go` (parser, runner,
-  documentation-contract, example, and CI-workflow unit tests), and
+  timeout process-group/`WaitDelay` execution), `runner_unit_test.go` (parser,
+  runner, documentation-contract, example, and CI-workflow unit tests),
   `process_test.go` (process-group timeout, `WaitDelay`, late PID-file reload
-  cleanup, zombie decision unit tests, and trap validation tests),
-  `process_linux_test.go` (Linux `/proc` helpers plus the Linux-adopted
-  orphan-zombie/subreaper ownership test), and `process_other_test.go`
-  (non-Linux stubs for the platform process helpers). Tests that observe
-  orphan zombies or require Linux `/proc` semantics gate through
-  `requireLinuxProcZombieSupport` (checking `/proc/self/stat`); process-group
-  and `WaitDelay` tests gate only on `sh`/`setsid` availability.
+  cleanup and `cleanupRunProcesses*`, watchdog/`processKiller` identity
+  snapshots, runtime.GOOS-guarded `/proc/<pid>/stat` parsing and identity
+  helpers `parseLinuxProcStat`/`linuxProcStartTime`/`killVerifiedProcess`/
+  `processTerminatedWithIdentity`/`linuxOrphanZombie`, zombie decision and
+  identity-kill unit tests, and trap validation tests),
+  `process_linux_test.go` (Linux `prctl` subreaper helpers, `reapAdoptedZombie`,
+  pidfd/verified-kill and reap-branch helpers/tests, and the Linux-adopted
+  orphan-zombie/subreaper ownership tests), and `process_other_test.go`
+  (non-Linux stubs for the platform process helpers, including a `ps`-based
+  zombie-state fallback). Tests that observe orphan zombies or require Linux
+  `/proc` semantics gate through `requireLinuxProcZombieSupport` (checking
+  `/proc/self/stat`); process-group and `WaitDelay` tests gate on
+  `sh`/`setsid`/`sleep` availability via `requireCommandTools`, and off Linux
+  `platformProcStat` uses `ps` when available so cleanup does not depend on
+  prompt init reaping.
   `docs_test.go` checks `docs/examples.md`: positive snippets must analyze,
   lower, generate LLVM modules, and link (with a synthetic `main` when absent);
   implemented negative examples must match every `// ERROR Gx` annotation

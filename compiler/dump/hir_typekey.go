@@ -10,6 +10,11 @@ import (
 // typeKeyNode is one decoded node of the canonical type-graph key encoded by
 // types.Key. Edges follow the node label in canonical order; back-references
 // point at an ancestor node so recursive type graphs stay finite.
+//
+// This decoder mirrors the unexported key grammar in compiler/types/key.go
+// (kept in sync by exhaustive tests in hir_typekey_test.go). Decoding never
+// panics on malformed or overflowing counts: structural mismatches fall back
+// to raw labels and unparseable keys render a sanitized placeholder.
 type typeKeyNode struct {
 	label string
 	edges []*typeKeyNode
@@ -191,10 +196,22 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		}
 		return "ptr"
 	}
+	if strings.HasPrefix(label, "nilptr:") {
+		switch strings.TrimPrefix(label, "nilptr:") {
+		case "Ptr":
+			return "ptr"
+		case "ConstArg":
+			return "<const>"
+		}
+		return "<nil>"
+	}
+	if strings.HasPrefix(label, "unknown:") {
+		return "<unknown>"
+	}
 	switch {
 	case strings.HasPrefix(label, "int:"):
 		bits, rest, err := parseKeyUintString(label[len("int:"):])
-		if err != nil {
+		if err != nil || bits > math.MaxUint32 {
 			break
 		}
 		signed, rest, err := parseKeyBoolString(rest)
@@ -208,17 +225,17 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		return formatTypeKeyInt(uint32(bits), signed, word)
 	case strings.HasPrefix(label, "float:"):
 		bits, rest, err := parseKeyUintString(label[len("float:"):])
-		if err != nil || rest != "" {
+		if err != nil || rest != "" || bits > math.MaxUint32 {
 			break
 		}
 		return fmt.Sprintf("f%d", bits)
 	case strings.HasPrefix(label, "NominalVariant"):
-		return formatTypeKeyNominal(node, label[len("NominalVariant"):], visiting)
+		return formatTypeKeyNominal(node, label[len("NominalVariant"):], true, visiting)
 	case strings.HasPrefix(label, "Nominal"):
-		return formatTypeKeyNominal(node, label[len("Nominal"):], visiting)
+		return formatTypeKeyNominal(node, label[len("Nominal"):], false, visiting)
 	case strings.HasPrefix(label, "Tuple"):
 		count, rest, err := parseKeyUintString(label[len("Tuple"):])
-		if err != nil || rest != "" || int(count) != len(node.edges) {
+		if err != nil || rest != "" || count != uint64(len(node.edges)) {
 			break
 		}
 		if len(node.edges) == 0 {
@@ -266,14 +283,18 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		return "Self::" + name
 	case strings.HasPrefix(label, "Function"):
 		paramCount, rest, err := parseKeyUintString(label[len("Function"):])
-		if err != nil || rest != "" || int(paramCount)+1 != len(node.edges) {
+		if err != nil || rest != "" || len(node.edges) == 0 || paramCount != uint64(len(node.edges)-1) {
 			break
 		}
 		params := make([]string, int(paramCount))
 		for i := range params {
 			params[i] = formatTypeKeyNode(node.edges[i], visiting)
 		}
-		result := formatTypeKeyNode(node.edges[paramCount], visiting)
+		resultEdge := node.edges[paramCount]
+		if isTypeKeyNilNode(resultEdge) {
+			return "(" + strings.Join(params, ", ") + ") -> unit"
+		}
+		result := formatTypeKeyNode(resultEdge, visiting)
 		return "(" + strings.Join(params, ", ") + ") -> " + result
 	case strings.HasPrefix(label, "ConstArg"):
 		if text, ok := formatTypeKeyConstArg(node, label[len("ConstArg"):], visiting); ok {
@@ -283,7 +304,11 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 	return label
 }
 
-func formatTypeKeyNominal(node *typeKeyNode, rest string, visiting map[*typeKeyNode]bool) string {
+func isTypeKeyNilNode(node *typeKeyNode) bool {
+	return node != nil && node.label == "nil" && len(node.edges) == 0
+}
+
+func formatTypeKeyNominal(node *typeKeyNode, rest string, variant bool, visiting map[*typeKeyNode]bool) string {
 	_, rest, err := parseKeyPartString(rest) // package path is rendered unqualified like types.Type.String
 	if err != nil {
 		return node.label
@@ -293,7 +318,17 @@ func formatTypeKeyNominal(node *typeKeyNode, rest string, visiting map[*typeKeyN
 		return node.label
 	}
 	argCount, rest, err := parseKeyUintString(rest)
-	if err != nil || rest != "" || int(argCount) > len(node.edges) {
+	if err != nil || rest != "" {
+		return node.label
+	}
+	expectedEdges := uint64(len(node.edges))
+	if variant {
+		if len(node.edges) == 0 {
+			return node.label
+		}
+		expectedEdges = uint64(len(node.edges) - 1)
+	}
+	if argCount != expectedEdges {
 		return node.label
 	}
 	if argCount == 0 {
@@ -312,7 +347,7 @@ func formatTypeKeyStruct(node *typeKeyNode, rest string, visiting map[*typeKeyNo
 		return node.label
 	}
 	fieldCount, rest, err := parseKeyUintString(rest)
-	if err != nil || int(fieldCount) != len(node.edges) {
+	if err != nil || fieldCount != uint64(len(node.edges)) {
 		return node.label
 	}
 	if fieldCount == 0 {
@@ -356,7 +391,7 @@ func formatTypeKeyEnum(node *typeKeyNode, rest string, visiting map[*typeKeyNode
 		return node.label
 	}
 	variantCount, rest, err := parseKeyUintString(rest)
-	if err != nil || int(variantCount) != len(node.edges) {
+	if err != nil || variantCount != uint64(len(node.edges)) {
 		return node.label
 	}
 	if variantCount == 0 {
@@ -473,7 +508,7 @@ func formatTraitTypeArgs(raw string) string {
 	parser := &typeKeyParser{src: raw}
 	nodes, err := parser.parseTypeList()
 	if err != nil {
-		return raw
+		return "<invalid type key>"
 	}
 	parts := make([]string, len(nodes))
 	for i, node := range nodes {

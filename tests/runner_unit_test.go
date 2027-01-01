@@ -468,14 +468,24 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 		"`docs_test.go`",
 		"`runner_test.go`",
 		"`harness_test.go`",
+		"compile/run helpers and timeout process-group/`WaitDelay` execution",
 		"`runner_unit_test.go`",
 		"`process_test.go`",
+		"`cleanupRunProcesses*`",
+		"`processKiller` identity snapshots",
+		"runtime.GOOS-guarded `/proc/<pid>/stat` parsing",
+		"`parseLinuxProcStat`/`linuxProcStartTime`/`killVerifiedProcess`/",
+		"`processTerminatedWithIdentity`/`linuxOrphanZombie`",
 		"`process_linux_test.go`",
+		"Linux `prctl` subreaper helpers, `reapAdoptedZombie`",
+		"pidfd/verified-kill and reap-branch helpers/tests",
 		"`process_other_test.go`",
-		"Linux-adopted orphan-zombie/subreaper ownership test",
+		"non-Linux stubs for the platform process helpers, including a `ps`-based zombie-state fallback",
+		"Linux-adopted orphan-zombie/subreaper ownership tests",
 		"`requireLinuxProcZombieSupport`",
 		"`/proc/self/stat`",
-		"process-group and `WaitDelay` tests gate only on `sh`/`setsid` availability",
+		"`sh`/`setsid`/`sleep` availability via `requireCommandTools`",
+		"`platformProcStat` uses `ps` when available",
 		"`examples/main.sim`",
 		"1 + 2 * 3",
 		"20 / 3 % 4",
@@ -487,6 +497,15 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 	} {
 		if !strings.Contains(agents, want) {
 			t.Errorf("AGENTS.md missing testing/example note %q", want)
+		}
+	}
+	for _, stale := range []string{
+		"`harness_test.go` (compile/run helpers and process timeout cleanup)",
+		"`process_linux_test.go` (Linux `/proc` helpers plus the Linux-adopted orphan-zombie/subreaper ownership test)",
+		"process-group and `WaitDelay` tests gate only on `sh`/`setsid` availability",
+	} {
+		if strings.Contains(agents, stale) {
+			t.Errorf("AGENTS.md still has stale testing-file mapping %q", stale)
 		}
 	}
 	readme := read("README.md")
@@ -651,10 +670,9 @@ func ciSplitYAMLMapping(line string) (key, value string, ok bool) {
 	return ciUnquoteYAMLKey(line[:colon]), strings.TrimSpace(line[colon+1:]), true
 }
 
-// ciRejectYAMLNodeProperty fails closed on YAML node properties (anchors,
-// aliases, and tags) that this small hand parser does not expand. Block scalar
-// bodies are skipped by the caller so shell content is not misread as YAML.
-func ciRejectYAMLNodeProperty(value string) error {
+// ciYAMLNodePropertyError rejects a scalar that starts with a YAML node
+// property (anchor, alias, or tag) this small hand parser does not expand.
+func ciYAMLNodePropertyError(value string) error {
 	v := strings.TrimSpace(value)
 	if v == "" {
 		return nil
@@ -670,12 +688,233 @@ func ciRejectYAMLNodeProperty(value string) error {
 	return nil
 }
 
-func ciIsBlockScalarHeader(value string) bool {
-	switch strings.TrimSpace(value) {
-	case "|", ">", "|-", ">-":
-		return true
+// ciRejectYAMLNodeProperty fails closed on YAML node properties (anchors,
+// aliases, and tags) at scalar starts and inside flow collections. Block
+// scalar bodies are skipped by the caller so shell content is not misread as
+// YAML.
+func ciRejectYAMLNodeProperty(value string) error {
+	v := strings.TrimSpace(value)
+	if err := ciYAMLNodePropertyError(v); err != nil {
+		return err
 	}
-	return false
+	return ciScanYAMLFlowCollections(v)
+}
+
+func ciSkipYAMLSpace(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func ciSkipYAMLQuoted(s string, i int) (int, error) {
+	quote := s[i]
+	i++
+	for i < len(s) {
+		if quote == '\'' {
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				return i + 1, nil
+			}
+		} else {
+			if s[i] == '\\' {
+				i += 2
+				continue
+			}
+			if s[i] == '"' {
+				return i + 1, nil
+			}
+		}
+		i++
+	}
+	return 0, fmt.Errorf("unterminated YAML quoted scalar in %q", s)
+}
+
+func ciParseYAMLFlowPlain(s string, i int, stopColon bool) (int, error) {
+	start := i
+	for i < len(s) {
+		if strings.HasPrefix(s[i:], "${{") {
+			if end := strings.Index(s[i+2:], "}}"); end >= 0 {
+				i += 2 + end + 2
+				continue
+			}
+		}
+		c := s[i]
+		if c == '\'' || c == '"' {
+			end, err := ciSkipYAMLQuoted(s, i)
+			if err != nil {
+				return 0, err
+			}
+			i = end
+			continue
+		}
+		if c == ',' || c == '[' || c == ']' || c == '{' || c == '}' || (stopColon && c == ':') {
+			break
+		}
+		i++
+	}
+	if strings.TrimSpace(s[start:i]) == "" {
+		return 0, fmt.Errorf("invalid empty YAML flow scalar")
+	}
+	return i, nil
+}
+
+func ciParseYAMLFlowNode(s string, i int) (int, error) {
+	i = ciSkipYAMLSpace(s, i)
+	if i >= len(s) {
+		return 0, fmt.Errorf("unexpected end of YAML flow collection")
+	}
+	if err := ciYAMLNodePropertyError(s[i:]); err != nil {
+		return 0, err
+	}
+	switch s[i] {
+	case '[':
+		return ciParseYAMLFlowSequence(s, i)
+	case '{':
+		return ciParseYAMLFlowMapping(s, i)
+	case '\'', '"':
+		return ciSkipYAMLQuoted(s, i)
+	default:
+		return ciParseYAMLFlowPlain(s, i, false)
+	}
+}
+
+func ciParseYAMLFlowSequence(s string, i int) (int, error) {
+	i++ // '['
+	for {
+		i = ciSkipYAMLSpace(s, i)
+		if i >= len(s) {
+			return 0, fmt.Errorf("unterminated YAML flow sequence")
+		}
+		if s[i] == ']' {
+			return i + 1, nil
+		}
+		end, err := ciParseYAMLFlowNode(s, i)
+		if err != nil {
+			return 0, err
+		}
+		i = ciSkipYAMLSpace(s, end)
+		if i >= len(s) {
+			return 0, fmt.Errorf("unterminated YAML flow sequence")
+		}
+		switch s[i] {
+		case ',':
+			i++
+		case ']':
+			return i + 1, nil
+		default:
+			return 0, fmt.Errorf("unexpected character %q in YAML flow sequence", s[i])
+		}
+	}
+}
+
+func ciParseYAMLFlowMapping(s string, i int) (int, error) {
+	i++ // '{'
+	seen := make(map[string]bool)
+	for {
+		i = ciSkipYAMLSpace(s, i)
+		if i >= len(s) {
+			return 0, fmt.Errorf("unterminated YAML flow mapping")
+		}
+		if s[i] == '}' {
+			return i + 1, nil
+		}
+		keyStart := i
+		var keyEnd int
+		var err error
+		if s[i] == '\'' || s[i] == '"' {
+			keyEnd, err = ciSkipYAMLQuoted(s, i)
+		} else {
+			if err := ciYAMLNodePropertyError(s[i:]); err != nil {
+				return 0, err
+			}
+			keyEnd, err = ciParseYAMLFlowPlain(s, i, true)
+		}
+		if err != nil {
+			return 0, err
+		}
+		key := ciUnquoteYAMLKey(strings.TrimSpace(s[keyStart:keyEnd]))
+		i = ciSkipYAMLSpace(s, keyEnd)
+		if i >= len(s) || s[i] != ':' {
+			return 0, fmt.Errorf("YAML flow mapping key %q missing ':'", key)
+		}
+		i++
+		i = ciSkipYAMLSpace(s, i)
+		if i < len(s) && s[i] != ',' && s[i] != '}' {
+			end, err := ciParseYAMLFlowNode(s, i)
+			if err != nil {
+				return 0, err
+			}
+			i = ciSkipYAMLSpace(s, end)
+		}
+		if key != "" {
+			if seen[key] {
+				return 0, fmt.Errorf("duplicate flow mapping key %q", key)
+			}
+			seen[key] = true
+		}
+		if i >= len(s) {
+			return 0, fmt.Errorf("unterminated YAML flow mapping")
+		}
+		switch s[i] {
+		case ',':
+			i++
+		case '}':
+			return i + 1, nil
+		default:
+			return 0, fmt.Errorf("unexpected character %q in YAML flow mapping", s[i])
+		}
+	}
+}
+
+func ciScanYAMLFlowCollections(s string) error {
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], "${{") {
+			if end := strings.Index(s[i+2:], "}}"); end >= 0 {
+				i += 2 + end + 2
+				continue
+			}
+		}
+		switch s[i] {
+		case '\'', '"':
+			end, err := ciSkipYAMLQuoted(s, i)
+			if err != nil {
+				return err
+			}
+			i = end
+		case '[', '{':
+			end, err := ciParseYAMLFlowNode(s, i)
+			if err != nil {
+				return err
+			}
+			i = end
+		default:
+			i++
+		}
+	}
+	return nil
+}
+
+func ciIsBlockScalarHeader(value string) bool {
+	v := strings.TrimSpace(value)
+	if v == "" || (v[0] != '|' && v[0] != '>') {
+		return false
+	}
+	chomp, indent := false, false
+	for i := 1; i < len(v); i++ {
+		switch c := v[i]; {
+		case (c == '+' || c == '-') && !chomp:
+			chomp = true
+		case c >= '1' && c <= '9' && !indent:
+			indent = true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func ciValidateYAMLNodeProperties(lines []string) error {
@@ -715,6 +954,86 @@ func ciValidateYAMLNodeProperties(lines []string) error {
 		}
 		if ciIsBlockScalarHeader(value) {
 			blockScalarIndent = ciIndentOf(line)
+		}
+	}
+	return nil
+}
+
+type ciYAMLMappingScope struct {
+	indent int
+	keys   map[string]int
+}
+
+// ciValidateNestedMappingDuplicates rejects duplicate keys in nested block
+// mappings that the focused top-level/trigger/job/step parsers do not already
+// inspect. Block scalar bodies are skipped so shell text is not parsed as YAML.
+func ciValidateNestedMappingDuplicates(lines []string) error {
+	var scopes []ciYAMLMappingScope
+	scopeAt := func(indent int) *ciYAMLMappingScope {
+		for len(scopes) > 0 && scopes[len(scopes)-1].indent > indent {
+			scopes = scopes[:len(scopes)-1]
+		}
+		if len(scopes) == 0 || scopes[len(scopes)-1].indent < indent {
+			scopes = append(scopes, ciYAMLMappingScope{indent: indent, keys: make(map[string]int)})
+		}
+		return &scopes[len(scopes)-1]
+	}
+	checkLine := func(lineNo int, indent int, content string) error {
+		key, value, ok := ciSplitYAMLMapping(content)
+		if !ok || key == "" {
+			return nil
+		}
+		scope := scopeAt(indent)
+		if prev, dup := scope.keys[key]; dup {
+			return fmt.Errorf("duplicate mapping key %q at lines %d and %d", key, prev+1, lineNo+1)
+		}
+		scope.keys[key] = lineNo
+		_ = value
+		return nil
+	}
+	blockScalarIndent := -1
+	for i, line := range lines {
+		if blockScalarIndent >= 0 {
+			if ciBlankOrComment(line) {
+				continue
+			}
+			if ciIndentOf(line) > blockScalarIndent {
+				continue
+			}
+			blockScalarIndent = -1
+		}
+		if ciBlankOrComment(line) {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "---" || trimmed == "..." {
+			continue
+		}
+		indent := ciIndentOf(line)
+		if strings.HasPrefix(trimmed, "- ") {
+			for len(scopes) > 0 && scopes[len(scopes)-1].indent > indent {
+				scopes = scopes[:len(scopes)-1]
+			}
+			content := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+			if err := checkLine(i, indent+2, content); err != nil {
+				return err
+			}
+			if _, value, ok := ciSplitYAMLMapping(content); ok && ciIsBlockScalarHeader(value) {
+				blockScalarIndent = indent
+			}
+			continue
+		}
+		if trimmed == "-" {
+			for len(scopes) > 0 && scopes[len(scopes)-1].indent > indent {
+				scopes = scopes[:len(scopes)-1]
+			}
+			continue
+		}
+		if err := checkLine(i, indent, trimmed); err != nil {
+			return err
+		}
+		if _, value, ok := ciSplitYAMLMapping(trimmed); ok && ciIsBlockScalarHeader(value) {
+			blockScalarIndent = indent
 		}
 	}
 	return nil
@@ -941,7 +1260,7 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 			case "continue-on-error":
 				step.continueOnError = value
 			case "run":
-				if value == "|" || value == ">" || value == "|-" || value == ">-" {
+				if ciIsBlockScalarHeader(value) {
 					runIndent := ciIndentOf(line)
 					var runLines []string
 					for j := i + 1; j < len(stepLines); j++ {
@@ -962,6 +1281,9 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 			}
 		}
 		wf.steps = append(wf.steps, step)
+	}
+	if err := ciValidateNestedMappingDuplicates(lines); err != nil {
+		return ciWorkflow{}, err
 	}
 	return wf, nil
 }
@@ -1014,6 +1336,11 @@ func ciStepDisabled(step ciWorkflowStep) bool {
 	return step.hasIf || ciTruthy(step.continueOnError)
 }
 
+const (
+	ciCheckoutActionUses = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+	ciSetupGoActionUses  = "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff"
+)
+
 func validateCIWorkflowContract(raw string) error {
 	wf, err := parseCIWorkflow(raw)
 	if err != nil {
@@ -1045,12 +1372,18 @@ func validateCIWorkflowContract(raw string) error {
 	for _, step := range wf.steps {
 		if strings.HasPrefix(step.uses, "actions/checkout@") {
 			checkoutSeen = true
+			if step.uses != ciCheckoutActionUses {
+				add("CI actions/checkout step must pin %s, got %q", ciCheckoutActionUses, step.uses)
+			}
 			if ciStepDisabled(step) {
 				add("CI required checkout step %q must not be conditional or continue-on-error", ciStepLabel(step))
 			}
 		}
 		if strings.HasPrefix(step.uses, "actions/setup-go@") {
 			setupGoSeen = true
+			if step.uses != ciSetupGoActionUses {
+				add("CI actions/setup-go step must pin %s, got %q", ciSetupGoActionUses, step.uses)
+			}
 			if ciStepDisabled(step) {
 				add("CI required Go setup step %q must not be conditional or continue-on-error", ciStepLabel(step))
 			}
@@ -1234,9 +1567,110 @@ jobs:
 		})
 	}
 
+	moreCases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "tag inside flow sequence",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        run: [!!str echo hi]\n", 1),
+			want: "unsupported YAML tag",
+		},
+		{
+			name: "anchor inside flow sequence",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        run: [&a echo hi]\n", 1),
+			want: "unsupported YAML anchor",
+		},
+		{
+			name: "alias inside flow mapping",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        run: {x: *alias}\n", 1),
+			want: "unsupported YAML alias",
+		},
+		{
+			name: "duplicate flow mapping key",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        run: {a: 1, a: 2}\n", 1),
+			want: `duplicate flow mapping key "a"`,
+		},
+		{
+			name: "duplicate nested flow mapping key",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        run: {a: {x: 1, x: 2}}\n", 1),
+			want: `duplicate flow mapping key "x"`,
+		},
+		{
+			name: "duplicate nested step mapping key",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        env:\n          FOO: 1\n          FOO: 2\n        run: echo hi\n", 1),
+			want: `duplicate mapping key "FOO"`,
+		},
+		{
+			name: "duplicate nested job mapping key",
+			raw:  strings.Replace(base, "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    env:\n      FOO: 1\n      FOO: 2\n", 1),
+			want: `duplicate mapping key "FOO"`,
+		},
+		{
+			name: "duplicate nested trigger mapping key",
+			raw:  strings.Replace(base, "  push:\n", "  push:\n    branches:\n      - main\n    branches:\n      - dev\n", 1),
+			want: `duplicate mapping key "branches"`,
+		},
+	}
+	for _, tt := range moreCases {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := parseCIWorkflow(tt.raw); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("parseCIWorkflow() = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+
 	blockScalar := strings.Replace(base, "        run: echo hi\n", "        run: |\n          ! echo tag-like\n          & anchor-like\n          * alias-like\n", 1)
 	if _, err := parseCIWorkflow(blockScalar); err != nil {
 		t.Fatalf("block scalar shell content was misread as YAML node properties: %v", err)
+	}
+	for _, header := range []string{"|+", "|2", "|-2", ">+", ">2-"} {
+		t.Run("block scalar header "+header, func(t *testing.T) {
+			raw := strings.Replace(base, "        run: echo hi\n",
+				"        run: "+header+"\n          ! echo tag-like\n          & anchor-like\n          * alias-like\n          FOO: 1\n          FOO: 2\n", 1)
+			wf, err := parseCIWorkflow(raw)
+			if err != nil {
+				t.Fatalf("parseCIWorkflow(%s): %v", header, err)
+			}
+			if len(wf.steps) != 1 || !strings.Contains(wf.steps[0].run, "! echo tag-like") {
+				t.Fatalf("parsed run for block scalar header %s = %+v, want shell lines", header, wf.steps)
+			}
+		})
+	}
+}
+
+func TestCIBlockScalarHeaderGrammar(t *testing.T) {
+	valid := []string{"|", ">", "|-", ">-", "|+", ">+", "|1", "|2", "|9", "|-2", "|2-", "|+2", "|2+", ">-9", ">9+"}
+	for _, header := range valid {
+		if !ciIsBlockScalarHeader(header) {
+			t.Errorf("ciIsBlockScalarHeader(%q) = false, want true", header)
+		}
+	}
+	invalid := []string{"", "|0", "|10", "|++", "|--", "|22", "|+-", "|-+", ">a", "||", ">|-", "|2x"}
+	for _, header := range invalid {
+		if ciIsBlockScalarHeader(header) {
+			t.Errorf("ciIsBlockScalarHeader(%q) = true, want false", header)
+		}
+	}
+}
+
+func TestCIWorkflowParserAcceptsQuotedFlowCollectionsAndExpressions(t *testing.T) {
+	raw := `on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Flow
+        run: ${{ fromJSON('["a", "b"]') }}
+        with:
+          args: ["${{ matrix.value }}", 'literal ! & *']
+          config: {a: 1, b: [true, false]}
+`
+	if _, err := parseCIWorkflow(raw); err != nil {
+		t.Fatalf("parseCIWorkflow rejected valid flow collections: %v", err)
 	}
 }
 
@@ -1302,6 +1736,21 @@ func TestCIWorkflowCheckJobRunsExpectedCommands(t *testing.T) {
 		if strings.TrimSpace(run) != wantRun {
 			t.Errorf("CI step %q run = %q, want exact executable run line %q", name, run, wantRun)
 		}
+	}
+	var checkoutUses, setupGoUses []string
+	for _, step := range steps {
+		switch {
+		case strings.HasPrefix(step.uses, "actions/checkout@"):
+			checkoutUses = append(checkoutUses, step.uses)
+		case strings.HasPrefix(step.uses, "actions/setup-go@"):
+			setupGoUses = append(setupGoUses, step.uses)
+		}
+	}
+	if len(checkoutUses) != 1 || checkoutUses[0] != ciCheckoutActionUses {
+		t.Errorf("CI workflow actions/checkout uses = %v, want single pinned %q", checkoutUses, ciCheckoutActionUses)
+	}
+	if len(setupGoUses) != 1 || setupGoUses[0] != ciSetupGoActionUses {
+		t.Errorf("CI workflow actions/setup-go uses = %v, want single pinned %q", setupGoUses, ciSetupGoActionUses)
 	}
 }
 
@@ -1396,13 +1845,43 @@ func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
 		},
 		{
 			name: "missing checkout",
-			raw:  strings.Replace(raw, "      - uses: actions/checkout@v4\n", "", 1),
+			raw:  strings.Replace(raw, "      - uses: "+ciCheckoutActionUses+" # v4\n", "", 1),
 			want: "missing `actions/checkout` step",
 		},
 		{
 			name: "missing setup-go",
-			raw:  strings.Replace(raw, "      - uses: actions/setup-go@v5\n", "", 1),
+			raw:  strings.Replace(raw, "      - uses: "+ciSetupGoActionUses+" # v5\n", "", 1),
 			want: "missing `actions/setup-go` step",
+		},
+		{
+			name: "checkout ref drift to v4 tag",
+			raw:  strings.Replace(raw, ciCheckoutActionUses, "actions/checkout@v4", 1),
+			want: "must pin " + ciCheckoutActionUses,
+		},
+		{
+			name: "checkout ref drift to main",
+			raw:  strings.Replace(raw, ciCheckoutActionUses, "actions/checkout@main", 1),
+			want: "must pin " + ciCheckoutActionUses,
+		},
+		{
+			name: "checkout ref drift to sha",
+			raw:  strings.Replace(raw, ciCheckoutActionUses, "actions/checkout@0000000000000000000000000000000000000000", 1),
+			want: "must pin " + ciCheckoutActionUses,
+		},
+		{
+			name: "setup-go ref drift to v5 tag",
+			raw:  strings.Replace(raw, ciSetupGoActionUses, "actions/setup-go@v5", 1),
+			want: "must pin " + ciSetupGoActionUses,
+		},
+		{
+			name: "setup-go ref drift to main",
+			raw:  strings.Replace(raw, ciSetupGoActionUses, "actions/setup-go@main", 1),
+			want: "must pin " + ciSetupGoActionUses,
+		},
+		{
+			name: "setup-go ref drift to sha",
+			raw:  strings.Replace(raw, ciSetupGoActionUses, "actions/setup-go@0000000000000000000000000000000000000000", 1),
+			want: "must pin " + ciSetupGoActionUses,
 		},
 		{
 			name: "missing LLVM setup",

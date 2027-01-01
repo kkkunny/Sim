@@ -29,6 +29,15 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func requireCommandTools(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if _, err := exec.LookPath(name); err != nil {
+			t.Skipf("%s not available", name)
+		}
+	}
+}
+
 func parsePIDFile(data []byte) (int, bool) {
 	if len(data) == 0 || data[len(data)-1] != '\n' {
 		return 0, false
@@ -145,7 +154,9 @@ func requireLinuxProcZombieSupport(t *testing.T) {
 // this test process is treated as terminated because it cannot be waited for
 // through os/exec; an adopted zombie owned by this test when it is PID 1 or a
 // child subreaper is reaped and treated as terminated as well. A tracked direct
-// child that has not been waited for remains non-terminated.
+// child that has not been waited for remains non-terminated. On non-Linux
+// platforms platformProcStat uses `ps` when available as a portable zombie
+// fallback; without it, callers rely on init reaping the orphan.
 func processTerminated(pid int) bool {
 	if pid <= 0 {
 		return true
@@ -199,11 +210,7 @@ func killVerifiedProcess(pid int, startTime uint64) {
 	if pid <= 0 || startTime == 0 {
 		return
 	}
-	current, ok := linuxProcStartTime(pid)
-	if !ok || current != startTime {
-		return
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = killProcessVerified(pid, startTime)
 }
 
 func linuxZombieTerminal(state string, ppid, selfPID int, trackedDirectChild, reparentingParent bool) bool {
@@ -220,14 +227,7 @@ func linuxZombieTerminal(state string, ppid, selfPID int, trackedDirectChild, re
 }
 
 func linuxOrphanZombie(pid int) bool {
-	if runtime.GOOS != "linux" {
-		return false
-	}
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	state, ppid, _, ok := parseLinuxProcStat(data)
+	state, ppid, ok := platformProcStat(pid)
 	if !ok {
 		return false
 	}
@@ -332,6 +332,7 @@ func (w *killWatchdog) killOnce() {
 type processKiller struct {
 	mu           sync.Mutex
 	killed       map[int]bool
+	identities   map[int]uint64
 	shellPIDFile string
 	childPIDFile string
 	shellPID     *atomic.Int64
@@ -343,6 +344,7 @@ type processKiller struct {
 func newProcessKiller(shellPIDFile, childPIDFile string, shellPID, childPID *atomic.Int64, childLabel string) *processKiller {
 	return &processKiller{
 		killed:       make(map[int]bool),
+		identities:   make(map[int]uint64),
 		shellPIDFile: shellPIDFile,
 		childPIDFile: childPIDFile,
 		shellPID:     shellPID,
@@ -376,18 +378,52 @@ func (k *processKiller) killLoaded() (shellPID, childPID int) {
 	return shellPID, childPID
 }
 
+func (k *processKiller) startTimeLocked(pid int) uint64 {
+	if startTime, ok := k.identities[pid]; ok {
+		return startTime
+	}
+	startTime, _ := linuxProcStartTime(pid)
+	k.identities[pid] = startTime
+	return startTime
+}
+
+func (k *processKiller) startTimeFor(pid int) uint64 {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.identities[pid]
+}
+
 func (k *processKiller) killLocked(pid int, processGroup bool) {
-	if k.killed[pid] {
+	if pid <= 0 || k.killed[pid] {
 		return
 	}
 	k.killed[pid] = true
+	startTime := k.startTimeLocked(pid)
 	if processTerminated(pid) {
 		return
 	}
+	// Re-check the captured start time before signalling so a recycled PID is
+	// never killed by a late cleanup pass.
+	if startTime != 0 {
+		current, ok := linuxProcStartTime(pid)
+		if !ok || current != startTime {
+			return
+		}
+	}
 	if processGroup {
+		if startTime != 0 {
+			current, ok := linuxProcStartTime(pid)
+			if !ok || current != startTime {
+				return
+			}
+		}
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	if startTime != 0 {
+		_ = killProcessVerified(pid, startTime)
+	} else {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
 }
 
 func loadPID(atomicPID *atomic.Int64, path string) int {
@@ -433,12 +469,12 @@ func cleanupRunProcessesWithTimeout(watchdog *killWatchdog, killer *processKille
 	// PID files written after the first kill pass before waiting/reaping.
 	shell, child := killer.killLoaded()
 	if shell > 0 {
-		if !waitProcessTerminatedQuiet(shell, 2*time.Second) {
+		if !waitProcessTerminatedIdentityQuiet(shell, killer.startTimeFor(shell), 2*time.Second) {
 			errs = append(errs, fmt.Errorf("shell process %d was not reaped after cleanup", shell))
 		}
 	}
 	if child > 0 {
-		if !waitProcessTerminatedQuiet(child, 2*time.Second) {
+		if !waitProcessTerminatedIdentityQuiet(child, killer.startTimeFor(child), 2*time.Second) {
 			errs = append(errs, fmt.Errorf("%s %d was not reaped after cleanup", killer.childLabel, child))
 		}
 	}
@@ -448,12 +484,7 @@ func cleanupRunProcessesWithTimeout(watchdog *killWatchdog, killer *processKille
 func spawnOrphanWithPIDFile(t *testing.T, pidFile string) int {
 	t.Helper()
 	requireLinuxProcZombieSupport(t)
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid not available")
-	}
+	requireCommandTools(t, "sh", "setsid", "sleep")
 	dir := t.TempDir()
 	childPath := filepath.Join(dir, "child.sh")
 	if err := os.WriteFile(childPath, []byte("#!/bin/sh\nprintf '%s\\n' $$ > \"$1\"\nexec sleep 30\n"), 0o755); err != nil {
@@ -488,22 +519,36 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 	// releases the result.
 	resultCh := make(chan processRunResult, 1)
 	gotResult := false
+	var cleanupMu sync.Mutex
 	var cleanupErr error
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
-		cleanupErr = cleanupRunProcessesWithTimeout(watchdog, killer, resultCh, &gotResult, 10*time.Second)
+		err := cleanupRunProcessesWithTimeout(watchdog, killer, resultCh, &gotResult, 10*time.Second)
+		cleanupMu.Lock()
+		cleanupErr = err
+		cleanupMu.Unlock()
+		close(done)
 	}()
+	readCleanupErr := func() error {
+		cleanupMu.Lock()
+		defer cleanupMu.Unlock()
+		return cleanupErr
+	}
 	t.Cleanup(func() {
 		select {
 		case resultCh <- processRunResult{}:
 		default:
 		}
-		// Join deterministically: the cleanup helper's own waits are bounded,
-		// and the result send above unblocks a pending result wait.
-		<-done
-		if cleanupErr != nil {
-			t.Errorf("cleanup failed: %v", cleanupErr)
+		// Join with a bounded timeout so a future cleanup regression fails the
+		// test instead of hanging it; the result send above unblocks a pending
+		// result wait.
+		select {
+		case <-done:
+			if err := readCleanupErr(); err != nil {
+				t.Errorf("cleanup failed: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Errorf("cleanup helper did not finish within 15s")
 		}
 	})
 
@@ -518,7 +563,7 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 		t.Fatalf("read start time for late PID %d", pid)
 	}
 	t.Cleanup(func() {
-		killVerifiedProcess(pid, startTime)
+		killAndReapVerifiedProcess(pid, startTime)
 	})
 	// The PID file appeared only after the cleanup's first kill pass, while
 	// cleanup is waiting for the run result. Releasing the result must make
@@ -535,8 +580,8 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cleanup did not finish after late PID file appeared")
 	}
-	if cleanupErr != nil {
-		t.Fatalf("cleanup failed: %v", cleanupErr)
+	if err := readCleanupErr(); err != nil {
+		t.Fatalf("cleanup failed: %v", err)
 	}
 	if !waitProcessTerminatedIdentityQuiet(pid, startTime, 2*time.Second) {
 		t.Fatalf("late PID %d was not terminated by cleanup", pid)
@@ -562,6 +607,91 @@ func TestReapAdoptedZombieReportsWaitError(t *testing.T) {
 	}
 	if err := reapAdoptedZombie(-1); err == nil {
 		t.Fatal("reapAdoptedZombie(-1) = nil, want invalid pid error")
+	}
+}
+
+func TestParseLinuxProcStatFields(t *testing.T) {
+	fields := make([]string, 0, 24)
+	fields = append(fields, "S", "1234")
+	for i := 2; i < 19; i++ {
+		fields = append(fields, strconv.Itoa(i))
+	}
+	fields = append(fields, "222")
+	fields = append(fields, "333", "444", "555")
+	data := []byte("9999 (weird (comm) with spaces) " + strings.Join(fields, " ") + "\n")
+	state, ppid, startTime, ok := parseLinuxProcStat(data)
+	if !ok {
+		t.Fatal("parseLinuxProcStat rejected valid stat line with parens/spaces in comm")
+	}
+	if state != "S" || ppid != 1234 || startTime != 222 {
+		t.Fatalf("parseLinuxProcStat = (state=%q, ppid=%d, start=%d, ok=%v), want (S, 1234, 222, true)",
+			state, ppid, startTime, ok)
+	}
+
+	bad := [][]byte{
+		[]byte("9999 no closing paren 1 2 3"),
+		[]byte("9999 (comm) S 1 2 3"),
+		[]byte("9999 (comm) S notanumber " + strings.Join(fields[2:], " ")),
+		[]byte("9999 (comm) S 1234 " + strings.Join(fields[2:19], " ") + " notanumber"),
+	}
+	for _, raw := range bad {
+		if _, _, _, ok := parseLinuxProcStat(raw); ok {
+			t.Fatalf("parseLinuxProcStat(%q) = ok true, want false", raw)
+		}
+	}
+}
+
+func TestProcessTerminatedWithIdentityDetectsReusedPID(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
+	self := os.Getpid()
+	startTime, ok := linuxProcStartTime(self)
+	if !ok {
+		t.Fatal("linuxProcStartTime(self) unavailable")
+	}
+	if processTerminatedWithIdentity(self, startTime) {
+		t.Fatal("live self process reported terminated with matching identity")
+	}
+	if !processTerminatedWithIdentity(self, startTime+1) {
+		t.Fatal("identity mismatch must report the original PID identity as terminated")
+	}
+}
+
+func TestKillVerifiedProcessChecksStartTimeBeforeKilling(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
+	requireCommandTools(t, "sh", "sleep")
+	cmd := exec.Command("sh", "-c", "exec sleep 30")
+	if err := startTrackedCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			_ = waitTrackedCommand(cmd)
+		}
+	})
+	startTime, ok := linuxProcStartTime(pid)
+	if !ok {
+		t.Fatalf("linuxProcStartTime(%d) unavailable", pid)
+	}
+	killVerifiedProcess(pid, startTime+1)
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("mismatched identity killed pid %d: %v", pid, err)
+	}
+	if processTerminated(pid) {
+		t.Fatalf("live process %d reported terminated before matching kill", pid)
+	}
+	killVerifiedProcess(pid, startTime)
+	waitErr := waitTrackedCommand(cmd)
+	waited = true
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) {
+		t.Fatalf("wait after killVerifiedProcess = %v, want *exec.ExitError", waitErr)
+	}
+	status, ok := exitErr.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("process state after killVerifiedProcess = %v, want SIGKILL", exitErr.ProcessState)
 	}
 }
 
@@ -652,9 +782,7 @@ func TestLinuxZombieTerminalDecision(t *testing.T) {
 
 func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
 	requireLinuxProcZombieSupport(t)
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
+	requireCommandTools(t, "sh")
 	cmd := exec.Command("sh", "-c", "exit 0")
 	if err := startTrackedCommand(cmd); err != nil {
 		t.Fatal(err)
@@ -693,9 +821,7 @@ func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
 }
 
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
+	requireCommandTools(t, "sh", "sleep")
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
 	pidFile := filepath.Join(dir, "descendant.pid")
@@ -738,12 +864,7 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid not available")
-	}
+	requireCommandTools(t, "sh", "setsid", "sleep")
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
 	pidFile := filepath.Join(dir, "escaped.pid")
@@ -789,12 +910,7 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
-	if _, err := exec.LookPath("setsid"); err != nil {
-		t.Skip("setsid not available")
-	}
+	requireCommandTools(t, "sh", "setsid", "sleep")
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
 	pidFile := filepath.Join(dir, "escaped.pid")
@@ -842,9 +958,7 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 }
 
 func TestValidateTrapResultRuntimeSignals(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("sh not available")
-	}
+	requireCommandTools(t, "sh")
 	panicExpect := trapExpectation{hasStderr: true, stderr: "panic: boom\n"}
 	cases := []struct {
 		name    string
