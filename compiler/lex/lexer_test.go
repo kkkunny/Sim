@@ -242,6 +242,43 @@ func TestLineContinuationTokens(t *testing.T) {
 	}
 }
 
+func TestQuestionContinuationStopsAtBlankLine(t *testing.T) {
+	tokens, diags := scan("a?\n\n+ b")
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	want := []token.Kind{
+		token.Ident, token.Question, token.Newline, token.Newline, token.Plus, token.Ident,
+	}
+	if got := kinds(tokens); !equalKinds(got, want) {
+		t.Fatalf("kinds = %v, want %v (tokens=%+v)", got, want, tokens)
+	}
+	cases := []struct {
+		source   string
+		newlines int
+	}{
+		{source: "a? // comment\n+ b", newlines: 0},
+		{source: "a?\n+ b", newlines: 0},
+		{source: "a?\n\n.b", newlines: 2},
+		{source: "a?\n// comment\n+ b", newlines: 2},
+	}
+	for _, tc := range cases {
+		tokens, diags := scan(tc.source)
+		if len(diags) != 0 {
+			t.Fatalf("%q: unexpected diagnostics: %+v", tc.source, diags)
+		}
+		newlines := 0
+		for _, tok := range tokens {
+			if tok.Kind == token.Newline {
+				newlines++
+			}
+		}
+		if newlines != tc.newlines {
+			t.Fatalf("%q: newlines = %d, want %d: %+v", tc.source, newlines, tc.newlines, tokens)
+		}
+	}
+}
+
 func TestInvalidCharacters(t *testing.T) {
 	for _, source := range []string{"fn #", "fn 名称", "fn \x00"} {
 		tokens, diags := scan(source)

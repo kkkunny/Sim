@@ -36,6 +36,8 @@ type sourcePackage struct {
 type pathRef struct {
 	pkgPath   string
 	fallbacks []string
+	enumType  string
+	fromUse   bool
 	pos       reader.Position
 }
 
@@ -46,12 +48,25 @@ type Options struct {
 	Prelude     []string
 }
 
+type parsedPackage struct {
+	file  *ast.File
+	diags []report.Diagnostic
+}
+
+type packageProbe struct {
+	valid     bool
+	typeNames map[string]bool
+}
+
 type loader struct {
-	root     string
-	stdFS    fs.FS
-	reporter *report.Reporter
-	nodes    map[string]*sourcePackage
-	order    []*sourcePackage
+	root          string
+	stdFS         fs.FS
+	reporter      *report.Reporter
+	nodes         map[string]*sourcePackage
+	order         []*sourcePackage
+	parsed        map[string]parsedPackage
+	probes        map[string]*packageProbe
+	packageExists map[string]bool
 }
 
 // PackageInput 是一个待分析的包：包路径与合并后的语法文件
@@ -105,10 +120,13 @@ func newLoader(opts Options, reporter *report.Reporter) *loader {
 		stdFS = stdlib.FS()
 	}
 	return &loader{
-		root:     opts.ProjectRoot,
-		stdFS:    stdFS,
-		reporter: reporter,
-		nodes:    make(map[string]*sourcePackage),
+		root:          opts.ProjectRoot,
+		stdFS:         stdFS,
+		reporter:      reporter,
+		nodes:         make(map[string]*sourcePackage),
+		parsed:        make(map[string]parsedPackage),
+		probes:        make(map[string]*packageProbe),
+		packageExists: make(map[string]bool),
 	}
 }
 
@@ -126,7 +144,12 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 	}
 	node := &sourcePackage{path: pkgPath, state: pkgLoading}
 	l.nodes[pkgPath] = node
-	node.file = l.parsePackage(pkgPath)
+	parsed := l.parsedPackage(pkgPath)
+	for i := range parsed.diags {
+		d := parsed.diags[i]
+		l.reporter.Report(&d)
+	}
+	node.file = parsed.file
 	l.loadDependencies(node)
 	node.state = pkgLoaded
 	l.order = append(l.order, node)
@@ -134,10 +157,11 @@ func (l *loader) loadPackage(pkgPath string) *sourcePackage {
 }
 
 func (l *loader) loadDependencies(node *sourcePackage) {
+	aliases := collectPackageAliases(node.file)
 	refs := collectReferencedPackages(node.file)
 	seen := make(map[string]bool)
 	for _, ref := range refs {
-		for _, pkgPath := range l.resolvePackagePaths(ref) {
+		for _, pkgPath := range l.resolvePackagePathsWithAliases(ref, aliases) {
 			if pkgPath == "" || seen[pkgPath] {
 				continue
 			}
@@ -156,12 +180,16 @@ func (l *loader) loadDependencies(node *sourcePackage) {
 	}
 }
 
-// resolvePackagePaths 采用最长的已存在包前缀；当较长前缀与较短的 enum 路径前缀
-// 都可能是分析器使用的包时（例如 `pkg::Type::item` 可能解析为包 `pkg/Type` 的
-// 顶层项，也可能解析为包 `pkg` 的 enum 类型 `Type` 的变体），同时返回两个候选。
-// 较短的候选只有在能够完整解析为合法包时才与较长前缀一并加载，避免把无关的
-// 损坏目录当作依赖。
+// resolvePackagePaths 选择分析器实际会使用的包候选。
+// `a::Color::Red` 既可能解析为包 `a` 的枚举 `Color` 的变体，也可能解析为
+// 包 `a/Color` 的顶层项；解析前先按别名展开单段包前缀，再检查较短前缀包
+// 是否声明了对应类型：若声明了，分析器必然走枚举/类型路径，较长候选即使
+// 存在也不应加载；否则才需要较长候选。所有探测结果与解析结果均带缓存。
 func (l *loader) resolvePackagePaths(ref pathRef) []string {
+	return l.resolvePackagePathsWithAliases(ref, nil)
+}
+
+func (l *loader) resolvePackagePathsWithAliases(ref pathRef, aliases map[string]string) []string {
 	var result []string
 	add := func(pkgPath string) {
 		if pkgPath == "" {
@@ -174,41 +202,149 @@ func (l *loader) resolvePackagePaths(ref pathRef) []string {
 		}
 		result = append(result, pkgPath)
 	}
-	hasPrimary := false
-	if ref.pkgPath != "" && l.hasPackage(ref.pkgPath) {
-		add(ref.pkgPath)
-		hasPrimary = true
+	primary := ref.pkgPath
+	if !ref.fromUse {
+		primary = expandPackageAlias(primary, aliases)
 	}
+	hasPrimary := primary != "" && l.hasPackage(primary)
+
+	var fallbacks []string
 	for _, candidate := range ref.fallbacks {
+		candidate = expandPackageAlias(candidate, aliases)
 		if candidate == "" || !l.hasPackage(candidate) {
 			continue
 		}
-		if hasPrimary {
-			if prelude.IsStdSubpackage(ref.pkgPath) {
-				continue
-			}
-			if !l.packageProbeValid(candidate) {
-				continue
+		fallbacks = append(fallbacks, candidate)
+	}
+
+	if hasPrimary {
+		if prelude.IsStdSubpackage(primary) {
+			add(primary)
+			return result
+		}
+		matchedFallback := false
+		for _, candidate := range fallbacks {
+			if l.fallbackDeclaresType(candidate, ref.enumType) {
+				add(candidate)
+				matchedFallback = true
 			}
 		}
+		if matchedFallback {
+			return result
+		}
+		add(primary)
+		return result
+	}
+
+	for _, candidate := range fallbacks {
 		add(candidate)
 	}
 	return result
 }
 
-func (l *loader) packageProbeValid(pkgPath string) bool {
-	if prelude.IsStdSubpackage(pkgPath) {
-		return true
+func expandPackageAlias(pkgPath string, aliases map[string]string) string {
+	if pkgPath == "" || strings.Contains(pkgPath, "/") {
+		return pkgPath
 	}
-	savedReporter := l.reporter
-	probeReporter := report.NewReporter()
-	l.reporter = probeReporter
-	file := l.parsePackage(pkgPath)
-	l.reporter = savedReporter
-	return file != nil && len(probeReporter.Diagnostics()) == 0
+	if target, ok := aliases[pkgPath]; ok {
+		return target
+	}
+	return pkgPath
+}
+
+func (l *loader) packageProbeValid(pkgPath string) bool {
+	return l.packageProbe(pkgPath).valid
+}
+
+func (l *loader) fallbackDeclaresType(pkgPath, typeName string) bool {
+	if typeName == "" {
+		return false
+	}
+	probe := l.packageProbe(pkgPath)
+	return probe.valid && probe.typeNames[typeName]
+}
+
+func (l *loader) packageProbe(pkgPath string) *packageProbe {
+	if probe, ok := l.probes[pkgPath]; ok {
+		return probe
+	}
+	parsed := l.parsedPackage(pkgPath)
+	probe := &packageProbe{
+		valid: parsed.file != nil && len(parsed.diags) == 0,
+	}
+	if prelude.IsStdSubpackage(pkgPath) {
+		probe.valid = true
+	}
+	if probe.valid {
+		probe.typeNames = declaredTypeNames(parsed.file)
+	}
+	l.probes[pkgPath] = probe
+	return probe
+}
+
+func declaredTypeNames(file *ast.File) map[string]bool {
+	names := make(map[string]bool)
+	if file == nil {
+		return names
+	}
+	for _, decl := range file.Decls {
+		if typ, ok := decl.(*ast.TypeDecl); ok && typ.Name.Text != "" {
+			names[typ.Name.Text] = true
+		}
+	}
+	return names
+}
+
+func collectPackageAliases(file *ast.File) map[string]string {
+	aliases := make(map[string]string)
+	if file == nil {
+		return aliases
+	}
+	for _, decl := range file.Decls {
+		use, ok := decl.(*ast.UseDecl)
+		if !ok || use.Glob || len(use.Path) == 0 {
+			continue
+		}
+		parts := make([]string, len(use.Path))
+		for i, seg := range use.Path {
+			parts[i] = seg.Text
+		}
+		aliasTok := use.Path[len(use.Path)-1]
+		if use.As.Kind == token.As {
+			aliasTok = use.Alias
+		}
+		if aliasTok.Text == "" || aliasTok.Text == "." {
+			continue
+		}
+		aliases[aliasTok.Text] = strings.Join(parts, "/")
+	}
+	return aliases
+}
+
+func (l *loader) parsedPackage(pkgPath string) parsedPackage {
+	if parsed, ok := l.parsed[pkgPath]; ok {
+		return parsed
+	}
+	rep := report.NewReporter()
+	file := l.parsePackageWithReporter(pkgPath, rep)
+	parsed := parsedPackage{
+		file:  file,
+		diags: rep.Diagnostics(),
+	}
+	l.parsed[pkgPath] = parsed
+	return parsed
 }
 
 func (l *loader) hasPackage(pkgPath string) bool {
+	if exists, ok := l.packageExists[pkgPath]; ok {
+		return exists
+	}
+	exists := l.computeHasPackage(pkgPath)
+	l.packageExists[pkgPath] = exists
+	return exists
+}
+
+func (l *loader) computeHasPackage(pkgPath string) bool {
 	if prelude.IsStdSubpackage(pkgPath) {
 		if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
 			return true
@@ -263,10 +399,14 @@ func (l *loader) readStdPackage(pkgPath string) (map[string][]byte, bool) {
 }
 
 func (l *loader) parsePackage(pkgPath string) *ast.File {
+	return l.parsePackageWithReporter(pkgPath, l.reporter)
+}
+
+func (l *loader) parsePackageWithReporter(pkgPath string, reporter *report.Reporter) *ast.File {
 	if prelude.IsStdPath(pkgPath) {
 		if data, ok := l.readStdPackage(pkgPath); ok && len(data) > 0 {
 			rel, _ := prelude.StdSubpackagePath(pkgPath)
-			return l.parseFiles(pkgPath, prelude.PackagePath+"/"+rel, data, false)
+			return l.parseFiles(pkgPath, prelude.PackagePath+"/"+rel, data, false, reporter)
 		}
 	}
 	dir := l.root
@@ -276,7 +416,7 @@ func (l *loader) parsePackage(pkgPath string) *ast.File {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		src := reader.New(filepath.Join(dir, "<unreadable>"), nil)
-		l.reporter.Report(report.NewError(
+		reporter.Report(report.NewError(
 			src.Position(0, 0), report.UnknownPath,
 			"cannot read package directory `%s`", dir,
 		).WithHelp("check that the package directory exists and is readable"))
@@ -298,7 +438,7 @@ func (l *loader) parsePackage(pkgPath string) *ast.File {
 		content, err := os.ReadFile(full)
 		if err != nil {
 			src := reader.New(full, nil)
-			l.reporter.Report(report.NewError(
+			reporter.Report(report.NewError(
 				src.Position(0, 0), report.UnknownPath,
 				"cannot read source file `%s`", full,
 			).WithHelp("check that the file exists and is readable"))
@@ -306,10 +446,10 @@ func (l *loader) parsePackage(pkgPath string) *ast.File {
 		}
 		data[name] = content
 	}
-	return l.parseFiles(dir, dir, data, true)
+	return l.parseFiles(dir, dir, data, true, reporter)
 }
 
-func (l *loader) parseFiles(displayDir, sourcePrefix string, data map[string][]byte, osPath bool) *ast.File {
+func (l *loader) parseFiles(displayDir, sourcePrefix string, data map[string][]byte, osPath bool, reporter *report.Reporter) *ast.File {
 	names := make([]string, 0, len(data))
 	for name := range data {
 		names = append(names, name)
@@ -327,7 +467,7 @@ func (l *loader) parseFiles(displayDir, sourcePrefix string, data map[string][]b
 			}
 		}
 		src := reader.New(virtual, data[name])
-		parsed := parse.New(lex.New(src, l.reporter), l.reporter).Parse()
+		parsed := parse.New(lex.New(src, reporter), reporter).Parse()
 		merged.Decls = append(merged.Decls, parsed.Decls...)
 		merged.EOF = parsed.EOF
 	}
@@ -368,7 +508,16 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 	ast.Walk(file, ast.Visitor{
 		Decl: func(decl ast.Decl) {
 			if use, ok := decl.(*ast.UseDecl); ok {
-				addSegments(use.Path)
+				parts := make([]string, len(use.Path))
+				for i, seg := range use.Path {
+					parts[i] = seg.Text
+				}
+				pos := reader.Mix(use.Path[0].Pos, use.Path[len(use.Path)-1].Pos)
+				refs = append(refs, pathRef{
+					pkgPath: strings.Join(parts, "/"),
+					fromUse: true,
+					pos:     pos,
+				})
 			}
 		},
 		TraitRef: func(ref *ast.TraitRef) {
@@ -391,6 +540,7 @@ func collectReferencedPackages(file *ast.File) []pathRef {
 					refs = append(refs, pathRef{
 						pkgPath:   strings.Join(parts, "/"),
 						fallbacks: []string{strings.Join(fallbackParts, "/")},
+						enumType:  e.Path[len(e.Path)-2].Text,
 						pos:       reader.Mix(e.Path[0].Pos, e.Path[len(e.Path)-1].Pos),
 					})
 					return

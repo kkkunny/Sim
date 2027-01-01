@@ -1,0 +1,4 @@
+// 测试内容：边界：父包已有同名枚举类型时，同名目录中的语义错误包不会被误加载
+// 期望：编译并运行成功
+//@ project testdata/unused_candidate_semantic_error
+//@ run

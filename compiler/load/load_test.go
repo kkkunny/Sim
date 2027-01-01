@@ -3,7 +3,9 @@ package load
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kkkunny/Sim/compiler/lex"
 	"github.com/kkkunny/Sim/compiler/parse"
@@ -412,7 +414,7 @@ func TestParseProjectRequiresSourceFilesForProjectPackages(t *testing.T) {
 		}
 	})
 
-	t.Run("valid ambiguous candidates are both loaded", func(t *testing.T) {
+	t.Run("unused longer candidate is not loaded when fallback declares type", func(t *testing.T) {
 		opts := loadTestOptions(t)
 		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
 		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
@@ -426,8 +428,116 @@ func TestParseProjectRequiresSourceFilesForProjectPackages(t *testing.T) {
 		for _, input := range inputs {
 			paths[input.Path] = true
 		}
-		if !paths["a"] || !paths["a/Color"] {
-			t.Fatalf("loaded packages = %+v, want both a and a/Color", paths)
+		if !paths["a"] || paths["a/Color"] {
+			t.Fatalf("loaded packages = %+v, want a without unused a/Color", paths)
 		}
 	})
+
+	t.Run("longer candidate is loaded when fallback lacks type", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub const OTHER: i32 = 1\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/Color/lib.sim", "pub const Red: i32 = 1\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a/Color"] || paths["a"] {
+			t.Fatalf("loaded packages = %+v, want only needed a/Color", paths)
+		}
+	})
+
+	t.Run("semantic-invalid longer candidate is not loaded", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/Color/lib.sim", "pub fn broken() -> i32 { return true }\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a"] || paths["a/Color"] {
+			t.Fatalf("loaded packages = %+v, want a without semantic-invalid a/Color", paths)
+		}
+	})
+
+	t.Run("malformed longer candidate is not loaded", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "fn main() { let c = a::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "a/Color/lib.sim", "fn broken(\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["a"] || paths["a/Color"] {
+			t.Fatalf("loaded packages = %+v, want a without malformed a/Color", paths)
+		}
+	})
+
+	t.Run("alias path does not load unrelated directories", func(t *testing.T) {
+		opts := loadTestOptions(t)
+		writeLoadFile(t, opts.ProjectRoot, "main.sim", "use lib as l\nfn main() { let c: l::Color = l::Color::Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "lib/lib.sim", "pub type Color enum { Red }\n")
+		writeLoadFile(t, opts.ProjectRoot, "l/lib.sim", "fn broken(\n")
+		writeLoadFile(t, opts.ProjectRoot, "l/Color/lib.sim", "fn broken(\n")
+		writeLoadFile(t, opts.ProjectRoot, "l/Color/other.sim", "pub const MARKER: i32 = 1\n")
+		reporter := report.NewReporter()
+		inputs := ParseProjectWithOptions(opts, reporter)
+		if diags := reporter.Diagnostics(); len(diags) != 0 {
+			t.Fatalf("unexpected diagnostics: %+v", diags)
+		}
+		paths := make(map[string]bool)
+		for _, input := range inputs {
+			paths[input.Path] = true
+		}
+		if !paths["lib"] || paths["l"] || paths["l/Color"] {
+			t.Fatalf("loaded packages = %+v, want lib without alias-named unrelated directories", paths)
+		}
+	})
+}
+
+func TestParseProjectRepeatedAmbiguousReferencesUseCachedProbe(t *testing.T) {
+	opts := loadTestOptions(t)
+	var b strings.Builder
+	b.WriteString("fn main() {\n")
+	for i := 0; i < 800; i++ {
+		b.WriteString("    let v: i32 = a::Color::Red\n")
+	}
+	b.WriteString("}\n")
+	writeLoadFile(t, opts.ProjectRoot, "main.sim", b.String())
+	writeLoadFile(t, opts.ProjectRoot, "a/lib.sim", "pub type Color enum { Red }\n")
+	writeLoadFile(t, opts.ProjectRoot, "a/Color/lib.sim", "pub const MARKER: i32 = 1\n")
+	start := time.Now()
+	reporter := report.NewReporter()
+	inputs := ParseProjectWithOptions(opts, reporter)
+	elapsed := time.Since(start)
+	if diags := reporter.Diagnostics(); len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("loading 800 repeated ambiguous references took %s, want <2s", elapsed)
+	}
+	paths := make(map[string]bool)
+	for _, input := range inputs {
+		paths[input.Path] = true
+	}
+	if !paths["a"] || paths["a/Color"] {
+		t.Fatalf("loaded packages = %+v, want a without unused a/Color", paths)
+	}
 }

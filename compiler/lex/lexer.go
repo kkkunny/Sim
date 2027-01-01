@@ -50,18 +50,13 @@ func (l *Lexer) Scan() token.Token {
 	for {
 		tok := l.nextRawToken()
 		if tok.Kind == token.Newline && l.lastKind == token.Question {
-			var skipped []token.Token
 			next := l.nextRawToken()
-			for next.Kind == token.Newline {
-				skipped = append(skipped, next)
-				next = l.nextRawToken()
-			}
-			if isQuestionContinuation(next.Kind) {
+			if next.Kind != token.Newline && isQuestionContinuation(next.Kind) {
+				// `?` 只续行紧跟其后的一个换行；空行保留为语句分隔符。
 				l.buffered = append([]token.Token{next}, l.buffered...)
 				continue
 			}
-			rest := append(skipped, next)
-			l.buffered = append(rest, l.buffered...)
+			l.buffered = append([]token.Token{next}, l.buffered...)
 			l.lastKind = 0
 			return tok
 		}

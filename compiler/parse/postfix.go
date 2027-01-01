@@ -375,6 +375,41 @@ func (p *Parser) parseCall(callee ast.Expr, typeArgs []ast.TypeExpr) ast.Expr {
 }
 
 func (p *Parser) parseGroup() ast.Expr {
+	if p.typeArgDepth > 0 {
+		key := groupMemoKey{
+			cursor:      p.cursor,
+			parenDepth:  p.parenDepth,
+			noStructLit: p.noStructLit,
+		}
+		if res, ok := p.groupFailMemo[key]; ok {
+			p.restoreStatePreservingReporter(res.state)
+			p.copyDiagnostics(res.diags)
+			p.failed = true
+			return nil
+		}
+		caller := p.reporter
+		local := report.NewReporter()
+		p.reporter = local
+		expr := p.parseGroupUncached()
+		p.reporter = caller
+		diags := local.Diagnostics()
+		p.copyDiagnostics(diags)
+		if expr == nil || p.failed {
+			if p.groupFailMemo == nil {
+				p.groupFailMemo = make(map[groupMemoKey]groupFailResult)
+			}
+			state := p.saveState()
+			state.reporter = nil
+			p.groupFailMemo[key] = groupFailResult{state: state, diags: append([]report.Diagnostic(nil), diags...)}
+			p.failed = true
+			return nil
+		}
+		return expr
+	}
+	return p.parseGroupUncached()
+}
+
+func (p *Parser) parseGroupUncached() ast.Expr {
 	lparen := p.current
 	restoreParen := p.enterParen()
 	defer restoreParen()

@@ -133,7 +133,7 @@ func (p *Parser) parseTypeParams() []*ast.TypeParam {
 		if p.current.Kind == token.Comma {
 			p.advance()
 			p.skipNewlines()
-			if p.current.Kind == token.Gt || p.current.Kind == token.Shr {
+			if isTypeArgCloserToken(p.current.Kind) {
 				break
 			}
 			continue

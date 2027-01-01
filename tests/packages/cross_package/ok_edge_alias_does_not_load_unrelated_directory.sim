@@ -1,0 +1,4 @@
+// 测试内容：边界：use 别名路径只加载别名目标包，不误加载同名目录包
+// 期望：编译并运行成功
+//@ project testdata/alias_unrelated_dir
+//@ run

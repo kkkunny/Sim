@@ -1,0 +1,8 @@
+// 测试内容：`>>` 运算符后出现空行时不再续行，缺失右操作数触发语法错误
+// 期望：编译错误 unexpected-token，位置覆盖空行换行
+//@ error unexpected-token
+fn main() {
+    let shifted: i32 = 8 >>
+⟦
+⟧    2
+}

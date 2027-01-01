@@ -28,6 +28,7 @@ type typeArgMemoKey struct {
 	noStructLit bool
 	bound       bool
 	prefer      bool
+	listDepth   int
 }
 
 type typeArgMemoResult struct {
@@ -55,6 +56,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 		noStructLit: p.noStructLit,
 		bound:       bound,
 		prefer:      preferConservative,
+		listDepth:   p.typeArgLists,
 	}
 	if p.typeArgMemo != nil {
 		if res, ok := p.typeArgMemo[key]; ok {
@@ -85,7 +87,9 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 		return nil
 	}
 	p.typeArgDepth++
+	p.typeArgLists++
 	defer func() {
+		p.typeArgLists--
 		p.typeArgDepth--
 		if p.typeArgDepth == 0 {
 			p.typeArgBudget = nil
@@ -291,6 +295,7 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 		noStructLit: p.noStructLit,
 		bound:       p.typeArgBoundContext,
 		prefer:      s.prefer,
+		listDepth:   p.typeArgLists,
 	}
 	if res, ok := s.failed[key]; ok {
 		return res
@@ -349,7 +354,7 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 		case token.Comma:
 			p.advance()
 			p.skipNewlines()
-			if p.current.Kind == token.Gt || p.current.Kind == token.Shr {
+			if isTypeArgCloserToken(p.current.Kind) {
 				if res, ok := s.finish(args, cand.arg, cand, diags); ok {
 					return res
 				}
@@ -374,7 +379,7 @@ func (s *typeArgListSearch) search(args []ast.TypeExpr, pathDiags []report.Diagn
 			}
 			recordFail(res)
 			continue
-		case token.Gt, token.Shr:
+		case token.Gt, token.Shr, token.Ge, token.ShrAssign:
 			if res, ok := s.finish(args, cand.arg, cand, diags); ok {
 				return res
 			}
@@ -412,6 +417,9 @@ func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand t
 	if !p.typeArgContinuationPlausible() {
 		return typeArgSearchResult{}, false
 	}
+	if p.remainingGtCount() < p.typeArgLists-1 {
+		return typeArgSearchResult{}, false
+	}
 	return typeArgSearchResult{
 		args:      appendTypeArgArg(args, arg),
 		ok:        true,
@@ -424,6 +432,15 @@ func (p *Parser) recordTypeArgSuppressedChain(tok token.Token) {
 	if !p.hasTypeArgSuppressed {
 		p.typeArgSuppressed = tok
 		p.hasTypeArgSuppressed = true
+	}
+}
+
+func isTypeArgCloserToken(kind token.Kind) bool {
+	switch kind {
+	case token.Gt, token.Shr, token.Ge, token.ShrAssign:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -468,9 +485,18 @@ func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
 		token.If, token.For, token.Match, token.Fn, token.LBrace, token.Self:
 		return parsedTypeArg{expr: p.parseTypeArgExpr(inParen), final: true}
 	case token.BitAnd, token.AndAnd, token.LBracket:
-		return p.parseTypeOrExprFallbackArg(inParen)
+		node := p.parseTypeOrExprFallbackArg(inParen)
+		if p.failed {
+			return parsedTypeArg{}
+		}
+		return p.resolveParsedTypeArg(node, inParen)
 	case token.Type:
-		return parsedTypeArg{typ: p.parseType(), final: true}
+		tok := p.current
+		p.advance()
+		return p.resolveParsedTypeArg(parsedTypeArg{
+			typ:  &ast.TypeName{Name: tok},
+			expr: &ast.IdentExpr{Name: tok},
+		}, inParen)
 	case token.LParen:
 		node := p.parseParenTypeArg()
 		if p.failed {
@@ -489,6 +515,18 @@ func (p *Parser) parseTypeArgNode(inParen bool) parsedTypeArg {
 }
 
 func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
+	if p.typeArgDepth >= maxTypeArgDepth {
+		p.reporter.Error(p.current.Pos, report.InvalidTypeArguments,
+			"type argument nesting exceeds parser limit")
+		p.failed = true
+		return parsedTypeArg{}
+	}
+	if !p.consumeTypeArgAttempt(p.current.Pos) {
+		return parsedTypeArg{}
+	}
+	p.typeArgDepth++
+	defer func() { p.typeArgDepth-- }()
+
 	outerReporter := p.reporter
 	start := p.saveState()
 
@@ -497,15 +535,8 @@ func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
 	p.failed = false
 	typ := p.parseType()
 	typeEnd := p.saveState()
+	typeOK := !p.failed && typ != nil && p.typeArgNodeTypeBoundary(inParen)
 	typeDiags := append([]report.Diagnostic(nil), typeReporter.Diagnostics()...)
-	if !p.failed && typ != nil && p.typeArgNodeTypeBoundary(inParen) {
-		p.reporter = outerReporter
-		for i := range typeDiags {
-			d := typeDiags[i]
-			outerReporter.Report(&d)
-		}
-		return parsedTypeArg{typ: typ, final: true}
-	}
 
 	p.restoreState(start)
 	p.reporter = report.NewReporter()
@@ -513,16 +544,41 @@ func (p *Parser) parseTypeOrExprFallbackArg(inParen bool) parsedTypeArg {
 	p.failed = false
 	expr := p.parseTypeArgExpr(inParen)
 	exprEnd := p.saveState()
+	exprOK := !p.failed && expr != nil
 	exprDiags := append([]report.Diagnostic(nil), exprReporter.Diagnostics()...)
-	if !p.failed && expr != nil {
+
+	deliver := func(diags []report.Diagnostic) {
 		p.reporter = outerReporter
-		for i := range exprDiags {
-			d := exprDiags[i]
+		for i := range diags {
+			d := diags[i]
 			outerReporter.Report(&d)
 		}
+	}
+	if typeOK && exprOK {
+		if parserStatesEquivalent(typeEnd, exprEnd) {
+			p.restoreState(typeEnd)
+			deliver(typeDiags)
+			return parsedTypeArg{typ: typ, expr: expr}
+		}
+		if exprEnd.cursor > typeEnd.cursor {
+			p.restoreState(exprEnd)
+			deliver(exprDiags)
+			return parsedTypeArg{expr: expr, final: true}
+		}
+		p.restoreState(typeEnd)
+		deliver(typeDiags)
+		return parsedTypeArg{typ: typ, final: true}
+	}
+	if typeOK {
+		p.restoreState(typeEnd)
+		deliver(typeDiags)
+		return parsedTypeArg{typ: typ, final: true}
+	}
+	if exprOK {
+		p.restoreState(exprEnd)
+		deliver(exprDiags)
 		return parsedTypeArg{expr: expr, final: true}
 	}
-
 	if len(typeDiags) > 0 {
 		p.restoreState(typeEnd)
 		p.reporter = outerReporter
@@ -556,7 +612,7 @@ func (p *Parser) typeArgNodeTypeBoundary(inParen bool) bool {
 		return p.current.Kind == token.Comma || p.current.Kind == token.RParen
 	}
 	switch p.current.Kind {
-	case token.Comma, token.Gt, token.Shr, token.Newline, token.Eof, token.Assign:
+	case token.Comma, token.Gt, token.Shr, token.Ge, token.ShrAssign, token.Newline, token.Eof, token.Assign:
 		return true
 	default:
 		return false
@@ -614,7 +670,7 @@ func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTy
 	}
 	kind := p.current.Kind
 	if inParen {
-		if kind == token.Gt || kind == token.Shr || p.pathContinuesExpr(kind, true) {
+		if isTypeArgCloserToken(kind) || p.pathContinuesExpr(kind, true) {
 			expr := p.parseTypeArgExprFrom(node.expr, true)
 			if p.failed {
 				return parsedTypeArg{}
@@ -626,7 +682,7 @@ func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTy
 		}
 		return parsedTypeArg{expr: node.expr}
 	}
-	if kind == token.Gt || kind == token.Shr {
+	if isTypeArgCloserToken(kind) {
 		if p.typeArgStop {
 			if node.typ != nil {
 				return parsedTypeArg{typ: node.typ, final: true}
@@ -774,6 +830,55 @@ func (p *Parser) parsePathTypeArg(inParen bool) parsedTypeArg {
 }
 
 func (p *Parser) parseParenTypeArg() parsedTypeArg {
+	key := parenMemoKey{
+		cursor:      p.cursor,
+		parenDepth:  p.parenDepth,
+		noStructLit: p.noStructLit,
+	}
+	if res, ok := p.parenFailMemo[key]; ok {
+		p.restoreStatePreservingReporter(res.state)
+		p.copyDiagnostics(res.diags)
+		p.failed = true
+		return parsedTypeArg{}
+	}
+	caller := p.reporter
+	local := report.NewReporter()
+	p.reporter = local
+	okDepth := p.typeArgDepth < maxTypeArgDepth
+	if !okDepth {
+		local.Error(p.current.Pos, report.InvalidTypeArguments,
+			"type argument nesting exceeds parser limit")
+		p.failed = true
+	}
+	if okDepth && !p.consumeTypeArgAttempt(p.current.Pos) {
+		okDepth = false
+	}
+	var node parsedTypeArg
+	if okDepth {
+		p.typeArgDepth++
+		node = p.parseParenTypeArgImpl()
+		p.typeArgDepth--
+	}
+	p.reporter = caller
+	diags := local.Diagnostics()
+	p.copyDiagnostics(diags)
+	if !okDepth || p.failed || (node.typ == nil && node.expr == nil) {
+		if p.parenFailMemo == nil {
+			p.parenFailMemo = make(map[parenMemoKey]parenFailResult)
+		}
+		state := p.saveState()
+		state.reporter = nil
+		p.parenFailMemo[key] = parenFailResult{
+			state: state,
+			diags: append([]report.Diagnostic(nil), diags...),
+		}
+		p.failed = true
+		return parsedTypeArg{}
+	}
+	return node
+}
+
+func (p *Parser) parseParenTypeArgImpl() parsedTypeArg {
 	outerReporter := p.reporter
 	start := p.saveState()
 
@@ -979,11 +1084,35 @@ func (p *Parser) consumeTypeArgGt() bool {
 	case token.Gt:
 		p.advance()
 		return true
+	case token.Ge:
+		tok := p.current
+		p.current = token.Token{
+			Kind: token.Assign,
+			Text: "=",
+			Pos: reader.Position{
+				Source: tok.Pos.Source,
+				Begin:  tok.Pos.Begin + 1,
+				End:    tok.Pos.End,
+			},
+		}
+		return true
 	case token.Shr:
 		tok := p.current
 		p.current = token.Token{
 			Kind: token.Gt,
 			Text: ">",
+			Pos: reader.Position{
+				Source: tok.Pos.Source,
+				Begin:  tok.Pos.Begin + 1,
+				End:    tok.Pos.End,
+			},
+		}
+		return true
+	case token.ShrAssign:
+		tok := p.current
+		p.current = token.Token{
+			Kind: token.Ge,
+			Text: ">=",
 			Pos: reader.Position{
 				Source: tok.Pos.Source,
 				Begin:  tok.Pos.Begin + 1,

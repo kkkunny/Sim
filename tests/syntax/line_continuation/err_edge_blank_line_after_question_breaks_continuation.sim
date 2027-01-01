@@ -1,0 +1,8 @@
+// 测试内容：`?` 后出现空行时不再续行，下一行以 `.` 开头触发语法错误
+// 期望：编译错误 unexpected-token，位置覆盖 `.`
+//@ error unexpected-token
+fn main() {
+    let value = 1?
+
+    ⟦.⟧field
+}

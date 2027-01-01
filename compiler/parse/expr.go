@@ -73,6 +73,9 @@ func (p *Parser) parseAssignFrom(left ast.Expr) ast.Expr {
 	if !isAssignOp(p.current.Kind) {
 		return left
 	}
+	if p.current.Kind == token.ShrAssign && p.typeArgExpr > 0 && p.typeArgStop {
+		return left
+	}
 	op := p.current
 	p.advance()
 	right := p.parseExpr()
@@ -245,7 +248,7 @@ func (p *Parser) parseRelFrom(left ast.Expr) ast.Expr {
 	}
 	for p.current.Kind == token.Lt || p.current.Kind == token.Le ||
 		p.current.Kind == token.Gt || p.current.Kind == token.Ge {
-		if p.current.Kind == token.Gt && p.typeArgExpr > 0 &&
+		if (p.current.Kind == token.Gt || p.current.Kind == token.Ge) && p.typeArgExpr > 0 &&
 			(p.typeArgStop || !p.typeArgCloserFollowedByOperand()) {
 			break
 		}
@@ -256,8 +259,9 @@ func (p *Parser) parseRelFrom(left ast.Expr) ast.Expr {
 		op := p.current
 		p.advance()
 		if op.Kind == token.Gt {
-			// `>` 不在词法层统一吞掉换行（它也可能是泛型实参结束符），这里按运算符续行。
-			p.skipNewlines()
+			// `>` 不在词法层统一吞掉换行（它也可能是泛型实参结束符），这里按运算符续行；
+			// 仅忽略紧跟运算符的一个换行，空行仍作为语句分隔符保留。
+			p.skipImmediateNewline()
 		}
 		right := p.parseShift()
 		if p.failed {
@@ -289,8 +293,9 @@ func (p *Parser) parseShiftFrom(left ast.Expr) ast.Expr {
 		op := p.current
 		p.advance()
 		if op.Kind == token.Shr {
-			// `>>` 也可能是两层泛型实参结束符，按移位运算符使用时在此续行。
-			p.skipNewlines()
+			// `>>` 也可能是两层泛型实参结束符，按移位运算符使用时在此续行；
+			// 仅忽略紧跟运算符的一个换行，空行仍作为语句分隔符保留。
+			p.skipImmediateNewline()
 		}
 		right := p.parseAdd()
 		if p.failed {

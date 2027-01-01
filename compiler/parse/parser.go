@@ -3,6 +3,7 @@ package parse
 import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/lex"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 )
@@ -24,7 +25,34 @@ type Parser struct {
 	hasTypeArgSuppressed      bool
 	typeArgMemo               map[typeArgMemoKey]typeArgMemoResult
 	typeArgDepth              int
+	typeArgLists              int
 	typeArgBudget             *typeArgBudget
+	groupFailMemo             map[groupMemoKey]groupFailResult
+	parenFailMemo             map[parenMemoKey]parenFailResult
+	tokensComplete            bool
+	gtSuffix                  []int
+}
+
+type groupMemoKey struct {
+	cursor      int
+	parenDepth  int
+	noStructLit bool
+}
+
+type groupFailResult struct {
+	state parserState
+	diags []report.Diagnostic
+}
+
+type parenMemoKey struct {
+	cursor      int
+	parenDepth  int
+	noStructLit bool
+}
+
+type parenFailResult struct {
+	state parserState
+	diags []report.Diagnostic
 }
 
 // parserState 是可供类型实参消歧回退的解析器状态。
@@ -97,6 +125,104 @@ func (p *Parser) restoreState(state parserState) {
 	p.typeArgBoundContext = state.typeArgBoundContext
 	p.typeArgSuppressed = state.typeArgSuppressed
 	p.hasTypeArgSuppressed = state.hasTypeArgSuppressed
+}
+
+func (p *Parser) restoreStatePreservingReporter(state parserState) {
+	reporter := p.reporter
+	p.restoreState(state)
+	p.reporter = reporter
+}
+
+func parserStatesEquivalent(a, b parserState) bool {
+	return a.cursor == b.cursor &&
+		a.current.Kind == b.current.Kind &&
+		a.current.Pos.Source == b.current.Pos.Source &&
+		a.current.Pos.Begin == b.current.Pos.Begin &&
+		a.current.Pos.End == b.current.Pos.End &&
+		a.failed == b.failed &&
+		a.parenDepth == b.parenDepth &&
+		a.noStructLit == b.noStructLit &&
+		a.typeArgExpr == b.typeArgExpr &&
+		a.typeArgStop == b.typeArgStop &&
+		a.typeArgPreferConservative == b.typeArgPreferConservative &&
+		a.typeArgBoundContext == b.typeArgBoundContext
+}
+
+func (p *Parser) copyDiagnostics(diags []report.Diagnostic) {
+	for i := range diags {
+		d := diags[i]
+		p.reporter.Report(&d)
+	}
+}
+
+func closerRuneCount(tok token.Token) int {
+	switch tok.Kind {
+	case token.Gt, token.Ge:
+		return 1
+	case token.Shr, token.ShrAssign:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func (p *Parser) finishTokenScan() {
+	if p.tokensComplete {
+		return
+	}
+	for {
+		last := p.tokens[len(p.tokens)-1]
+		if last.Kind == token.Eof {
+			break
+		}
+		p.tokens = append(p.tokens, p.lexer.Scan())
+	}
+	p.tokensComplete = true
+	p.gtSuffix = make([]int, len(p.tokens)+1)
+	var nextKind token.Kind
+	haveNext := false
+	for i := len(p.tokens) - 1; i >= 0; i-- {
+		tok := p.tokens[i]
+		if tok.Kind == token.Newline {
+			p.gtSuffix[i] = 0
+			if haveNext && startsDeclaration(nextKind) {
+				continue
+			}
+		}
+		p.gtSuffix[i] = p.gtSuffix[i+1] + closerRuneCount(tok)
+		if tok.Kind != token.Newline {
+			nextKind = tok.Kind
+			haveNext = true
+		}
+	}
+}
+
+// remainingGtCount 报告从当前逻辑 token（包含可能的合成闭合符切片）开始
+// 之后仍可用的 `>` 字符数量，用于校验嵌套泛型实参是否能逐层闭合。
+func (p *Parser) remainingGtCount() int {
+	if p.cursor < 0 {
+		return 0
+	}
+	p.finishTokenScan()
+	count := closerRuneCount(p.current)
+	if next := p.cursor + 1; next < len(p.tokens) {
+		count += p.gtSuffix[next]
+	}
+	return count
+}
+
+func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
+	if p.typeArgBudget == nil {
+		return true
+	}
+	p.typeArgBudget.attempts++
+	if p.typeArgBudget.attempts > maxTypeArgAttempts {
+		p.reporter.Error(pos, report.InvalidTypeArguments,
+			"type argument disambiguation exceeds parser attempt limit")
+		p.failed = true
+		return false
+	}
+	return true
 }
 
 func (p *Parser) advance() {
@@ -455,6 +581,13 @@ func (p *Parser) skipSeparators() {
 
 func (p *Parser) skipNewlines() {
 	for p.current.Kind == token.Newline {
+		p.advance()
+	}
+}
+
+// skipImmediateNewline 只忽略紧跟在运算符后的一个换行；空行保留为语句分隔符。
+func (p *Parser) skipImmediateNewline() {
+	if p.current.Kind == token.Newline {
 		p.advance()
 	}
 }

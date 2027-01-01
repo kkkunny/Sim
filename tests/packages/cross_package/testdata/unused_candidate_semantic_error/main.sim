@@ -1,0 +1,11 @@
+fn main() {
+    let c = a::Color::Red
+    let v: i32 = match c {
+        a::Color::Red => 1,
+    }
+    if v != 1 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}
