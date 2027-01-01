@@ -1,0 +1,4 @@
+pub trait Has<T> where Self::Item: Copy {
+    type Item;
+    fn go(self: &Self) -> i32;
+}

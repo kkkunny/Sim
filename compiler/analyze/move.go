@@ -338,6 +338,9 @@ func (a *Analyzer) isCopyForOwnershipWithAssumptions(t types.Type, trait *hir.Tr
 	if a.assumptionsImplyTraitKey(assumptions, t, copyKey) {
 		return true
 	}
+	if a.isCopyUnderAssumptions(t, assumptions) {
+		return true
+	}
 	if a.traitParamBoundCopy(trait, t) {
 		return true
 	}

@@ -1,0 +1,29 @@
+// 测试内容：验证期假设满足的泛型 Copy impl 不得把 Copy 标记泄漏给真实上下文的实例
+// 期望：编译错误 use-after-move，位置覆盖真实上下文中再次使用的变量
+//@ error use-after-move
+trait Show {
+    fn show(self: &Self) -> i32
+}
+type Foo struct {
+    pub s: str,
+}
+type Box<T> struct {
+    pub v: i32,
+}
+impl<T: Show> Copy for Box::<T> {}
+trait W where Foo: Show {
+    fn run(self: &Self) -> i32 {
+        let a: Box::<Foo> = Box { v: 1 }
+        let b: Box::<Foo> = a
+        let c: Box::<Foo> = a
+        return b.v + c.v
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let a: Box::<Foo> = Box { v: 2 }
+    let b: Box::<Foo> = a
+    let c: Box::<Foo> = ⟦a⟧
+    let _ = b.v + c.v
+    {}
+}

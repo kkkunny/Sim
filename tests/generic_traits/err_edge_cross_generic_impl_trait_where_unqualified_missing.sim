@@ -1,0 +1,4 @@
+// 测试内容：跨包泛型 impl 校验 trait 声明的未限定 trait 约束时必须在 trait 包作用域解析
+// 期望：编译错误 missing-trait-impl，位置覆盖 impl 目标类型
+//@ project testdata/cross_trait_where_unqualified
+//@ error missing-trait-impl

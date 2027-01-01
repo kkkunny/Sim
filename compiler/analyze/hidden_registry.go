@@ -14,16 +14,18 @@ type validationRegistry struct {
 	owner            map[*hir.Function]*Analyzer
 	realHidden       map[*hir.Function]bool
 	analyzers        []*Analyzer
+	analyzerIndex    map[*Analyzer]int
 	dirty            map[*Analyzer]bool
 	promotionVersion uint64
 }
 
 func newValidationRegistry() *validationRegistry {
 	return &validationRegistry{
-		active:     make(map[*hir.Function]bool),
-		owner:      make(map[*hir.Function]*Analyzer),
-		realHidden: make(map[*hir.Function]bool),
-		dirty:      make(map[*Analyzer]bool),
+		active:        make(map[*hir.Function]bool),
+		owner:         make(map[*hir.Function]*Analyzer),
+		realHidden:    make(map[*hir.Function]bool),
+		analyzerIndex: make(map[*Analyzer]int),
+		dirty:         make(map[*Analyzer]bool),
 	}
 }
 
@@ -36,6 +38,10 @@ func (r *validationRegistry) registerAnalyzer(a *Analyzer) {
 			return
 		}
 	}
+	if r.analyzerIndex == nil {
+		r.analyzerIndex = make(map[*Analyzer]int)
+	}
+	r.analyzerIndex[a] = len(r.analyzers)
 	r.analyzers = append(r.analyzers, a)
 }
 
@@ -138,9 +144,18 @@ func (r *validationRegistry) takeDirty() []*Analyzer {
 		out = append(out, a)
 	}
 	clear(r.dirty)
+	indexOf := func(a *Analyzer) int {
+		if idx, ok := r.analyzerIndex[a]; ok {
+			return idx
+		}
+		return len(r.analyzers) + 1
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].packagePath != out[j].packagePath {
 			return out[i].packagePath < out[j].packagePath
+		}
+		if gi, gj := indexOf(out[i]), indexOf(out[j]); gi != gj {
+			return gi < gj
 		}
 		return false
 	})
@@ -293,6 +308,32 @@ func (a *Analyzer) markValidationImpl(impl *hir.TraitImpl) {
 	a.genericImplStore.validationImpls[impl] = true
 }
 
+// markValidationGenericMethod 记录在验证上下文由实例化泛型 impl 生成的泛型方法模板，
+// 供查找/实例化时重新校验所属 impl 约束并在收尾元数据过滤时剥离。
+func (a *Analyzer) markValidationGenericMethod(gm *genericMethod) {
+	if a == nil || gm == nil || !a.inValidationOnlyContext() || a.genericImplStore == nil {
+		return
+	}
+	if a.genericImplStore.validationGenericMethods == nil {
+		a.genericImplStore.validationGenericMethods = make(map[*genericMethod]bool)
+	}
+	a.genericImplStore.validationGenericMethods[gm] = true
+}
+
+func (a *Analyzer) isValidationOnlyGenericMethod(gm *genericMethod) bool {
+	if a == nil || gm == nil || a.genericImplStore == nil || a.genericImplStore.validationGenericMethods == nil {
+		return false
+	}
+	return a.genericImplStore.validationGenericMethods[gm]
+}
+
+func (a *Analyzer) clearValidationGenericMethodMarker(gm *genericMethod) {
+	if a == nil || gm == nil || a.genericImplStore == nil || a.genericImplStore.validationGenericMethods == nil {
+		return
+	}
+	delete(a.genericImplStore.validationGenericMethods, gm)
+}
+
 func (a *Analyzer) isValidationOnlyMethod(method *hir.Method) bool {
 	if a == nil || method == nil || a.genericImplStore == nil || a.genericImplStore.validationMethods == nil {
 		return false
@@ -354,8 +395,31 @@ func (a *Analyzer) filterValidationMetadata() {
 		return
 	}
 	store := a.genericImplStore
-	if len(store.validationMethods) == 0 && len(store.validationImpls) == 0 {
+	pruneSyntheticAssumptionKeys(a)
+	if len(store.validationMethods) == 0 && len(store.validationImpls) == 0 && len(store.validationGenericMethods) == 0 {
 		return
+	}
+	if len(store.validationGenericMethods) > 0 {
+		if a.genericMethodStore != nil {
+			filtered := a.genericMethodStore.methods[:0]
+			for _, gm := range a.genericMethodStore.methods {
+				if gm == nil || a.isValidationOnlyGenericMethod(gm) {
+					continue
+				}
+				filtered = append(filtered, gm)
+			}
+			a.genericMethodStore.methods = filtered
+		}
+		for gm := range store.validationGenericMethods {
+			if gm == nil {
+				continue
+			}
+			delete(a.genericMethodAssumptionKeys, gm)
+			if gm.owner != nil && gm.owner != a && gm.owner.genericMethodAssumptionKeys != nil {
+				delete(gm.owner.genericMethodAssumptionKeys, gm)
+			}
+		}
+		clear(store.validationGenericMethods)
 	}
 	filterMethods := func(methods []*hir.Method) []*hir.Method {
 		if len(methods) == 0 {
@@ -761,9 +825,10 @@ func (a *Analyzer) syncHiddenFunctions() bool {
 // syncValidationHiddenFunctions 以脏分析器工作队列同步所有包的隐藏函数视图。
 // 跨包提升会把新隐藏函数追加到其他分析器，因而被标记为脏并重新同步，直到
 // 工作队列为空；promotion 严格缩小 active/增加 realHidden 集合，保证有限步收敛。
-func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistry) {
+// 若异常输入导致超过确定性上界，返回 false 并清空工作队列而不是 panic。
+func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistry) bool {
 	if reg == nil {
-		return
+		return true
 	}
 	total := 0
 	for _, a := range analyzers {
@@ -781,7 +846,7 @@ func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistr
 	for {
 		dirty := reg.takeDirty()
 		if len(dirty) == 0 {
-			return
+			return true
 		}
 		for _, a := range dirty {
 			if a == nil {
@@ -789,7 +854,8 @@ func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistr
 			}
 			processed++
 			if processed > limit {
-				panic("analyze: validation hidden-function sync did not converge")
+				clear(reg.dirty)
+				return false
 			}
 			a.syncHiddenFunctions()
 		}

@@ -1,0 +1,11 @@
+use lib as .
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> lib::W::<T> for ⟦Box⟧::<T> {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+
+fn main() {}

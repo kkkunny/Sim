@@ -1,0 +1,16 @@
+// 测试内容：具体 trait impl 自身声明的 where 约束不满足时必须拒绝注册并报告缺失实现
+// 期望：编译错误 missing-trait-impl，位置覆盖 impl 目标类型
+//@ error missing-trait-impl
+trait W {
+    fn run(self: &Self) -> i32;
+}
+
+type NoCopy struct {
+    pub s: str,
+}
+
+impl W for ⟦NoCopy⟧ where NoCopy: Copy {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+
+fn main() {}

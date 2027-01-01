@@ -1,0 +1,16 @@
+pub trait Local {
+    fn local(self: &Self) -> i32;
+}
+
+pub trait W<T> where Self: Copy {
+    fn run(self: &Self) -> i32;
+}
+
+pub trait Has<T> where Self::Item: Copy {
+    type Item;
+    fn go(self: &Self) -> i32;
+}
+
+pub trait U<T> where T: Local {
+    fn keep(self: &Self) -> i32;
+}

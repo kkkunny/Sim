@@ -202,10 +202,21 @@ func (a *Analyzer) probeTraitForGenericTemplate(tmpl *genericTrait, args []types
 // resolveTraitRefLightweight 解析 trait 引用但不实例化泛型 trait 本身（仅构造
 // 带规范键与实参的 trait 视图），供关联类型约束静态证明使用。
 func (a *Analyzer) resolveTraitRefLightweight(owner *Analyzer, ref *ast.TraitRef, subst map[string]types.Type) *hir.Trait {
+	return a.resolveTraitRefLightweightMode(owner, ref, subst, true)
+}
+
+// resolveTraitRefLightweightMode 解析 trait 引用而不实例化泛型 trait 本体；
+// quiet=false 时把解析失败诊断保留在 owner 的报告器上而不是静默吞掉。
+func (a *Analyzer) resolveTraitRefLightweightMode(owner *Analyzer, ref *ast.TraitRef, subst map[string]types.Type, quiet bool) *hir.Trait {
 	if owner == nil || ref == nil {
 		return nil
 	}
-	restore := owner.swapTypeSubstAndReporter(subst)
+	var restore func()
+	if quiet {
+		restore = owner.swapTypeSubstAndReporter(subst)
+	} else {
+		restore = owner.swapTypeSubst(subst)
+	}
 	defer restore()
 	tmpl, matched := owner.resolveGenericTraitTemplate(ref, false)
 	if !matched {

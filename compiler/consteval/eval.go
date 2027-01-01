@@ -151,20 +151,42 @@ func (ev *Evaluator) popScope() {
 	ev.scopes = ev.scopes[:len(ev.scopes)-1]
 }
 
-func (ev *Evaluator) lookupLocal(local *hir.Local, pos reader.Position) (hir.ConstValue, bool, error) {
+func (ev *Evaluator) lookupLocalRaw(local *hir.Local) (hir.ConstValue, bool) {
 	if local == nil {
-		return hir.ConstValue{}, false, nil
+		return hir.ConstValue{}, false
 	}
 	for i := len(ev.scopes) - 1; i >= 0; i-- {
 		if v, ok := ev.scopes[i][local]; ok {
-			cloned, err := ev.cloneConstValue(pos, v)
-			if err != nil {
-				return hir.ConstValue{}, false, err
-			}
-			return cloned, true, nil
+			return v, true
 		}
 	}
-	return hir.ConstValue{}, false, nil
+	return hir.ConstValue{}, false
+}
+
+func (ev *Evaluator) lookupLocal(local *hir.Local, pos reader.Position) (hir.ConstValue, bool, error) {
+	v, ok := ev.lookupLocalRaw(local)
+	if !ok {
+		return hir.ConstValue{}, false, nil
+	}
+	cloned, err := ev.cloneConstValue(pos, v)
+	if err != nil {
+		return hir.ConstValue{}, false, err
+	}
+	return cloned, true, nil
+}
+
+// setLocalRaw 直接把调用方移交所有权的值写入已存在的局部变量，不再复制。
+func (ev *Evaluator) setLocalRaw(local *hir.Local, value hir.ConstValue) bool {
+	if local == nil {
+		return false
+	}
+	for i := len(ev.scopes) - 1; i >= 0; i-- {
+		if _, ok := ev.scopes[i][local]; ok {
+			ev.scopes[i][local] = value
+			return true
+		}
+	}
+	return false
 }
 
 func (ev *Evaluator) bindLocal(local *hir.Local, value hir.ConstValue, pos reader.Position) error {
@@ -773,10 +795,7 @@ func constPlaceValueContainer(value *hir.ConstValue, step constPlaceStep, pos re
 }
 
 func (ev *Evaluator) readConstPlace(local *hir.Local, steps []constPlaceStep, pos reader.Position) (hir.ConstValue, error) {
-	value, ok, err := ev.lookupLocal(local, pos)
-	if err != nil {
-		return hir.ConstValue{}, err
-	}
+	value, ok := ev.lookupLocalRaw(local)
 	if !ok {
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
 	}
@@ -785,27 +804,28 @@ func (ev *Evaluator) readConstPlace(local *hir.Local, steps []constPlaceStep, po
 		if err != nil {
 			return hir.ConstValue{}, err
 		}
-		value, err = ev.cloneConstValue(pos, (*elems)[step.index])
-		if err != nil {
-			return hir.ConstValue{}, err
-		}
+		value = (*elems)[step.index]
 	}
-	return value, nil
+	// 读取边界只复制最终结果一次，避免根值与子值被重复计费/复制。
+	return ev.cloneConstValue(pos, value)
 }
 
 func (ev *Evaluator) writeConstPlace(local *hir.Local, steps []constPlaceStep, value hir.ConstValue, pos reader.Position) error {
-	root, ok, err := ev.lookupLocal(local, pos)
-	if err != nil {
-		return err
+	if len(steps) == 0 {
+		if !ev.setLocalRaw(local, value) {
+			return ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
+		}
+		return nil
 	}
+	root, ok := ev.lookupLocalRaw(local)
 	if !ok {
 		return ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
 	}
-	if len(steps) == 0 {
-		_, err := ev.setLocal(local, value, pos)
+	clonedRoot, err := ev.cloneConstValue(pos, root)
+	if err != nil {
 		return err
 	}
-	cur := &root
+	cur := &clonedRoot
 	for _, step := range steps {
 		elems, err := constPlaceValueContainer(cur, step, pos)
 		if err != nil {
@@ -813,13 +833,11 @@ func (ev *Evaluator) writeConstPlace(local *hir.Local, steps []constPlaceStep, v
 		}
 		cur = &(*elems)[step.index]
 	}
-	cloned, err := ev.cloneConstValue(pos, value)
-	if err != nil {
-		return err
+	*cur = value
+	if !ev.setLocalRaw(local, clonedRoot) {
+		return ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
 	}
-	*cur = cloned
-	_, err = ev.setLocal(local, root, pos)
-	return err
+	return nil
 }
 
 func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {

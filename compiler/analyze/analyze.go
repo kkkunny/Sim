@@ -79,6 +79,7 @@ type analyzerState struct {
 	genericFnInstances          map[*genericFn]map[string]*hir.Function
 	genericFnAssumptionKeys     map[*genericFn]map[string]string
 	genericTypeInstances        map[*genericType]map[string]types.Type
+	genericTypeAssumptionKeys   map[*genericType]map[string]string
 	genericTypeStates           map[*genericType]string
 	genericTraitInstances       map[*genericTrait]map[string]*hir.Trait
 	genericTraitAssumptionKeys  map[*genericTrait]map[string]string
@@ -98,6 +99,8 @@ type analyzerState struct {
 	constParamChecked           map[*ast.TypeParam]bool
 	compileTimeDepth            int
 	intrinsicFns                map[string]*hir.Function
+	concreteImplWhere           map[*hir.TraitImpl][]hir.TraitConstraint
+	markerImplDepth             int
 	inGenericCopyValidation     bool
 }
 
@@ -132,6 +135,7 @@ func newAnalyzerState() analyzerState {
 		genericFnInstances:          make(map[*genericFn]map[string]*hir.Function),
 		genericFnAssumptionKeys:     make(map[*genericFn]map[string]string),
 		genericTypeInstances:        make(map[*genericType]map[string]types.Type),
+		genericTypeAssumptionKeys:   make(map[*genericType]map[string]string),
 		genericTypeStates:           make(map[*genericType]string),
 		genericTraitInstances:       make(map[*genericTrait]map[string]*hir.Trait),
 		genericTraitAssumptionKeys:  make(map[*genericTrait]map[string]string),
@@ -148,6 +152,7 @@ func newAnalyzerState() analyzerState {
 		constParamTypes:             make(map[*ast.TypeParam]types.Type),
 		constParamChecked:           make(map[*ast.TypeParam]bool),
 		intrinsicFns:                make(map[string]*hir.Function),
+		concreteImplWhere:           make(map[*hir.TraitImpl][]hir.TraitConstraint),
 	}
 }
 

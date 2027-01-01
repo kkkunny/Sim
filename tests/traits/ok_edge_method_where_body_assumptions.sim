@@ -1,0 +1,40 @@
+// 测试内容：trait 方法级 where 约束在默认/显式 impl 方法体与原方法 where 保护下均作为假设生效
+// 期望：编译并运行成功
+//@ run
+fn copy_me<U: Copy>(u: U) -> U {
+    let a = u
+    let b = u
+    let _ = b
+    return a
+}
+
+trait Keep {
+    type Item;
+    fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy {
+        let a = x
+        let b = x
+        let _ = b
+        return a
+    }
+    fn keep2(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy;
+    fn guarded(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy {
+        return self.keep2(x)
+    }
+}
+
+type S struct {}
+
+impl Keep for S {
+    type Item = str
+    fn keep(self: &Self, x: str) -> str {
+        let a = x
+        let b = x
+        let _ = b
+        return copy_me(a)
+    }
+    fn keep2(self: &Self, x: str) -> str {
+        return copy_me(x)
+    }
+}
+
+fn main() {}

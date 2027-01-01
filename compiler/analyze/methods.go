@@ -439,9 +439,12 @@ func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Toke
 		return nil, nil
 	}
 	// trait 默认方法体内，Self 是抽象的，调用当前 trait 及其父 trait 的关联函数槽位。
-	candidates := a.collectTraitSlotMethodCandidates(a.traitSlotTraitsForType(types.SelfType), name.Text, false)
+	candidates := a.collectTraitSlotMethodCandidatesWithDominance(a.traitSlotTraitsForType(types.SelfType), name.Text, false, true)
 	if len(candidates) == 1 {
 		c := candidates[0]
+		if !a.checkMethodWhereAtCall(&hir.Method{Fn: c.method.Fn, Name: c.method.Fn.Name, SelfType: types.SelfType, Trait: c.trait.Key()}, expr.Position()) {
+			return nil, nil
+		}
 		return a.analyzeCallTarget(expr, c.method.Fn, c.trait.Name+"::"+name.Text)
 	}
 	if len(candidates) > 1 {
@@ -496,6 +499,9 @@ func (a *Analyzer) analyzeTraitAssociatedCall(expr *ast.CallExpr, trait *hir.Tra
 			pathPosition(path), report.UnknownAssociatedFunction,
 			"trait `%s` has no concrete implementation of `%s` for `%s`", trait.Name, name.Text, selfType,
 		))
+		return nil, nil
+	}
+	if !a.checkMethodWhereAtCall(&hir.Method{Fn: method.Fn, Name: name.Text, SelfType: selfType, Trait: trait.Key()}, expr.Position()) {
 		return nil, nil
 	}
 	return a.analyzeCallTarget(expr, method.Fn, trait.Name+"::"+name.Text)
@@ -571,7 +577,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 	}
 	// trait 默认方法或验证辅助实例在 trait 上下文中按当前 trait 及其父 trait / 假设槽位解析。
 	if a.currentImpl == nil && (a.implSelf == nil || types.Equal(a.implSelf, types.SelfType)) && types.Equal(base, types.SelfType) {
-		candidates := a.collectTraitSlotMethodCandidates(a.traitSlotTraitsForType(base), field.Field.Text, true)
+		candidates := a.collectTraitSlotMethodCandidatesWithDominance(a.traitSlotTraitsForType(base), field.Field.Text, true, true)
 		if len(candidates) == 1 {
 			c := candidates[0]
 			return a.buildTraitSlotCall(expr, field, recv, recvType, c.trait, c.method)
@@ -710,7 +716,7 @@ func (a *Analyzer) projectionBoundTraits(p *types.Projection) []*hir.Trait {
 }
 
 func (a *Analyzer) analyzeProjectionBoundMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, proj *types.Projection) (hir.Expr, types.Type, bool) {
-	candidates := a.collectTraitSlotMethodCandidates(a.projectionBoundTraits(proj), field.Field.Text, true)
+	candidates := a.collectTraitSlotMethodCandidatesWithDominance(a.projectionBoundTraits(proj), field.Field.Text, true, false)
 	if len(candidates) == 1 {
 		c := candidates[0]
 		result, typ := a.buildTraitSlotCall(expr, field, recv, recvType, c.trait, c.method)
@@ -771,7 +777,77 @@ func (a *Analyzer) collectMethodCandidates(base types.Type, name string) ([]*hir
 			genericCandidates = append(genericCandidates, gm)
 		}
 	}
+	candidates = a.filterDominatedMethods(candidates, base)
+	genericCandidates = a.filterDominatedGenericMethods(genericCandidates, base)
 	return candidates, genericCandidates
+}
+
+func (a *Analyzer) methodTraitDominates(winnerKey, loserKey hir.TraitKey, base types.Type) bool {
+	if winnerKey == loserKey || winnerKey.IsZero() || loserKey.IsZero() {
+		return false
+	}
+	winner := a.traitByKey(winnerKey)
+	loser := a.traitByKey(loserKey)
+	if winner == nil || loser == nil {
+		return false
+	}
+	if a.traitHasSupertrait(winner, loser) {
+		return true
+	}
+	if a.currentTrait != nil && winnerKey == a.currentTrait.Key() {
+		resolvingSelf := types.Equal(base, types.SelfType) ||
+			(a.currentImpl != nil && a.implSelf != nil && types.Equal(base, a.implSelf))
+		if resolvingSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) filterDominatedMethods(candidates []*hir.Method, base types.Type) []*hir.Method {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	out := make([]*hir.Method, 0, len(candidates))
+	for i, cand := range candidates {
+		dominated := false
+		for j, other := range candidates {
+			if i == j {
+				continue
+			}
+			if a.methodTraitDominates(other.Trait, cand.Trait, base) {
+				dominated = true
+				break
+			}
+		}
+		if !dominated {
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+func (a *Analyzer) filterDominatedGenericMethods(candidates []*genericMethod, base types.Type) []*genericMethod {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	out := make([]*genericMethod, 0, len(candidates))
+	for i, cand := range candidates {
+		dominated := false
+		for j, other := range candidates {
+			if i == j || cand == nil || other == nil || cand.trait == nil || other.trait == nil {
+				continue
+			}
+			if a.methodTraitDominates(other.trait.Key(), cand.trait.Key(), base) {
+				dominated = true
+				break
+			}
+		}
+		if !dominated {
+			out = append(out, cand)
+		}
+	}
+	return out
 }
 
 func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
@@ -818,6 +894,10 @@ type traitSlotMethodCandidate struct {
 // 当前 trait 或子 trait 明确覆盖父 trait 同名方法时视为唯一；无支配关系的多个
 // 候选（例如两个父 trait 或两个验证假设 trait 都定义同名方法）必须报告歧义。
 func (a *Analyzer) collectTraitSlotMethodCandidates(traits []*hir.Trait, name string, wantReceiver bool) []traitSlotMethodCandidate {
+	return a.collectTraitSlotMethodCandidatesWithDominance(traits, name, wantReceiver, true)
+}
+
+func (a *Analyzer) collectTraitSlotMethodCandidatesWithDominance(traits []*hir.Trait, name string, wantReceiver bool, allowCurrentTraitDominance bool) []traitSlotMethodCandidate {
 	var all []traitSlotMethodCandidate
 	seen := make(map[hir.TraitKey]bool)
 	for _, trait := range traits {
@@ -847,7 +927,7 @@ func (a *Analyzer) collectTraitSlotMethodCandidates(traits []*hir.Trait, name st
 		if winner.trait.Key() == loser.trait.Key() {
 			return false
 		}
-		if a.currentTrait != nil && winner.trait.Key() == a.currentTrait.Key() {
+		if allowCurrentTraitDominance && a.currentTrait != nil && winner.trait.Key() == a.currentTrait.Key() {
 			return true
 		}
 		return a.traitHasSupertrait(winner.trait, loser.trait)
@@ -966,7 +1046,15 @@ func (a *Analyzer) buildMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, rec
 }
 
 func (a *Analyzer) buildTraitSlotCall(expr *ast.CallExpr, field *ast.FieldExpr, recv hir.Expr, recvType types.Type, trait *hir.Trait, tm *hir.TraitMethod) (hir.Expr, types.Type) {
-	method := &hir.Method{Fn: tm.Fn, Name: tm.Fn.Name, SelfType: types.SelfType, Trait: trait.Key(), Receiver: tm.Receiver}
+	var selfType types.Type = types.SelfType
+	base := recvType
+	if ref, ok := recvType.(*types.Ref); ok {
+		base = ref.Elem
+	}
+	if base != nil {
+		selfType = base
+	}
+	method := &hir.Method{Fn: tm.Fn, Name: tm.Fn.Name, SelfType: selfType, Trait: trait.Key(), Receiver: tm.Receiver}
 	recvArg, ok := a.adaptReceiver(expr.Position(), field.Base, recv, recvType, method)
 	if !ok {
 		return nil, nil
@@ -982,6 +1070,9 @@ func (a *Analyzer) finishMethodCall(expr *ast.CallExpr, method *hir.Method, recv
 			expr.Position(), report.ArgumentCount,
 			"method `%s` expects %d argument(s), found %d", method.Name, expectedArgs, len(argExprs),
 		).WithHelp("signature: `%s`", functionSignature(fn, method.Name)))
+		return nil, nil
+	}
+	if !a.checkMethodWhereAtCall(method, expr.Position()) {
 		return nil, nil
 	}
 	args := make([]hir.Expr, 0, len(fn.Params))

@@ -1,0 +1,25 @@
+// 测试内容：验证期先实例化的泛型 Drop impl 在真实上下文使用同一类型实例时必须生效
+// 期望：编译成功并在作用域结束时执行 Drop 触发 trap
+//@ trap
+type DropBox<T> struct {
+    pub value: T,
+}
+impl<T> Drop for DropBox::<T> {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+trait W {
+    fn run(self: &Self) -> i32 {
+        let d: DropBox::<i32> = DropBox { value: 1 }
+        let _ = d
+        return 0
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let d: DropBox::<i32> = DropBox { value: 2 }
+    let _ = d
+    {}
+}

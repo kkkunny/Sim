@@ -1,0 +1,7 @@
+pub trait Local {
+    fn local(self: &Self) -> i32;
+}
+
+pub trait U<T> where T: Local {
+    fn go(self: &Self) -> i32;
+}

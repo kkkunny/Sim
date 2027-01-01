@@ -1,0 +1,20 @@
+// 测试内容：验证期以临时假设创建并缓存的泛型类型实例在真实上下文中不得绕过类型参数约束
+// 期望：编译错误 missing-trait-impl，位置覆盖真实上下文中的泛型类型名
+//@ error missing-trait-impl
+type Foo struct {
+    pub s: str,
+}
+type Wrap<T: Copy> struct {
+    pub v: T,
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let _ = Wrap::<Foo> { v: Foo { s: "x" } }
+        return 0
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let _ = ⟦Wrap⟧::<Foo> { v: Foo { s: "y" } }
+    {}
+}

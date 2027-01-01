@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -160,7 +161,211 @@ func (a *Analyzer) reportCopyViolations(impl *hir.TraitImpl, n *types.Nominal) {
 
 // typeIsCopy 返回当前程序语义下类型是否具有 Copy 语义（含结构条件检查结果）。
 func (a *Analyzer) typeIsCopy(t types.Type) bool {
-	return a.typeCtx.IsCopy(t)
+	return a.isCopyUnderAssumptions(t, a.typeAssumptions)
+}
+
+// isCopyUnderAssumptions 在给定验证假设上下文中判定 Copy 语义：类型上下文的
+// 全局 Copy 标记之外，还允许仅在该假设下成立的泛型 Copy 实现参与判定，
+// 从而不用把验证期结论写回全局类型属性。
+func (a *Analyzer) isCopyUnderAssumptions(t types.Type, ass *validationAssumptions) bool {
+	return a.isCopyUnderAssumptionsSeen(t, ass, make(map[string]bool))
+}
+
+func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+	if a == nil || t == nil {
+		return false
+	}
+	if a.typeCtx != nil && a.typeCtx.IsCopy(t) {
+		return true
+	}
+	copyKey := hir.TraitKey{PackagePath: prelude.PackagePath, Name: "Copy", Builtin: true}
+	if a.assumptionsImplyTraitKey(ass, t, copyKey) {
+		return true
+	}
+	key := "copy|" + types.Key(t)
+	if visiting[key] {
+		return false
+	}
+	visiting[key] = true
+	defer delete(visiting, key)
+	switch x := t.(type) {
+	case types.Bool, types.Int, types.Float, types.Unit, types.MetaType:
+		return true
+	case types.Str, types.Never, types.Self:
+		return false
+	case *types.Ref:
+		return x != nil && !x.Mutable
+	case *types.Tuple:
+		if x == nil {
+			return false
+		}
+		for _, elem := range x.Elems {
+			if !a.isCopyUnderAssumptionsSeen(elem, ass, visiting) {
+				return false
+			}
+		}
+		return true
+	case *types.Array:
+		return x != nil && a.isCopyUnderAssumptionsSeen(x.Elem, ass, visiting)
+	case *types.Nominal:
+		if x == nil {
+			return false
+		}
+		info := a.typeCtx.NominalInfo(x)
+		if info.Opaque || info.Copy {
+			return true
+		}
+		if info.CopyIfArgs {
+			if len(x.TypeArgs) == 0 {
+				return false
+			}
+			for _, arg := range x.TypeArgs {
+				if !a.isCopyUnderAssumptionsSeen(arg, ass, visiting) {
+					return false
+				}
+			}
+			return true
+		}
+		if a.genericImplStore == nil {
+			return false
+		}
+		for _, gi := range a.genericImplStore.impls {
+			if gi == nil || gi.inherent || gi.copyRejected || gi.trait == nil {
+				continue
+			}
+			isCopyImpl := isCopyTrait(gi.trait.Key())
+			if !isCopyImpl {
+				if tr := a.traitByKeyForProbe(gi.trait.Key()); tr != nil && a.traitIsOrExtendsCopy(tr) {
+					isCopyImpl = true
+				}
+			}
+			if !isCopyImpl {
+				continue
+			}
+			if isCopyTrait(gi.trait.Key()) && !gi.copyAccepted {
+				continue
+			}
+			args, ok := a.matchGenericImplTargetOnly(gi, x)
+			if !ok {
+				continue
+			}
+			if a.genericImplBoundsHoldUnderAssumptions(gi, args, ass, visiting) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args []types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+	if gi == nil || len(args) != len(gi.params) {
+		return false
+	}
+	subst := make(map[string]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		if p != nil {
+			subst[p.Name.Text] = args[i]
+		}
+	}
+	for _, p := range gi.params {
+		if p == nil || p.IsConst {
+			continue
+		}
+		arg := subst[p.Name.Text]
+		if arg == nil {
+			continue
+		}
+		for _, ref := range p.Bounds {
+			trait := a.probeResolveTraitRef(gi, ref, subst)
+			if trait == nil {
+				continue
+			}
+			if !a.typeImplementsTraitWithAssumptions(trait, arg, ass, visiting) {
+				return false
+			}
+		}
+	}
+	owner := gi.owner
+	if owner == nil {
+		owner = a
+	}
+	patternBindings := probePatternBindings(gi, subst)
+	for _, constraint := range gi.where {
+		if constraint == nil {
+			continue
+		}
+		var typ types.Type
+		if constraint.Type != nil {
+			pattern := owner.buildTypePatternQuiet(gi, constraint.Type)
+			if pattern != nil {
+				typ = substituteCopyPatternProxies(a.typeCtx, pattern, patternBindings)
+			}
+		}
+		if typ == nil {
+			continue
+		}
+		for _, ref := range constraint.Bounds {
+			trait := a.probeResolveTraitRef(gi, ref, subst)
+			if trait == nil {
+				continue
+			}
+			if !a.typeImplementsTraitWithAssumptions(trait, typ, ass, visiting) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (a *Analyzer) typeImplementsTraitWithAssumptions(trait *hir.Trait, t types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+	if trait == nil || t == nil {
+		return false
+	}
+	if a.assumptionsImplyTrait(ass, t, trait) {
+		return true
+	}
+	key := "trait|" + trait.Key().String() + "|" + types.Key(t)
+	if visiting[key] {
+		return false
+	}
+	visiting[key] = true
+	defer delete(visiting, key)
+	if isCopyTrait(trait.Key()) {
+		return a.isCopyUnderAssumptionsSeen(t, ass, visiting)
+	}
+	for _, impl := range a.globalImpls {
+		if impl == nil {
+			continue
+		}
+		if a.isValidationOnlyImpl(impl) && !a.inValidationOnlyContext() {
+			continue
+		}
+		if !types.Equal(impl.SelfType, t) {
+			continue
+		}
+		if sameTrait(impl.Trait, trait) {
+			return true
+		}
+		if implTrait := a.traitByKeyForProbe(impl.Trait); implTrait != nil && a.traitHasSupertrait(implTrait, trait) {
+			return true
+		}
+	}
+	if a.genericImplStore == nil {
+		return false
+	}
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent {
+			continue
+		}
+		args, ok := a.matchGenericImpl(gi, trait, t)
+		if !ok {
+			continue
+		}
+		if a.genericImplBoundsHoldUnderAssumptions(gi, args, ass, visiting) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Analyzer) typeIsDrop(t types.Type) bool {

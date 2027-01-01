@@ -1,0 +1,12 @@
+use lib as .
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T> lib::Has::<T> for ⟦Box⟧::<T> {
+    type Item = T
+    fn go(self: &Self) -> i32 { return 1 }
+}
+
+fn main() {}

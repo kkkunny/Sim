@@ -1,0 +1,22 @@
+use lib as .
+
+type Box<T> struct {
+    pub v: T,
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+impl<T: Copy> lib::W::<T> for Box::<T> {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+
+impl<T: Copy> lib::Has::<T> for Box::<T> {
+    type Item = T
+    fn go(self: &Self) -> i32 { return 2 }
+}
+
+impl<T: lib::Local> lib::U::<T> for Box::<T> {
+    fn keep(self: &Self) -> i32 { return 3 }
+}
+
+fn main() {}

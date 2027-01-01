@@ -5,18 +5,21 @@ import (
 
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
 type pendingImplMethod struct {
-	decl     *ast.FnDecl
-	impl     *hir.TraitImpl
-	selfType types.Type
-	trait    *hir.Trait
-	method   *hir.Method
-	subst    map[string]types.Type
+	decl             *ast.FnDecl
+	impl             *hir.TraitImpl
+	selfType         types.Type
+	trait            *hir.Trait
+	method           *hir.Method
+	subst            map[string]types.Type
+	implWhere        []hir.TraitConstraint
+	fromTraitDefault bool
 }
 
 func (a *Analyzer) ensurePendingImplsProcessed(pkg *hir.Package) {
@@ -111,12 +114,6 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		AssocTypes:  make(map[string]types.Type),
 		AssocConsts: make(map[string]*hir.Const),
 	}
-	pkg.Impls = append(pkg.Impls, impl)
-	a.globalImpls = append(a.globalImpls, impl)
-	a.pendingSupertraitChecks = append(a.pendingSupertraitChecks, impl)
-	if isCopyTrait(trait.Key()) {
-		a.pendingCopyChecks = append(a.pendingCopyChecks, impl)
-	}
 	restoreContext := a.swapTypeResolution(a.typeSubst, trait, impl, target)
 	defer restoreContext()
 
@@ -144,7 +141,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			continue
 		}
 		preSeen[it.Name.Text] = true
-		assocDecl, declared := traitTypes[it.Name.Text]
+		_, declared := traitTypes[it.Name.Text]
 		if !declared {
 			continue
 		}
@@ -160,7 +157,30 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		}
 		preTypes[it] = value
 		impl.AssocTypes[it.Name.Text] = value
-		a.queueAssocTypeCheck(a, trait.Name, assocDecl, value, it.Value.Position(), nil)
+	}
+	implWhere, okWhere := a.resolveAndCheckConcreteImplWhere(decl, target, impl, trait, false)
+	if !okWhere {
+		return
+	}
+	a.concreteImplWhere[impl] = implWhere
+	for _, item := range decl.Items {
+		it, ok := item.(*ast.ImplAssocType)
+		if !ok {
+			continue
+		}
+		value, ok := preTypes[it]
+		if !ok {
+			continue
+		}
+		if assocDecl := traitTypes[it.Name.Text]; assocDecl != nil {
+			a.queueAssocTypeCheck(a, trait.Name, assocDecl, value, it.Value.Position(), nil)
+		}
+	}
+	pkg.Impls = append(pkg.Impls, impl)
+	a.globalImpls = append(a.globalImpls, impl)
+	a.pendingSupertraitChecks = append(a.pendingSupertraitChecks, impl)
+	if isCopyTrait(trait.Key()) {
+		a.pendingCopyChecks = append(a.pendingCopyChecks, impl)
 	}
 	seen := make(map[string]bool)
 	for _, item := range decl.Items {
@@ -365,6 +385,7 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		a.markTraitDefaultAnalyzed(trait, methodDecl)
 		a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
 			decl: methodDecl, impl: impl, selfType: target, trait: trait, method: method, subst: traitSubst,
+			fromTraitDefault: true,
 		})
 	}
 }
@@ -531,6 +552,184 @@ func receiverKindName(kind hir.ReceiverKind) string {
 	}
 }
 
+// resolveAndCheckConcreteImplWhere 在具体 impl 上下文解析并校验 impl 自身的 where
+// 约束（trait impl 与固有 impl 都适用），返回已解析约束供方法体假设使用。
+func (a *Analyzer) resolveAndCheckConcreteImplWhere(decl *ast.ImplDecl, target types.Type, impl *hir.TraitImpl, trait *hir.Trait, inherent bool) ([]hir.TraitConstraint, bool) {
+	if a == nil || decl == nil || len(decl.Where) == 0 {
+		return nil, true
+	}
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
+	mark := a.reporter.Mark()
+	constraints := a.resolveWhereConstraints(decl.Where)
+	if len(constraints) == 0 && !mark.Changed() {
+		a.reporter.Report(report.NewError(
+			decl.Target.Position(), report.MissingTraitImpl,
+			"implementation for `%s` has an unresolvable where constraint", target,
+		))
+		return nil, false
+	}
+	ok := !mark.Changed()
+	for _, constraint := range constraints {
+		if constraint.Type == nil {
+			continue
+		}
+		for _, boundKey := range constraint.Bounds {
+			bound := a.traitByKey(boundKey)
+			if bound == nil {
+				bound = a.builtinTraitFallback(boundKey)
+			}
+			if bound == nil {
+				continue
+			}
+			if a.typeImplementsTrait(bound, constraint.Type) {
+				continue
+			}
+			ok = false
+			if trait != nil {
+				a.reporter.Report(report.NewError(
+					decl.Target.Position(), report.MissingTraitImpl,
+					"implementation of trait `%s` for `%s` requires where constraint `%s` to implement trait `%s`",
+					trait.Name, target, constraint.Type, bound.Name,
+				).WithHelp("implement `%s` for `%s` or remove the unsatisfied where bound", bound.Name, constraint.Type))
+			} else {
+				a.reporter.Report(report.NewError(
+					decl.Target.Position(), report.MissingTraitImpl,
+					"implementation for `%s` requires where constraint `%s` to implement trait `%s`",
+					target, constraint.Type, bound.Name,
+				).WithHelp("implement `%s` for `%s` or remove the unsatisfied where bound", bound.Name, constraint.Type))
+			}
+		}
+	}
+	if !ok {
+		return nil, false
+	}
+	return constraints, true
+}
+
+func (a *Analyzer) substituteConstraintType(c hir.TraitConstraint, selfType types.Type, impl *hir.TraitImpl) hir.TraitConstraint {
+	if c.Type == nil {
+		return c
+	}
+	if impl != nil || (selfType != nil && !types.Equal(selfType, types.SelfType)) {
+		c.Type = a.substituteTraitType(c.Type, selfType, impl)
+	}
+	return c
+}
+
+// traitConstraintListForImpl 把 trait 上已解析的 where 约束按 impl 的 Self 与
+// 关联类型替换为具体类型。
+func (a *Analyzer) traitConstraintListForImpl(constraints []hir.TraitConstraint, selfType types.Type, impl *hir.TraitImpl) []hir.TraitConstraint {
+	if len(constraints) == 0 {
+		return nil
+	}
+	out := make([]hir.TraitConstraint, 0, len(constraints))
+	for _, c := range constraints {
+		out = append(out, a.substituteConstraintType(c, selfType, impl))
+	}
+	return out
+}
+
+func (a *Analyzer) traitMethodWhereConstraints(trait *hir.Trait, methodName string, selfType types.Type, impl *hir.TraitImpl) []hir.TraitConstraint {
+	if trait == nil {
+		return nil
+	}
+	tm := a.findTraitMethod(trait, methodName)
+	if tm == nil || len(tm.Where) == 0 {
+		return nil
+	}
+	return a.traitConstraintListForImpl(tm.Where, selfType, impl)
+}
+
+// implMethodBodyAssumptions 汇总实例方法体分析应假设的接口约束：trait where、
+// 被实现 trait 方法的 where（按 Self/关联类型替换）、具体 impl 自身 where，
+// 以及显式 impl 方法自身的 where。
+func (a *Analyzer) implMethodBodyAssumptions(trait *hir.Trait, impl *hir.TraitImpl, selfType types.Type, decl *ast.FnDecl, methodName string, fromTraitDefault bool, implWhere, inherentWhere []hir.TraitConstraint) *validationAssumptions {
+	ass := newValidationAssumptions()
+	if trait != nil {
+		a.addWhereConstraintsToAssumptions(ass, a.traitConstraintListForImpl(trait.Where, selfType, impl))
+		a.addWhereConstraintsToAssumptions(ass, a.traitMethodWhereConstraints(trait, methodName, selfType, impl))
+	}
+	a.addWhereConstraintsToAssumptions(ass, implWhere)
+	a.addWhereConstraintsToAssumptions(ass, inherentWhere)
+	if decl != nil && !fromTraitDefault && len(decl.Where) > 0 {
+		a.addWhereConstraintsToAssumptions(ass, a.resolveWhereConstraints(decl.Where))
+	}
+	if ass.empty() {
+		return nil
+	}
+	return ass
+}
+
+func (a *Analyzer) findConcreteImplForMethod(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
+	if trait == nil || selfType == nil {
+		return nil
+	}
+	for _, impl := range a.globalImpls {
+		if impl == nil || !sameTrait(impl.Trait, trait) || !types.Equal(impl.SelfType, selfType) {
+			continue
+		}
+		if a.isValidationOnlyImpl(impl) && !a.inValidationOnlyContext() {
+			continue
+		}
+		return impl
+	}
+	return nil
+}
+
+// checkMethodWhereAtCall 在方法调用点检查 trait 声明的方法级 where 约束。
+func (a *Analyzer) checkMethodWhereAtCall(method *hir.Method, pos reader.Position) bool {
+	if a == nil || method == nil || method.Trait.IsZero() || method.Fn == nil {
+		return true
+	}
+	trait := a.traitByKey(method.Trait)
+	if trait == nil {
+		return true
+	}
+	tm := a.findTraitMethod(trait, method.Name)
+	if tm == nil || len(tm.Where) == 0 {
+		return true
+	}
+	impl := a.findConcreteImplForMethod(trait, method.SelfType)
+	ok := true
+	for _, constraint := range tm.Where {
+		if constraint.Type == nil {
+			continue
+		}
+		typ := constraint.Type
+		if impl != nil {
+			typ = a.substituteTraitType(typ, method.SelfType, impl)
+		} else if method.SelfType != nil && !types.Equal(method.SelfType, types.SelfType) {
+			typ = types.Substitute(a.typeCtx, typ, func(cur types.Type) types.Type {
+				if _, ok := cur.(types.Self); ok {
+					return method.SelfType
+				}
+				return nil
+			}, types.SubstituteOptions{Edges: types.StructuralEdges})
+		}
+		for _, boundKey := range constraint.Bounds {
+			bound := a.traitByKey(boundKey)
+			if bound == nil {
+				bound = a.builtinTraitFallback(boundKey)
+			}
+			if bound == nil {
+				continue
+			}
+			if a.typeImplementsTrait(bound, typ) {
+				continue
+			}
+			ok = false
+			a.reporter.Report(report.NewError(
+				pos, report.MissingTraitImpl,
+				"type `%s` does not implement trait `%s` required by method `%s`",
+				typ, bound.Name, method.Name,
+			).WithHelp("satisfy the method where constraint or implement `%s` for `%s`", bound.Name, typ))
+		}
+	}
+	return ok
+}
+
 func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	restoreTarget := a.swapTypeResolution(a.typeSubst, nil, nil, nil)
 	target := a.resolveTypeExpr(decl.Target)
@@ -552,8 +751,12 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		).WithHelp("move this impl into the package that defines the type"))
 		return
 	}
-	restoreContext := a.swapTypeResolution(a.typeSubst, a.currentTrait, a.currentImpl, target)
+	restoreContext := a.swapTypeResolution(a.typeSubst, nil, nil, target)
 	defer restoreContext()
+	implWhere, okWhere := a.resolveAndCheckConcreteImplWhere(decl, target, nil, nil, true)
+	if !okWhere {
+		return
+	}
 	seen := make(map[string]bool)
 	for _, item := range decl.Items {
 		switch it := item.(type) {
@@ -599,7 +802,7 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			a.globalMethods = append(a.globalMethods, method)
 			a.registerHiddenFunction(fn)
 			a.pendingImplMethods = append(a.pendingImplMethods, pendingImplMethod{
-				decl: it.Decl, selfType: target, method: method,
+				decl: it.Decl, selfType: target, method: method, implWhere: implWhere,
 			})
 		default:
 			pos := item.Position()

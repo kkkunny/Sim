@@ -1,0 +1,17 @@
+// 测试内容：投影约束上的方法调用遇到当前 trait 与无关假设 trait 同名方法时必须报告歧义
+// 期望：编译错误 ambiguous-method，位置覆盖方法名
+//@ error ambiguous-method
+trait A {
+    fn m(self: &Self) -> i32 { return 1 }
+}
+
+trait Owner {
+    type Item;
+    fn m(self: &Self) -> i32 { return 2 }
+    fn run(self: &Self, x: Self::Item) -> i32
+        where Self::Item: A, Self::Item: Owner {
+        return x.⟦m⟧()
+    }
+}
+
+fn main() {}

@@ -1,0 +1,27 @@
+// 测试内容：子 trait 覆盖父 trait 同名方法时在 Self 与具体实现上下文中应被正确选中
+// 期望：编译并运行成功
+//@ run
+trait Base {
+    fn m(self: &Self) -> i32 { return 1 }
+}
+
+trait Child: Base {
+    fn m(self: &Self) -> i32 { return 2 }
+    fn run(self: &Self) -> i32 { return self.m() }
+}
+
+fn require<U: Child>() {}
+
+type S struct {}
+
+impl Base for S {}
+impl Child for S {}
+
+fn main() {
+    let s: S = S {}
+    if s.run() != 2 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

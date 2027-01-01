@@ -801,6 +801,20 @@ func (a *Analyzer) pruneCopyProbeInstances() {
 	}
 }
 
+func pruneGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K, key string) {
+	if keys == nil {
+		return
+	}
+	m := keys[tmpl]
+	if m == nil {
+		return
+	}
+	delete(m, key)
+	if len(m) == 0 {
+		delete(keys, tmpl)
+	}
+}
+
 func pruneCopyProbeState(owner *Analyzer) {
 	if owner == nil {
 		return
@@ -810,6 +824,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 			for key, instance := range instances {
 				if keyReferencesSyntheticProbe(key) || typeReferencesSyntheticProbe(instance) {
 					delete(instances, key)
+					pruneGenericAssumptionKey(owner.genericTypeAssumptionKeys, tmpl, key)
 				}
 			}
 			if len(instances) == 0 {
@@ -823,6 +838,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 				if keyReferencesSyntheticProbe(key) ||
 					(trait != nil && traitReferencesSyntheticProbe(trait)) {
 					delete(instances, key)
+					pruneGenericAssumptionKey(owner.genericTraitAssumptionKeys, tmpl, key)
 				}
 			}
 			if len(instances) == 0 {
@@ -836,6 +852,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 				if keyReferencesSyntheticProbe(key) ||
 					(impl != nil && typeReferencesSyntheticProbe(impl.SelfType)) {
 					delete(instances, key)
+					pruneGenericAssumptionKey(owner.genericImplAssumptionKeys, gi, key)
 				}
 			}
 			if len(instances) == 0 {
@@ -849,6 +866,7 @@ func pruneCopyProbeState(owner *Analyzer) {
 				if keyReferencesSyntheticProbe(key) ||
 					(method != nil && typeReferencesSyntheticProbe(method.SelfType)) {
 					delete(instances, key)
+					pruneGenericAssumptionKey(owner.genericMethodAssumptionKeys, gm, key)
 				}
 			}
 			if len(instances) == 0 {
@@ -856,6 +874,32 @@ func pruneCopyProbeState(owner *Analyzer) {
 			}
 		}
 	}
+	pruneSyntheticAssumptionKeys(owner)
+}
+
+func pruneAssumptionSignatureMap[T any](keys map[*T]map[string]string) {
+	for tmpl, entries := range keys {
+		for key := range entries {
+			if keyReferencesSyntheticProbe(key) {
+				delete(entries, key)
+			}
+		}
+		if len(entries) == 0 {
+			delete(keys, tmpl)
+		}
+	}
+}
+
+// pruneSyntheticAssumptionKeys 清除已裁剪探针实例在各类每模板假设签名表中的残留键。
+func pruneSyntheticAssumptionKeys(owner *Analyzer) {
+	if owner == nil {
+		return
+	}
+	pruneAssumptionSignatureMap(owner.genericTypeAssumptionKeys)
+	pruneAssumptionSignatureMap(owner.genericTraitAssumptionKeys)
+	pruneAssumptionSignatureMap(owner.genericImplAssumptionKeys)
+	pruneAssumptionSignatureMap(owner.genericMethodAssumptionKeys)
+	pruneAssumptionSignatureMap(owner.genericFnAssumptionKeys)
 }
 
 // applyConcreteGenericCopyMarker 在已接受的泛型 Copy impl 目标是具体名义类型
@@ -895,11 +939,17 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 	if a.genericImplStore != nil {
 		savedCopyProbeTraits := a.genericImplStore.copyProbeTraits
 		savedProbeTraits := a.genericImplStore.probeTraits
+		savedCopyProbeScope := a.genericImplStore.copyProbeScope
+		savedProbeTraitsScope := a.genericImplStore.probeTraitsScope
 		a.genericImplStore.copyProbeTraits = make(map[string]map[hir.TraitKey]bool)
+		a.genericImplStore.copyProbeScope = a.genericImplStore.newProbeScope()
 		a.genericImplStore.probeTraits = make(map[hir.TraitKey]*hir.Trait)
+		a.genericImplStore.probeTraitsScope = a.genericImplStore.newProbeScope()
 		defer func() {
 			a.genericImplStore.copyProbeTraits = savedCopyProbeTraits
+			a.genericImplStore.copyProbeScope = savedCopyProbeScope
 			a.genericImplStore.probeTraits = savedProbeTraits
+			a.genericImplStore.probeTraitsScope = savedProbeTraitsScope
 		}()
 	}
 	targetNom, ok := gi.target.(*types.Nominal)

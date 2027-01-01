@@ -153,7 +153,18 @@ func (a *Analyzer) analyzePendingImplMethod(item pendingImplMethod) {
 	a.implSelf = item.selfType
 	a.currentTrait = item.trait
 	a.typeSubst = item.subst
+	savedAssumptions := a.typeAssumptions
+	var implWhere []hir.TraitConstraint
+	if item.impl != nil && a.concreteImplWhere != nil {
+		implWhere = a.concreteImplWhere[item.impl]
+	}
+	methodName := item.method.Name
+	if methodName == "" && item.decl != nil {
+		methodName = item.decl.Name.Text
+	}
+	a.typeAssumptions = a.implMethodBodyAssumptions(item.trait, item.impl, item.selfType, item.decl, methodName, item.fromTraitDefault, implWhere, item.implWhere)
 	body := a.analyzeFunctionBody(item.decl, fn)
+	a.typeAssumptions = savedAssumptions
 	a.restoreCompileTimeContext(ctx)
 	if body == nil {
 		a.fnBodyStates[fn] = fnBodyFailed

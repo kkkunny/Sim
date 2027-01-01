@@ -1,0 +1,21 @@
+// 测试内容：trait 方法级 where 约束在调用点必须按接收者的关联类型具体化后校验
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+trait Keep {
+    type Item;
+    fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy;
+}
+
+type S struct {}
+
+impl Keep for S {
+    type Item = str
+    fn keep(self: &Self, x: str) -> str { return x }
+}
+
+fn main() {
+    let s = S {}
+    let v = ⟦s.keep("x")⟧
+    let _ = v
+    {}
+}

@@ -1,0 +1,22 @@
+// 测试内容：验证期缓存的泛型类型别名在真实上下文中必须重新校验其底层泛型类型的约束
+// 期望：编译错误 missing-trait-impl，位置覆盖真实上下文中的泛型类型名
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+type Foo struct {
+    pub s: str,
+}
+type Wrap<T: Copy> struct {
+    pub v: T,
+}
+type Alias<T> = Wrap::<T>
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let _: Alias::<Foo> = Wrap { v: Foo { s: "x" } }
+        return 0
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let _: ⟦Alias⟧::<Foo> = ⟦Wrap⟧::<Foo> { v: Foo { s: "y" } }
+    {}
+}

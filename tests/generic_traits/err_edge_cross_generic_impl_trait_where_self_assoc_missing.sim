@@ -1,0 +1,4 @@
+// 测试内容：跨包泛型 impl 校验 trait 的 Self::Assoc where 约束时必须在 trait 声明包上下文替换关联类型
+// 期望：编译错误 missing-trait-impl，位置覆盖 impl 目标类型
+//@ project testdata/cross_trait_where_self_assoc
+//@ error missing-trait-impl

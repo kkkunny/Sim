@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -103,6 +104,11 @@ func (a *Analyzer) addTraitKeyToAssumptions(ass *validationAssumptions, typ type
 		seen[key] = true
 		set[key] = true
 		trait := a.traitByKeyForProbe(key)
+		if trait == nil || trait.Key() != key {
+			if fallback := a.builtinTraitFallback(key); fallback != nil {
+				trait = fallback
+			}
+		}
 		if trait == nil {
 			return
 		}
@@ -201,9 +207,11 @@ func (a *Analyzer) assumptionsImplyTraitKey(ass *validationAssumptions, typ type
 		return true
 	}
 	target := a.traitByKeyForProbe(targetKey)
-	if target == nil {
-		// 内建 marker trait（Copy/Drop 等）可能尚未登记到符号表。
-		target = builtinTraitFallback(targetKey)
+	if target == nil || target.Key() != targetKey {
+		// 内建 marker trait（Copy/Drop 等）可能尚未登记到符号表或键路径变体。
+		if fallback := a.builtinTraitFallback(targetKey); fallback != nil {
+			target = fallback
+		}
 		if target == nil {
 			return false
 		}
@@ -213,8 +221,10 @@ func (a *Analyzer) assumptionsImplyTraitKey(ass *validationAssumptions, typ type
 			return true
 		}
 		assumed := a.traitByKeyForProbe(assumedKey)
-		if assumed == nil {
-			assumed = builtinTraitFallback(assumedKey)
+		if assumed == nil || assumed.Key() != assumedKey {
+			if fallback := a.builtinTraitFallback(assumedKey); fallback != nil {
+				assumed = fallback
+			}
 		}
 		if assumed != nil && a.traitHasSupertrait(assumed, target) {
 			return true
@@ -244,6 +254,11 @@ func (a *Analyzer) assumedTraitsForType(ass *validationAssumptions, typ types.Ty
 			continue
 		}
 		trait := a.traitByKeyForProbe(key)
+		if trait == nil || trait.Key() != key {
+			if fallback := a.builtinTraitFallback(key); fallback != nil {
+				trait = fallback
+			}
+		}
 		if trait == nil {
 			continue
 		}
@@ -253,14 +268,51 @@ func (a *Analyzer) assumedTraitsForType(ass *validationAssumptions, typ types.Ty
 	return result
 }
 
+func (a *Analyzer) builtinTraitFallback(key hir.TraitKey) *hir.Trait {
+	var ctx *types.Context
+	if a != nil {
+		ctx = a.typeCtx
+	}
+	if ctx == nil {
+		ctx = types.NewContext()
+	}
+	return builtinTraitFallbackWithContext(ctx, key)
+}
+
+// builtinTraitFallback 保留无上下文入口，便于独立测试与无分析器场景使用。
 func builtinTraitFallback(key hir.TraitKey) *hir.Trait {
-	if !key.Builtin || key.Name == "" {
+	return builtinTraitFallbackWithContext(types.NewContext(), key)
+}
+
+func builtinTraitFallbackWithContext(ctx *types.Context, key hir.TraitKey) *hir.Trait {
+	if ctx == nil || !key.Builtin || key.Name == "" || key.TypeArgs != "" {
 		return nil
 	}
 	if _, ok := prelude.LookupBuiltinTrait(key.Name); !ok {
 		return nil
 	}
-	return &hir.Trait{PackagePath: key.PackagePath, Name: key.Name, Builtin: true}
+	trait := prelude.BuiltinTrait(ctx, key.Name)
+	if trait == nil {
+		return nil
+	}
+	trait.PackagePath = key.PackagePath
+	trait.Supertraits = nil
+	for _, parentKey := range preludeBuiltinTraitSupertraitKeys(key.Name, key.PackagePath) {
+		trait.Supertraits = append(trait.Supertraits, parentKey)
+	}
+	return trait
+}
+
+func preludeBuiltinTraitSupertraitKeys(name, packagePath string) []hir.TraitKey {
+	desc, ok := prelude.LookupBuiltinTrait(name)
+	if !ok {
+		return nil
+	}
+	var keys []hir.TraitKey
+	for _, parentName := range desc.Supertraits {
+		keys = append(keys, hir.TraitKey{PackagePath: packagePath, Name: parentName, Builtin: true})
+	}
+	return keys
 }
 
 func addTraitKeyClosure(keys map[hir.TraitKey]bool, trait *hir.Trait, lookup func(hir.TraitKey) *hir.Trait) {
@@ -285,10 +337,36 @@ func addTraitKeyClosure(keys map[hir.TraitKey]bool, trait *hir.Trait, lookup fun
 // validationAssumptionSignature 生成当前请求方验证假设上下文的确定性签名，
 // 用于判断缓存泛型实例是否在相同假设上下文下创建。
 func validationAssumptionSignature(a *Analyzer) string {
-	if a == nil {
+	return validationAssumptionSignatureFor(nil, a)
+}
+
+// validationAssumptionSignatureFor 同时纳入请求方与模板所有者的探针/验证状态，
+// 使依赖 owner.inGenericCopyValidation 或探针上下文身份的缓存实例不会被误复用。
+func validationAssumptionSignatureFor(owner, requester *Analyzer) string {
+	if requester == nil {
 		return ""
 	}
+	a := requester
 	var b strings.Builder
+	if owner != nil && owner != requester {
+		if owner.inGenericCopyValidation {
+			b.WriteString("oV")
+		}
+		if owner.inValidationOnlyContext() {
+			b.WriteString("oO")
+		}
+		if owner.genericImplStore != nil {
+			if owner.genericImplStore.probeMode {
+				b.WriteString("oZ")
+			}
+			if owner.genericImplStore.copyProbeTraits != nil {
+				fmt.Fprintf(&b, "oC%d", owner.genericImplStore.copyProbeScope)
+			}
+			if owner.genericImplStore.probeTraits != nil {
+				fmt.Fprintf(&b, "oT%d", owner.genericImplStore.probeTraitsScope)
+			}
+		}
+	}
 	if a.typeAssumptions != nil && len(a.typeAssumptions.byType) > 0 {
 		keys := make([]string, 0, len(a.typeAssumptions.byType))
 		for key := range a.typeAssumptions.byType {
@@ -322,6 +400,17 @@ func validationAssumptionSignature(a *Analyzer) string {
 	}
 	if a.inCopyProbeMode() {
 		b.WriteString("P")
+		if a.genericImplStore != nil {
+			fmt.Fprintf(&b, "C%d", a.genericImplStore.copyProbeScope)
+		}
+	}
+	if a.genericImplStore != nil {
+		if a.genericImplStore.probeMode {
+			b.WriteString("Z")
+		}
+		if a.genericImplStore.probeTraits != nil {
+			fmt.Fprintf(&b, "T%d", a.genericImplStore.probeTraitsScope)
+		}
 	}
 	if a.inGenericCopyValidation {
 		b.WriteString("V")
@@ -330,6 +419,10 @@ func validationAssumptionSignature(a *Analyzer) string {
 		b.WriteString("O")
 	}
 	return b.String()
+}
+
+func encodeAssumptionSignature(sig string) string {
+	return "s" + sig
 }
 
 func setGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K, key, sig string) {
@@ -341,7 +434,40 @@ func setGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K,
 		m = make(map[string]string)
 		keys[tmpl] = m
 	}
-	m[key] = sig
+	token := encodeAssumptionSignature(sig)
+	recorded := m[key]
+	var parts []string
+	for _, part := range strings.Split(recorded, "\x00") {
+		if part == "" || part == token {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	parts = append(parts, token)
+	m[key] = strings.Join(parts, "\x00")
+}
+
+// hasGenericAssumptionSignature 报告该缓存实例是否已在给定假设签名下校验过；
+// 记录多个已校验签名可避免验证期与真实上下文来回切换时反复重校验。
+func hasGenericAssumptionSignature[K comparable](keys map[K]map[string]string, tmpl K, key, sig string) bool {
+	if keys == nil {
+		return false
+	}
+	m := keys[tmpl]
+	if m == nil {
+		return false
+	}
+	recorded, ok := m[key]
+	if !ok {
+		return false
+	}
+	token := encodeAssumptionSignature(sig)
+	for _, part := range strings.Split(recorded, "\x00") {
+		if part == token {
+			return true
+		}
+	}
+	return false
 }
 
 func getGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K, key string) string {
@@ -352,7 +478,17 @@ func getGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K,
 	if m == nil {
 		return ""
 	}
-	return m[key]
+	recorded := m[key]
+	if recorded == "" {
+		return ""
+	}
+	parts := strings.Split(recorded, "\x00")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if part := parts[i]; strings.HasPrefix(part, "s") {
+			return strings.TrimPrefix(part, "s")
+		}
+	}
+	return ""
 }
 
 func (a *Analyzer) recordFunctionAssumptions(fn *hir.Function) {

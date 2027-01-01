@@ -1,0 +1,37 @@
+// 测试内容：具体 trait/固有 impl 的 where 约束满足时可正常注册并在方法体中使用假设
+// 期望：编译并运行成功
+//@ run
+trait W {
+    fn run(self: &Self) -> i32;
+}
+
+type S struct {
+    pub x: i32,
+}
+
+impl Copy for S {}
+
+impl W for S where S: Copy {
+    fn run(self: &Self) -> i32 {
+        let a: S = *self
+        let b: S = *self
+        return a.x + b.x
+    }
+}
+
+impl S where S: Copy {
+    fn val(self: &Self) -> i32 {
+        let a: S = *self
+        let b: S = *self
+        return a.x + b.x
+    }
+}
+
+fn main() {
+    let s: S = S { x: 4 }
+    if s.run() != 8 || s.val() != 8 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

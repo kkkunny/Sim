@@ -1,0 +1,3 @@
+pub trait W<T> where Self: Copy {
+    fn run(self: &Self) -> i32;
+}

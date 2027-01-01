@@ -1,0 +1,28 @@
+// 测试内容：验证期由泛型 impl 实例生成的泛型方法在真实上下文调用时必须复核所属 impl 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖真实泛型方法调用表达式
+//@ error missing-trait-impl
+type Foo struct {
+    pub s: str,
+}
+type Box<T> struct {
+    pub v: T,
+}
+trait Show {
+    fn show<U>(self: &Self, u: U) -> i32
+}
+impl<T: Copy> Show for Box::<T> {
+    fn show<U>(self: &Self, u: U) -> i32 { return 1 }
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return b.show::<i32>(1)
+    }
+}
+fn require<U: W>() {}
+fn main() {
+    let b: Box::<Foo> = Box { v: Foo { s: "y" } }
+    let n: i32 = ⟦b.show::<i32>(1)⟧
+    let _ = n
+    {}
+}
