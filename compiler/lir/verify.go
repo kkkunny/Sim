@@ -23,13 +23,13 @@ func Verify(program *Program) error {
 	funcs := make(map[symbol.Key]*Function)
 	globals := make(map[symbol.Key]*Global)
 	var funcOrder []*Function
-	for _, pkg := range program.Packages {
+	for i, pkg := range program.Packages {
 		if pkg == nil {
-			continue
+			return fmt.Errorf("package %d is nil", i)
 		}
-		for _, fn := range pkg.Functions {
+		for j, fn := range pkg.Functions {
 			if fn == nil {
-				continue
+				return fmt.Errorf("package %q function %d is nil", pkg.Path, j)
 			}
 			if _, exists := funcs[fn.Symbol]; exists {
 				return fmt.Errorf("duplicate function symbol %s", fn.Symbol)
@@ -37,9 +37,9 @@ func Verify(program *Program) error {
 			funcs[fn.Symbol] = fn
 			funcOrder = append(funcOrder, fn)
 		}
-		for _, g := range pkg.Globals {
+		for k, g := range pkg.Globals {
 			if g == nil {
-				continue
+				return fmt.Errorf("package %q global %d is nil", pkg.Path, k)
 			}
 			if _, exists := globals[g.Symbol]; exists {
 				return fmt.Errorf("duplicate global symbol %s", g.Symbol)
@@ -233,6 +233,12 @@ func verifyTypeChildrenNonNil(t types.Type) error {
 	case *types.Ref:
 		if isNilLIRType(t.Elem) {
 			return fmt.Errorf("reference element type is nil")
+		}
+	case *types.Ptr:
+		// 原始无类型指针（Elem 为 nil 接口）是合法内部类型；
+		// 但指向 typed-nil 的指针必须显式拒绝，避免后续 String/遍历 panic。
+		if t.Elem != nil && isNilLIRType(t.Elem) {
+			return fmt.Errorf("pointer element type is nil")
 		}
 	case *types.Function:
 		for i, param := range t.Params {

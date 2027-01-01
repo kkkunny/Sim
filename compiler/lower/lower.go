@@ -60,10 +60,11 @@ type lowerer struct {
 	envDrops         []*closureLayout
 	envDropProcessed int
 
-	closureLayouts map[*hir.Function]*closureLayout
-	headerStruct   *types.Struct
-	rawPtrType     types.Type
-	genCounter     int
+	closureLayouts   map[*hir.Function]*closureLayout
+	partialCopyCache map[*hir.Function]map[string]bool
+	headerStruct     *types.Struct
+	rawPtrType       types.Type
+	genCounter       int
 }
 
 // Lower 将完整 HIR 程序降低为 LIR。
@@ -82,14 +83,15 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		return nil, fmt.Errorf("lowering failed: missing program or type context")
 	}
 	l := &lowerer{
-		program:        program,
-		tctx:           program.Types,
-		packages:       make(map[string]*lir.Package),
-		hirFuncs:       make(map[symbol.Key]*hir.Function),
-		lirFuncs:       make(map[symbol.Key]*lir.Function),
-		closureLayouts: make(map[*hir.Function]*closureLayout),
-		needsDropCache: make(map[types.Type]bool),
-		rawPtrType:     &types.Ptr{},
+		program:          program,
+		tctx:             program.Types,
+		packages:         make(map[string]*lir.Package),
+		hirFuncs:         make(map[symbol.Key]*hir.Function),
+		lirFuncs:         make(map[symbol.Key]*lir.Function),
+		closureLayouts:   make(map[*hir.Function]*closureLayout),
+		partialCopyCache: make(map[*hir.Function]map[string]bool),
+		needsDropCache:   make(map[types.Type]bool),
+		rawPtrType:       &types.Ptr{},
 	}
 	l.out = &lir.Program{
 		Types:     l.tctx,

@@ -66,30 +66,37 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 	if program.Main == nil {
 		return nil, fmt.Errorf("LIR program has no main function")
 	}
-	allFunctions := program.Functions()
-	seenSymbols := make(map[symbol.Key]bool, len(allFunctions))
-	lirFunctions := make(map[symbol.Key]*lir.Function, len(allFunctions))
-	for _, fn := range allFunctions {
-		if fn == nil {
-			continue
-		}
-		if seenSymbols[fn.Symbol] {
-			return nil, fmt.Errorf("duplicate LIR function %s", fn.Symbol)
-		}
-		seenSymbols[fn.Symbol] = true
-		lirFunctions[fn.Symbol] = fn
-	}
-	lirGlobals := make(map[symbol.Key]*lir.Global)
+	allFunctions := make([]*lir.Function, 0, len(program.Functions()))
+	seenSymbols := make(map[symbol.Key]bool, cap(allFunctions))
+	lirFunctions := make(map[symbol.Key]*lir.Function, cap(allFunctions))
 	var allGlobals []*lir.Global
-	for _, pkg := range program.Packages {
+	seenGlobalSymbols := make(map[symbol.Key]bool)
+	lirGlobals := make(map[symbol.Key]*lir.Global)
+	for i, pkg := range program.Packages {
 		if pkg == nil {
-			continue
+			return nil, fmt.Errorf("LIR program package %d is nil", i)
 		}
-		allGlobals = append(allGlobals, pkg.Globals...)
-		for _, g := range pkg.Globals {
-			if g != nil {
-				lirGlobals[g.Symbol] = g
+		for j, fn := range pkg.Functions {
+			if fn == nil {
+				return nil, fmt.Errorf("LIR package %q function %d is nil", pkg.Path, j)
 			}
+			if seenSymbols[fn.Symbol] {
+				return nil, fmt.Errorf("duplicate LIR function %s", fn.Symbol)
+			}
+			seenSymbols[fn.Symbol] = true
+			lirFunctions[fn.Symbol] = fn
+			allFunctions = append(allFunctions, fn)
+		}
+		for k, g := range pkg.Globals {
+			if g == nil {
+				return nil, fmt.Errorf("LIR package %q global %d is nil", pkg.Path, k)
+			}
+			if seenGlobalSymbols[g.Symbol] {
+				return nil, fmt.Errorf("duplicate LIR global %s", g.Symbol)
+			}
+			seenGlobalSymbols[g.Symbol] = true
+			lirGlobals[g.Symbol] = g
+			allGlobals = append(allGlobals, g)
 		}
 	}
 	return &PreparedProgram{
@@ -118,7 +125,27 @@ func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, 
 	if pkg == nil {
 		return fmt.Errorf("missing LIR package")
 	}
-	return generate(ctx, module, p.program, p, pkg.Functions, pkg.Globals, pkg.Path == "", true, opts)
+	return generate(ctx, module, p.program, p, nonNilFunctions(pkg.Functions), nonNilGlobals(pkg.Globals), pkg.Path == "", true, opts)
+}
+
+func nonNilFunctions(fns []*lir.Function) []*lir.Function {
+	out := make([]*lir.Function, 0, len(fns))
+	for _, fn := range fns {
+		if fn != nil {
+			out = append(out, fn)
+		}
+	}
+	return out
+}
+
+func nonNilGlobals(globals []*lir.Global) []*lir.Global {
+	out := make([]*lir.Global, 0, len(globals))
+	for _, g := range globals {
+		if g != nil {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, prepared *PreparedProgram, localFns []*lir.Function, localGlobals []*lir.Global, includeMain bool, externalSimSymbols bool, opts Options) error {
@@ -178,6 +205,9 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, prepar
 	}
 	seenLocalNames := make(map[string]bool, len(localFns))
 	for _, fn := range localFns {
+		if fn == nil {
+			continue
+		}
 		name := functionSymbol(fn)
 		if seenLocalNames[name] {
 			return fmt.Errorf("duplicate function symbol %q reached codegen", name)
@@ -191,7 +221,7 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, prepar
 	}
 
 	for _, fn := range localFns {
-		if fn.External {
+		if fn == nil || fn.External {
 			continue
 		}
 		llvmFn := shared.functions[fn.Symbol]
@@ -535,6 +565,9 @@ func functionSymbol(fn *lir.Function) string {
 
 func declareGlobals(ctx *llvm.Context, module *ir.Module, layout *llvm.DataLayout, typeCtx *types.Context, globals []*lir.Global, shared *sharedCodegen) error {
 	for _, global := range globals {
+		if global == nil {
+			continue
+		}
 		globalType, err := llvmTypeOf(ctx, layout, typeCtx, global.Type)
 		if err != nil {
 			return fmt.Errorf("global %s type: %w", global.Name, err)

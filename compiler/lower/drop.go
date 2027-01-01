@@ -86,13 +86,85 @@ func appendDropDim(dims []uint64, dim uint64) []uint64 {
 }
 
 type dropNodeBuilder struct {
-	l     *lowerer
-	alloc func(name string, dims []uint64) dropFlag
+	l           *lowerer
+	alloc       func(name string, dims []uint64) dropFlag
+	partialCopy map[string]bool
 }
 
 func (f *funcLowerer) buildDropNode(typ types.Type, name string, dims []uint64) *dropNode {
-	b := &dropNodeBuilder{l: f.l, alloc: f.newDropFlag}
+	b := &dropNodeBuilder{l: f.l, alloc: f.newDropFlag, partialCopy: f.l.partialCopyAggregates(f.hirFn)}
 	return b.build(typ, name, dims, false)
+}
+
+func isCopyAggregate(tctx *types.Context, typ types.Type) bool {
+	if typ == nil || !tctx.IsCopy(typ) {
+		return false
+	}
+	switch types.Underlying(typ).(type) {
+	case *types.Array, *types.Tuple, *types.Struct:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *dropNodeBuilder) canCollapseCopy(typ types.Type) bool {
+	if !isCopyAggregate(b.l.tctx, typ) {
+		return false
+	}
+	if b.partialCopy[types.Key(typ)] {
+		return false
+	}
+	if u := types.Underlying(typ); u != nil && b.partialCopy[types.Key(u)] {
+		return false
+	}
+	return true
+}
+
+// partialCopyAggregates 收集函数体中可能被部分写入的 Copy 聚合类型。
+// 没有部分写入的 Copy 聚合字段只需一个整字段初始化标志即可保持语义，
+// 避免为每个元素生成 bool[N] 掩码与遍历循环。
+func (l *lowerer) partialCopyAggregates(fn *hir.Function) map[string]bool {
+	if fn == nil {
+		return nil
+	}
+	if cached, ok := l.partialCopyCache[fn]; ok {
+		return cached
+	}
+	blocked := make(map[string]bool)
+	hir.WalkFunction(fn, hir.Visitor{Expr: func(expr hir.Expr) {
+		assign, ok := expr.(*hir.AssignExpr)
+		if !ok || assign == nil {
+			return
+		}
+		l.markPartialCopyTarget(assign.Target, blocked)
+	}})
+	l.partialCopyCache[fn] = blocked
+	return blocked
+}
+
+func (l *lowerer) markPartialCopyTarget(expr hir.Expr, blocked map[string]bool) {
+	mark := func(t types.Type) {
+		if !isCopyAggregate(l.tctx, t) {
+			return
+		}
+		blocked[types.Key(t)] = true
+		if u := types.Underlying(t); u != nil {
+			blocked[types.Key(u)] = true
+		}
+	}
+	for expr != nil {
+		switch e := expr.(type) {
+		case *hir.FieldExpr:
+			mark(e.BaseType)
+			expr = e.Base
+		case *hir.IndexExpr:
+			mark(e.BaseType)
+			expr = e.Base
+		default:
+			return
+		}
+	}
 }
 
 func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trackInit bool) *dropNode {
@@ -114,6 +186,9 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 	if !hasDrop && !node.hasFlag {
 		node.flag = b.alloc(name, dims)
 		node.hasFlag = true
+	}
+	if trackInit && !hasDrop && b.canCollapseCopy(typ) {
+		return node
 	}
 	addFieldChild := func(fieldType types.Type, childName string, index uint64) {
 		fieldHasDrop := b.l.needsDrop(fieldType)
@@ -485,6 +560,9 @@ func (f *funcLowerer) emitNodeInitCheck(result lir.Place, node *dropNode, indice
 		return
 	}
 	if node.hasFlag {
+		// 带标志的节点维护“整个子树均已初始化”的摘要不变量：
+		// 全量置位/清除与部分初始化回溯都会同步更新该标志，
+		// 因此直接检查摘要即可跳过后代遍历。
 		continueBlock := f.newBlock("drop.init.next")
 		falseBlock := f.newBlock("drop.init.false")
 		flagOp := lir.PlaceOperand(f.dropFlagPlace(node.flag, indices), types.BoolType)
@@ -496,6 +574,7 @@ func (f *funcLowerer) emitNodeInitCheck(result lir.Place, node *dropNode, indice
 		}, pos)
 		f.jump(continueBlock, pos)
 		f.start(continueBlock)
+		return
 	}
 	for _, child := range node.children {
 		f.emitNodeInitCheck(result, child.node, indices, pos)

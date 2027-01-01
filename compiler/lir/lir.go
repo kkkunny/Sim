@@ -92,7 +92,14 @@ func (p *Program) Functions() []*Function {
 	}
 	var result []*Function
 	for _, pkg := range p.Packages {
-		result = append(result, pkg.Functions...)
+		if pkg == nil {
+			continue
+		}
+		for _, fn := range pkg.Functions {
+			if fn != nil {
+				result = append(result, fn)
+			}
+		}
 	}
 	return result
 }

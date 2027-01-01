@@ -1,0 +1,59 @@
+// 测试内容：边界：自定义 Drop 携带 1000 元素 Copy 数组字段时，整体重初始化恢复父 Drop；仅部分元素重初始化仍跳过父 Drop
+// 期望：编译并运行成功
+//@ run
+let mut OUTER: i32 = 0
+let mut GUARD: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        GUARD = GUARD + 1
+    }
+}
+
+type Big struct {
+    mut arr: [1000]i32,
+    mut g: Guard,
+}
+
+impl Drop for Big {
+    fn drop(self: &mut Self) {
+        OUTER = OUTER + 1
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    {
+        let mut zeros: [1000]i32
+        let mut o = Big { arr: zeros, g: Guard { id: 1 } }
+        let w = o
+        let seen: i32 = w.arr[999]
+        let _ = seen
+        o.arr = zeros
+        o.g = Guard { id: 2 }
+    }
+    check(OUTER == 2 && GUARD == 2)
+
+    {
+        let mut zeros: [1000]i32
+        let mut o = Big { arr: zeros, g: Guard { id: 3 } }
+        let w = o
+        o.arr[999] = 7
+        o.g = Guard { id: 4 }
+        let seen: i32 = w.arr[0] + o.arr[999]
+        let _ = seen
+    }
+    check(OUTER == 3 && GUARD == 4)
+    {}
+}

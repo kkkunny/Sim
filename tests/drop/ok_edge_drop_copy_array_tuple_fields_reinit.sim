@@ -1,0 +1,80 @@
+// 测试内容：边界：自定义 Drop 的 Copy 数组/元组字段逐字段整体重初始化恢复父 Drop，部分元组元素重初始化不恢复
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type CopyWrap struct {
+    a: [4]i32,
+    b: (i32, i32),
+}
+
+impl Copy for CopyWrap {}
+
+type Holder struct {
+    mut arr: [4]i32,
+    mut pair: (i32, i32),
+    mut wrap: CopyWrap,
+}
+
+impl Drop for Holder {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn main() {
+    {
+        let mut h = Holder {
+            arr: [1, 2, 3, 4],
+            pair: (5, 6),
+            wrap: CopyWrap { a: [7, 8, 9, 10], b: (11, 12) },
+        }
+        let moved = h
+        let seen: i32 = moved.arr[0] + moved.pair[1] + moved.wrap.b[0]
+        let _ = seen
+        h.arr = [1, 2, 3, 4]
+        h.pair = (5, 6)
+        h.wrap = CopyWrap { a: [7, 8, 9, 10], b: (11, 12) }
+    }
+    check(DROPS == 2)
+
+    {
+        let mut h = Holder {
+            arr: [1, 2, 3, 4],
+            pair: (5, 6),
+            wrap: CopyWrap { a: [7, 8, 9, 10], b: (11, 12) },
+        }
+        let moved = h
+        h.arr = [1, 2, 3, 4]
+        h.pair[0] = 5
+        h.wrap = CopyWrap { a: [7, 8, 9, 10], b: (11, 12) }
+        let seen: i32 = moved.pair[0]
+        let _ = seen
+    }
+    check(DROPS == 3)
+
+    {
+        let mut h = Holder {
+            arr: [1, 2, 3, 4],
+            pair: (5, 6),
+            wrap: CopyWrap { a: [7, 8, 9, 10], b: (11, 12) },
+        }
+        let moved = h
+        h.arr = [1, 2, 3, 4]
+        h.pair[0] = 5
+        h.pair[1] = 6
+        h.wrap = CopyWrap { a: [7, 8, 9, 10], b: (11, 12) }
+        let seen: i32 = moved.pair[1]
+        let _ = seen
+    }
+    check(DROPS == 5)
+    {}
+}

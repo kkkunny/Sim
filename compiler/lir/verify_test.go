@@ -1028,6 +1028,27 @@ func TestVerifyRejectsNilTypeChildren(t *testing.T) {
 			wantError: "reference element type is nil",
 		},
 		{
+			name: "pointer typed nil element",
+			typ: func(*types.Context) types.Type {
+				return &types.Ptr{Elem: (*types.Struct)(nil)}
+			},
+			wantError: "pointer element type is nil",
+		},
+		{
+			name: "pointer nested typed nil element",
+			typ: func(*types.Context) types.Type {
+				return &types.Ptr{Elem: &types.Ptr{Elem: (*types.Struct)(nil)}}
+			},
+			wantError: "pointer element type is nil",
+		},
+		{
+			name: "pointer nested typed nil pointer",
+			typ: func(*types.Context) types.Type {
+				return &types.Ptr{Elem: (*types.Ptr)(nil)}
+			},
+			wantError: "pointer element type is nil",
+		},
+		{
 			name: "function parameter",
 			typ: func(*types.Context) types.Type {
 				return &types.Function{Params: []types.Type{types.I32, nil}, Result: types.UnitType}
@@ -1170,6 +1191,7 @@ func TestVerifyAllowsNilPtrElemAndUnitEnumVariant(t *testing.T) {
 		Locals: []lir.Local{
 			{ID: 0, Name: "raw", Type: &types.Ptr{}},
 			{ID: 1, Name: "e", Type: enumType},
+			{ID: 2, Name: "rawptr", Type: &types.Ptr{Elem: &types.Ptr{}}},
 		},
 		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
 	}
@@ -1244,5 +1266,62 @@ func TestVerifyAcceptsSupportedPointerCasts(t *testing.T) {
 	}
 	if err := lir.Verify(program); err != nil {
 		t.Fatalf("Verify supported casts: %v", err)
+	}
+}
+
+func TestVerifyRejectsNilProgramEntries(t *testing.T) {
+	tctx := types.NewContext()
+	newProgram := func() (*lir.Program, *lir.Function) {
+		fn := &lir.Function{
+			Symbol: symbol.Key{Name: "main"},
+			Result: types.UnitType,
+			Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+		}
+		return &lir.Program{
+			Types:    tctx,
+			Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{fn}}},
+			Main:     fn,
+		}, fn
+	}
+	tests := []struct {
+		name      string
+		make      func() *lir.Program
+		wantError string
+	}{
+		{
+			name: "nil package",
+			make: func() *lir.Program {
+				program, _ := newProgram()
+				program.Packages = append(program.Packages, nil)
+				return program
+			},
+			wantError: "package 1 is nil",
+		},
+		{
+			name: "nil function entry",
+			make: func() *lir.Program {
+				program, _ := newProgram()
+				program.Packages[0].Functions = append(program.Packages[0].Functions, nil)
+				return program
+			},
+			wantError: "function 1 is nil",
+		},
+		{
+			name: "nil global entry",
+			make: func() *lir.Program {
+				program, _ := newProgram()
+				program.Packages[0].Globals = append(program.Packages[0].Globals, nil)
+				return program
+			},
+			wantError: "global 0 is nil",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := lir.Verify(tc.make())
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("Verify error = %v, want containing %q", err, tc.wantError)
+			}
+		})
 	}
 }

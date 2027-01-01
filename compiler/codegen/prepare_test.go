@@ -1,11 +1,17 @@
 package codegen_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kkkunny/Sim/compiler/codegen"
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/lir"
+	"github.com/kkkunny/Sim/compiler/symbol"
+	"github.com/kkkunny/Sim/compiler/types"
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
 )
@@ -64,5 +70,192 @@ fn main() {
 
 	if _, err := codegen.PrepareProgram(nil); err == nil || !strings.Contains(err.Error(), "missing LIR program") {
 		t.Fatalf("PrepareProgram(nil) error = %v", err)
+	}
+}
+
+func minimalLIRProgram() (*lir.Program, *lir.Function) {
+	mainFn := &lir.Function{
+		Symbol: symbol.Key{Name: "main"},
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	return &lir.Program{
+		Types:    types.NewContext(),
+		Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{mainFn}}},
+		Main:     mainFn,
+	}, mainFn
+}
+
+func TestPrepareProgramAndGenerateRejectNilAndDuplicateEntries(t *testing.T) {
+	tests := []struct {
+		name      string
+		mutate    func(*lir.Program, *lir.Function)
+		wantErr   string
+		wantFuncs int
+	}{
+		{
+			name: "nil package",
+			mutate: func(program *lir.Program, _ *lir.Function) {
+				program.Packages = append(program.Packages, nil)
+			},
+			wantErr:   "is nil",
+			wantFuncs: 1,
+		},
+		{
+			name: "nil function",
+			mutate: func(program *lir.Program, _ *lir.Function) {
+				program.Packages[0].Functions = append(program.Packages[0].Functions, nil)
+			},
+			wantErr:   "function 1 is nil",
+			wantFuncs: 1,
+		},
+		{
+			name: "nil global",
+			mutate: func(program *lir.Program, _ *lir.Function) {
+				program.Packages[0].Globals = append(program.Packages[0].Globals, nil)
+			},
+			wantErr:   "global 0 is nil",
+			wantFuncs: 1,
+		},
+		{
+			name: "duplicate function symbol",
+			mutate: func(program *lir.Program, mainFn *lir.Function) {
+				program.Packages[0].Functions = append(program.Packages[0].Functions, &lir.Function{
+					Symbol:   mainFn.Symbol,
+					Result:   types.UnitType,
+					External: true,
+				})
+			},
+			wantErr:   "duplicate",
+			wantFuncs: 2,
+		},
+		{
+			name: "duplicate global symbol",
+			mutate: func(program *lir.Program, _ *lir.Function) {
+				g1 := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+				g2 := &lir.Global{Symbol: symbol.Key{Name: "G"}, Type: types.I32}
+				program.Packages[0].Globals = []*lir.Global{g1, g2}
+			},
+			wantErr:   "duplicate",
+			wantFuncs: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program, mainFn := minimalLIRProgram()
+			tc.mutate(program, mainFn)
+			if err := lir.Verify(program); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Verify error = %v, want containing %q", err, tc.wantErr)
+			}
+			if _, err := codegen.PrepareProgram(program); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("PrepareProgram error = %v, want containing %q", err, tc.wantErr)
+			}
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := ir.NewModule(ctx, "invalid")
+			defer module.Close()
+			module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+			if err := codegen.Generate(ctx, module, program); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Generate error = %v, want containing %q", err, tc.wantErr)
+			}
+			fns := program.Functions()
+			if len(fns) != tc.wantFuncs {
+				t.Fatalf("Program.Functions() length = %d, want %d", len(fns), tc.wantFuncs)
+			}
+			for _, fn := range fns {
+				if fn == nil {
+					t.Fatal("Program.Functions() retained nil entry")
+				}
+			}
+		})
+	}
+}
+
+func TestPreparedProgramSharedCallbackTargetsAcrossPackages(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("base/lib.sim", `pub let mut DROPS: i32 = 0
+
+@repr(c)
+pub type Payload struct {
+    pub x: i64,
+}
+
+impl Drop for Payload {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+`)
+	write("cb/lib.sim", `pub fn callback(p: base::Payload) -> i64 {
+    return p.x
+}
+`)
+	write("api/lib.sim", `@export(sim_apply_payload)
+pub fn apply(cb: (base::Payload) -> i64, p: base::Payload) -> i64 {
+    return cb(p)
+}
+`)
+	write("main.sim", `fn main() {
+    let r: i64 = api::apply(cb::callback, base::Payload { x: 7 })
+    if r != 7 || base::DROPS != 1 {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}
+`)
+	session := driver.New(config.Options{ProjectRoot: root})
+	hirProgram := session.LoadProgram()
+	if hirProgram == nil {
+		t.Fatalf("frontend diagnostics: %+v", session.Reporter().Diagnostics())
+	}
+	program, err := session.Lower(hirProgram)
+	if err != nil {
+		t.Fatalf("lower: %v", err)
+	}
+	prepared, err := codegen.PrepareProgram(program)
+	if err != nil {
+		t.Fatalf("PrepareProgram: %v", err)
+	}
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	var apiText, mainText string
+	for _, pkg := range program.Packages {
+		if pkg == nil || (len(pkg.Functions) == 0 && len(pkg.Globals) == 0) {
+			continue
+		}
+		module := ir.NewModule(ctx, pkg.Path)
+		module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+		if err := prepared.GeneratePackage(ctx, module, pkg, codegen.DefaultOptions()); err != nil {
+			module.Close()
+			t.Fatalf("GeneratePackage(%s): %v", pkg.Path, err)
+		}
+		text := module.String()
+		module.Close()
+		switch pkg.Path {
+		case "api":
+			apiText = text
+		case "":
+			mainText = text
+		}
+	}
+	if !strings.Contains(apiText, "@_sim_abi_cb_") {
+		t.Fatalf("api package module missing cached callback wrapper:\n%s", apiText)
+	}
+	if !strings.Contains(apiText, "@_sim_abi_thunk_") || !strings.Contains(apiText, "@_sim_abi_owns_") {
+		t.Fatalf("api package module missing cross-package cached callback ownership target:\n%s", apiText)
+	}
+	if !strings.Contains(mainText, "@_sim_abi_thunk_") {
+		t.Fatalf("main package module missing callback thunk:\n%s", mainText)
 	}
 }

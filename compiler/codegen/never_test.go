@@ -83,3 +83,88 @@ func TestGenerateNeverCallResultsUseVoid(t *testing.T) {
 		t.Fatalf("expected direct, indirect and raw never calls to use void call syntax, got %d in:\n%s", got, text)
 	}
 }
+
+func TestGenerateNeverABICallbackWrapperAndThunkUseVoid(t *testing.T) {
+	tctx := types.NewContext()
+	cbSig := tctx.Function(nil, types.NeverType)
+	neverSym := symbol.Key{Name: "never_cb"}
+	target := &lir.Function{
+		Symbol: neverSym,
+		Result: types.NeverType,
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	invokeSym := symbol.Key{Name: "c_invoke_never"}
+	invoke := &lir.Function{
+		Symbol:       invokeSym,
+		Name:         "c_invoke_never",
+		External:     true,
+		ImportSymbol: "c_invoke_never",
+		Result:       types.UnitType,
+		Locals:       []lir.Local{{ID: 0, Name: "cb", Type: cbSig}},
+		Params:       []lir.LocalID{0},
+	}
+	takeSym := symbol.Key{Name: "take_cb"}
+	take := &lir.Function{
+		Symbol:       takeSym,
+		Name:         "take_cb",
+		ExportSymbol: "sim_take_never_cb",
+		Result:       types.UnitType,
+		Locals:       []lir.Local{{ID: 0, Name: "cb", Type: cbSig}},
+		Params:       []lir.LocalID{0},
+		Blocks: []*lir.Block{{
+			ID:   0,
+			Name: "entry",
+			Term: &lir.Return{},
+		}},
+	}
+	mainSym := symbol.Key{Name: "main"}
+	mainFn := &lir.Function{
+		Symbol: mainSym,
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{
+			ID:   0,
+			Name: "entry",
+			Insts: []lir.Inst{
+				&lir.Call{
+					Pos:    reader.Position{},
+					Callee: invokeSym,
+					Args:   []lir.Operand{lir.FunctionOperand(neverSym, cbSig)},
+					Result: types.UnitType,
+				},
+			},
+			Term: &lir.Return{},
+		}},
+	}
+	program := &lir.Program{
+		Types:    tctx,
+		Packages: []*lir.Package{{Path: "", Functions: []*lir.Function{target, invoke, take, mainFn}}},
+		Main:     mainFn,
+	}
+	if err := lir.Verify(program); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	ctx := llvm.NewContext()
+	defer ctx.Close()
+	module := ir.NewModule(ctx, "never-abi")
+	defer module.Close()
+	module.SetDataLayout("e-m:e-p:64:64-i64:64-n8:16:32:64-S128")
+	if err := codegen.Generate(ctx, module, program); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	text := module.String()
+	for _, prefix := range []string{"_sim_abi_thunk_", "_sim_abi_cb_"} {
+		found := false
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "define ") && strings.Contains(line, prefix) {
+				found = true
+				if !strings.Contains(line, " void ") {
+					t.Fatalf("%s must return void:\n%s", prefix, text)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s definition:\n%s", prefix, text)
+		}
+	}
+}

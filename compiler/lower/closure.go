@@ -38,7 +38,8 @@ func (l *lowerer) closureLayout(fn *hir.Function) *closureLayout {
 		fields = append(fields, types.StructField{Name: capture.Name, Type: fieldType})
 	}
 	builder := &dropNodeBuilder{
-		l: l,
+		l:           l,
+		partialCopy: l.partialCopyAggregates(fn),
 		alloc: func(name string, dims []uint64) dropFlag {
 			idx := uint64(len(fields))
 			flag := dropFlag{
