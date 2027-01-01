@@ -41,3 +41,6 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+      - name: Race tests
+        run: go test -race ./tests ./cmd/sim

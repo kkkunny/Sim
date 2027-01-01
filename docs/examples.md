@@ -24,7 +24,7 @@ type Shape enum {
 }
 
 fn area(s: Shape) -> f64 {
-    match s {
+    return match s {
         Shape::Circle(r) => 3.14159 * r * r,
         Shape::Rect((w, h)) => w * h,
     }
@@ -72,7 +72,7 @@ type Err2 enum { Bad, Other }
 
 impl From::<Err1> for Err2 {
     fn from(e: Err1) -> Self {
-        match e {
+        return match e {
             Err1::Bad => Err2::Bad,
         }
     }

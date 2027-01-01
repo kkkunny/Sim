@@ -277,6 +277,86 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 	}
 }
 
+func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "escaped.pid")
+	script := writeExecutableScript(t, fmt.Sprintf(
+		"setsid sleep 30 &\nprintf '%%s\\n' $! > %s\nprintf 'done\\n'\nexit 0\n",
+		shellQuote(pidFile),
+	))
+	type runResult struct {
+		stdout []byte
+		stderr []byte
+		err    error
+	}
+	var escapedPID atomic.Int64
+	killEscaped := func() {
+		if pid := int(escapedPID.Load()); pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if pid, ok := readPIDFile(pidFile); ok {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	resultCh := make(chan runResult, 1)
+	start := time.Now()
+	go func() {
+		stdout, stderr, err := runExecutableWithTimeout(script, 5*time.Second)
+		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
+	}()
+	watchdog := time.AfterFunc(5*time.Second, killEscaped)
+	gotResult := false
+	t.Cleanup(func() {
+		watchdog.Stop()
+		killEscaped()
+		if !gotResult {
+			select {
+			case <-resultCh:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		pid := int(escapedPID.Load())
+		if pid <= 0 {
+			if parsed, ok := readPIDFile(pidFile); ok {
+				pid = parsed
+				escapedPID.Store(int64(pid))
+			}
+		}
+		if pid > 0 {
+			if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
+				t.Errorf("escaped descendant %d was not reaped after cleanup", pid)
+			}
+		}
+	})
+	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	escapedPID.Store(int64(pid))
+	res := <-resultCh
+	gotResult = true
+	watchdog.Stop()
+	elapsed := time.Since(start)
+	if !errors.Is(res.err, exec.ErrWaitDelay) {
+		t.Fatalf("run error = %v, want exec.ErrWaitDelay", res.err)
+	}
+	if strings.Contains(res.err.Error(), "timed out") {
+		t.Fatalf("successful child misclassified as timeout: %v", res.err)
+	}
+	if string(res.stdout) != "done\n" {
+		t.Fatalf("stdout = %q, want done", res.stdout)
+	}
+	if elapsed < execWaitDelay/2 || elapsed > execWaitDelay+3*time.Second {
+		t.Fatalf("WaitDelay returned after %s, want about %s", elapsed, execWaitDelay)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("escaped descendant %d should still be alive before cleanup: %v", pid, err)
+	}
+}
+
 func TestValidateTrapResultRuntimeSignals(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")

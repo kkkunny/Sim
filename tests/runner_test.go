@@ -291,6 +291,9 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 		if len(spans) != 0 {
 			return testCase{}, fmt.Errorf("project test manifest must not contain span markers")
 		}
+		if err := validateProjectManifestBody(raw, headerEnd); err != nil {
+			return testCase{}, err
+		}
 		tc.source = source
 		return tc, nil
 	}
@@ -360,6 +363,60 @@ func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, dire
 		return false, false, nil, 0, fmt.Errorf("%s: missing //@ directive in header", path)
 	}
 	return hasContent, hasExpectation, directives, offsetAfterLines(raw, consumed), nil
+}
+
+// validateProjectManifestBody rejects anything after the manifest header other
+// than blank lines and comments. Project manifests only carry directives;
+// source lives in fixture files, and misplaced directives must not be silently
+// ignored.
+func validateProjectManifestBody(raw []byte, start int) error {
+	if start < 0 {
+		start = 0
+	}
+	if start > len(raw) {
+		start = len(raw)
+	}
+	i := start
+	for i < len(raw) {
+		switch {
+		case raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n':
+			i++
+		case bytes.HasPrefix(raw[i:], []byte("//@")):
+			return fmt.Errorf("project test manifest contains misplaced //@ directive after header")
+		case bytes.HasPrefix(raw[i:], []byte("//")):
+			for i < len(raw) && raw[i] != '\n' {
+				i++
+			}
+		case bytes.HasPrefix(raw[i:], []byte("/*")):
+			depth := 1
+			i += 2
+			for i < len(raw) && depth > 0 {
+				switch {
+				case bytes.HasPrefix(raw[i:], []byte("/*")):
+					depth++
+					i += 2
+				case bytes.HasPrefix(raw[i:], []byte("*/")):
+					depth--
+					i += 2
+				default:
+					i++
+				}
+			}
+			if depth > 0 {
+				return fmt.Errorf("project test manifest has unterminated block comment")
+			}
+		default:
+			line := raw[i:]
+			if end := bytes.IndexByte(line, '\n'); end >= 0 {
+				line = line[:end]
+			}
+			return fmt.Errorf(
+				"project test manifest must contain only header comments and directives after header, found %q",
+				strings.TrimSpace(string(line)),
+			)
+		}
+	}
+	return nil
 }
 
 func offsetAfterLines(raw []byte, count int) int {

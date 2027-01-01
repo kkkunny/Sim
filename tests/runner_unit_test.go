@@ -157,6 +157,47 @@ func TestProjectFixtureMarkerPolicy(t *testing.T) {
 	}
 }
 
+func TestProjectManifestRejectsBodyContent(t *testing.T) {
+	valid := []byte("// 测试内容：project manifest\n// 期望：manifest has only header comments and directives\n//@ project testdata/fixture\n//@ run\n\n// trailing comment\n/* nested /* block */ comment */\n")
+	tc, err := parseTestCase("ok_project.sim", valid)
+	if err != nil {
+		t.Fatalf("parseTestCase valid manifest: %v", err)
+	}
+	if tc.projectDir != "testdata/fixture" {
+		t.Fatalf("projectDir = %q, want testdata/fixture", tc.projectDir)
+	}
+
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "source line after header",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ project testdata/fixture\n//@ run\nfn main() {}\n",
+			want: "only header comments and directives",
+		},
+		{
+			name: "misplaced directive after block comment",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ project testdata/fixture\n//@ run\n/* note */\n//@ error type-mismatch\n",
+			want: "misplaced //@ directive after header",
+		},
+		{
+			name: "source line before misplaced directive",
+			raw:  "// 测试内容：x\n// 期望：y\n//@ project testdata/fixture\n//@ run\nlet x: i32 = 1\n//@ error type-mismatch\n",
+			want: "only header comments and directives",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := parseTestCase("ok_project.sim", []byte(tt.raw))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("parseTestCase error = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestValidateProjectDiagnosticsRejectsNilSource(t *testing.T) {
 	root := t.TempDir()
 	diag := report.Diagnostic{Code: report.TypeMismatch}
@@ -194,6 +235,19 @@ func TestRunErrorAfterDeadlineDoesNotOverrideSuccess(t *testing.T) {
 	}
 	if err := runErrorAfterDeadline(expired, context.DeadlineExceeded, success, timeout); err != nil {
 		t.Fatalf("successful run with deadline error returned %v, want nil", err)
+	}
+	if err := runErrorAfterDeadline(expired, fmt.Errorf("wrapped: %w", context.DeadlineExceeded), success, timeout); err != nil {
+		t.Fatalf("successful run with wrapped deadline error returned %v, want nil", err)
+	}
+	if err := runErrorAfterDeadline(expired, exec.ErrWaitDelay, success, timeout); !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("successful run with WaitDelay error = %v, want ErrWaitDelay preserved", err)
+	}
+	if err := runErrorAfterDeadline(context.Background(), exec.ErrWaitDelay, success, timeout); !errors.Is(err, exec.ErrWaitDelay) {
+		t.Fatalf("successful run with WaitDelay error before deadline = %v, want ErrWaitDelay preserved", err)
+	}
+	otherErr := errors.New("copy output failed")
+	if err := runErrorAfterDeadline(expired, otherErr, success, timeout); !errors.Is(err, otherErr) {
+		t.Fatalf("successful run with other error = %v, want original error", err)
 	}
 	runErr := errors.New("exit status 1")
 	if err := runErrorAfterDeadline(expired, runErr, failure, timeout); err == nil || !strings.Contains(err.Error(), "timed out") {
@@ -379,12 +433,18 @@ func TestDocsQuestionContinuationIsConditional(t *testing.T) {
 		"仅当紧跟换行的下一 token",
 		"若下一 token 是换行（空行或仅含注释的行）或其他 token",
 		"`?` 不会跨空行续行",
+		"`!`、`->`、`=>` 不触发自动续行",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("docs/lexical.md missing conditional continuation rule %q", want)
 		}
 	}
-	if strings.Contains(text, "`->`、`=>`、`?`。") {
-		t.Error("docs/lexical.md still lists `?` as an unconditional line-continuation token")
+	for _, old := range []string{
+		"`->`、`=>`、`?`。",
+		"以及上述二元/赋值运算符、`!`、`,`、`->`、`=>`",
+	} {
+		if strings.Contains(text, old) {
+			t.Errorf("docs/lexical.md still lists prefix-only tokens as line continuations: %q", old)
+		}
 	}
 }

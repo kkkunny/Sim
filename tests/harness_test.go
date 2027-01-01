@@ -97,14 +97,25 @@ func runExecutableWithTimeout(path string, timeout time.Duration) (stdout, stder
 }
 
 // runErrorAfterDeadline classifies a finished command. A process whose
-// ProcessState reports success stays successful even if exec's context watcher
-// also surfaced context.DeadlineExceeded as the process exited near the
-// deadline; only a failed process is reclassified as a timeout.
+// ProcessState reports success stays successful only when exec's context
+// watcher raced the exit and surfaced context.DeadlineExceeded; other errors
+// from a successful exit (such as exec.ErrWaitDelay when an escaped descendant
+// still holds the output pipes) are returned unchanged. Only a failed process
+// is reclassified as a timeout.
 func runErrorAfterDeadline(ctx context.Context, err error, state *os.ProcessState, timeout time.Duration) error {
-	if state != nil && state.Success() {
+	if err == nil {
 		return nil
 	}
-	if err != nil && ctx.Err() == context.DeadlineExceeded {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return err
+	}
+	if state != nil && state.Success() {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil
+		}
+		return err
+	}
+	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("executable timed out after %s", timeout)
 	}
 	return err
