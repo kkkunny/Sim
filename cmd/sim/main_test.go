@@ -449,6 +449,87 @@ fn main() {
 	}
 }
 
+func TestRunDebugRelativeTMPDIR(t *testing.T) {
+	if _, err := compile.LookupLinker(); err != nil {
+		t.Skip(err)
+	}
+	parent := t.TempDir()
+	sourceDir := t.TempDir()
+	tmp := filepath.Join(parent, "relative-tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := writeSim(t, sourceDir, "cwd.sim", `@import(getcwd)
+fn c_getcwd(buf: &mut [1024]u8, size: usize) -> unit
+@import(puts)
+fn c_puts(s: &[1024]u8) -> i32
+
+fn main() {
+    let mut buf: [1024]u8
+    c_getcwd(&mut buf, 1024)
+    let _ = c_puts(&buf)
+}
+`)
+	t.Chdir(parent)
+	t.Setenv("TMPDIR", "relative-tmp")
+
+	code, stdout, stderr := runCLI(t, "debug", path)
+	if code != exitOK {
+		t.Fatalf("debug exit code = %d, want %d\nstderr:\n%s", code, exitOK, stderr)
+	}
+	cwd := strings.TrimSpace(stdout)
+	if !filepath.IsAbs(cwd) {
+		t.Fatalf("debug child cwd = %q, want absolute path", cwd)
+	}
+	if filepath.Dir(cwd) != tmp || !strings.HasPrefix(filepath.Base(cwd), "sim-debug-") {
+		t.Fatalf("debug child cwd = %q, want a sim-debug-* directory inside %q", cwd, tmp)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "sim-debug-") || strings.HasPrefix(entry.Name(), "sim-compile-") {
+			t.Fatalf("temporary directory leaked after debug success: %s", entry.Name())
+		}
+	}
+}
+
+func TestRunDebugRelativeTMPDIRCleansTempDirOnChildFailure(t *testing.T) {
+	if _, err := compile.LookupLinker(); err != nil {
+		t.Skip(err)
+	}
+	parent := t.TempDir()
+	sourceDir := t.TempDir()
+	tmp := filepath.Join(parent, "relative-tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := writeSim(t, sourceDir, "exit.sim", `@import(_exit)
+fn c_exit(code: i32) -> unit
+
+fn main() {
+    c_exit(7)
+}
+`)
+	t.Chdir(parent)
+	t.Setenv("TMPDIR", "relative-tmp")
+
+	code, _, stderr := runCLI(t, "debug", path)
+	if code != 7 {
+		t.Fatalf("debug exit code = %d, want 7\nstderr:\n%s", code, stderr)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "sim-debug-") || strings.HasPrefix(entry.Name(), "sim-compile-") {
+			t.Fatalf("temporary directory leaked after debug child failure: %s", entry.Name())
+		}
+	}
+}
+
 func TestRunDebugCleansTempDirOnCompileFailure(t *testing.T) {
 	if _, err := compile.LookupLinker(); err != nil {
 		t.Skip(err)

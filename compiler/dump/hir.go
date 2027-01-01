@@ -31,6 +31,7 @@ func HIR(w io.Writer, program *hir.Program) error {
 }
 
 func printPackage(b *strings.Builder, pkg *hir.Package) {
+	renderedFunctions := make(map[*hir.Function]bool)
 	for _, td := range pkg.Types {
 		if td.Aliased {
 			fmt.Fprintf(b, "type %s = %s\n", td.Name, td.Type)
@@ -45,41 +46,12 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 		}
 	}
 	for _, tr := range pkg.Traits {
-		fmt.Fprintf(b, "trait %s", tr.Name)
-		if len(tr.Supertraits) > 0 {
-			b.WriteString(": ")
-			for i, parent := range tr.Supertraits {
-				if i > 0 {
-					b.WriteString(" & ")
-				}
-				b.WriteString(parent.Name)
-			}
-		}
-		b.WriteString(" {")
-		for i, method := range tr.Methods {
-			if i > 0 {
-				b.WriteByte(';')
-			}
-			fmt.Fprintf(b, " fn %s(", method.Fn.Name)
-			for j, param := range method.Fn.Params {
-				if j > 0 {
-					b.WriteString(", ")
-				}
-				fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
-			}
-			fmt.Fprintf(b, ") -> %s", method.Fn.Result)
-		}
-		for _, assoc := range tr.AssocTypes {
-			fmt.Fprintf(b, " type %s", assoc.Name)
-		}
-		for _, assoc := range tr.AssocConsts {
-			fmt.Fprintf(b, " const %s: %s", assoc.Name, assoc.Type)
-		}
-		b.WriteString(" }\n")
+		printHIRTrait(b, tr, renderedFunctions)
 	}
 	for _, impl := range pkg.Impls {
-		printHIRImpl(b, impl)
+		printHIRImpl(b, impl, renderedFunctions)
 	}
+	printHIRRemainingMethods(b, pkg, renderedFunctions)
 	for _, c := range pkg.Consts {
 		fmt.Fprintf(b, "const %s: %s = %+v\n", c.Name, c.Type, c.Value)
 	}
@@ -96,26 +68,138 @@ func printPackage(b *strings.Builder, pkg *hir.Package) {
 		}
 		b.WriteByte('\n')
 	}
-	for i, fn := range pkg.Functions {
-		if i > 0 {
+	printedFns := 0
+	for _, fn := range pkg.Functions {
+		if fn == nil {
+			continue
+		}
+		if printedFns > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(b, "fn %s(", fn.Name)
-		for i, param := range fn.Params {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			if param.Local.Mutable {
-				b.WriteString("mut ")
-			}
-			fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
+		printHIRFunction(b, fn)
+		printedFns++
+	}
+	hidden := make([]*hir.Function, 0, len(pkg.HiddenFunctions))
+	seenHidden := make(map[*hir.Function]bool)
+	for _, fn := range pkg.HiddenFunctions {
+		if fn == nil || renderedFunctions[fn] || seenHidden[fn] {
+			continue
 		}
-		b.WriteString(") ")
-		printHIRBlock(b, fn.Body, 0)
+		seenHidden[fn] = true
+		hidden = append(hidden, fn)
+	}
+	sort.SliceStable(hidden, func(i, j int) bool {
+		if hidden[i].Name != hidden[j].Name {
+			return hidden[i].Name < hidden[j].Name
+		}
+		if hidden[i].DisplayName != hidden[j].DisplayName {
+			return hidden[i].DisplayName < hidden[j].DisplayName
+		}
+		if hidden[i].PackagePath != hidden[j].PackagePath {
+			return hidden[i].PackagePath < hidden[j].PackagePath
+		}
+		if hidden[i].Pos.Begin != hidden[j].Pos.Begin {
+			return hidden[i].Pos.Begin < hidden[j].Pos.Begin
+		}
+		return hidden[i].Pos.End < hidden[j].Pos.End
+	})
+	for _, fn := range hidden {
+		if printedFns > 0 {
+			b.WriteByte('\n')
+		}
+		printHIRFunction(b, fn)
+		printedFns++
 	}
 }
 
-func printHIRImpl(b *strings.Builder, impl *hir.TraitImpl) {
+func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function]bool) {
+	if tr == nil {
+		return
+	}
+	fmt.Fprintf(b, "trait %s", tr.Name)
+	if len(tr.Supertraits) > 0 {
+		b.WriteString(": ")
+		for i, parent := range tr.Supertraits {
+			if i > 0 {
+				b.WriteString(" & ")
+			}
+			b.WriteString(parent.Name)
+		}
+	}
+	b.WriteString(" {")
+	firstMethod := true
+	for _, method := range tr.Methods {
+		if method == nil || method.Fn == nil {
+			continue
+		}
+		if !firstMethod {
+			b.WriteByte(';')
+		}
+		firstMethod = false
+		b.WriteByte(' ')
+		printHIRMethodSignature(b, method.Fn.Name, method.Fn, false)
+		if method.Fn.Body != nil {
+			b.WriteByte(' ')
+			printHIRBlock(b, method.Fn.Body, 0)
+		}
+		if rendered != nil {
+			rendered[method.Fn] = true
+		}
+	}
+	for _, assoc := range tr.AssocTypes {
+		fmt.Fprintf(b, " type %s", assoc.Name)
+	}
+	for _, assoc := range tr.AssocConsts {
+		fmt.Fprintf(b, " const %s: %s", assoc.Name, assoc.Type)
+	}
+	b.WriteString(" }\n")
+}
+
+func printHIRMethodSignature(b *strings.Builder, name string, fn *hir.Function, includeMut bool) {
+	fmt.Fprintf(b, "fn %s(", name)
+	firstParam := true
+	for _, param := range fn.Params {
+		if param == nil || param.Local == nil {
+			continue
+		}
+		if !firstParam {
+			b.WriteString(", ")
+		}
+		firstParam = false
+		if includeMut && param.Local.Mutable {
+			b.WriteString("mut ")
+		}
+		fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
+	}
+	fmt.Fprintf(b, ") -> %s", fn.Result)
+}
+
+func printHIRFunction(b *strings.Builder, fn *hir.Function) {
+	fmt.Fprintf(b, "fn %s(", fn.Name)
+	firstParam := true
+	for _, param := range fn.Params {
+		if param == nil || param.Local == nil {
+			continue
+		}
+		if !firstParam {
+			b.WriteString(", ")
+		}
+		firstParam = false
+		if param.Local.Mutable {
+			b.WriteString("mut ")
+		}
+		fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
+	}
+	b.WriteByte(')')
+	if fn.Body == nil {
+		b.WriteByte('\n')
+		return
+	}
+	b.WriteByte(' ')
+	printHIRBlock(b, fn.Body, 0)
+}
+
+func printHIRImpl(b *strings.Builder, impl *hir.TraitImpl, rendered map[*hir.Function]bool) {
 	if impl == nil {
 		return
 	}
@@ -148,14 +232,15 @@ func printHIRImpl(b *strings.Builder, impl *hir.TraitImpl) {
 			continue
 		}
 		writeSeparator()
-		fmt.Fprintf(b, " fn %s(", name)
-		for i, param := range method.Fn.Params {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			fmt.Fprintf(b, "%s: %s", param.Local.Name, param.Local.Type)
+		b.WriteByte(' ')
+		printHIRMethodSignature(b, name, method.Fn, false)
+		if method.Fn.Body != nil {
+			b.WriteByte(' ')
+			printHIRBlock(b, method.Fn.Body, 0)
 		}
-		fmt.Fprintf(b, ") -> %s", method.Fn.Result)
+		if rendered != nil {
+			rendered[method.Fn] = true
+		}
 	}
 	typeNames := make([]string, 0, len(impl.AssocTypes))
 	for name := range impl.AssocTypes {
@@ -182,7 +267,77 @@ func printHIRImpl(b *strings.Builder, impl *hir.TraitImpl) {
 	b.WriteString(" }\n")
 }
 
+func printHIRRemainingMethods(b *strings.Builder, pkg *hir.Package, rendered map[*hir.Function]bool) {
+	type methodGroup struct {
+		trait    hir.TraitKey
+		selfType types.Type
+		methods  []*hir.Method
+	}
+	groups := make(map[string]*methodGroup)
+	for _, method := range pkg.Methods {
+		if method == nil || method.Fn == nil || rendered[method.Fn] {
+			continue
+		}
+		selfType := "<nil>"
+		if method.SelfType != nil {
+			selfType = method.SelfType.String()
+		}
+		key := method.Trait.String() + "\x00" + selfType
+		group := groups[key]
+		if group == nil {
+			group = &methodGroup{trait: method.Trait, selfType: method.SelfType}
+			groups[key] = group
+		}
+		group.methods = append(group.methods, method)
+		rendered[method.Fn] = true
+	}
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		group := groups[key]
+		sort.SliceStable(group.methods, func(i, j int) bool {
+			if group.methods[i].Name != group.methods[j].Name {
+				return group.methods[i].Name < group.methods[j].Name
+			}
+			if group.methods[i].Fn.Name != group.methods[j].Fn.Name {
+				return group.methods[i].Fn.Name < group.methods[j].Fn.Name
+			}
+			return group.methods[i].Fn.DisplayName < group.methods[j].Fn.DisplayName
+		})
+		b.WriteString("impl ")
+		if !group.trait.IsZero() {
+			b.WriteString(group.trait.String())
+			b.WriteString(" for ")
+		}
+		if group.selfType != nil {
+			b.WriteString(group.selfType.String())
+		} else {
+			b.WriteString("<nil>")
+		}
+		b.WriteString(" {")
+		for i, method := range group.methods {
+			if i > 0 {
+				b.WriteByte(';')
+			}
+			b.WriteByte(' ')
+			printHIRMethodSignature(b, method.Name, method.Fn, false)
+			if method.Fn.Body != nil {
+				b.WriteByte(' ')
+				printHIRBlock(b, method.Fn.Body, 0)
+			}
+		}
+		b.WriteString(" }\n")
+	}
+}
+
 func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {
+	if block == nil {
+		b.WriteString("{}")
+		return
+	}
 	b.WriteString("{\n")
 	indent := strings.Repeat("    ", depth+1)
 	for _, stmt := range block.Stmts {

@@ -1,0 +1,3 @@
+pub fn fail() {
+    panic("project boom")
+}

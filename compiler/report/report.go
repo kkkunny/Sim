@@ -83,7 +83,7 @@ func (d *Diagnostic) WithFix(pos reader.Position, replacement, format string, ar
 }
 
 type diagnosticKey struct {
-	source   *reader.Source
+	path     string
 	begin    int
 	end      int
 	code     Code
@@ -91,6 +91,46 @@ type diagnosticKey struct {
 	message  string
 	severity Severity
 	details  string
+}
+
+func normalizePosition(pos reader.Position) reader.Position {
+	if pos.Source == nil {
+		return reader.Position{}
+	}
+	return pos.Source.Position(pos.Begin, pos.End)
+}
+
+func cloneDiagnostic(d Diagnostic) Diagnostic {
+	out := d
+	out.Position = normalizePosition(d.Position)
+	if d.Labels != nil {
+		out.Labels = make([]Label, len(d.Labels))
+		for i, label := range d.Labels {
+			out.Labels[i] = Label{
+				Position: normalizePosition(label.Position),
+				Message:  label.Message,
+			}
+		}
+	}
+	if d.Notes != nil {
+		out.Notes = make([]string, len(d.Notes))
+		copy(out.Notes, d.Notes)
+	}
+	if d.Helps != nil {
+		out.Helps = make([]string, len(d.Helps))
+		copy(out.Helps, d.Helps)
+	}
+	if d.Fixes != nil {
+		out.Fixes = make([]Fix, len(d.Fixes))
+		for i, fix := range d.Fixes {
+			out.Fixes[i] = Fix{
+				Message:     fix.Message,
+				Position:    normalizePosition(fix.Position),
+				Replacement: fix.Replacement,
+			}
+		}
+	}
+	return out
 }
 
 // diagnosticDetails encodes every secondary rendered field so deduplication
@@ -102,7 +142,7 @@ func diagnosticDetails(d *Diagnostic) string {
 	}
 	var b strings.Builder
 	for _, label := range d.Labels {
-		fmt.Fprintf(&b, "label\x00%p\x00%d\x00%d\x00%q\x00", label.Position.Source, label.Position.Begin, label.Position.End, label.Message)
+		fmt.Fprintf(&b, "label\x00%q\x00%d\x00%d\x00%q\x00", sourcePath(label.Position.Source), label.Position.Begin, label.Position.End, label.Message)
 	}
 	for _, note := range d.Notes {
 		fmt.Fprintf(&b, "note\x00%q\x00", note)
@@ -111,7 +151,7 @@ func diagnosticDetails(d *Diagnostic) string {
 		fmt.Fprintf(&b, "help\x00%q\x00", help)
 	}
 	for _, fix := range d.Fixes {
-		fmt.Fprintf(&b, "fix\x00%p\x00%d\x00%d\x00%q\x00%q\x00", fix.Position.Source, fix.Position.Begin, fix.Position.End, fix.Message, fix.Replacement)
+		fmt.Fprintf(&b, "fix\x00%q\x00%d\x00%d\x00%q\x00%q\x00", sourcePath(fix.Position.Source), fix.Position.Begin, fix.Position.End, fix.Message, fix.Replacement)
 	}
 	return b.String()
 }
@@ -131,21 +171,22 @@ func (r *Reporter) Report(d *Diagnostic) {
 	if d == nil {
 		return
 	}
-	if d.Severity == "" {
-		d.Severity = SeverityError
+	stored := cloneDiagnostic(*d)
+	if stored.Severity == "" {
+		stored.Severity = SeverityError
 	}
-	if d.Category == "" {
-		d.Category = CategoryFor(d.Code)
+	if stored.Category == "" {
+		stored.Category = CategoryFor(stored.Code)
 	}
 	key := diagnosticKey{
-		source:   d.Position.Source,
-		begin:    d.Position.Begin,
-		end:      d.Position.End,
-		code:     d.Code,
-		category: d.Category,
-		message:  d.Message,
-		severity: d.Severity,
-		details:  diagnosticDetails(d),
+		path:     sourcePath(stored.Position.Source),
+		begin:    stored.Position.Begin,
+		end:      stored.Position.End,
+		code:     stored.Code,
+		category: stored.Category,
+		message:  stored.Message,
+		severity: stored.Severity,
+		details:  diagnosticDetails(&stored),
 	}
 	if r.seen == nil {
 		r.seen = make(map[diagnosticKey]bool)
@@ -154,7 +195,7 @@ func (r *Reporter) Report(d *Diagnostic) {
 		return
 	}
 	r.seen[key] = true
-	r.diagnostics = append(r.diagnostics, *d)
+	r.diagnostics = append(r.diagnostics, stored)
 }
 
 func (r *Reporter) Error(pos reader.Position, code Code, format string, args ...any) {
@@ -221,7 +262,10 @@ func (r *Reporter) PrintJSON(w io.Writer) error {
 }
 
 func sortedDiagnostics(diags []Diagnostic) []Diagnostic {
-	result := append([]Diagnostic(nil), diags...)
+	result := make([]Diagnostic, len(diags))
+	for i, diag := range diags {
+		result[i] = cloneDiagnostic(diag)
+	}
 	sort.SliceStable(result, func(i, j int) bool {
 		a, b := result[i], result[j]
 		pa, pb := sourcePath(a.Position.Source), sourcePath(b.Position.Source)

@@ -1,0 +1,5 @@
+// 测试内容：项目模式编译多包 fixture 并精确匹配 stdout
+// 期望：编译并运行成功，stdout 与预期完全一致
+//@ project testdata/project_output
+//@ run
+//@ output "project hello\n"

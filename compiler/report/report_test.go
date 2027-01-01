@@ -219,6 +219,145 @@ func formatTestDiagnostics(reporter *Reporter) string {
 	return out.String()
 }
 
+func TestDiagnosticDeduplicationNormalizesPositionsAndPaths(t *testing.T) {
+	src := reader.New("test.sim", []byte("let a = 1\n"))
+	reporter := NewReporter()
+
+	nilA := NewError(reader.Position{}, TypeMismatch, "same nil").
+		WithLabel(reader.Position{}, "label").
+		WithFix(reader.Position{}, "x", "fix")
+	nilB := NewError(reader.Position{Begin: 5, End: 7}, TypeMismatch, "same nil").
+		WithLabel(reader.Position{Begin: 9, End: 3}, "label").
+		WithFix(reader.Position{Begin: -2, End: 100}, "x", "fix")
+	reporter.Report(nilA)
+	reporter.Report(nilB)
+
+	srcA := NewError(reader.Position{Source: src, Begin: -4, End: 100}, TypeMismatch, "same src").
+		WithLabel(reader.Position{Source: src, Begin: 99, End: -2}, "lbl").
+		WithFix(reader.Position{Source: src, Begin: 100, End: 200}, "y", "fix")
+	srcB := NewError(src.Position(0, src.Len()), TypeMismatch, "same src").
+		WithLabel(src.Position(src.Len(), 0), "lbl").
+		WithFix(src.Position(src.Len(), src.Len()), "y", "fix")
+	reporter.Report(srcA)
+	reporter.Report(srcB)
+	// Distinct Source instances with the same path and normalized range render
+	// identically and must deduplicate just like the same instance.
+	other := reader.New("test.sim", []byte("let a = 1\n"))
+	reporter.Report(NewError(other.Position(0, other.Len()), TypeMismatch, "same src").
+		WithLabel(other.Position(other.Len(), 0), "lbl").
+		WithFix(other.Position(other.Len(), other.Len()), "y", "fix"))
+
+	diags := reporter.Diagnostics()
+	if len(diags) != 2 {
+		t.Fatalf("diagnostic count = %d, want 2:\n%s", len(diags), formatTestDiagnostics(reporter))
+	}
+
+	var text bytes.Buffer
+	if err := reporter.Print(&text); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	if !strings.Contains(text.String(), "<unknown>:1:1: error[type-mismatch]: same nil") {
+		t.Fatalf("nil-source text output missing normalized header:\n%s", text.String())
+	}
+	if !strings.Contains(text.String(), "test.sim:1:1: error[type-mismatch]: same src") {
+		t.Fatalf("sourced text output missing normalized header:\n%s", text.String())
+	}
+
+	var jsonOut bytes.Buffer
+	if err := reporter.PrintJSON(&jsonOut); err != nil {
+		t.Fatalf("PrintJSON: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(jsonOut.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("JSON diagnostic count = %d, want 2:\n%s", len(lines), jsonOut.String())
+	}
+	for i, line := range lines {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+			t.Fatalf("invalid JSON diagnostic %d: %v\n%s", i, err, line)
+		}
+		location := decoded["range"].(map[string]any)
+		start := location["start"].(map[string]any)
+		end := location["end"].(map[string]any)
+		switch i {
+		case 0:
+			if decoded["path"] != "<unknown>" || start["offset"] != float64(0) || end["offset"] != float64(0) ||
+				start["line"] != float64(1) || start["column"] != float64(1) ||
+				end["line"] != float64(1) || end["column"] != float64(1) {
+				t.Fatalf("nil-source JSON not normalized: %+v", decoded)
+			}
+		case 1:
+			if decoded["path"] != "test.sim" || start["offset"] != float64(0) ||
+				end["offset"] != float64(src.Len()) || start["line"] != float64(1) ||
+				start["column"] != float64(1) || end["line"] != float64(2) ||
+				end["column"] != float64(1) {
+				t.Fatalf("sourced JSON not normalized: %+v", decoded)
+			}
+		}
+	}
+}
+
+func TestReporterCopiesDiagnosticsForIsolation(t *testing.T) {
+	src := reader.New("iso.sim", []byte("let a = 1\n"))
+	input := &Diagnostic{
+		Code:     TypeMismatch,
+		Message:  "original",
+		Position: src.Position(0, 1),
+	}
+	input.WithLabel(src.Position(0, 1), "label").
+		WithNote("note").
+		WithHelp("help").
+		WithFix(src.Position(0, 1), "x", "fix")
+	reporter := NewReporter()
+	reporter.Report(input)
+
+	if input.Severity != "" || input.Category != "" {
+		t.Fatalf("Report mutated caller diagnostic defaults: severity=%q category=%q", input.Severity, input.Category)
+	}
+	input.Message = "mutated"
+	input.Labels[0].Message = "mutated label"
+	input.Notes[0] = "mutated note"
+	input.Helps[0] = "mutated help"
+	input.Fixes[0].Message = "mutated fix"
+
+	checkOriginal := func(label string, got []Diagnostic) {
+		t.Helper()
+		if len(got) != 1 {
+			t.Fatalf("%s: diagnostic count = %d, want 1", label, len(got))
+		}
+		d := got[0]
+		if d.Message != "original" || len(d.Labels) != 1 || d.Labels[0].Message != "label" ||
+			len(d.Notes) != 1 || d.Notes[0] != "note" || len(d.Helps) != 1 || d.Helps[0] != "help" ||
+			len(d.Fixes) != 1 || d.Fixes[0].Message != "fix" {
+			t.Fatalf("%s: diagnostic changed after caller mutation: %+v", label, d)
+		}
+	}
+	checkOriginal("after input mutation", reporter.Diagnostics())
+
+	returned := reporter.Diagnostics()
+	returned[0].Message = "changed"
+	returned[0].Labels[0].Message = "changed label"
+	returned[0].Notes[0] = "changed note"
+	returned[0].Helps[0] = "changed help"
+	returned[0].Fixes[0].Message = "changed fix"
+	checkOriginal("after returned copy mutation", reporter.Diagnostics())
+
+	var out bytes.Buffer
+	if err := reporter.Print(&out); err != nil {
+		t.Fatalf("Print: %v", err)
+	}
+	for _, want := range []string{"original", "label", "note", "help", "fix"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("Print output missing %q:\n%s", want, out.String())
+		}
+	}
+	for _, unwanted := range []string{"mutated", "changed"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("Print output contains caller mutation %q:\n%s", unwanted, out.String())
+		}
+	}
+}
+
 func TestWarningDoesNotCountAsError(t *testing.T) {
 	src := reader.New("test.sim", []byte("let a = 1\n"))
 	reporter := NewReporter()
@@ -512,7 +651,7 @@ func TestNilSourceDiagnosticNormalizesLocation(t *testing.T) {
 	if strings.Contains(got, "\n:1:1:") {
 		t.Fatalf("nil-source text contains empty path location:\n%s", got)
 	}
-	if !strings.Contains(got, "  = fix: at <unknown>:1:1 replace with \"x\"\n") {
+	if !strings.Contains(got, "  = fix: at <unknown>:1:1 insert \"x\"\n") {
 		t.Fatalf("nil-source fix location missing:\n%s", got)
 	}
 	if !strings.Contains(got, "  = label: <unknown>:1:1: synthetic label\n") {

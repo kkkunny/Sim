@@ -1,0 +1,4 @@
+// 测试内容：项目模式 panic 产生 trap 且精确匹配标准 panic stderr
+// 期望：编译成功并以 SIGABRT 终止，stderr 精确等于指定 panic 消息
+//@ project testdata/project_panic
+//@ trap "panic: project boom\n"

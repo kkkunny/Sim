@@ -27,7 +27,9 @@ go run ./cmd/sim <stage> <file.sim>
 - `compile` — lower to LLVM, emit an object file, link `main.out` (or `--output`)
   in the current working directory (not next to the source).
 - `debug` — compile and run `examples/main.sim` (or the given file/directory)
-  from a temporary directory used as the child's working directory.
+  from a temporary directory used as the child's working directory; the temp
+  directory (and output path) are resolved to absolute paths before execution
+  so relative `TMPDIR` values still run and clean up correctly.
 
 CLI path validation runs before creating a session: a missing path, a directory
 passed to `lex`/`parse`, or a file without the `.sim` extension is a usage error
@@ -100,15 +102,20 @@ clear, orthogonal language and avoid special cases in the compiler.
   category, secondary labels, notes, help, and structured fixes; compiler
   library layers return errors/diagnostics instead of exiting. `Reporter.Mark`
   records a diagnostic position so analysis phases can detect whether a nested
-  operation added diagnostics. Diagnostics are deduplicated and sorted by
-  source position; `Print` renders text with Unicode/tab-aware snippets and
-  returns writer errors, and `PrintJSON` emits one JSON object per diagnostic
-  (`--error-format=json`). Every `Code` maps explicitly to a `CategoryFor`
-  category; unknown codes fall back to the documented `FallbackCategory`
-  (`G1`, defined in `docs/guarantees.md`). Diagnostics without a source
-  position normalize to `<unknown>:1:1` (JSON path `<unknown>`, zero offsets);
-  nil-source labels are rendered in text at `<unknown>:1:1` with their message
-  and kept in JSON with the same path and range.
+  operation added diagnostics. Positions are normalized before deduplication
+  and storage (nil sources to `<unknown>` with zero offsets, source offsets
+  clamped to the source length); diagnostics are deduplicated by normalized
+  path, range, and rendered fields, then sorted by source position; `Print`
+  renders text with Unicode/tab-aware snippets and returns writer errors, and
+  `PrintJSON` emits one JSON object per diagnostic (`--error-format=json`).
+  `Report` and `Diagnostics` deep-copy all label/note/help/fix slices so
+  callers cannot mutate stored diagnostics. Every `Code` maps explicitly to a
+  `CategoryFor` category; unknown codes fall back to the documented
+  `FallbackCategory` (`G1`, defined in `docs/guarantees.md`). Diagnostics
+  without a source position normalize to `<unknown>:1:1` (JSON path
+  `<unknown>`, zero offsets); nil-source labels are rendered in text at
+  `<unknown>:1:1` with their message and kept in JSON with the same path and
+  range.
 - `compiler/config` holds compiler constants and `Options`: project root,
   embedded/overridable standard-library root (`StdRoot`), automatic prelude
   package paths (`Prelude`), and target/optimization configuration
@@ -127,7 +134,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   assignment. Generic `TypeArg` type-vs-const-expression ambiguity uses a
   memoized per-argument greedy-first candidate parse with explicit depth/attempt
   limits (`type_args.go`) rather than unlimited backtracking; in trait-bound
-  argument lists `&`/`&&` after `>` is always a bound separator. The package splits top-level declarations, signatures, types,
+  argument lists only `&` after `>` is treated as a bound separator (`&&` is
+  logical-and, not a bound separator: it terminates the candidate and the
+  following bound list is rejected as a syntax error). The package splits top-level declarations, signatures, types,
   type arguments, values, traits/impls, expressions, postfix/control flow,
   patterns, and statements across `parser.go`, `params.go`, `types.go`,
   `type_args.go`, `values.go`, `traits.go`, `impl.go`, `expr.go`, `postfix.go`,
@@ -161,12 +170,12 @@ clear, orthogonal language and avoid special cases in the compiler.
   convergence and branch joins; future `?`/arena passes can reuse the CFG
   solver directly.
 - `compiler/hir` is the checked language IR: `Program` (packages + `Main` +
-  `TypeContext` + `SymbolTable`) and `Package` (path + declarations). It keeps
+  `types.Context` + `SymbolTable`) and `Package` (path + declarations). It keeps
   language constructs, resolved stable symbol keys (`compiler/symbol`) and
   semantic annotations; execution planning such as `DropStmt`/cleanup lists,
   closure environment layout, pattern/control-flow desugaring does not belong
   here. `hir.Walk`/`WalkProgram` provides the shared read-only HIR visitor used
-  by structural analyses; `compiler/types` defines types and `TypeContext`
+  by structural analyses; `compiler/types` defines types and `types.Context`
   (interning, nominal key identity, derived properties, canonical key caching
   with placeholder invalidation, plus cycle-safe `Walk`/`ContainsType` and
   context-interning `Substitute` shared by semantic traversals) without
@@ -195,8 +204,12 @@ clear, orthogonal language and avoid special cases in the compiler.
   `Option`/`Result`/`Ordering` types and builtin traits for qualified, alias,
   and glob imports.
 - `compiler/dump` renders AST and HIR for the `parse`/`analyze` CLI stages;
-  `AST`/`HIR` return writer errors (and treat a nil AST/program as empty) so
-  the CLI reports output failures with exit 1.
+  the HIR dump prints type/trait/impl/inherent declarations with trait and
+  method bodies plus package functions, then deterministically emits remaining
+  `HiddenFunctions` (closures, generic instantiations, synthetic runtime
+  helpers) after filtering method functions already rendered inline. `AST`/`HIR`
+  return writer errors (and treat a nil AST/program as empty) so the CLI
+  reports output failures with exit 1.
 - `compiler/load` discovers packages under the project root, detects dependency
   cycles, merges per-directory `.sim` files, and returns parsed package inputs
   in dependency order; dependency collection uses `ast.Walk`. `Options` keeps

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -26,6 +27,9 @@ trait Named {
     fn name(self: &Self) -> i32
     fn label(self: &Self) -> i32 { return 1 }
 }
+trait Defaulted {
+    fn defaulted(self: &Self) -> i32 { return 9 }
+}
 impl Named for Point {
     fn name(self: &Self) -> i32 { return self.x }
 }
@@ -35,6 +39,11 @@ impl Point {
 
 fn helper(x: i32) -> i32 {
     return x + LIMIT + COUNTER
+}
+
+fn identity<T>(x: T) -> T {
+    let marker: T = x
+    return marker
 }
 
 fn all(x: i32) -> i32 {
@@ -93,12 +102,13 @@ fn all(x: i32) -> i32 {
     let mut k: i32 = 1
     let closure: () -> i32 = fn() -> i32 { return k }
     let captureUse: i32 = closure()
+    let generic: i32 = identity::<i32>(a)
     {
         let innerBlock: i32 = 2
         let _ = innerBlock
     }
     a;
-    let _ = (p, tup, fv, called, bin, log, idx, tidx, field, deref, cast, unary, blk, cond, matched, matched2, matched3, matched4, loopv, captureUse)
+    let _ = (p, tup, fv, called, bin, log, idx, tidx, field, deref, cast, unary, blk, cond, matched, matched2, matched3, matched4, loopv, captureUse, generic)
     return a
 }
 
@@ -134,16 +144,8 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 		}
 	}
 
-	// dump 只打印包 Functions；把闭包所在的隐藏函数移入 Functions 以覆盖其函数体节点打印。
-	dumpProgram := &hir.Program{Main: program.Main, Types: program.Types, Symbols: program.Symbols}
-	for _, pkg := range program.Packages {
-		copied := *pkg
-		copied.Functions = append(append([]*hir.Function(nil), pkg.Functions...), pkg.HiddenFunctions...)
-		copied.HiddenFunctions = nil
-		dumpProgram.Packages = append(dumpProgram.Packages, &copied)
-	}
 	var got bytes.Buffer
-	if err := dump.HIR(&got, dumpProgram); err != nil {
+	if err := dump.HIR(&got, program); err != nil {
 		t.Fatalf("dump.HIR: %v", err)
 	}
 	output := got.String()
@@ -153,48 +155,87 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 	for _, want := range []string{
 		"fn all(", "Color::Green", "match (a, b, s, c)", "for b", "break 42",
 		"continue", "return", "Point { x: a, y: 2 } @eval[1,0]", "&a", "*r", "as i64",
-		"fn $closure$", "let _ =",
+		"let _ =", "fn defaulted(self: &Self) -> i32 {", "return 9",
+		"fn name(self: &Point) -> i32 {", "return self.x",
+		"impl Point { fn sum(self: &Point) -> i32 {", "return (self.x + self.y)",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("HIR dump output missing %q", want)
+		}
+	}
+	for _, hidden := range []struct {
+		name string
+		body string
+	}{
+		{name: "fn $closure$", body: "return k"},
+		{name: "fn $generic$identity$", body: "return marker"},
+	} {
+		idx := strings.Index(output, hidden.name)
+		if idx < 0 {
+			t.Errorf("HIR dump output missing hidden function %q", hidden.name)
+			continue
+		}
+		snippet := output[idx:]
+		if next := strings.Index(snippet[len(hidden.name):], "\nfn "); next >= 0 {
+			snippet = snippet[:len(hidden.name)+next]
+		}
+		if !strings.Contains(snippet, hidden.body) {
+			t.Errorf("HIR dump hidden function %q missing body %q:\n%s", hidden.name, hidden.body, snippet)
 		}
 	}
 }
 
 func dumpHIRNodeTypeNames(t *testing.T) []string {
 	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "../hir/hir.go", nil, 0)
+	paths, err := filepath.Glob("../hir/*.go")
 	if err != nil {
-		t.Fatalf("parse hir.go: %v", err)
+		t.Fatalf("glob hir sources: %v", err)
 	}
+	if len(paths) == 0 {
+		t.Fatal("found no hir sources")
+	}
+	fset := token.NewFileSet()
 	methods := make(map[string]map[string]bool)
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		recv := fn.Recv.List[0].Type
-		if star, ok := recv.(*ast.StarExpr); ok {
-			recv = star.X
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
 		}
-		ident, ok := recv.(*ast.Ident)
-		if !ok {
-			continue
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+				continue
+			}
+			recv := fn.Recv.List[0].Type
+			if star, ok := recv.(*ast.StarExpr); ok {
+				recv = star.X
+			}
+			ident, ok := recv.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if methods[ident.Name] == nil {
+				methods[ident.Name] = make(map[string]bool)
+			}
+			methods[ident.Name][fn.Name.Name] = true
 		}
-		if methods[ident.Name] == nil {
-			methods[ident.Name] = make(map[string]bool)
-		}
-		methods[ident.Name][fn.Name.Name] = true
 	}
-	var out []string
+	seen := make(map[string]bool)
+	for _, name := range []string{"Function", "Block", "Capture", "Local"} {
+		seen[name] = true
+	}
 	for name, mset := range methods {
-		if !mset["exprNode"] && !mset["stmtNode"] && !mset["patternNode"] {
-			continue
+		if mset["exprNode"] || mset["stmtNode"] || mset["patternNode"] {
+			seen[name] = true
 		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
 		out = append(out, name)
 	}
-	out = append(out, "Function", "Block", "Capture", "Local")
 	sort.Strings(out)
 	return out
 }

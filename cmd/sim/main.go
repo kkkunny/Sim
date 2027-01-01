@@ -463,9 +463,14 @@ func (c *cli) debugSource(path string, opts cliOptions) int {
 		return c.errorf(exitFailure, "analysis produced no program")
 	}
 
-	dir, err := os.MkdirTemp("", "sim-debug-*")
+	rawDir, err := os.MkdirTemp("", "sim-debug-*")
 	if err != nil {
 		return c.errorf(exitFailure, "create debug directory: %v", err)
+	}
+	dir, err := filepath.Abs(rawDir)
+	if err != nil {
+		_ = os.RemoveAll(rawDir)
+		return c.errorf(exitFailure, "resolve debug directory: %v", err)
 	}
 	defer os.RemoveAll(dir)
 

@@ -62,7 +62,9 @@ const dumpHIRGoldenWant = `type Point struct { x: i32, y: i32 }
 type Color enum { Red, Green, Blue: i32 }
 type Alias = Point
 trait Named { fn name(self: &Self) -> i32 }
-impl Named for Point { fn name(self: &Point) -> i32 }
+impl Named for Point { fn name(self: &Point) -> i32 {
+    return self.x
+} }
 const LIMIT: i32 = {Kind:1 Int:4 Bool:false Float:0 Str: Elems:[] VariantIndex:0 Type:<nil>}
 let EXT: i32 @import(c_ext)
 let mut COUNTER: i32 = {Kind:1 Int:3 Bool:false Float:0 Str: Elems:[] VariantIndex:0 Type:<nil>}

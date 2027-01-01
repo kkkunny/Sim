@@ -100,6 +100,12 @@ func TestSpec(t *testing.T) {
 			for i, code := range tc.codes {
 				diag := diags[i]
 				span := tc.spans[i]
+				if diag.Position.Source == nil {
+					t.Fatalf("diagnostic %d has nil source, want %s:\n%s", i, path, formatDiagnostics(diags))
+				}
+				if got := diag.Position.Source.Path(); got != path {
+					t.Fatalf("diagnostic %d source path = %q, want %q:\n%s", i, got, path, formatDiagnostics(diags))
+				}
 				if diag.Code != code {
 					t.Fatalf("diagnostic %d code = %s, want %s:\n%s", i, diag.Code, code, formatDiagnostics(diags))
 				}
@@ -181,7 +187,7 @@ func discoverTests(t *testing.T) []string {
 }
 
 func parseTestCase(path string, raw []byte) (testCase, error) {
-	hasContent, hasExpectation, directives, err := parseHeader(path, raw)
+	hasContent, hasExpectation, directives, headerEnd, err := parseHeader(path, raw)
 	if err != nil {
 		return testCase{}, err
 	}
@@ -285,7 +291,9 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 		return testCase{}, fmt.Errorf("%s must start with ok_ or err_", base)
 	}
 
-	source, spans, err := stripSpans(raw)
+	// Span markers are only meaningful in source lines after the test header;
+	// markers inside header comments or directives are neither stripped nor counted.
+	source, spans, err := stripSpansFrom(raw, headerEnd)
 	if err != nil {
 		return testCase{}, err
 	}
@@ -311,8 +319,9 @@ func parseTestCase(path string, raw []byte) (testCase, error) {
 	return tc, nil
 }
 
-func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, directives []string, err error) {
+func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, directives []string, headerEnd int, err error) {
 	lines := strings.Split(string(raw), "\n")
+	consumed := 0
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSuffix(lines[i], "\r")
 		if strings.HasPrefix(line, "//@") {
@@ -333,30 +342,46 @@ func parseHeader(path string, raw []byte) (hasContent, hasExpectation bool, dire
 					}
 				}
 				if !closed {
-					return false, false, nil, fmt.Errorf("%s: unterminated raw string literal in //@ directive", path)
+					return false, false, nil, 0, fmt.Errorf("%s: unterminated raw string literal in //@ directive", path)
 				}
 				directive = b.String()
 			}
 			directives = append(directives, directive)
+			consumed = i + 1
 			continue
 		}
 		if strings.HasPrefix(line, "// 测试内容：") {
 			hasContent = true
+			consumed = i + 1
 			continue
 		}
 		if strings.HasPrefix(line, "// 期望：") {
 			hasExpectation = true
+			consumed = i + 1
 			continue
 		}
 		if strings.HasPrefix(line, "//") || strings.TrimSpace(line) == "" {
+			consumed = i + 1
 			continue
 		}
 		break
 	}
 	if len(directives) == 0 {
-		return false, false, nil, fmt.Errorf("%s: missing //@ directive in header", path)
+		return false, false, nil, 0, fmt.Errorf("%s: missing //@ directive in header", path)
 	}
-	return hasContent, hasExpectation, directives, nil
+	return hasContent, hasExpectation, directives, offsetAfterLines(raw, consumed), nil
+}
+
+func offsetAfterLines(raw []byte, count int) int {
+	offset := 0
+	for line := 0; line < count && offset < len(raw); line++ {
+		next := bytes.IndexByte(raw[offset:], '\n')
+		if next < 0 {
+			return len(raw)
+		}
+		offset += next + 1
+	}
+	return offset
 }
 
 func directiveArgument(directive string) string {
@@ -368,10 +393,21 @@ func directiveArgument(directive string) string {
 }
 
 func stripSpans(raw []byte) ([]byte, []sourceSpan, error) {
+	return stripSpansFrom(raw, 0)
+}
+
+func stripSpansFrom(raw []byte, start int) ([]byte, []sourceSpan, error) {
+	if start < 0 {
+		start = 0
+	}
+	if start > len(raw) {
+		start = len(raw)
+	}
 	var out bytes.Buffer
+	out.Write(raw[:start])
 	var spans []sourceSpan
 	open := -1
-	for i := 0; i < len(raw); {
+	for i := start; i < len(raw); {
 		switch {
 		case bytes.HasPrefix(raw[i:], []byte(spanOpen)):
 			if open >= 0 {
@@ -464,10 +500,17 @@ func runExecutableWithTimeout(path string, timeout time.Duration) (stdout, stder
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		return outBuf.Bytes(), errBuf.Bytes(), fmt.Errorf("executable timed out after %s", timeout)
+	return outBuf.Bytes(), errBuf.Bytes(), runErrorAfterDeadline(ctx, err, timeout)
+}
+
+// runErrorAfterDeadline only synthesizes a timeout error when the command
+// actually failed. A process that exits successfully as the deadline passes
+// must retain its successful result.
+func runErrorAfterDeadline(ctx context.Context, err error, timeout time.Duration) error {
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("executable timed out after %s", timeout)
 	}
-	return outBuf.Bytes(), errBuf.Bytes(), err
+	return err
 }
 
 func compileAndExpectTrap(t *testing.T, session *driver.Session, program *hir.Program, expect trapExpectation) error {
@@ -726,6 +769,68 @@ fn main() {}
 				t.Fatalf("parseTestCase error = %v, want substring %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestStripSpansIgnoresMarkersInHeaderAndDirectives(t *testing.T) {
+	raw := []byte("// 测试内容：⟦header-only⟧\n// 期望：header markers are ignored\n//@ error type-mismatch\nfn main() {\n    let x: i32 = ⟦true⟧\n}\n")
+	tc, err := parseTestCase("err_header_marker.sim", raw)
+	if err != nil {
+		t.Fatalf("parseTestCase: %v", err)
+	}
+	if len(tc.spans) != 1 {
+		t.Fatalf("spans = %+v, want only the source marker", tc.spans)
+	}
+	wantBegin := bytes.Index(tc.source, []byte("true"))
+	if tc.spans[0].begin != wantBegin || tc.spans[0].end != wantBegin+len("true") {
+		t.Fatalf("span = %+v, want [%d,%d)", tc.spans[0], wantBegin, wantBegin+len("true"))
+	}
+	if !bytes.Contains(tc.source, []byte("⟦header-only⟧")) {
+		t.Fatalf("header marker was stripped from source:\n%s", tc.source)
+	}
+
+	onlyHeader := []byte("// 测试内容：⟦ignored⟧\n// 期望：header markers are not spans\n//@ error type-mismatch\nfn main() {}\n")
+	if _, err := parseTestCase("err_header_only.sim", onlyHeader); err == nil || !strings.Contains(err.Error(), "found 0") {
+		t.Fatalf("header-only marker error = %v, want found 0 spans", err)
+	}
+
+	directive := []byte("// 测试内容：marker in directive\n// 期望：directive markers are literal\n//@ run\n//@ output \"⟦ok⟧\"\nfn main() {}\n")
+	runCase, err := parseTestCase("ok_directive_marker.sim", directive)
+	if err != nil {
+		t.Fatalf("parseTestCase directive marker: %v", err)
+	}
+	if !runCase.hasOutput || runCase.output != "⟦ok⟧" {
+		t.Fatalf("directive output = (%v, %q), want literal marker output", runCase.hasOutput, runCase.output)
+	}
+}
+
+func TestRunErrorAfterDeadlineDoesNotOverrideSuccess(t *testing.T) {
+	timeout := time.Second
+	expired, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := runErrorAfterDeadline(expired, nil, timeout); err != nil {
+		t.Fatalf("successful run at expired deadline returned %v, want nil", err)
+	}
+	runErr := errors.New("exit status 1")
+	if err := runErrorAfterDeadline(expired, runErr, timeout); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("failed run at expired deadline = %v, want timeout error", err)
+	}
+	if err := runErrorAfterDeadline(context.Background(), runErr, timeout); !errors.Is(err, runErr) {
+		t.Fatalf("failed run before deadline = %v, want original error", err)
+	}
+}
+
+func TestRunExecutableWithTimeoutSuccessfulProcess(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	script := writeExecutableScript(t, "printf 'ok\\n'\n")
+	stdout, stderr, err := runExecutableWithTimeout(script, time.Second)
+	if err != nil {
+		t.Fatalf("runExecutableWithTimeout: %v", err)
+	}
+	if string(stdout) != "ok\n" || len(stderr) != 0 {
+		t.Fatalf("stdout=%q stderr=%q, want ok and empty stderr", stdout, stderr)
 	}
 }
 
