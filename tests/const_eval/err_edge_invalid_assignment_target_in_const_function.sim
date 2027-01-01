@@ -1,0 +1,14 @@
+// 测试内容：边界：const 求值按需分析函数体时遇到无效赋值目标只报告分析错误而不崩溃或重复报错
+// 期望：编译错误 index-type-mismatch，位置覆盖无效下标
+//@ error index-type-mismatch
+fn compute() -> i32 {
+    let mut a: [2]i32 = [0, 0]
+    a[⟦true⟧] = 5
+    return 0
+}
+const C: i32 = compute()
+fn main() {
+    let c: i32 = C
+    let _ = c
+    {}
+}

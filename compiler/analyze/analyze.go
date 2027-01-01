@@ -93,6 +93,7 @@ type Analyzer struct {
 	genericImplSolving      map[string]bool
 	pendingFnDecls          map[*hir.Function]*ast.FnDecl
 	fnBodyStates            map[*hir.Function]fnBodyState
+	analyzedImplMethodDecls map[*ast.FnDecl]bool
 	constParamTypes         map[*ast.TypeParam]types.Type
 	constParamChecked       map[*ast.TypeParam]bool
 	compileTimeDepth        int
@@ -106,43 +107,44 @@ func New(reporter *report.Reporter) *Analyzer {
 
 func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir.SymbolTable) *Analyzer {
 	return &Analyzer{
-		reporter:               reporter,
-		typeCtx:                typeCtx,
-		symbols:                symbols,
-		typeMeta:               newTypeMetaStore(),
-		functions:              make(map[string]*hir.Function),
-		consts:                 make(map[string]*constSymbol),
-		typeSymbols:            make(map[string]*typeSymbol),
-		traitSymbols:           make(map[string]*traitSymbol),
-		imports:                make(map[string]*packageExports),
-		globConsts:             make(map[string]*hir.Const),
-		globals:                make(map[string]*globalSymbol),
-		globGlobals:            make(map[string]*hir.Global),
-		globTypes:              make(map[string]types.Type),
-		globTraits:             make(map[string]*hir.Trait),
-		builtinTraits:          make(map[string]*hir.Trait),
-		globFunctions:          make(map[string]*hir.Function),
-		genericFuncs:           make(map[string]*genericFn),
-		genericTypes:           make(map[string]*genericType),
-		genericTraits:          make(map[string]*genericTrait),
-		globGenericFuncs:       make(map[string]*genericFn),
-		globGenericTypes:       make(map[string]*genericType),
-		globGenericTraits:      make(map[string]*genericTrait),
-		genericFnInstances:     make(map[*genericFn]map[string]*hir.Function),
-		genericTypeInstances:   make(map[*genericType]map[string]types.Type),
-		genericTypeStates:      make(map[*genericType]string),
-		genericTraitInstances:  make(map[*genericTrait]map[string]*hir.Trait),
-		genericTraitStates:     make(map[string]int),
-		genericMethodStore:     &genericMethodStore{},
-		genericMethodInstances: make(map[*genericMethod]map[string]*hir.Method),
-		genericImplStore:       &genericImplStore{},
-		genericImplInstances:   make(map[*genericImpl]map[string]*hir.TraitImpl),
-		traitDeclStore:         newTraitDeclStore(),
-		pendingFnDecls:         make(map[*hir.Function]*ast.FnDecl),
-		fnBodyStates:           make(map[*hir.Function]fnBodyState),
-		constParamTypes:        make(map[*ast.TypeParam]types.Type),
-		constParamChecked:      make(map[*ast.TypeParam]bool),
-		intrinsicFns:           make(map[string]*hir.Function),
+		reporter:                reporter,
+		typeCtx:                 typeCtx,
+		symbols:                 symbols,
+		typeMeta:                newTypeMetaStore(),
+		functions:               make(map[string]*hir.Function),
+		consts:                  make(map[string]*constSymbol),
+		typeSymbols:             make(map[string]*typeSymbol),
+		traitSymbols:            make(map[string]*traitSymbol),
+		imports:                 make(map[string]*packageExports),
+		globConsts:              make(map[string]*hir.Const),
+		globals:                 make(map[string]*globalSymbol),
+		globGlobals:             make(map[string]*hir.Global),
+		globTypes:               make(map[string]types.Type),
+		globTraits:              make(map[string]*hir.Trait),
+		builtinTraits:           make(map[string]*hir.Trait),
+		globFunctions:           make(map[string]*hir.Function),
+		genericFuncs:            make(map[string]*genericFn),
+		genericTypes:            make(map[string]*genericType),
+		genericTraits:           make(map[string]*genericTrait),
+		globGenericFuncs:        make(map[string]*genericFn),
+		globGenericTypes:        make(map[string]*genericType),
+		globGenericTraits:       make(map[string]*genericTrait),
+		genericFnInstances:      make(map[*genericFn]map[string]*hir.Function),
+		genericTypeInstances:    make(map[*genericType]map[string]types.Type),
+		genericTypeStates:       make(map[*genericType]string),
+		genericTraitInstances:   make(map[*genericTrait]map[string]*hir.Trait),
+		genericTraitStates:      make(map[string]int),
+		genericMethodStore:      &genericMethodStore{},
+		genericMethodInstances:  make(map[*genericMethod]map[string]*hir.Method),
+		genericImplStore:        &genericImplStore{},
+		genericImplInstances:    make(map[*genericImpl]map[string]*hir.TraitImpl),
+		traitDeclStore:          newTraitDeclStore(),
+		pendingFnDecls:          make(map[*hir.Function]*ast.FnDecl),
+		fnBodyStates:            make(map[*hir.Function]fnBodyState),
+		analyzedImplMethodDecls: make(map[*ast.FnDecl]bool),
+		constParamTypes:         make(map[*ast.TypeParam]types.Type),
+		constParamChecked:       make(map[*ast.TypeParam]bool),
+		intrinsicFns:            make(map[string]*hir.Function),
 	}
 }
 
@@ -203,6 +205,7 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 	a.indirectDepth = 0
 	a.pendingFnDecls = make(map[*hir.Function]*ast.FnDecl)
 	a.fnBodyStates = make(map[*hir.Function]fnBodyState)
+	a.analyzedImplMethodDecls = make(map[*ast.FnDecl]bool)
 	a.constParamTypes = make(map[*ast.TypeParam]types.Type)
 	a.constParamChecked = make(map[*ast.TypeParam]bool)
 	a.compileTimeDepth = 0

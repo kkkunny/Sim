@@ -183,8 +183,13 @@ var borrowLattice = dataflow.Lattice[*borrowState]{
 	Alive: func(s *borrowState) bool { return s != nil && s.reachable },
 }
 
+type borrowBreak struct {
+	state *borrowState
+	value borrowRefValue
+}
+
 type borrowLoop struct {
-	breakStates    []*borrowState
+	breaks         []borrowBreak
 	continueStates []*borrowState
 }
 
@@ -431,6 +436,24 @@ func (c *borrowChecker) releaseDeadRefs(s *borrowState, live liveSet) {
 		for loan := range loans {
 			c.removeHolder(s, local, loan)
 		}
+	}
+}
+
+func (c *borrowChecker) releaseDeadRefsBeforeStmt(stmt hir.Stmt, s *borrowState) {
+	if stmt == nil || s == nil || !s.reachable || c.live == nil {
+		return
+	}
+	if liveIn, ok := c.live.stmtLiveIn[stmt]; ok {
+		c.releaseDeadRefs(s, liveIn)
+	}
+}
+
+func (c *borrowChecker) releaseDeadRefsBeforeExpr(expr hir.Expr, s *borrowState) {
+	if expr == nil || s == nil || !s.reachable || c.live == nil {
+		return
+	}
+	if liveIn, ok := c.live.exprLiveIn[expr]; ok {
+		c.releaseDeadRefs(s, liveIn)
 	}
 }
 
@@ -1125,6 +1148,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 	if expr == nil || s == nil || !s.reachable {
 		return borrowRefValue{}
 	}
+	c.releaseDeadRefsBeforeExpr(expr, s)
 	var result borrowRefValue
 	switch e := expr.(type) {
 	case *hir.IntLit, *hir.FloatLit, *hir.BoolLit, *hir.StrLit, *hir.ConstRef, *hir.GlobalRef, *hir.FunctionValueExpr:
@@ -1235,9 +1259,10 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			result.add(id)
 		}
 	case *hir.AssignExpr:
+		c.releaseDeadRefsBeforeExpr(e.Value, s)
 		rhs := c.evalExpr(e.Value, s)
 		if s.reachable {
-			if live, ok := c.live.exprLiveOut[e.Value]; ok && !c.exprIsRef(e.Value) {
+			if live, ok := c.live.exprLiveOut[e.Value]; ok {
 				c.releaseDeadRefs(s, live)
 			}
 			if e.Compound != nil {
@@ -1331,7 +1356,7 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			*s = *borrowLattice.Join(armStates)
 		}
 	case *hir.ForExpr:
-		c.evalFor(e, s)
+		result = c.evalFor(e, s)
 	}
 	if s != nil && s.reachable && !c.exprIsRef(expr) {
 		if live, ok := c.live.exprLiveOut[expr]; ok {
@@ -1425,7 +1450,11 @@ func (c *borrowChecker) mergeLoanParents(id int, parents map[int]bool) {
 	}
 	changed := false
 	for parent := range parents {
-		if parent == 0 || seen[parent] {
+		if parent == 0 || parent == id || seen[parent] {
+			continue
+		}
+		if c.isAncestor(id, parent) {
+			// 添加 id -> parent 会让已有依赖形成环。
 			continue
 		}
 		seen[parent] = true
@@ -1714,6 +1743,7 @@ func (c *borrowChecker) checkExprStmtValue(stmt *hir.ExprStmt, s *borrowState) b
 	if stmt == nil || stmt.Value == nil || s == nil || !s.reachable {
 		return borrowRefValue{}
 	}
+	c.releaseDeadRefsBeforeStmt(stmt, s)
 	val := c.evalExpr(stmt.Value, s)
 	if live, ok := c.live.stmtLiveOut[stmt]; ok {
 		c.releaseDeadRefs(s, live)
@@ -1725,6 +1755,7 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 	if stmt == nil || s == nil || !s.reachable {
 		return
 	}
+	c.releaseDeadRefsBeforeStmt(stmt, s)
 	switch st := stmt.(type) {
 	case *hir.BlockStmt:
 		_ = c.checkBlock(st.Block, s, false)
@@ -1732,9 +1763,7 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 		c.pushTempScope(s)
 		val := borrowRefValue{}
 		if st.Init != nil {
-			if liveIn, ok := c.live.exprLiveIn[st.Init]; ok {
-				c.releaseDeadRefs(s, liveIn)
-			}
+			c.releaseDeadRefsBeforeExpr(st.Init, s)
 			val = c.evalExpr(st.Init, s)
 		}
 		if s.reachable && st.Local != nil {
@@ -1767,17 +1796,31 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 		if st.Value != nil {
 			_ = c.evalExpr(st.Value, s)
 		}
+		if live, ok := c.live.stmtLiveOut[stmt]; ok {
+			c.releaseDeadRefs(s, live)
+		}
 		c.popTempScope(s)
 		s.reachable = false
 	case *hir.BreakStmt:
 		c.pushTempScope(s)
+		val := borrowRefValue{}
 		if st.Value != nil {
-			_ = c.evalExpr(st.Value, s)
+			val = c.evalExpr(st.Value, s)
 		}
 		c.popTempScope(s)
-		if s.reachable && len(c.loops) > 0 {
-			loop := c.loops[len(c.loops)-1]
-			loop.breakStates = append(loop.breakStates, s.clone())
+		if s.reachable {
+			if live, ok := c.live.stmtLiveOut[stmt]; ok {
+				c.releaseDeadRefs(s, live)
+			}
+			// break 值上的借用 loan 由循环结果携带，不能随 break 的临时作用域释放。
+			for id := range val.loans {
+				s.active[id] = true
+				c.markTemp(s, id)
+			}
+			if len(c.loops) > 0 {
+				loop := c.loops[len(c.loops)-1]
+				loop.breaks = append(loop.breaks, borrowBreak{state: s.clone(), value: val.clone()})
+			}
 		}
 		s.reachable = false
 	case *hir.ContinueStmt:
@@ -1789,15 +1832,18 @@ func (c *borrowChecker) checkStmt(stmt hir.Stmt, s *borrowState) {
 	}
 }
 
-func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
+func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) borrowRefValue {
+	resultValue := borrowRefValue{}
 	if expr == nil || s == nil || !s.reachable {
-		return
+		return resultValue
 	}
-	step := func(header *borrowState) ([]*borrowState, []*borrowState) {
+	runStep := func(header *borrowState) ([]*borrowState, []*borrowState, []borrowBreak) {
 		var exits []*borrowState
 		var backs []*borrowState
+		var breaks []borrowBreak
 		condState := header.clone()
 		if !expr.Infinite {
+			c.releaseDeadRefsBeforeExpr(expr.Cond, condState)
 			_ = c.evalExpr(expr.Cond, condState)
 			if condState.reachable {
 				exits = append(exits, condState.clone())
@@ -1816,8 +1862,17 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 				backs = append(backs, bodyState)
 			}
 			backs = append(backs, loop.continueStates...)
-			exits = append(exits, loop.breakStates...)
+			for _, brk := range loop.breaks {
+				if brk.state != nil && brk.state.reachable {
+					exits = append(exits, brk.state)
+					breaks = append(breaks, brk)
+				}
+			}
 		}
+		return exits, backs, breaks
+	}
+	step := func(header *borrowState) ([]*borrowState, []*borrowState) {
+		exits, backs, _ := runStep(header)
 		return exits, backs
 	}
 	prevReporter := c.reporter
@@ -1833,8 +1888,12 @@ func (c *borrowChecker) evalFor(expr *hir.ForExpr, s *borrowState) {
 			"internal error: borrow analysis did not converge for loop",
 		))
 		*s = *result.Exits
-		return
+		return resultValue
 	}
-	finalExits, _ := step(result.Header)
+	finalExits, _, finalBreaks := runStep(result.Header)
+	for _, brk := range finalBreaks {
+		resultValue.merge(brk.value)
+	}
 	*s = *joinBorrowStates(finalExits)
+	return resultValue
 }

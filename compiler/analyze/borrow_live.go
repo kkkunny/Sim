@@ -58,6 +58,7 @@ type liveCtx struct {
 
 type liveChecker struct {
 	stmtLiveOut map[hir.Stmt]liveSet
+	stmtLiveIn  map[hir.Stmt]liveSet
 	exprLiveOut map[hir.Expr]liveSet
 	exprLiveIn  map[hir.Expr]liveSet
 }
@@ -65,6 +66,7 @@ type liveChecker struct {
 func newLiveChecker() *liveChecker {
 	return &liveChecker{
 		stmtLiveOut: make(map[hir.Stmt]liveSet),
+		stmtLiveIn:  make(map[hir.Stmt]liveSet),
 		exprLiveOut: make(map[hir.Expr]liveSet),
 		exprLiveIn:  make(map[hir.Expr]liveSet),
 	}
@@ -87,6 +89,7 @@ func (lc *liveChecker) computeFunction(fn *hir.Function) {
 		return
 	}
 	lc.stmtLiveOut = make(map[hir.Stmt]liveSet)
+	lc.stmtLiveIn = make(map[hir.Stmt]liveSet)
 	lc.exprLiveOut = make(map[hir.Expr]liveSet)
 	lc.exprLiveIn = make(map[hir.Expr]liveSet)
 	ctx := liveCtx{breakLive: newLiveSet(), continueLive: newLiveSet()}
@@ -119,6 +122,14 @@ func (lc *liveChecker) block(block *hir.Block, liveOut liveSet, ctx liveCtx) liv
 }
 
 func (lc *liveChecker) stmt(stmt hir.Stmt, liveOut liveSet, ctx liveCtx) liveSet {
+	in := lc.stmtInner(stmt, liveOut, ctx)
+	if stmt != nil {
+		lc.stmtLiveIn[stmt] = cloneLive(in)
+	}
+	return in
+}
+
+func (lc *liveChecker) stmtInner(stmt hir.Stmt, liveOut liveSet, ctx liveCtx) liveSet {
 	if stmt == nil {
 		return cloneLive(liveOut)
 	}
@@ -355,6 +366,14 @@ func patternRefLocals(pattern hir.Pattern) []*hir.Local {
 }
 
 func (lc *liveChecker) place(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
+	in := lc.placeInner(expr, liveOut, ctx)
+	if expr != nil {
+		lc.exprLiveIn[expr] = cloneLive(in)
+	}
+	return in
+}
+
+func (lc *liveChecker) placeInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) liveSet {
 	if expr == nil {
 		return cloneLive(liveOut)
 	}

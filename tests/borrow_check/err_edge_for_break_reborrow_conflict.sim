@@ -1,0 +1,13 @@
+// 测试内容：边界：无限循环 break 返回的重借用结果保留父借用并阻塞父引用使用
+// 期望：编译错误 borrow-conflict，位置覆盖父引用解引用写目标
+//@ error borrow-conflict
+fn main() {
+    let mut x: i32 = 0
+    let r: &mut i32 = &mut x
+    let rr: &mut i32 = for {
+        break &mut *r
+    }
+    ⟦*r⟧ = 1
+    *rr = 2
+    {}
+}

@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/kkkunny/Sim/compiler/ast"
@@ -33,19 +34,31 @@ type compileTimeContext struct {
 	constMode        bool
 	compileTimeDepth int
 	scope            *localScope
+	typeSubst        map[string]types.Type
+	currentImpl      *hir.TraitImpl
+	implSelf         types.Type
+	currentTrait     *hir.Trait
 }
 
-// enterRuntimeBodyContext 在按需分析待处理方法体前保存并清除调用方的编译期上下文，
-// 避免 const 求值期间分析运行期方法体时泄漏 constMode / 编译期深度。
+// enterRuntimeBodyContext 在按需分析待处理方法体前保存并清除调用方的编译期与泛型上下文，
+// 避免 const 求值期间分析运行期方法体时泄漏 constMode / 编译期深度 / 类型替换 / trait/impl 信息。
 func (a *Analyzer) enterRuntimeBodyContext() compileTimeContext {
 	ctx := compileTimeContext{
 		constMode:        a.constMode,
 		compileTimeDepth: a.compileTimeDepth,
 		scope:            a.scope,
+		typeSubst:        a.typeSubst,
+		currentImpl:      a.currentImpl,
+		implSelf:         a.implSelf,
+		currentTrait:     a.currentTrait,
 	}
 	a.constMode = false
 	a.compileTimeDepth = 0
 	a.scope = nil
+	a.typeSubst = nil
+	a.currentImpl = nil
+	a.implSelf = nil
+	a.currentTrait = nil
 	return ctx
 }
 
@@ -53,6 +66,10 @@ func (a *Analyzer) restoreCompileTimeContext(ctx compileTimeContext) {
 	a.constMode = ctx.constMode
 	a.compileTimeDepth = ctx.compileTimeDepth
 	a.scope = ctx.scope
+	a.typeSubst = ctx.typeSubst
+	a.currentImpl = ctx.currentImpl
+	a.implSelf = ctx.implSelf
+	a.currentTrait = ctx.currentTrait
 }
 
 func (a *Analyzer) analyzePendingFunction(decl *ast.FnDecl, fn *hir.Function) {
@@ -77,6 +94,24 @@ func (a *Analyzer) analyzePendingFunction(decl *ast.FnDecl, fn *hir.Function) {
 	a.fnBodyStates[fn] = fnBodyDone
 }
 
+func (a *Analyzer) hasPendingImplMethodDecl(decl *ast.FnDecl) bool {
+	if decl == nil {
+		return false
+	}
+	for _, item := range a.pendingImplMethods {
+		if item.decl != decl || item.method == nil || item.method.Fn == nil {
+			continue
+		}
+		if item.method.Fn.Body != nil {
+			continue
+		}
+		if a.fnBodyStates[item.method.Fn] == fnBodyUnvisited {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Analyzer) analyzePendingTraitMethod(item pendingTraitMethod) {
 	if item.method == nil || item.method.Fn == nil {
 		return
@@ -85,13 +120,16 @@ func (a *Analyzer) analyzePendingTraitMethod(item pendingTraitMethod) {
 	if fn.Body != nil || a.fnBodyStates[fn] != fnBodyUnvisited {
 		return
 	}
+	// 默认 trait 方法体在合成 impl 方法分析后无需再以 trait 占位签名重复分析，
+	// 否则同一源声明会生成两份隐藏闭包。若合成 impl 尚未分析则先交给它分析。
+	if item.decl != nil && (a.analyzedImplMethodDecls[item.decl] || a.hasPendingImplMethodDecl(item.decl)) {
+		return
+	}
 	a.fnBodyStates[fn] = fnBodyAnalyzing
-	prevTrait := a.currentTrait
-	a.currentTrait = item.trait
 	ctx := a.enterRuntimeBodyContext()
+	a.currentTrait = item.trait
 	body := a.analyzeFunctionBody(item.decl, fn)
 	a.restoreCompileTimeContext(ctx)
-	a.currentTrait = prevTrait
 	if body == nil {
 		a.fnBodyStates[fn] = fnBodyFailed
 		return
@@ -105,25 +143,23 @@ func (a *Analyzer) analyzePendingImplMethod(item pendingImplMethod) {
 		return
 	}
 	fn := item.method.Fn
+	if item.decl != nil {
+		if a.analyzedImplMethodDecls == nil {
+			a.analyzedImplMethodDecls = make(map[*ast.FnDecl]bool)
+		}
+		a.analyzedImplMethodDecls[item.decl] = true
+	}
 	if fn.Body != nil || a.fnBodyStates[fn] != fnBodyUnvisited {
 		return
 	}
 	a.fnBodyStates[fn] = fnBodyAnalyzing
-	prevImpl := a.currentImpl
-	prevSelf := a.implSelf
-	prevTrait := a.currentTrait
-	prevSubst := a.typeSubst
+	ctx := a.enterRuntimeBodyContext()
 	a.currentImpl = item.impl
 	a.implSelf = item.selfType
 	a.currentTrait = item.trait
 	a.typeSubst = item.subst
-	ctx := a.enterRuntimeBodyContext()
 	body := a.analyzeFunctionBody(item.decl, fn)
 	a.restoreCompileTimeContext(ctx)
-	a.typeSubst = prevSubst
-	a.currentImpl = prevImpl
-	a.implSelf = prevSelf
-	a.currentTrait = prevTrait
 	if body == nil {
 		a.fnBodyStates[fn] = fnBodyFailed
 		return
@@ -189,13 +225,23 @@ func (a *Analyzer) constFunctionResolver(key hir.SymbolKey) (*hir.Function, bool
 	return fn, true
 }
 
+var errConstAnalysisDiagnostics = errors.New("compile-time evaluation skipped after analysis diagnostics")
+
 func (a *Analyzer) evalConst(expr hir.Expr) (hir.ConstValue, error) {
+	mark := a.reporter.Mark()
 	ev := consteval.NewEvaluator(consteval.DefaultLimits)
 	ev.SetFunctionResolver(a.constFunctionResolver)
-	return ev.Eval(expr)
+	value, err := ev.Eval(expr)
+	if mark.Changed() {
+		return hir.ConstValue{}, errConstAnalysisDiagnostics
+	}
+	return value, err
 }
 
 func (a *Analyzer) reportConstEvalError(pos reader.Position, context string, err error) {
+	if errors.Is(err, errConstAnalysisDiagnostics) {
+		return
+	}
 	if evalErr, ok := err.(*consteval.Error); ok && evalErr.Pos.Source != nil {
 		pos = evalErr.Pos
 	}

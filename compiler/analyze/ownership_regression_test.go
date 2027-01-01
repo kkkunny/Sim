@@ -318,4 +318,142 @@ fn main() {
 	if got == nil || got.Value.Kind != hir.ConstInt || got.Value.Int != 10 {
 		t.Fatalf("const N value = %+v, want 10", got)
 	}
+	closures := 0
+	for _, fn := range pkg.HiddenFunctions {
+		if fn != nil && fn.DisplayName == "closure" {
+			closures++
+		}
+	}
+	if closures != 1 {
+		t.Fatalf("hidden closure count = %d, want 1", closures)
+	}
+}
+
+func TestAnalyzeLoopBreakValueRetainsBorrowAndEscapeChecks(t *testing.T) {
+	_, diags := analyzeSource(`fn main() {
+    let mut x: i32 = 0
+    let r: &mut i32 = &mut x
+    let rr: &mut i32 = for {
+        break &mut *r
+    }
+    *r = 1
+    *rr = 2
+    {}
+}`)
+	if len(diags) != 1 || diags[0].Code != report.BorrowConflict {
+		t.Fatalf("diagnostics = %+v, want one borrow-conflict", diags)
+	}
+
+	_, diags = analyzeSource(`fn main() {
+    let rr: &mut i32 = for {
+        let mut y: i32 = 5
+        break &mut y
+    }
+    *rr = 7
+    {}
+}`)
+	if len(diags) != 1 || diags[0].Code != report.ReferenceEscape {
+		t.Fatalf("diagnostics = %+v, want one reference-escape", diags)
+	}
+}
+
+func TestAnalyzeLoopBreakValueClosureCaptureNoEscape(t *testing.T) {
+	_, diags := analyzeSource(`type Pair struct { n: i32 }
+fn main() {
+    let p = Pair { n: 7 }
+    let g = for {
+        break fn() -> i32 { return p.n + 2 }
+    }
+    let b: i32 = g()
+    let c: i32 = p.n
+    let ok: bool = b == 9 && c == 7
+    if ok {} else { let bad: i32 = 1 / 0; let _ = bad }
+    {}
+}`)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
+}
+
+func TestAnalyzeNLLReleaseBeforeAssignmentAndLoopCondition(t *testing.T) {
+	_, diags := analyzeSource(`fn main() {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    let mut r: &mut i32 = &mut x
+    let mut s: &mut i32 = &mut y
+    let mut i: i32 = 0
+    for i < 3 {
+        s = &mut *r
+        *s = *s + 1
+        i = i + 1
+    }
+    let _ = r
+    let _ = s
+    {}
+}`)
+	if len(diags) != 0 {
+		t.Fatalf("assignment-first-statement loop diagnostics: %+v", diags)
+	}
+
+	_, diags = analyzeSource(`fn check(p: &mut i32) -> bool {
+    *p = *p + 1
+    return true
+}
+fn main() {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    let mut r: &mut i32 = &mut x
+    let mut s: &mut i32 = &mut y
+    let mut i: i32 = 0
+    for ({ s = &mut *r; check(&mut y) }) {
+        i = i + 1
+        if i > 2 { break }
+    }
+    *s = 1
+    *r = 2
+    let _ = i
+    {}
+}`)
+	if len(diags) != 0 {
+		t.Fatalf("loop condition borrow diagnostics: %+v", diags)
+	}
+}
+
+func TestAnalyzeInvalidAssignmentTargetInConstCalledFunction(t *testing.T) {
+	_, diags := analyzeSource(`fn compute() -> i32 {
+    let mut a: [2]i32 = [0, 0]
+    a[true] = 5
+    return 0
+}
+const C: i32 = compute()
+fn main() {
+    let c: i32 = C
+    let _ = c
+    {}
+}`)
+	if len(diags) != 1 || diags[0].Code != report.IndexTypeMismatch {
+		t.Fatalf("diagnostics = %+v, want one index-type-mismatch", diags)
+	}
+}
+
+func TestAnalyzeConstPendingHelperClearsGenericContext(t *testing.T) {
+	_, diags := analyzeSource(`type T = str
+fn caller<T>(x: T) -> i32 {
+    let _ = x
+    return const helper()
+}
+fn helper() -> i32 {
+    let s: T = "hi"
+    let _ = s
+    return 1
+}
+const C: i32 = caller::<i32>(0)
+fn main() {
+    let c: i32 = C
+    let _ = c
+    {}
+}`)
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
 }

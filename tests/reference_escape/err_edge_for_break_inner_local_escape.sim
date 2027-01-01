@@ -1,0 +1,11 @@
+// 测试内容：边界：无限循环 break 返回指向循环体内局部变量的引用会被逃逸检查拒绝
+// 期望：编译错误 reference-escape，位置覆盖循环体内的借用表达式
+//@ error reference-escape
+fn main() {
+    let rr: &mut i32 = for {
+        let mut y: i32 = 5
+        break ⟦&mut y⟧
+    }
+    *rr = 7
+    {}
+}

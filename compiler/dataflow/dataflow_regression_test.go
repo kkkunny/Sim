@@ -35,3 +35,24 @@ func TestSolveLoopBackwardDoesNotRejoinEntry(t *testing.T) {
 		t.Fatalf("backward header = %v, want entry not rejoined", result.Header)
 	}
 }
+
+func TestSolveLoopDeadHeaderResetsStateAndExits(t *testing.T) {
+	lat := dataflow.Lattice[setState]{
+		Clone: cloneSet,
+		Equal: equalSets,
+		Join:  joinSets,
+		Alive: func(s setState) bool { return len(s) > 0 },
+	}
+	result := dataflow.SolveLoopBackward(lat, setState{0: true}, 16, func(header setState) ([]setState, []setState) {
+		return []setState{{1: true}}, []setState{{}}
+	})
+	if !result.Converged {
+		t.Fatal("dead-header loop should converge")
+	}
+	if len(result.Header) != 0 {
+		t.Fatalf("header = %v, want dead state", result.Header)
+	}
+	if len(result.Exits) != 0 {
+		t.Fatalf("exits = %v, want bottom state", result.Exits)
+	}
+}

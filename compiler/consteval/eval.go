@@ -552,8 +552,8 @@ func (ev *Evaluator) evalAssign(e *hir.AssignExpr) (hir.ConstValue, error) {
 		return hir.ConstValue{}, err
 	}
 	// 赋值先求值右值，再求值目标 place；复合赋值只对目标 place 求值一次。
-	rootLocal, steps, err := ev.resolveConstPlace(e.Target)
-	if err != nil {
+	rootLocal, steps, err := ev.resolveConstPlace(e.Target, e.Position())
+	if err != nil || ev.abrupt() {
 		return hir.ConstValue{}, err
 	}
 	if e.Compound == nil {
@@ -588,7 +588,7 @@ func (ev *Evaluator) evalAssign(e *hir.AssignExpr) (hir.ConstValue, error) {
 			call.Type = e.Compound.CalleeType.Result
 		}
 		result, err = ev.invokeCallValues(call, []hir.ConstValue{old, value})
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
 	default:
@@ -600,7 +600,10 @@ func (ev *Evaluator) evalAssign(e *hir.AssignExpr) (hir.ConstValue, error) {
 	return hir.ConstValue{Kind: hir.ConstUnit}, nil
 }
 
-func (ev *Evaluator) resolveConstPlace(target hir.Expr) (*hir.Local, []constPlaceStep, error) {
+func (ev *Evaluator) resolveConstPlace(target hir.Expr, fallback reader.Position) (*hir.Local, []constPlaceStep, error) {
+	if target == nil {
+		return nil, nil, ev.fail(fallback, ErrorUnsupported, "assignment target is missing")
+	}
 	switch t := target.(type) {
 	case *hir.LocalRef:
 		if t.Local == nil {
@@ -608,21 +611,30 @@ func (ev *Evaluator) resolveConstPlace(target hir.Expr) (*hir.Local, []constPlac
 		}
 		return t.Local, nil, nil
 	case *hir.FieldExpr:
-		root, steps, err := ev.resolveConstPlace(t.Base)
-		if err != nil {
+		if t.Base == nil {
+			return nil, nil, ev.fail(t.Position(), ErrorUnsupported, "field assignment target is missing a base expression")
+		}
+		root, steps, err := ev.resolveConstPlace(t.Base, t.Position())
+		if err != nil || ev.abrupt() {
 			return nil, nil, err
 		}
 		return root, append(steps, constPlaceStep{kind: constPlaceField, index: t.FieldIndex}), nil
 	case *hir.IndexExpr:
-		root, steps, err := ev.resolveConstPlace(t.Base)
-		if err != nil {
+		if t.Base == nil {
+			return nil, nil, ev.fail(t.Position(), ErrorUnsupported, "index assignment target is missing a base expression")
+		}
+		root, steps, err := ev.resolveConstPlace(t.Base, t.Position())
+		if err != nil || ev.abrupt() {
 			return nil, nil, err
 		}
 		if t.IsTuple {
 			return root, append(steps, constPlaceStep{kind: constPlaceTuple, index: t.TupleIndex}), nil
 		}
+		if t.Index == nil {
+			return nil, nil, ev.fail(t.Position(), ErrorUnsupported, "array assignment target is missing an index expression")
+		}
 		indexValue, err := ev.evalExpr(t.Index)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return nil, nil, err
 		}
 		if indexValue.Kind != hir.ConstInt || uint64(int(indexValue.Int)) != indexValue.Int {
@@ -716,11 +728,8 @@ func (ev *Evaluator) evalCall(e *hir.CallExpr) (hir.ConstValue, error) {
 			return hir.ConstValue{}, err
 		}
 		value, err := ev.evalExpr(argExpr)
-		if err != nil {
+		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
-		}
-		if ev.abrupt() {
-			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "abrupt control flow in call argument")
 		}
 		args[i] = value
 	}

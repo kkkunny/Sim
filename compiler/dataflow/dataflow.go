@@ -96,6 +96,10 @@ func solveLoop[S any](lat Lattice[S], entry S, includeEntry bool, maxIterations 
 		}
 		header = next
 		if !lat.alive(header) {
+			// 下一轮 header 不可达时直接终止：结果必须是已收敛到不可达状态，
+			// 不能继续返回上一轮仍存活的 header 或退出状态。
+			lastInput = lat.clone(header)
+			finalExits = []S{lat.join(nil)}
 			converged = true
 			break
 		}

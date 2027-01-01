@@ -159,3 +159,142 @@ func TestEvaluatorCompoundAssignment(t *testing.T) {
 		t.Fatalf("compound assignment result = %+v, want 8", value)
 	}
 }
+
+func TestEvaluatorNilConstPlaceTargetsReturnStructuredError(t *testing.T) {
+	arr := &hir.Local{Name: "a", Type: &types.Array{Length: 2, Elem: types.I32}}
+	cases := []struct {
+		name   string
+		target hir.Expr
+	}{
+		{name: "nil target", target: nil},
+		{name: "field missing base", target: &hir.FieldExpr{FieldIndex: 0}},
+		{name: "index missing base", target: &hir.IndexExpr{Index: intLit(0, types.Usize)}},
+		{name: "array index missing index", target: &hir.IndexExpr{Base: &hir.LocalRef{Local: arr}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expr := &hir.AssignExpr{
+				Target:     tc.target,
+				Value:      intLit(5, types.I32),
+				TargetType: types.I32,
+			}
+			_, err := consteval.Eval(expr)
+			var evalErr *consteval.Error
+			if !errors.As(err, &evalErr) {
+				t.Fatalf("Eval error = %T %v, want *consteval.Error", err, err)
+			}
+		})
+	}
+}
+
+func TestEvaluatorAbruptReturnInCallArgument(t *testing.T) {
+	outerKey := hir.SymbolKey{Name: "outer"}
+	helperKey := hir.SymbolKey{Name: "helper"}
+	helperFn := &hir.Function{
+		Name:   "helper",
+		Params: []*hir.Param{{Local: &hir.Local{Name: "x", Type: types.I32}}},
+		Result: types.I32,
+	}
+	outerFn := &hir.Function{
+		Name:   "outer",
+		Result: types.I32,
+		Body: &hir.Block{
+			Type: types.I32,
+			Stmts: []hir.Stmt{
+				&hir.ReturnStmt{Value: &hir.CallExpr{
+					Callee: helperKey,
+					Type:   types.I32,
+					Args: []hir.Expr{
+						&hir.IfExpr{
+							Cond: &hir.BoolLit{Value: true},
+							Then: &hir.Block{
+								Type: types.NeverType,
+								Stmts: []hir.Stmt{
+									&hir.ReturnStmt{Value: intLit(7, types.I32)},
+								},
+							},
+							Else: intLit(1, types.I32),
+							Type: types.I32,
+						},
+					},
+				}},
+			},
+		},
+	}
+	ev := consteval.NewEvaluator(consteval.DefaultLimits)
+	ev.SetFunctionResolver(func(key hir.SymbolKey) (*hir.Function, bool) {
+		switch key {
+		case outerKey:
+			return outerFn, true
+		case helperKey:
+			return helperFn, true
+		default:
+			return nil, false
+		}
+	})
+	value, err := ev.Eval(&hir.CallExpr{Callee: outerKey, Type: types.I32})
+	if err != nil {
+		t.Fatalf("Eval abrupt return in call argument: %v", err)
+	}
+	if value.Kind != hir.ConstInt || value.Int != 7 {
+		t.Fatalf("value = %+v, want 7", value)
+	}
+}
+
+func TestEvaluatorAbruptReturnInAssignmentTargetIndex(t *testing.T) {
+	outerKey := hir.SymbolKey{Name: "outer"}
+	arr := &hir.Local{Name: "a", Type: &types.Array{Length: 2, Elem: types.I32}}
+	outerFn := &hir.Function{
+		Name:   "outer",
+		Result: types.I32,
+		Body: &hir.Block{
+			Type: types.I32,
+			Stmts: []hir.Stmt{
+				&hir.LetStmt{
+					Local: arr,
+					Init: &hir.ArrayLit{
+						Type:  arr.Type,
+						Elems: []hir.Expr{intLit(1, types.I32), intLit(2, types.I32)},
+					},
+				},
+				&hir.ExprStmt{
+					Type: types.UnitType,
+					Value: &hir.AssignExpr{
+						Target: &hir.IndexExpr{
+							Base: &hir.LocalRef{Local: arr},
+							Index: &hir.IfExpr{
+								Cond: &hir.BoolLit{Value: true},
+								Then: &hir.Block{
+									Type: types.NeverType,
+									Stmts: []hir.Stmt{
+										&hir.ReturnStmt{Value: intLit(7, types.I32)},
+									},
+								},
+								Else: intLit(0, types.I32),
+								Type: types.I32,
+							},
+							Type: types.I32,
+						},
+						Value:      intLit(9, types.I32),
+						TargetType: types.I32,
+					},
+				},
+				&hir.ReturnStmt{Value: intLit(0, types.I32)},
+			},
+		},
+	}
+	ev := consteval.NewEvaluator(consteval.DefaultLimits)
+	ev.SetFunctionResolver(func(key hir.SymbolKey) (*hir.Function, bool) {
+		if key == outerKey {
+			return outerFn, true
+		}
+		return nil, false
+	})
+	value, err := ev.Eval(&hir.CallExpr{Callee: outerKey, Type: types.I32})
+	if err != nil {
+		t.Fatalf("Eval abrupt return in assignment index: %v", err)
+	}
+	if value.Kind != hir.ConstInt || value.Int != 7 {
+		t.Fatalf("value = %+v, want 7", value)
+	}
+}
