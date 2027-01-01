@@ -55,26 +55,13 @@ func (l *lowerer) closureLayout(fn *hir.Function) *closureLayout {
 			return flag
 		},
 	}
-	partialCaptures := l.partialDropTargets(fn).captures
+	capturePaths := l.partialDropPaths(fn).captures
 	for _, capture := range fn.Captures {
 		if capture.Mode != hir.CaptureMove {
 			continue
 		}
 		layout.moveCaptures = append(layout.moveCaptures, capture)
-		var root *dropNode
-		if l.needsDrop(capture.Type) && !partialCaptures[capture] {
-			if _, hasMethod := l.dropMethodFor(capture.Type); !hasMethod {
-				root = &dropNode{
-					typ:       capture.Type,
-					wholeGlue: true,
-					flag:      builder.alloc("$env."+capture.Name, nil),
-					hasFlag:   true,
-				}
-			}
-		}
-		if root == nil {
-			root = builder.build(capture.Type, "$env."+capture.Name, nil, false)
-		}
+		root := builder.build(capture.Type, "$env."+capture.Name, nil, false, newDropPathTrie(capturePaths[capture]))
 		if root != nil {
 			layout.moveRoots[capture] = root
 		}
@@ -229,16 +216,16 @@ func (l *lowerer) emitEnvDrop(layout *closureLayout) {
 	}
 	pkg.Functions = append(pkg.Functions, lf)
 	fl := &funcLowerer{
-		builder:                newBuilder(l, lf),
-		l:                      l,
-		hirFn:                  layout.fn,
-		locals:                 make(map[*hir.Local]lir.LocalID),
-		dropTrees:              make(map[*hir.Local]*dropNode),
-		dropRoots:              make(map[lir.LocalID]*dropNode),
-		forcePartialDropLocals: make(map[*hir.Local]bool),
-		tempOwners:             make(map[lir.LocalID]*hir.Local),
-		freshTemps:             make(map[lir.LocalID]bool),
-		layout:                 layout,
+		builder:        newBuilder(l, lf),
+		l:              l,
+		hirFn:          layout.fn,
+		locals:         make(map[*hir.Local]lir.LocalID),
+		dropTrees:      make(map[*hir.Local]*dropNode),
+		dropRoots:      make(map[lir.LocalID]*dropNode),
+		localDropPaths: make(map[*hir.Local][][]dropStep),
+		tempOwners:     make(map[lir.LocalID]*hir.Local),
+		freshTemps:     make(map[lir.LocalID]bool),
+		layout:         layout,
 	}
 	param := fl.newLocal("$env", layout.envPtrType)
 	lf.Params = []lir.LocalID{param}

@@ -44,17 +44,17 @@ type closureLayout struct {
 }
 
 type lowerer struct {
-	program          *hir.Program
-	out              *lir.Program
-	tctx             *types.Context
-	packages         map[string]*lir.Package
-	hirFuncs         map[symbol.Key]*hir.Function
-	lirFuncs         map[symbol.Key]*lir.Function
-	hirOrder         []*hir.Function
-	dropMethods      []dropMethod
-	dropMethodIndex  map[string]symbol.Key
-	needsDropCache   map[types.Type]bool
-	partialDropCache map[*hir.Function]*partialDropTargets
+	program              *hir.Program
+	out                  *lir.Program
+	tctx                 *types.Context
+	packages             map[string]*lir.Package
+	hirFuncs             map[symbol.Key]*hir.Function
+	lirFuncs             map[symbol.Key]*lir.Function
+	hirOrder             []*hir.Function
+	dropMethods          []dropMethod
+	dropMethodIndex      map[string]symbol.Key
+	needsDropCache       map[types.Type]bool
+	partialDropPathCache map[*hir.Function]*partialDropPaths
 
 	glueEntries      []dropGlueEntry
 	glueProcessed    int
@@ -84,16 +84,16 @@ func Lower(program *hir.Program) (out *lir.Program, err error) {
 		return nil, fmt.Errorf("lowering failed: missing program or type context")
 	}
 	l := &lowerer{
-		program:          program,
-		tctx:             program.Types,
-		packages:         make(map[string]*lir.Package),
-		hirFuncs:         make(map[symbol.Key]*hir.Function),
-		lirFuncs:         make(map[symbol.Key]*lir.Function),
-		closureLayouts:   make(map[*hir.Function]*closureLayout),
-		partialCopyCache: make(map[*hir.Function]map[string]bool),
-		needsDropCache:   make(map[types.Type]bool),
-		partialDropCache: make(map[*hir.Function]*partialDropTargets),
-		rawPtrType:       &types.Ptr{},
+		program:              program,
+		tctx:                 program.Types,
+		packages:             make(map[string]*lir.Package),
+		hirFuncs:             make(map[symbol.Key]*hir.Function),
+		lirFuncs:             make(map[symbol.Key]*lir.Function),
+		closureLayouts:       make(map[*hir.Function]*closureLayout),
+		partialCopyCache:     make(map[*hir.Function]map[string]bool),
+		needsDropCache:       make(map[types.Type]bool),
+		partialDropPathCache: make(map[*hir.Function]*partialDropPaths),
+		rawPtrType:           &types.Ptr{},
 	}
 	l.out = &lir.Program{
 		Types:     l.tctx,

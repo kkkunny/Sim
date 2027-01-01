@@ -25,32 +25,32 @@ type loopContext struct {
 
 type funcLowerer struct {
 	*builder
-	l                      *lowerer
-	hirFn                  *hir.Function
-	locals                 map[*hir.Local]lir.LocalID
-	dropTrees              map[*hir.Local]*dropNode
-	dropRoots              map[lir.LocalID]*dropNode
-	forcePartialDropLocals map[*hir.Local]bool
-	tempOwners             map[lir.LocalID]*hir.Local
-	freshTemps             map[lir.LocalID]bool
-	dropFlagLocals         []dropFlag
-	scopes                 []*scope
-	loops                  []*loopContext
-	envParam               lir.LocalID
-	layout                 *closureLayout
+	l              *lowerer
+	hirFn          *hir.Function
+	locals         map[*hir.Local]lir.LocalID
+	dropTrees      map[*hir.Local]*dropNode
+	dropRoots      map[lir.LocalID]*dropNode
+	localDropPaths map[*hir.Local][][]dropStep
+	tempOwners     map[lir.LocalID]*hir.Local
+	freshTemps     map[lir.LocalID]bool
+	dropFlagLocals []dropFlag
+	scopes         []*scope
+	loops          []*loopContext
+	envParam       lir.LocalID
+	layout         *closureLayout
 }
 
 func (l *lowerer) lowerHIRFunction(fn *hir.Function, lf *lir.Function) {
 	fl := &funcLowerer{
-		builder:                newBuilder(l, lf),
-		l:                      l,
-		hirFn:                  fn,
-		locals:                 make(map[*hir.Local]lir.LocalID),
-		dropTrees:              make(map[*hir.Local]*dropNode),
-		dropRoots:              make(map[lir.LocalID]*dropNode),
-		forcePartialDropLocals: make(map[*hir.Local]bool),
-		tempOwners:             make(map[lir.LocalID]*hir.Local),
-		freshTemps:             make(map[lir.LocalID]bool),
+		builder:        newBuilder(l, lf),
+		l:              l,
+		hirFn:          fn,
+		locals:         make(map[*hir.Local]lir.LocalID),
+		dropTrees:      make(map[*hir.Local]*dropNode),
+		dropRoots:      make(map[lir.LocalID]*dropNode),
+		localDropPaths: make(map[*hir.Local][][]dropStep),
+		tempOwners:     make(map[lir.LocalID]*hir.Local),
+		freshTemps:     make(map[lir.LocalID]bool),
 	}
 	if fn.HiddenEnv {
 		lf.HasEnv = true

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kkkunny/Sim/compiler/config"
+	"github.com/kkkunny/Sim/compiler/driver"
 	"github.com/kkkunny/Sim/compiler/dump"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -171,6 +173,21 @@ func TestDumpHIRMalformedTypeKeysFallbackWithoutPanic(t *testing.T) {
 			raw:  "1:x",
 			want: "<invalid type key>",
 		},
+		{
+			name: "malformed compact out-of-range edge",
+			raw:  "1:x1;5;",
+			want: "<invalid type key>",
+		},
+		{
+			name: "malformed compact truncated edges",
+			raw:  "9:Tuple600;600;0;",
+			want: "<invalid type key>",
+		},
+		{
+			name: "malformed compact unreachable node",
+			raw:  "1:x0;1:y0;",
+			want: "<invalid type key>",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,5 +205,89 @@ func TestDumpHIRMalformedTypeKeysFallbackWithoutPanic(t *testing.T) {
 				t.Fatalf("malformed key fallback unexpectedly decoded to %q", got)
 			}
 		})
+	}
+}
+
+func TestDumpHIRDecodesCompactTypeKeys(t *testing.T) {
+	ctx := types.NewContext()
+
+	// 600 元素元组超过历史嵌套编码预算，types.Key 使用紧凑邻接表编码。
+	elems := make([]types.Type, 600)
+	for i := range elems {
+		elems[i] = types.I32
+	}
+	largeTuple := ctx.Tuple(elems)
+	largeKey := types.Key(largeTuple)
+	if strings.Contains(largeKey, "@") {
+		t.Fatalf("large tuple key unexpectedly uses legacy backreferences: %q", largeKey)
+	}
+	wantTuple := "(" + strings.TrimSuffix(strings.Repeat("i32, ", len(elems)), ", ") + ")"
+	if got := renderTraitTypeArgs(t, largeKey); got != wantTuple {
+		t.Fatalf("decoded compact large tuple = %q, want %d-element tuple", got, len(elems))
+	}
+
+	// 共享 DAG 在紧凑编码中只序列化一次，但渲染应还原嵌套类型。
+	shared := types.Type(types.I32)
+	for i := 0; i < 9; i++ {
+		shared = ctx.Tuple([]types.Type{shared, shared})
+	}
+	sharedKey := types.Key(shared)
+	if strings.Contains(sharedKey, "@") {
+		t.Fatalf("shared DAG key unexpectedly uses legacy backreferences: %q", sharedKey)
+	}
+	var buildWant func(depth int) string
+	buildWant = func(depth int) string {
+		if depth == 0 {
+			return "i32"
+		}
+		child := buildWant(depth - 1)
+		return "(" + child + ", " + child + ")"
+	}
+	if got, want := renderTraitTypeArgs(t, sharedKey), buildWant(9); got != want {
+		t.Fatalf("decoded compact shared DAG = %q, want %q", got, want)
+	}
+
+	// 环与共享 DAG 混合的紧凑键必须安全渲染，不因环或共享重复展开而失控。
+	rec := &types.Nominal{PackagePath: "pkg", Name: "Rec"}
+	rec.TypeArgs = []types.Type{rec, shared}
+	cycleKey := types.Key(rec)
+	cycleText := renderTraitTypeArgs(t, cycleKey)
+	if cycleText == "<invalid type key>" || !strings.Contains(cycleText, "Rec<...") {
+		t.Fatalf("decoded compact cyclic shared key = %q", cycleText)
+	}
+	if strings.Contains(cycleText, "<invalid type key>") {
+		t.Fatalf("valid compact cyclic key rendered invalid: %q", cycleText)
+	}
+
+	// 真实 trait 约束中的大型嵌套元组类型键（P9 别名）也必须可解码。
+	source := `trait Wrap<T> {}
+type P0 = i32
+type P1 = (P0, P0)
+type P2 = (P1, P1)
+type P3 = (P2, P2)
+type P4 = (P3, P3)
+type P5 = (P4, P4)
+type P6 = (P5, P5)
+type P7 = (P6, P6)
+type P8 = (P7, P7)
+type P9 = (P8, P8)
+trait Big: Wrap::<P9> {}
+fn main() {}
+`
+	session := driver.New(config.Options{})
+	program := session.AnalyzeSource("bigkey.sim", []byte(source))
+	if program == nil || session.Reporter().HasErrors() {
+		t.Fatalf("analyze failed: %+v", session.Reporter().Diagnostics())
+	}
+	var got bytes.Buffer
+	if err := dump.HIR(&got, userOnlyProgram(program)); err != nil {
+		t.Fatalf("dump.HIR: %v", err)
+	}
+	text := got.String()
+	if strings.Contains(text, "<invalid type key>") {
+		t.Fatalf("HIR dump rendered valid compact trait type key invalid:\n%s", text)
+	}
+	if !strings.Contains(text, "trait Big: Wrap<((") {
+		t.Fatalf("HIR dump missing decoded Big supertrait type args:\n%s", text)
 	}
 }

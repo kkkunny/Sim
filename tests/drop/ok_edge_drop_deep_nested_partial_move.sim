@@ -1,0 +1,58 @@
+// 测试内容：边界：深度嵌套共享元组类型的局部部分移动按路径展开 drop 状态，其余半区仍恰好 Drop 一次
+// 期望：编译并运行成功
+//@ run
+let mut DROPS: i32 = 0
+
+type Pair<T> = (T, T)
+type Leaf struct {
+    mut id: i32,
+}
+
+impl Drop for Leaf {
+    fn drop(self: &mut Self) {
+        DROPS = DROPS + 1
+    }
+}
+
+type P1 = Pair::<Leaf>
+type P2 = Pair::<P1>
+type P3 = Pair::<P2>
+type P4 = Pair::<P3>
+type P5 = Pair::<P4>
+type P6 = Pair::<P5>
+type P7 = Pair::<P6>
+type P8 = Pair::<P7>
+type P9 = Pair::<P8>
+type P10 = Pair::<P9>
+type P11 = Pair::<P10>
+type P12 = Pair::<P11>
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+}
+
+fn run11() {
+    let p: P11
+    let q = p[0]
+    let _ = q
+    {}
+}
+
+fn run12() {
+    let p: P12
+    let q = p[0]
+    let _ = q
+    {}
+}
+
+fn main() {
+    run11()
+    check(DROPS == 2048)
+    run12()
+    check(DROPS == 6144)
+    {}
+}

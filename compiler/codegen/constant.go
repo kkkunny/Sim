@@ -86,7 +86,7 @@ func buildGlobalConstant(m *typeMapper, typ types.Type, value lir.ConstValue) (l
 			}
 			elems[i] = v
 		}
-		return ctx.ConstStruct(false, elems...).Dyn(), nil
+		return buildAggregateConstant(m, typ, elems)
 	case lir.ConstStruct:
 		st, ok := base.(*types.Struct)
 		if !ok {
@@ -103,7 +103,7 @@ func buildGlobalConstant(m *typeMapper, typ types.Type, value lir.ConstValue) (l
 			}
 			fields[i] = v
 		}
-		return ctx.ConstStruct(false, fields...).Dyn(), nil
+		return buildAggregateConstant(m, typ, fields)
 	case lir.ConstEnum:
 		en, ok := base.(*types.Enum)
 		if !ok {
@@ -113,6 +113,24 @@ func buildGlobalConstant(m *typeMapper, typ types.Type, value lir.ConstValue) (l
 	default:
 		return nil, fmt.Errorf("unsupported global initializer kind %d", value.Kind)
 	}
+}
+
+// buildAggregateConstant 按 typ 映射得到的 LLVM 结构体类型构造聚合常量：
+// 大型元组/结构体会映射为命名结构体，其初始化器必须使用同一命名类型，
+// 不能退化为字面量结构体常量。
+func buildAggregateConstant(m *typeMapper, typ types.Type, elems []llvm.AnyValue) (llvm.AnyValue, error) {
+	llvmType, err := m.typeOf(typ)
+	if err != nil {
+		return nil, err
+	}
+	st, ok := llvmType.(llvm.StructType)
+	if !ok {
+		return nil, fmt.Errorf("aggregate constant type %s maps to non-struct LLVM type", typ)
+	}
+	if st.Name() != "" {
+		return m.ctx.ConstNamedStruct(st, elems...).Dyn(), nil
+	}
+	return m.ctx.ConstStruct(false, elems...).Dyn(), nil
 }
 
 func buildEnumConstant(m *typeMapper, en *types.Enum, typ types.Type, value lir.ConstValue) (llvm.AnyValue, error) {

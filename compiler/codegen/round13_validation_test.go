@@ -232,7 +232,7 @@ func TestPrepareVerifiedProgramAfterVerifyDetectsPostPrepareMutation(t *testing.
 }
 
 func TestPrepareVerifiedProgramRejectsMutationBetweenVerifyAndPrepare(t *testing.T) {
-	program, mainPkg, mainFn := newBodyFixture()
+	program, _, mainFn := newBodyFixture()
 	if err := lir.Verify(program); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
@@ -242,18 +242,145 @@ func TestPrepareVerifiedProgramRejectsMutationBetweenVerifyAndPrepare(t *testing
 			lir.ConstValue{Kind: lir.ConstInt, Int: 5}, types.I32,
 		)},
 	})
-	prepared, err := codegen.PrepareVerifiedProgram(program)
-	if err != nil {
-		t.Fatalf("PrepareVerifiedProgram: %v", err)
+	if prepared, err := codegen.PrepareVerifiedProgram(program); err == nil || !strings.Contains(err.Error(), "changed after verify") {
+		if prepared != nil {
+			t.Fatalf("PrepareVerifiedProgram returned prepared program for mutated input")
+		}
+		t.Fatalf("PrepareVerifiedProgram error = %v, want changed after verify rejection", err)
 	}
-	if err := prepared.Validate(); err == nil || !strings.Contains(err.Error(), "changed after prepare") {
-		t.Fatalf("Validate error = %v, want rejection of mutation after Verify", err)
+}
+
+func newStructuralMutationFixture() (*lir.Program, *lir.Package, *lir.Package, *lir.Function, *lir.Function, *lir.Function) {
+	mainFn := &lir.Function{
+		Symbol: symbol.Key{Name: "main"},
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
 	}
-	ctx := llvm.NewContext()
-	defer ctx.Close()
-	module := newLLVMModule(ctx, "verify-mutation")
-	defer module.Close()
-	if err := prepared.GeneratePackageValidated(ctx, module, mainPkg, codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), "changed after prepare") {
-		t.Fatalf("GeneratePackageValidated error = %v, want rejection of mutation after Verify", err)
+	helper := &lir.Function{
+		Symbol: symbol.Key{Name: "helper"},
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	libFn := &lir.Function{
+		Symbol: symbol.Key{Name: "lib_fn"},
+		Result: types.UnitType,
+		Blocks: []*lir.Block{{ID: 0, Name: "entry", Term: &lir.Return{}}},
+	}
+	mainPkg := &lir.Package{Path: "", Functions: []*lir.Function{mainFn, helper}}
+	libPkg := &lir.Package{Path: "lib", Functions: []*lir.Function{libFn}}
+	program := &lir.Program{
+		Types:    types.NewContext(),
+		Packages: []*lir.Package{mainPkg, libPkg},
+		Main:     mainFn,
+	}
+	return program, mainPkg, libPkg, mainFn, helper, libFn
+}
+
+func TestPrepareVerifiedProgramRejectsStructuralMetadataAndPathMutations(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*lir.Program, *lir.Package, *lir.Package)
+	}{
+		{
+			name: "removed helper function",
+			mutate: func(_ *lir.Program, mainPkg, _ *lir.Package) {
+				mainPkg.Functions = mainPkg.Functions[:1]
+			},
+		},
+		{
+			name: "changed drop glues",
+			mutate: func(program *lir.Program, _, _ *lir.Package) {
+				program.DropGlues = map[string]symbol.Key{"extra": {Name: "$drop_extra"}}
+			},
+		},
+		{
+			name: "changed main package path",
+			mutate: func(_ *lir.Program, mainPkg, _ *lir.Package) {
+				mainPkg.Path = "lib"
+			},
+		},
+		{
+			name: "changed library package path",
+			mutate: func(_ *lir.Program, _, libPkg *lir.Package) {
+				libPkg.Path = "renamed"
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program, mainPkg, libPkg, _, _, _ := newStructuralMutationFixture()
+			if err := lir.Verify(program); err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			tc.mutate(program, mainPkg, libPkg)
+			if prepared, err := codegen.PrepareVerifiedProgram(program); err == nil || !strings.Contains(err.Error(), "changed after verify") {
+				if prepared != nil {
+					t.Fatal("PrepareVerifiedProgram returned prepared program for mutated input")
+				}
+				t.Fatalf("PrepareVerifiedProgram error = %v, want changed after verify rejection", err)
+			}
+		})
+	}
+}
+
+func TestPreparedVerifiedProgramGeneratePackageValidatedRejectsPostPrepareStructuralMutations(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*lir.Program, *lir.Package, *lir.Package)
+		target func(*lir.Package, *lir.Package) *lir.Package
+		want   string
+	}{
+		{
+			name: "removed helper function",
+			mutate: func(_ *lir.Program, mainPkg, _ *lir.Package) {
+				mainPkg.Functions = mainPkg.Functions[:1]
+			},
+			target: func(mainPkg, _ *lir.Package) *lir.Package { return mainPkg },
+			want:   "missing prepared function helper",
+		},
+		{
+			name: "changed drop glues",
+			mutate: func(program *lir.Program, _, _ *lir.Package) {
+				program.DropGlues = map[string]symbol.Key{"extra": {Name: "$drop_extra"}}
+			},
+			target: func(mainPkg, _ *lir.Package) *lir.Package { return mainPkg },
+			want:   "drop glue metadata changed after prepare",
+		},
+		{
+			name: "changed target package path",
+			mutate: func(_ *lir.Program, mainPkg, _ *lir.Package) {
+				mainPkg.Path = "lib"
+			},
+			target: func(mainPkg, _ *lir.Package) *lir.Package { return mainPkg },
+			want:   "path changed",
+		},
+		{
+			name: "changed other package path",
+			mutate: func(_ *lir.Program, _, libPkg *lir.Package) {
+				libPkg.Path = "renamed"
+			},
+			target: func(mainPkg, _ *lir.Package) *lir.Package { return mainPkg },
+			want:   "path changed",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program, mainPkg, libPkg, _, _, _ := newStructuralMutationFixture()
+			if err := lir.Verify(program); err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			prepared, err := codegen.PrepareVerifiedProgram(program)
+			if err != nil {
+				t.Fatalf("PrepareVerifiedProgram: %v", err)
+			}
+			tc.mutate(program, mainPkg, libPkg)
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			module := newLLVMModule(ctx, tc.name)
+			defer module.Close()
+			if err := prepared.GeneratePackageValidated(ctx, module, tc.target(mainPkg, libPkg), codegen.DefaultOptions()); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("GeneratePackageValidated error = %v, want containing %q", err, tc.want)
+			}
+		})
 	}
 }

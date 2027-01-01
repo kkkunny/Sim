@@ -90,7 +90,7 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 		place := lir.LocalPlace(local)
 		f.assign(place, &lir.Use{Pos: pos, Value: op}, pos)
 		if f.l.needsDrop(op.Type) {
-			f.ensureTempOwner(local, op.Type, pos)
+			f.ensureTempOwner(local, op.Type, pos, nil)
 		}
 		return f.materialize(&lir.Borrow{Pos: pos, Place: place, Type: e.Type}, e.Type, pos, "borrow"), true
 	case *hir.CastExpr:
@@ -920,14 +920,14 @@ func (f *funcLowerer) lowerPlaceOrTemp(expr hir.Expr) (lir.Place, types.Type, bo
 		return lir.Place{}, nil, false
 	}
 	if op.Kind == lir.OperandPlace {
-		f.trackTempOperandOwner(op, expr.Position())
+		f.trackTempOperandOwnerForExpr(op, expr, expr.Position())
 		return op.Place, op.Type, true
 	}
 	local := f.newTemp(op.Type, "base")
 	place := lir.LocalPlace(local)
 	f.assign(place, &lir.Use{Pos: expr.Position(), Value: op}, expr.Position())
 	if f.l.needsDrop(op.Type) {
-		f.ensureTempOwner(local, op.Type, expr.Position())
+		f.ensureTempOwner(local, op.Type, expr.Position(), f.partialPathsForExpr(expr))
 	}
 	return place, op.Type, true
 }

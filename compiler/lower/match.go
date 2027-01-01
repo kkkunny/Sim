@@ -189,24 +189,6 @@ func (f *funcLowerer) appendResidualDrops(out *[]residualDrop, pattern hir.Patte
 	}
 }
 
-// matchTempNeedsPartialDrop 报告临时 scrutinee 的 match 是否会按字段路径清除
-// 部分 drop 状态。顶层元组模式移动绑定会清除子路径，需要完整字段标志树；
-// 顶层绑定/通配/字面量/变体模式只清除整值，可由折叠根标志处理。
-func matchTempNeedsPartialDrop(e *hir.MatchExpr, f *funcLowerer, typ types.Type) bool {
-	if e == nil {
-		return false
-	}
-	for _, arm := range e.Arms {
-		if arm == nil {
-			continue
-		}
-		if matchPatternNeedsPartialDrop(f.l.tctx, arm.Pattern, typ, false) {
-			return true
-		}
-	}
-	return false
-}
-
 func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 	pos := e.Position()
 	scrutineeType := e.ScrutineeType
@@ -254,12 +236,10 @@ func (f *funcLowerer) lowerMatch(e *hir.MatchExpr) (lir.Operand, bool) {
 		if f.l.needsDrop(scrutineeType) {
 			tempLocal = &hir.Local{Name: "$match", Pos: pos, Type: scrutineeType}
 			f.locals[tempLocal] = localID
-			if matchTempNeedsPartialDrop(e, f, scrutineeType) {
-				if f.forcePartialDropLocals == nil {
-					f.forcePartialDropLocals = make(map[*hir.Local]bool)
-				}
-				f.forcePartialDropLocals[tempLocal] = true
+			if f.localDropPaths == nil {
+				f.localDropPaths = make(map[*hir.Local][][]dropStep)
 			}
+			f.localDropPaths[tempLocal] = f.l.partialDropPaths(f.hirFn).matches[e]
 			f.ensureLocalDrop(tempLocal)
 			f.initLocalDrop(tempLocal)
 			source = &matchSource{root: f.dropTrees[tempLocal], local: localID, hasLocal: true}

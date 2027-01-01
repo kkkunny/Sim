@@ -95,10 +95,100 @@ func (p *typeKeyParser) parseNode() (*typeKeyNode, error) {
 	return node, nil
 }
 
+// parseTypeNode 解析单个类型键：先按历史嵌套格式解析，失败时回退到紧凑
+// 邻接表格式（types.Key 在展开节点预算超限时使用）。两种格式均为自定界，
+// 顶层键之间以逗号分隔。
+func (p *typeKeyParser) parseTypeNode() (*typeKeyNode, error) {
+	start := p.pos
+	stackLen := len(p.stack)
+	node, err := p.parseNode()
+	if err == nil && len(p.stack) == stackLen && (p.pos == len(p.src) || p.src[p.pos] == ',') {
+		return node, nil
+	}
+	p.pos = start
+	p.stack = p.stack[:stackLen]
+	return p.parseCompactGraph()
+}
+
+// parseCompactGraph 解析线性邻接表编码：按发现顺序为每个等价类记录
+// `len:label edgeCount;edgeID;...`，节点 0 为根。返回由根可达的节点图。
+func (p *typeKeyParser) parseCompactGraph() (*typeKeyNode, error) {
+	start := p.pos
+	type compactEntry struct {
+		label string
+		edges []int
+	}
+	var entries []compactEntry
+	for p.pos < len(p.src) && p.src[p.pos] != ',' {
+		label, err := p.parsePart()
+		if err != nil {
+			return nil, err
+		}
+		edgeCount, err := p.parseUint(';')
+		if err != nil {
+			return nil, err
+		}
+		remaining := uint64(len(p.src) - p.pos)
+		if edgeCount > remaining/2 {
+			return nil, fmt.Errorf("compact type key edge count %d exceeds remaining key bytes %d", edgeCount, remaining)
+		}
+		edges := make([]int, int(edgeCount))
+		for i := range edges {
+			id, err := p.parseUint(';')
+			if err != nil {
+				return nil, err
+			}
+			if id > uint64(math.MaxInt) {
+				return nil, fmt.Errorf("compact type key edge target %d overflows int", id)
+			}
+			edges[i] = int(id)
+		}
+		entries = append(entries, compactEntry{label: label, edges: edges})
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("empty compact type key at offset %d", start)
+	}
+	for _, entry := range entries {
+		for _, id := range entry.edges {
+			if id < 0 || id >= len(entries) {
+				return nil, fmt.Errorf("compact type key edge target %d out of range [0,%d)", id, len(entries))
+			}
+		}
+	}
+	reachable := make([]bool, len(entries))
+	reachable[0] = true
+	stack := []int{0}
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, to := range entries[id].edges {
+			if !reachable[to] {
+				reachable[to] = true
+				stack = append(stack, to)
+			}
+		}
+	}
+	for i, ok := range reachable {
+		if !ok {
+			return nil, fmt.Errorf("compact type key node %d is unreachable", i)
+		}
+	}
+	nodes := make([]*typeKeyNode, len(entries))
+	for i, entry := range entries {
+		nodes[i] = &typeKeyNode{label: entry.label, edges: make([]*typeKeyNode, len(entry.edges))}
+	}
+	for i, entry := range entries {
+		for j, id := range entry.edges {
+			nodes[i].edges[j] = nodes[id]
+		}
+	}
+	return nodes[0], nil
+}
+
 func (p *typeKeyParser) parseTypeList() ([]*typeKeyNode, error) {
 	var nodes []*typeKeyNode
 	for {
-		node, err := p.parseNode()
+		node, err := p.parseTypeNode()
 		if err != nil {
 			return nil, err
 		}
@@ -162,15 +252,36 @@ func formatTypeKeyInt(bits uint32, signed, word bool) string {
 	return fmt.Sprintf("%s%d", prefix, bits)
 }
 
-func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string {
+const maxTypeKeyFormatNodes = 8192
+
+// typeKeyFormatter 格式化解码后的类型图。紧凑键可能共享同一节点或包含环：
+// 环在当前路径上渲染为 "..."，共享节点在预算内展开为完整嵌套类型，超出预算
+// 后截断为 "..."，保证任意合法键都不会触发指数级格式化或输出爆炸。
+type typeKeyFormatter struct {
+	visiting  map[*typeKeyNode]bool
+	remaining int
+}
+
+func newTypeKeyFormatter() *typeKeyFormatter {
+	return &typeKeyFormatter{
+		visiting:  make(map[*typeKeyNode]bool),
+		remaining: maxTypeKeyFormatNodes,
+	}
+}
+
+func (f *typeKeyFormatter) format(node *typeKeyNode) string {
 	if node == nil {
 		return "<nil>"
 	}
-	if visiting[node] {
+	if f.visiting[node] {
 		return "..."
 	}
-	visiting[node] = true
-	defer delete(visiting, node)
+	if f.remaining <= 0 {
+		return "..."
+	}
+	f.remaining--
+	f.visiting[node] = true
+	defer delete(f.visiting, node)
 
 	label := node.label
 	switch label {
@@ -192,7 +303,7 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		return "ptr"
 	case "Ptr":
 		if len(node.edges) == 1 {
-			return "*" + formatTypeKeyNode(node.edges[0], visiting)
+			return "*" + f.format(node.edges[0])
 		}
 		return "ptr"
 	}
@@ -230,9 +341,9 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		}
 		return fmt.Sprintf("f%d", bits)
 	case strings.HasPrefix(label, "NominalVariant"):
-		return formatTypeKeyNominal(node, label[len("NominalVariant"):], true, visiting)
+		return f.formatNominal(node, label[len("NominalVariant"):], true)
 	case strings.HasPrefix(label, "Nominal"):
-		return formatTypeKeyNominal(node, label[len("Nominal"):], false, visiting)
+		return f.formatNominal(node, label[len("Nominal"):], false)
 	case strings.HasPrefix(label, "Tuple"):
 		count, rest, err := parseKeyUintString(label[len("Tuple"):])
 		if err != nil || rest != "" || count != uint64(len(node.edges)) {
@@ -243,7 +354,7 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		}
 		parts := make([]string, len(node.edges))
 		for i, edge := range node.edges {
-			parts[i] = formatTypeKeyNode(edge, visiting)
+			parts[i] = f.format(edge)
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
 	case strings.HasPrefix(label, "ArrayPattern"):
@@ -251,26 +362,26 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		if err != nil || rest != "" || len(node.edges) != 2 {
 			break
 		}
-		return "[" + lengthParam + "]" + formatTypeKeyNode(node.edges[1], visiting)
+		return "[" + lengthParam + "]" + f.format(node.edges[1])
 	case strings.HasPrefix(label, "Array"):
 		length, rest, err := parseKeyUintString(label[len("Array"):])
 		if err != nil || rest != "" || len(node.edges) != 1 {
 			break
 		}
-		return fmt.Sprintf("[%d]%s", length, formatTypeKeyNode(node.edges[0], visiting))
+		return fmt.Sprintf("[%d]%s", length, f.format(node.edges[0]))
 	case strings.HasPrefix(label, "Struct"):
-		return formatTypeKeyStruct(node, label[len("Struct"):], visiting)
+		return f.formatStruct(node, label[len("Struct"):])
 	case strings.HasPrefix(label, "Enum"):
-		return formatTypeKeyEnum(node, label[len("Enum"):], visiting)
+		return f.formatEnum(node, label[len("Enum"):])
 	case strings.HasPrefix(label, "Ref"):
 		mutable, rest, err := parseKeyBoolString(label[len("Ref"):])
 		if err != nil || rest != "" || len(node.edges) != 1 {
 			break
 		}
 		if mutable {
-			return "&mut " + formatTypeKeyNode(node.edges[0], visiting)
+			return "&mut " + f.format(node.edges[0])
 		}
-		return "&" + formatTypeKeyNode(node.edges[0], visiting)
+		return "&" + f.format(node.edges[0])
 	case strings.HasPrefix(label, "Projection"):
 		_, rest, err := parseKeyPartString(label[len("Projection"):])
 		if err != nil {
@@ -288,16 +399,16 @@ func formatTypeKeyNode(node *typeKeyNode, visiting map[*typeKeyNode]bool) string
 		}
 		params := make([]string, int(paramCount))
 		for i := range params {
-			params[i] = formatTypeKeyNode(node.edges[i], visiting)
+			params[i] = f.format(node.edges[i])
 		}
 		resultEdge := node.edges[paramCount]
 		if isTypeKeyNilNode(resultEdge) {
 			return "(" + strings.Join(params, ", ") + ") -> unit"
 		}
-		result := formatTypeKeyNode(resultEdge, visiting)
+		result := f.format(resultEdge)
 		return "(" + strings.Join(params, ", ") + ") -> " + result
 	case strings.HasPrefix(label, "ConstArg"):
-		if text, ok := formatTypeKeyConstArg(node, label[len("ConstArg"):], visiting); ok {
+		if text, ok := f.formatConstArg(node, label[len("ConstArg"):]); ok {
 			return text
 		}
 	}
@@ -308,7 +419,7 @@ func isTypeKeyNilNode(node *typeKeyNode) bool {
 	return node != nil && node.label == "nil" && len(node.edges) == 0
 }
 
-func formatTypeKeyNominal(node *typeKeyNode, rest string, variant bool, visiting map[*typeKeyNode]bool) string {
+func (f *typeKeyFormatter) formatNominal(node *typeKeyNode, rest string, variant bool) string {
 	_, rest, err := parseKeyPartString(rest) // package path is rendered unqualified like types.Type.String
 	if err != nil {
 		return node.label
@@ -336,12 +447,12 @@ func formatTypeKeyNominal(node *typeKeyNode, rest string, variant bool, visiting
 	}
 	args := make([]string, int(argCount))
 	for i := range args {
-		args[i] = formatTypeKeyNode(node.edges[i], visiting)
+		args[i] = f.format(node.edges[i])
 	}
 	return name + "<" + strings.Join(args, ", ") + ">"
 }
 
-func formatTypeKeyStruct(node *typeKeyNode, rest string, visiting map[*typeKeyNode]bool) string {
+func (f *typeKeyFormatter) formatStruct(node *typeKeyNode, rest string) string {
 	_, rest, err := parseKeyPartString(rest) // package path
 	if err != nil {
 		return node.label
@@ -373,7 +484,7 @@ func formatTypeKeyStruct(node *typeKeyNode, rest string, visiting map[*typeKeyNo
 		b.WriteString(" ")
 		b.WriteString(name)
 		b.WriteString(": ")
-		b.WriteString(formatTypeKeyNode(node.edges[i], visiting))
+		b.WriteString(f.format(node.edges[i]))
 	}
 	if rest != "" {
 		return node.label
@@ -382,7 +493,7 @@ func formatTypeKeyStruct(node *typeKeyNode, rest string, visiting map[*typeKeyNo
 	return b.String()
 }
 
-func formatTypeKeyEnum(node *typeKeyNode, rest string, visiting map[*typeKeyNode]bool) string {
+func (f *typeKeyFormatter) formatEnum(node *typeKeyNode, rest string) string {
 	_, rest, err := parseKeyPartString(rest) // package path
 	if err != nil {
 		return node.label
@@ -415,7 +526,7 @@ func formatTypeKeyEnum(node *typeKeyNode, rest string, visiting map[*typeKeyNode
 		b.WriteString(name)
 		if node.edges[i] != nil && node.edges[i].label != "nil" {
 			b.WriteString(": ")
-			b.WriteString(formatTypeKeyNode(node.edges[i], visiting))
+			b.WriteString(f.format(node.edges[i]))
 		}
 	}
 	if rest != "" {
@@ -425,7 +536,7 @@ func formatTypeKeyEnum(node *typeKeyNode, rest string, visiting map[*typeKeyNode
 	return b.String()
 }
 
-func formatTypeKeyConstArg(node *typeKeyNode, rest string, visiting map[*typeKeyNode]bool) (string, bool) {
+func (f *typeKeyFormatter) formatConstArg(node *typeKeyNode, rest string) (string, bool) {
 	if len(node.edges) != 1 {
 		return "", false
 	}
@@ -512,7 +623,7 @@ func formatTraitTypeArgs(raw string) string {
 	}
 	parts := make([]string, len(nodes))
 	for i, node := range nodes {
-		parts[i] = formatTypeKeyNode(node, make(map[*typeKeyNode]bool))
+		parts[i] = newTypeKeyFormatter().format(node)
 	}
 	return strings.Join(parts, ", ")
 }

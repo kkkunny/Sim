@@ -11,6 +11,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/compile"
 	"github.com/kkkunny/Sim/compiler/config"
 	"github.com/kkkunny/Sim/compiler/driver"
+	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/mangle"
 	"github.com/kkkunny/Sim/compiler/symbol"
 	"github.com/kkkunny/go-llvm"
@@ -120,5 +121,74 @@ func TestNewBackendAcceptsOptimizationOption(t *testing.T) {
 			t.Fatalf("NewBackend(%v): %v", level, err)
 		}
 		backend.Close()
+	}
+}
+
+func TestBackendGenerateModulesRejectsPostVerifyStructuralMutations(t *testing.T) {
+	newProgram := func(t *testing.T) (*lir.Program, *lir.Package) {
+		t.Helper()
+		program := compileSource(t, `fn helper() {}
+fn main() {}`)
+		for _, pkg := range program.Packages {
+			for _, fn := range pkg.Functions {
+				if fn == program.Main {
+					return program, pkg
+				}
+			}
+		}
+		t.Fatal("main package not found")
+		return nil, nil
+	}
+	tests := []struct {
+		name   string
+		mutate func(*lir.Program, *lir.Package)
+	}{
+		{
+			name: "removed helper function",
+			mutate: func(_ *lir.Program, mainPkg *lir.Package) {
+				filtered := mainPkg.Functions[:0]
+				for _, fn := range mainPkg.Functions {
+					if fn != nil && fn.Symbol.Name == "helper" {
+						continue
+					}
+					filtered = append(filtered, fn)
+				}
+				mainPkg.Functions = filtered
+			},
+		},
+		{
+			name: "changed drop glues",
+			mutate: func(program *lir.Program, _ *lir.Package) {
+				if program.DropGlues == nil {
+					program.DropGlues = make(map[string]symbol.Key)
+				}
+				program.DropGlues["extra"] = symbol.Key{Name: "$drop_extra"}
+			},
+		},
+		{
+			name: "changed main package path",
+			mutate: func(_ *lir.Program, mainPkg *lir.Package) {
+				mainPkg.Path = "lib"
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			program, mainPkg := newProgram(t)
+			tc.mutate(program, mainPkg)
+			backend, err := compile.NewBackend(config.Options{})
+			if err != nil {
+				t.Fatalf("NewBackend: %v", err)
+			}
+			defer backend.Close()
+			ctx := llvm.NewContext()
+			defer ctx.Close()
+			if modules, err := backend.GenerateModules(ctx, program); err == nil || !strings.Contains(err.Error(), "changed after verify") {
+				for _, module := range modules {
+					module.Close()
+				}
+				t.Fatalf("GenerateModules error = %v, want changed after verify rejection", err)
+			}
+		})
 	}
 }

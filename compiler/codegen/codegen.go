@@ -130,28 +130,47 @@ func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
 }
 
 // PrepareVerifiedProgram 为已经通过 lir.Verify 验证的程序建立代码生成索引，复用
-// Verify 记录的指纹与逐函数/全局类型摘要，不再重复完整验证或哈希。若程序尚无验证
-// 快照，则回退到完整校验的 PrepareProgram。即使验证后、准备前发生原地修改，后续
-// Validate/Generate 的全程序指纹及按包生成使用的 Verify 期函数/全局摘要也会拒绝
-// 该程序，而不会静默生成过期内容。
+// Verify 记录的指纹与逐函数/全局类型摘要，不再重复完整验证。若程序尚无验证快照，
+// 则回退到完整校验的 PrepareProgram。准备前会先比较当前程序与 Verify 期指纹及
+// 函数/全局成员集合；验证后发生的任何结构、路径、析构元数据或函数体修改都会被
+// 拒绝，避免把修改后的状态错误地采纳为新的准备期基线。
 func PrepareVerifiedProgram(program *lir.Program) (*PreparedProgram, error) {
+	fingerprint, fnFingerprints, globalFingerprints, verified := lir.VerifiedSnapshot(program)
+	if !verified {
+		return PrepareProgram(program)
+	}
+	if current := lir.Fingerprint(program); current != fingerprint {
+		return nil, fmt.Errorf("LIR program changed after verify")
+	}
 	prepared, err := prepareProgramStructure(program)
 	if err != nil {
 		return nil, err
 	}
-	fingerprint, fnFingerprints, globalFingerprints, verified := lir.VerifiedSnapshot(program)
-	if !verified {
-		fingerprint, err = lir.VerifyWithFingerprint(program)
-		if err != nil {
-			return nil, err
-		}
-		_, fnFingerprints, globalFingerprints, verified = lir.VerifiedSnapshot(program)
-		if !verified {
-			return nil, fmt.Errorf("LIR program verification snapshot missing after Verify")
-		}
+	if err := prepared.validateVerifiedMembership(fnFingerprints, globalFingerprints); err != nil {
+		return nil, err
 	}
 	prepared.finishPrepare(fingerprint, fnFingerprints, globalFingerprints)
 	return prepared, nil
+}
+
+func (p *PreparedProgram) validateVerifiedMembership(fnFingerprints map[*lir.Function]uint64, globalFingerprints map[*lir.Global]uint64) error {
+	if len(fnFingerprints) != len(p.allFunctions) {
+		return fmt.Errorf("LIR program function membership changed after verify")
+	}
+	for _, fn := range p.allFunctions {
+		if _, ok := fnFingerprints[fn]; !ok {
+			return fmt.Errorf("LIR function %s changed after verify", fn.Symbol)
+		}
+	}
+	if len(globalFingerprints) != len(p.allGlobals) {
+		return fmt.Errorf("LIR program global membership changed after verify")
+	}
+	for _, g := range p.allGlobals {
+		if _, ok := globalFingerprints[g]; !ok {
+			return fmt.Errorf("LIR global %s changed after verify", g.Symbol)
+		}
+	}
+	return nil
 }
 
 func prepareProgramStructure(program *lir.Program) (*PreparedProgram, error) {
@@ -469,6 +488,20 @@ func (p *PreparedProgram) validateProgramMetadata() error {
 		}
 		if pkg != p.packageOrder[i] {
 			return fmt.Errorf("LIR program package list changed after prepare at index %d: prepared %q, found %q", i, p.packageOrder[i].Path, pkg.Path)
+		}
+		snapshot, ok := p.packages[pkg]
+		if !ok {
+			return fmt.Errorf("LIR package %q is not part of the prepared program (foreign package)", pkg.Path)
+		}
+		if pkg.Path != snapshot.path {
+			return fmt.Errorf("LIR package path changed after prepare: prepared %q, found %q", snapshot.path, pkg.Path)
+		}
+		fns, globals, err := p.preparedPackageEntries(pkg)
+		if err != nil {
+			return err
+		}
+		if err := validatePreparedPackageEntries(snapshot, fns, globals); err != nil {
+			return fmt.Errorf("LIR package %q changed after prepare: %w", snapshot.path, err)
 		}
 	}
 	if program.Main != p.mainFn {
