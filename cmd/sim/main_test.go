@@ -406,6 +406,77 @@ func TestRunNestingLimitDiagnosticJSONAndText(t *testing.T) {
 	}
 }
 
+func TestRunLongTypeArgCommaListLimitDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	var source strings.Builder
+	source.WriteString("type T = A::<")
+	const argCount = 20000
+	for i := 0; i < argCount; i++ {
+		if i > 0 {
+			source.WriteString(", ")
+		}
+		source.WriteString("i32")
+	}
+	source.WriteString(">\n")
+	body := source.String()
+	path := writeSim(t, dir, "long_type_args.sim", body)
+
+	code, stdout, stderr := runCLI(t, "--error-format=json", "parse", path)
+	if code != exitFailure {
+		t.Fatalf("exit code = %d, want %d\nstderr:\n%s", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout should be empty on error, got %q", stdout)
+	}
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly one JSON diagnostic, got %d:\n%s", len(lines), stderr)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &decoded); err != nil {
+		t.Fatalf("diagnostic is not JSON: %v\n%s", err, lines[0])
+	}
+	if decoded["code"] != "invalid-type-arguments" || decoded["category"] != "G2" {
+		t.Fatalf("diagnostic metadata = %+v, want invalid-type-arguments / G2", decoded)
+	}
+	rangeMap, ok := decoded["range"].(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostic missing range: %+v", decoded)
+	}
+	start, ok := rangeMap["start"].(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostic missing range.start: %+v", rangeMap)
+	}
+	end, ok := rangeMap["end"].(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostic missing range.end: %+v", rangeMap)
+	}
+	startOffset, startOK := start["offset"].(float64)
+	endOffset, endOK := end["offset"].(float64)
+	if !startOK || !endOK {
+		t.Fatalf("diagnostic offsets are not numeric: start=%+v end=%+v", start, end)
+	}
+	if startOffset < 0 || endOffset > float64(len(body)) || startOffset >= endOffset {
+		t.Fatalf("diagnostic span [%v,%v) is invalid for source length %d", startOffset, endOffset, len(body))
+	}
+
+	textCode, textStdout, textStderr := runCLI(t, "parse", path)
+	if textCode != exitFailure {
+		t.Fatalf("text exit code = %d, want %d\nstderr:\n%s", textCode, exitFailure, textStderr)
+	}
+	if textStdout != "" {
+		t.Fatalf("stdout should be empty on error, got %q", textStdout)
+	}
+	for _, want := range []string{
+		"error[invalid-type-arguments]:",
+		"= category: G2",
+	} {
+		if !strings.Contains(textStderr, want) {
+			t.Errorf("text diagnostic missing %q:\n%s", want, textStderr)
+		}
+	}
+}
+
 func TestRunRelativeFilePathDiagnosticsUseAbsolutePath(t *testing.T) {
 	cases := []struct {
 		name   string

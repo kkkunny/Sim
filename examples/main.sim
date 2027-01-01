@@ -1,6 +1,10 @@
 fn main() {
 	let a: i32 = 1 + 2 * 3
 	let b: u32 = 20 / 3 % 4
+	if a != 7 || b != 2 {
+		let boom: i32 = 1 / 0
+		boom;
+	}
 	a; b;
 	{}
 }

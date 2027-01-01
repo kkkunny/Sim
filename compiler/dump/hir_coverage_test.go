@@ -30,6 +30,23 @@ trait Named {
 trait Defaulted {
     fn defaulted(self: &Self) -> i32 { return 9 }
 }
+trait WhereWrapper where Self: Copy {
+    fn run(self: Self) -> Self {
+        let a = self
+        let b = self
+        let _ = (a, b)
+        return self
+    }
+}
+trait MethodWhereWrapper {
+    type Item
+    fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy {
+        let a = x
+        let b = x
+        let _ = b
+        return a
+    }
+}
 impl Named for Point {
     fn name(self: &Self) -> i32 { return self.x }
 }
@@ -157,6 +174,8 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 		"Color::Green", "match (a, b, s, c)", "for b", "break 42",
 		"continue", "return", "Point { x: a, y: 2 } @eval[1,0]", "&a", "*r", "as i64",
 		"let _ =", "fn defaulted(self: &Self) -> i32 {", "return 9",
+		"trait WhereWrapper where Self: Copy { fn run(self: Self) -> Self {",
+		"trait MethodWhereWrapper { fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy",
 		"fn name(self: &Point) -> i32 {", "return self.x",
 		"impl Point { fn sum(self: &Point) -> i32 {", "return (self.x + self.y)",
 	} {

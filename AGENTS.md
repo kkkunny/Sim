@@ -159,7 +159,10 @@ clear, orthogonal language and avoid special cases in the compiler.
   `generics.go`, `generic_impl.go`, `generic_env.go`, `generic_validate.go`,
   `generic_impl_validate.go` (generic impl template signature, associated
   bound, and Copy validation), `assoc_bounds.go`, `prelude_exports.go`,
-  traits/impls, copy/move/borrow, stdlib, and ABI files).
+  `validation_assumptions.go` (shared per-type trait assumption context across
+  default methods, generic helpers, and ownership passes), `hir_reflect.go`
+  (reflection-based traversal of exported HIR function fields), traits/impls,
+  copy/move/borrow, stdlib, and ABI files).
 - `compiler/consteval` is an independent compile-time evaluator over HIR
   expressions: explicit `Evaluator` with step/depth limits, structured
   position-carrying `Error`, local scopes/block/if/cast support, checked
@@ -252,7 +255,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   before IR generation for every module, and final linking invokes only the
   system linker driver on the emitted objects.
 - `examples/main.sim` — minimal smoke-test program exercising integer
-  arithmetic bindings (`1 + 2 * 3`, `20 / 3 % 4`) in `main`.
+  arithmetic bindings (`1 + 2 * 3`, `20 / 3 % 4`) in `main`; it self-checks the
+  expected values `7` and `2` and traps on mismatch so the example contract is
+  verified by execution.
 
 ## Testing
 
@@ -317,12 +322,14 @@ runs formatting, vet, the full test suite, and `go test -race ./...` with LLVM
   (discovery and test execution), `harness_test.go` (compile/run helpers and
   process timeout cleanup), `runner_unit_test.go` (parser, runner,
   documentation-contract, example, and CI-workflow unit tests), and
-  `process_test.go` (process-group, `WaitDelay`, and trap validation tests).
+  `process_test.go` (process-group, `WaitDelay`, late PID-file reload cleanup,
+  and trap validation tests).
   `docs_test.go` checks `docs/examples.md`: positive snippets must analyze,
   lower, generate LLVM modules, and link (with a synthetic `main` when absent);
   implemented negative examples must match every `// ERROR Gx` annotation
-  one-for-one in count, line/span, and category against the report mapping; and
-  the exact set of unimplemented skipped sections is asserted. Extend the runner
+  one-for-one in count, line, non-empty line-bounded span, and category against
+  the report mapping; and the exact set of unimplemented skipped sections is
+  asserted. Extend the runner
   when a new runtime behavior (e.g. traps or compile flags) needs a new
   directive; do not add undocumented directives.
 - A feature is not complete (do not tick its TODO item) until its positive,

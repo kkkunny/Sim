@@ -370,9 +370,7 @@ fn bad() {
 type E enum { A, B }
 
 fn bad(e: E) -> i32 {
-    match e {               // ERROR G6: 缺少 E::B
-        E::A => 1,
-    }
+    match e { E::A => 1 }   // ERROR G6: 缺少 E::B
 }
 ```
 

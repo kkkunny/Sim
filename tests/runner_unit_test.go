@@ -472,6 +472,9 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 		"`examples/main.sim`",
 		"1 + 2 * 3",
 		"20 / 3 % 4",
+		"self-checks",
+		"validation_assumptions.go",
+		"hir_reflect.go",
 	} {
 		if !strings.Contains(agents, want) {
 			t.Errorf("AGENTS.md missing testing/example note %q", want)
@@ -496,9 +499,9 @@ func TestExamplesMainCompilesAndRuns(t *testing.T) {
 		t.Fatalf("read examples/main.sim: %v", err)
 	}
 	source := string(raw)
-	for _, want := range []string{"1 + 2 * 3", "20 / 3 % 4"} {
+	for _, want := range []string{"1 + 2 * 3", "20 / 3 % 4", "a != 7", "b != 2", "1 / 0"} {
 		if !strings.Contains(source, want) {
-			t.Errorf("examples/main.sim missing documented arithmetic %q", want)
+			t.Errorf("examples/main.sim missing documented arithmetic or self-check %q", want)
 		}
 	}
 	session, program, diags := check(path, raw)
@@ -511,85 +514,162 @@ func TestExamplesMainCompilesAndRuns(t *testing.T) {
 }
 
 type ciWorkflowStep struct {
-	name string
-	run  string
+	name            string
+	uses            string
+	run             string
+	hasIf           bool
+	ifCondition     string
+	continueOnError string
 }
 
-// ciCheckJobSteps parses the jobs.check.steps list from the workflow and
-// returns each step's name and executable `run:` content. It deliberately
-// ignores comments and non-run fields so a command mentioned in a step name or
-// comment cannot satisfy the CI contract check.
-func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
-	t.Helper()
+type ciWorkflow struct {
+	triggers map[string]bool
+	runsOn   string
+	steps    []ciWorkflowStep
+}
+
+func ciIndentOf(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " "))
+}
+
+func ciBlankOrComment(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return trimmed == "" || strings.HasPrefix(trimmed, "#")
+}
+
+func parseCIWorkflow(raw string) (ciWorkflow, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	indentOf := func(line string) int {
-		return len(line) - len(strings.TrimLeft(line, " "))
+	var wf ciWorkflow
+	wf.triggers = make(map[string]bool)
+
+	// Parse top-level `on:` triggers. Both block mapping and inline sequence
+	// forms are accepted enough to require the documented push/pull_request
+	// triggers without allowing them to be omitted or commented out.
+	onIndex := -1
+	for i, line := range lines {
+		if !ciBlankOrComment(line) && ciIndentOf(line) == 0 && strings.TrimSpace(line) == "on:" {
+			onIndex = i
+			break
+		}
 	}
-	blankOrComment := func(line string) bool {
-		trimmed := strings.TrimSpace(line)
-		return trimmed == "" || strings.HasPrefix(trimmed, "#")
+	if onIndex < 0 {
+		return ciWorkflow{}, fmt.Errorf("CI workflow missing top-level `on:` triggers")
 	}
+	inlineTriggers := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[onIndex]), "on:"))
+	if inlineTriggers != "" {
+		value := strings.TrimSpace(inlineTriggers)
+		if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+			for _, item := range strings.Split(strings.Trim(value, "[]"), ",") {
+				key := strings.Trim(strings.TrimSpace(item), `"'`)
+				if key != "" {
+					wf.triggers[key] = true
+				}
+			}
+		} else {
+			key := strings.Trim(strings.TrimSpace(strings.TrimSuffix(value, ":")), `"'`)
+			if key != "" {
+				wf.triggers[key] = true
+			}
+		}
+	} else {
+		triggerIndent := -1
+		for i := onIndex + 1; i < len(lines); i++ {
+			line := lines[i]
+			if ciBlankOrComment(line) {
+				continue
+			}
+			indent := ciIndentOf(line)
+			if indent == 0 {
+				break
+			}
+			if triggerIndent < 0 {
+				triggerIndent = indent
+			}
+			if indent != triggerIndent {
+				continue
+			}
+			trimmed := strings.TrimSpace(line)
+			colon := strings.IndexByte(trimmed, ':')
+			if colon < 0 {
+				continue
+			}
+			key := strings.Trim(strings.TrimSpace(trimmed[:colon]), `"'`)
+			if key != "" {
+				wf.triggers[key] = true
+			}
+		}
+	}
+	if len(wf.triggers) == 0 {
+		return ciWorkflow{}, fmt.Errorf("CI workflow `on:` has no triggers")
+	}
+
 	jobsIndex := -1
 	for i, line := range lines {
-		if !blankOrComment(line) && indentOf(line) == 0 && strings.TrimSpace(line) == "jobs:" {
+		if !ciBlankOrComment(line) && ciIndentOf(line) == 0 && strings.TrimSpace(line) == "jobs:" {
 			jobsIndex = i
 			break
 		}
 	}
 	if jobsIndex < 0 {
-		t.Fatal("CI workflow missing top-level `jobs:`")
+		return ciWorkflow{}, fmt.Errorf("CI workflow missing top-level `jobs:`")
 	}
 	checkIndex := -1
 	for i := jobsIndex + 1; i < len(lines); i++ {
 		line := lines[i]
-		if blankOrComment(line) {
+		if ciBlankOrComment(line) {
 			continue
 		}
-		if indentOf(line) == 0 {
+		if ciIndentOf(line) == 0 {
 			break
 		}
-		if indentOf(line) == 2 && strings.TrimSpace(line) == "check:" {
+		if ciIndentOf(line) == 2 && strings.TrimSpace(line) == "check:" {
 			checkIndex = i
 			break
 		}
 	}
 	if checkIndex < 0 {
-		t.Fatal("CI workflow missing `jobs.check`")
+		return ciWorkflow{}, fmt.Errorf("CI workflow missing `jobs.check`")
 	}
 	stepsIndex := -1
 	for i := checkIndex + 1; i < len(lines); i++ {
 		line := lines[i]
-		if blankOrComment(line) {
+		if ciBlankOrComment(line) {
 			continue
 		}
-		if indentOf(line) <= 2 {
+		indent := ciIndentOf(line)
+		if indent <= 2 {
 			break
 		}
-		if indentOf(line) == 4 && strings.TrimSpace(line) == "steps:" {
-			stepsIndex = i
-			break
+		if indent == 4 {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "runs-on:") && wf.runsOn == "" {
+				wf.runsOn = strings.TrimSpace(strings.TrimPrefix(trimmed, "runs-on:"))
+			}
+			if trimmed == "steps:" {
+				stepsIndex = i
+				break
+			}
 		}
 	}
 	if stepsIndex < 0 {
-		t.Fatal("CI workflow missing `jobs.check.steps`")
+		return ciWorkflow{}, fmt.Errorf("CI workflow missing `jobs.check.steps`")
 	}
 	var starts []int
 	for i := stepsIndex + 1; i < len(lines); i++ {
 		line := lines[i]
-		if blankOrComment(line) {
+		if ciBlankOrComment(line) {
 			continue
 		}
-		if indentOf(line) < 6 {
+		if ciIndentOf(line) < 6 {
 			break
 		}
-		if indentOf(line) == 6 && strings.HasPrefix(strings.TrimSpace(line), "- ") {
+		if ciIndentOf(line) == 6 && strings.HasPrefix(strings.TrimSpace(line), "- ") {
 			starts = append(starts, i)
 		}
 	}
 	if len(starts) == 0 {
-		t.Fatal("CI workflow `jobs.check.steps` has no steps")
+		return ciWorkflow{}, fmt.Errorf("CI workflow `jobs.check.steps` has no steps")
 	}
-	var steps []ciWorkflowStep
 	for si, start := range starts {
 		end := len(lines)
 		if si+1 < len(starts) {
@@ -597,10 +677,10 @@ func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
 		} else {
 			for i := start + 1; i < len(lines); i++ {
 				line := lines[i]
-				if blankOrComment(line) {
+				if ciBlankOrComment(line) {
 					continue
 				}
-				if indentOf(line) < 6 {
+				if ciIndentOf(line) < 6 {
 					end = i
 					break
 				}
@@ -608,32 +688,43 @@ func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
 		}
 		first := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[start]), "- "))
 		stepLines := append([]string{strings.Repeat(" ", 8) + first}, lines[start+1:end]...)
+		const propertyIndent = 8
 		var step ciWorkflowStep
 		for i := 0; i < len(stepLines); i++ {
 			line := stepLines[i]
-			if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			if ciBlankOrComment(line) {
 				continue
 			}
-			colon := strings.IndexByte(strings.TrimSpace(line), ':')
-			if colon < 0 {
+			if ciIndentOf(line) != propertyIndent {
 				continue
 			}
 			trimmed := strings.TrimSpace(line)
+			colon := strings.IndexByte(trimmed, ':')
+			if colon < 0 {
+				continue
+			}
 			key := strings.TrimSpace(trimmed[:colon])
 			value := strings.TrimSpace(trimmed[colon+1:])
 			switch key {
 			case "name":
 				step.name = value
+			case "uses":
+				step.uses = value
+			case "if":
+				step.hasIf = true
+				step.ifCondition = value
+			case "continue-on-error":
+				step.continueOnError = value
 			case "run":
 				if value == "|" || value == ">" || value == "|-" || value == ">-" {
-					runIndent := indentOf(line)
+					runIndent := ciIndentOf(line)
 					var runLines []string
 					for j := i + 1; j < len(stepLines); j++ {
 						next := stepLines[j]
 						if strings.TrimSpace(next) == "" {
 							continue
 						}
-						if indentOf(next) <= runIndent {
+						if ciIndentOf(next) <= runIndent {
 							break
 						}
 						runLines = append(runLines, strings.TrimSpace(next))
@@ -645,15 +736,169 @@ func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
 				}
 			}
 		}
-		steps = append(steps, step)
+		wf.steps = append(wf.steps, step)
 	}
-	return steps
+	return wf, nil
+}
+
+// ciCheckJobSteps parses `jobs.check.steps` and returns each step's fields
+// needed by the contract tests. It deliberately ignores comments and non-step
+// content so a command mentioned in a step name or comment cannot satisfy the
+// CI contract check.
+func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
+	t.Helper()
+	wf, err := parseCIWorkflow(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wf.steps
+}
+
+func ciTruthy(value string) bool {
+	v := strings.ToLower(strings.TrimSpace(value))
+	v = strings.Trim(v, `"'`)
+	switch v {
+	case "", "false", "no", "off", "0", "${{ false }}":
+		return false
+	default:
+		return true
+	}
+}
+
+func ciStepLabel(step ciWorkflowStep) string {
+	if step.name != "" {
+		return step.name
+	}
+	if step.uses != "" {
+		return step.uses
+	}
+	if len(step.run) > 0 {
+		return step.run
+	}
+	return "<unnamed>"
+}
+
+func ciStepDisabled(step ciWorkflowStep) bool {
+	return step.hasIf || ciTruthy(step.continueOnError)
+}
+
+func validateCIWorkflowContract(raw string) error {
+	wf, err := parseCIWorkflow(raw)
+	if err != nil {
+		return err
+	}
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+	for _, trigger := range []string{"push", "pull_request"} {
+		if !wf.triggers[trigger] {
+			add("CI workflow missing documented trigger %q", trigger)
+		}
+	}
+	if strings.TrimSpace(wf.runsOn) == "" {
+		add("CI workflow check job missing `runs-on`")
+	}
+
+	checkoutSeen := false
+	setupGoSeen := false
+	llvmSeen := false
+	cgoSeen := false
+	for _, step := range wf.steps {
+		if strings.HasPrefix(step.uses, "actions/checkout@") {
+			checkoutSeen = true
+			if ciStepDisabled(step) {
+				add("CI required checkout step %q must not be conditional or continue-on-error", ciStepLabel(step))
+			}
+		}
+		if strings.HasPrefix(step.uses, "actions/setup-go@") {
+			setupGoSeen = true
+			if ciStepDisabled(step) {
+				add("CI required Go setup step %q must not be conditional or continue-on-error", ciStepLabel(step))
+			}
+		}
+		if step.name == "Install LLVM 23" {
+			llvmSeen = true
+			if ciStepDisabled(step) {
+				add("CI required LLVM setup step %q must not be conditional or continue-on-error", step.name)
+			}
+			for _, want := range []string{"llvm-23-dev", "clang-23", "llvm-config-23"} {
+				if !strings.Contains(step.run, want) {
+					add("CI LLVM setup step missing %q", want)
+				}
+			}
+		}
+		if step.name == "Configure cgo for LLVM 23" {
+			cgoSeen = true
+			if ciStepDisabled(step) {
+				add("CI required cgo setup step %q must not be conditional or continue-on-error", step.name)
+			}
+			for _, want := range []string{"CGO_CFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS", "GITHUB_ENV"} {
+				if !strings.Contains(step.run, want) {
+					add("CI cgo setup step missing %q", want)
+				}
+			}
+		}
+	}
+	if !checkoutSeen {
+		add("CI workflow missing `actions/checkout` step")
+	}
+	if !setupGoSeen {
+		add("CI workflow missing `actions/setup-go` step")
+	}
+	if !llvmSeen {
+		add("CI workflow missing `Install LLVM 23` step")
+	}
+	if !cgoSeen {
+		add("CI workflow missing `Configure cgo for LLVM 23` step")
+	}
+
+	got := make(map[string]ciWorkflowStep)
+	for _, step := range wf.steps {
+		if step.name == "" {
+			continue
+		}
+		if _, exists := got[step.name]; exists {
+			add("CI workflow has duplicate step name %q", step.name)
+			continue
+		}
+		got[step.name] = step
+	}
+	want := map[string]string{
+		"Check formatting": "make fmt-check",
+		"Vet":              "go vet ./...",
+		"Test":             "go test ./...",
+		"Race tests":       "go test -race ./...",
+	}
+	for name, wantRun := range want {
+		step, ok := got[name]
+		if !ok {
+			add("CI workflow check job missing step %q", name)
+			continue
+		}
+		if step.hasIf {
+			add("CI critical step %q must not have `if:` condition %q", name, step.ifCondition)
+		}
+		if ciTruthy(step.continueOnError) {
+			add("CI critical step %q must not have truthy `continue-on-error: %s`", name, step.continueOnError)
+		}
+		if strings.TrimSpace(step.run) != wantRun {
+			add("CI step %q run = %q, want exact executable run line %q", name, step.run, wantRun)
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(problems, "; "))
 }
 
 func TestCIWorkflowCheckJobRunsExpectedCommands(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+	}
+	if err := validateCIWorkflowContract(string(raw)); err != nil {
+		t.Fatalf("CI workflow contract violation: %v", err)
 	}
 	steps := ciCheckJobSteps(t, string(raw))
 	got := make(map[string]string)
@@ -681,5 +926,107 @@ func TestCIWorkflowCheckJobRunsExpectedCommands(t *testing.T) {
 		if strings.TrimSpace(run) != wantRun {
 			t.Errorf("CI step %q run = %q, want exact executable run line %q", name, run, wantRun)
 		}
+	}
+}
+
+func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
+	rawBytes, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+	}
+	raw := string(rawBytes)
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "missing push trigger",
+			raw:  strings.Replace(raw, "  push:\n", "", 1),
+			want: `missing documented trigger "push"`,
+		},
+		{
+			name: "missing pull_request trigger",
+			raw:  strings.Replace(raw, "  pull_request:\n", "", 1),
+			want: `missing documented trigger "pull_request"`,
+		},
+		{
+			name: "disabled formatting step via if",
+			raw: strings.Replace(raw,
+				"      - name: Check formatting\n        run: make fmt-check\n",
+				"      - name: Check formatting\n        if: false\n        run: make fmt-check\n", 1),
+			want: "must not have `if:` condition",
+		},
+		{
+			name: "weakened test step via continue-on-error",
+			raw: strings.Replace(raw,
+				"      - name: Test\n        run: go test ./...\n",
+				"      - name: Test\n        continue-on-error: true\n        run: go test ./...\n", 1),
+			want: "must not have truthy `continue-on-error",
+		},
+		{
+			name: "race step gated by expression",
+			raw: strings.Replace(raw,
+				"      - name: Race tests\n        run: go test -race ./...\n",
+				"      - name: Race tests\n        if: ${{ github.event_name == 'push' }}\n        run: go test -race ./...\n", 1),
+			want: "must not have `if:` condition",
+		},
+		{
+			name: "missing checkout",
+			raw:  strings.Replace(raw, "      - uses: actions/checkout@v4\n", "", 1),
+			want: "missing `actions/checkout` step",
+		},
+		{
+			name: "missing setup-go",
+			raw:  strings.Replace(raw, "      - uses: actions/setup-go@v5\n", "", 1),
+			want: "missing `actions/setup-go` step",
+		},
+		{
+			name: "missing LLVM setup",
+			raw:  strings.Replace(raw, "      - name: Install LLVM 23\n", "      - name: Install LLVM\n", 1),
+			want: "missing `Install LLVM 23` step",
+		},
+		{
+			name: "weakened LLVM install",
+			raw:  strings.Replace(raw, "llvm-23-dev ", "llvm-dev ", 1),
+			want: "LLVM setup step missing \"llvm-23-dev\"",
+		},
+		{
+			name: "missing cgo setup",
+			raw:  strings.Replace(raw, "      - name: Configure cgo for LLVM 23\n", "      - name: Configure cgo\n", 1),
+			want: "missing `Configure cgo for LLVM 23` step",
+		},
+		{
+			name: "weakened cgo flags",
+			raw:  strings.Replace(raw, "CGO_CXXFLAGS", "CXXFLAGS", 1),
+			want: "cgo setup step missing \"CGO_CXXFLAGS\"",
+		},
+		{
+			name: "disabled LLVM setup",
+			raw: strings.Replace(raw,
+				"      - name: Install LLVM 23\n        run: |\n",
+				"      - name: Install LLVM 23\n        if: false\n        run: |\n", 1),
+			want: "required LLVM setup step",
+		},
+		{
+			name: "missing runs-on",
+			raw:  strings.Replace(raw, "    runs-on: ubuntu-24.04\n", "", 1),
+			want: "missing `runs-on`",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateCIWorkflowContract(tt.raw)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("validateCIWorkflowContract() = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+	// Explicit false continue-on-error does not weaken the step and remains accepted.
+	allowed := strings.Replace(raw,
+		"      - name: Vet\n        run: go vet ./...\n",
+		"      - name: Vet\n        continue-on-error: false\n        run: go vet ./...\n", 1)
+	if err := validateCIWorkflowContract(allowed); err != nil {
+		t.Fatalf("CI workflow with explicit false continue-on-error rejected: %v", err)
 	}
 }

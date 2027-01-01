@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -69,14 +70,46 @@ func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 	}
 }
 
-// processTerminated reports whether pid has been fully reaped. A zombie still
-// exists until its parent calls wait, so kill(pid, 0) succeeding means it is
-// not yet reaped.
+// processTerminated reports whether pid has been fully terminated. A zombie
+// child still exists until its parent calls wait, so kill(pid, 0) succeeding
+// means it is not yet reaped. On Linux an orphan zombie (reparented to PID 1
+// or a subreaper that does not reap it) is treated as terminated because this
+// test process cannot wait for it.
 func processTerminated(pid int) bool {
 	if pid <= 0 {
 		return true
 	}
-	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	err := syscall.Kill(pid, 0)
+	if err == nil {
+		return linuxOrphanZombie(pid)
+	}
+	return errors.Is(err, syscall.ESRCH)
+}
+
+func linuxOrphanZombie(pid int) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	closeParen := strings.LastIndexByte(string(data), ')')
+	if closeParen < 0 || closeParen+2 >= len(data) {
+		return false
+	}
+	fields := strings.Fields(string(data[closeParen+2:]))
+	if len(fields) < 2 {
+		return false
+	}
+	if fields[0] != "Z" && fields[0] != "X" {
+		return false
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return false
+	}
+	return ppid != os.Getpid()
 }
 
 func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
@@ -146,6 +179,7 @@ type processKiller struct {
 	shellPID     *atomic.Int64
 	childPID     *atomic.Int64
 	childLabel   string
+	onKill       func()
 }
 
 func newProcessKiller(shellPIDFile, childPIDFile string, shellPID, childPID *atomic.Int64, childLabel string) *processKiller {
@@ -160,14 +194,28 @@ func newProcessKiller(shellPIDFile, childPIDFile string, shellPID, childPID *ato
 }
 
 func (k *processKiller) kill() {
+	k.killLoaded()
+}
+
+// killLoaded reloads PIDs from the atomics or PID files, kills any newly
+// discovered processes, and returns the loaded PIDs. killLocked deduplicates
+// already-killed PIDs, so cleanup can call this again after waiting for the
+// run result to catch PID files written by an early-failing test.
+func (k *processKiller) killLoaded() (shellPID, childPID int) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if pid := loadPID(k.shellPID, k.shellPIDFile); pid > 0 {
-		k.killLocked(pid, true)
+	shellPID = loadPID(k.shellPID, k.shellPIDFile)
+	if shellPID > 0 {
+		k.killLocked(shellPID, true)
 	}
-	if pid := loadPID(k.childPID, k.childPIDFile); pid > 0 {
-		k.killLocked(pid, false)
+	childPID = loadPID(k.childPID, k.childPIDFile)
+	if childPID > 0 {
+		k.killLocked(childPID, false)
 	}
+	if k.onKill != nil {
+		k.onKill()
+	}
+	return shellPID, childPID
 }
 
 func (k *processKiller) killLocked(pid int, processGroup bool) {
@@ -207,16 +255,85 @@ func cleanupRunProcesses(t *testing.T, watchdog *killWatchdog, killer *processKi
 		}
 	}
 	// Early test failures may occur before the test body records PIDs in the
-	// atomics, so load them from the PID files again during cleanup.
-	if shell := loadPID(killer.shellPID, killer.shellPIDFile); shell > 0 {
+	// atomics, so load and kill them again after the result wait. This catches
+	// PID files written after the first kill pass before waiting/reaping.
+	shell, child := killer.killLoaded()
+	if shell > 0 {
 		if !waitProcessTerminatedQuiet(shell, 2*time.Second) {
 			t.Errorf("shell process %d was not reaped after cleanup", shell)
 		}
 	}
-	if child := loadPID(killer.childPID, killer.childPIDFile); child > 0 {
+	if child > 0 {
 		if !waitProcessTerminatedQuiet(child, 2*time.Second) {
 			t.Errorf("%s %d was not reaped after cleanup", killer.childLabel, child)
 		}
+	}
+}
+
+func spawnOrphanWithPIDFile(t *testing.T, pidFile string) int {
+	t.Helper()
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.sh")
+	if err := os.WriteFile(childPath, []byte("#!/bin/sh\nprintf '%s\\n' $$ > \"$1\"\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outer := writeExecutableScript(t, fmt.Sprintf("setsid %s %s &\n", shellQuote(childPath), shellQuote(pidFile)))
+	cmd := exec.Command(outer)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("spawn orphan outer script: %v", err)
+	}
+	return waitForPIDFile(t, pidFile, 5*time.Second)
+}
+
+func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
+	dir := t.TempDir()
+	shellPIDFile := filepath.Join(dir, "shell.pid")
+	latePIDFile := filepath.Join(dir, "late.pid")
+	var shellPID, latePID atomic.Int64
+	killer := newProcessKiller(shellPIDFile, latePIDFile, &shellPID, &latePID, "late descendant")
+	firstKill := make(chan struct{})
+	var firstKillOnce sync.Once
+	killer.onKill = func() {
+		firstKillOnce.Do(func() { close(firstKill) })
+	}
+	watchdog := newKillWatchdog(time.Hour, func() {})
+	resultCh := make(chan processRunResult)
+	gotResult := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cleanupRunProcesses(t, watchdog, killer, resultCh, &gotResult)
+	}()
+
+	select {
+	case <-firstKill:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not run its first kill pass")
+	}
+	pid := spawnOrphanWithPIDFile(t, latePIDFile)
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+	// The PID file appeared only after the cleanup's first kill pass, while
+	// cleanup is waiting for the run result. Releasing the result must make
+	// cleanup reload and kill the newly discovered PID before reaping checks.
+	resultCh <- processRunResult{}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not finish after late PID file appeared")
+	}
+	if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
+		t.Fatalf("late PID %d was not terminated by cleanup", pid)
 	}
 }
 
@@ -270,6 +387,12 @@ func TestKillWatchdogStoppedTimerKillsOnceInCleanup(t *testing.T) {
 }
 
 func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("zombie state requires Linux /proc")
+	}
+	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
+		t.Skipf("/proc/self/stat unavailable: %v", err)
+	}
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}

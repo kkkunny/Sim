@@ -126,6 +126,7 @@ func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function
 			b.WriteString(parent.Name)
 		}
 	}
+	printHIRTraitWhere(b, tr.Where)
 	b.WriteString(" {")
 	firstMethod := true
 	for _, method := range tr.Methods {
@@ -138,6 +139,7 @@ func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function
 		firstMethod = false
 		b.WriteByte(' ')
 		printHIRMethodSignature(b, method.Fn.Name, method.Fn, false)
+		printHIRTraitWhere(b, method.Where)
 		if method.Fn.Body != nil {
 			b.WriteByte(' ')
 			printHIRBlock(b, method.Fn.Body, 0)
@@ -153,6 +155,41 @@ func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function
 		fmt.Fprintf(b, " const %s: %s", assoc.Name, assoc.Type)
 	}
 	b.WriteString(" }\n")
+}
+
+func printHIRTraitWhere(b *strings.Builder, constraints []hir.TraitConstraint) {
+	if len(constraints) == 0 {
+		return
+	}
+	b.WriteString(" where ")
+	for i, constraint := range constraints {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		if constraint.Type != nil {
+			b.WriteString(constraint.Type.String())
+		} else {
+			b.WriteString("<nil>")
+		}
+		b.WriteString(": ")
+		if len(constraint.Bounds) == 0 {
+			b.WriteString("<none>")
+			continue
+		}
+		for j, bound := range constraint.Bounds {
+			if j > 0 {
+				b.WriteString(" & ")
+			}
+			if bound.Name == "" {
+				b.WriteString(bound.String())
+				continue
+			}
+			b.WriteString(bound.Name)
+			if bound.TypeArgs != "" {
+				fmt.Fprintf(b, "<%s>", bound.TypeArgs)
+			}
+		}
+	}
 }
 
 func printHIRMethodSignature(b *strings.Builder, name string, fn *hir.Function, includeMut bool) {

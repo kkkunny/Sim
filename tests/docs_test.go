@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 )
 
@@ -259,9 +260,9 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 								line, diag.Code, diag.Position.Source, name)
 							continue
 						}
-						if diag.Position.Begin < 0 || diag.Position.End > len(source) || diag.Position.Begin >= diag.Position.End {
-							t.Errorf("line %d: diagnostic %s has invalid span [%d,%d) for source length %d",
-								line, diag.Code, diag.Position.Begin, diag.Position.End, len(source))
+						if err := validateDocsErrorSpan(diag.Position, annotation.line); err != nil {
+							t.Errorf("line %d: diagnostic %s %v",
+								line, diag.Code, err)
 							continue
 						}
 						matched = i
@@ -299,6 +300,93 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 	}
 	if checked != wantChecked {
 		t.Errorf("checked %d negative snippets, want %d", checked, wantChecked)
+	}
+}
+
+// validateDocsErrorSpan requires a diagnostic span to be non-empty, within the
+// source, and contained on the annotated line. Negative examples carry only a
+// line/category annotation (not explicit span markers), so the contract is a
+// non-empty span that starts and ends on the annotated line rather than a
+// multi-line span.
+func validateDocsErrorSpan(pos reader.Position, annotationLine int) error {
+	if pos.Source == nil {
+		return fmt.Errorf("has nil source")
+	}
+	src := pos.Source
+	if pos.Begin < 0 || pos.End > src.Len() || pos.Begin >= pos.End {
+		return fmt.Errorf("has invalid span [%d,%d) for source length %d", pos.Begin, pos.End, src.Len())
+	}
+	beginLine, _ := src.LineCol(pos.Begin)
+	if beginLine != annotationLine {
+		return fmt.Errorf("span [%d,%d) starts on line %d, want annotation line %d", pos.Begin, pos.End, beginLine, annotationLine)
+	}
+	endLine, _ := src.LineCol(pos.End)
+	if endLine != annotationLine {
+		return fmt.Errorf("span [%d,%d) ends on line %d, must stay on annotation line %d", pos.Begin, pos.End, endLine, annotationLine)
+	}
+	return nil
+}
+
+func TestDocsNegativeSpanMustStayOnAnnotationLine(t *testing.T) {
+	source := "let x = true\nlet y = false\n"
+	src := reader.New("docs-span.sim", []byte(source))
+	trueBegin := strings.Index(source, "true")
+	line2 := strings.Index(source, "let y")
+	cases := []struct {
+		name    string
+		pos     reader.Position
+		line    int
+		wantErr string
+	}{
+		{
+			name: "same line span accepted",
+			pos:  src.Position(trueBegin, trueBegin+len("true")),
+			line: 1,
+		},
+		{
+			name:    "multi-line span rejected",
+			pos:     src.Position(trueBegin, line2+len("let")),
+			line:    1,
+			wantErr: "must stay on annotation line 1",
+		},
+		{
+			name:    "span including newline rejected",
+			pos:     src.Position(trueBegin, line2),
+			line:    1,
+			wantErr: "must stay on annotation line 1",
+		},
+		{
+			name:    "span ending before newline accepted",
+			pos:     src.Position(trueBegin, len("let x = true")),
+			line:    1,
+			wantErr: "",
+		},
+		{
+			name:    "empty span rejected",
+			pos:     src.Position(trueBegin, trueBegin),
+			line:    1,
+			wantErr: "invalid span",
+		},
+		{
+			name:    "wrong start line rejected",
+			pos:     src.Position(line2, line2+len("let")),
+			line:    1,
+			wantErr: "starts on line 2",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateDocsErrorSpan(tc.pos, tc.line)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateDocsErrorSpan() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateDocsErrorSpan() = %v, want substring %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 
