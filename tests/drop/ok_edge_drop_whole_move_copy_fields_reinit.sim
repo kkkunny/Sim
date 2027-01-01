@@ -1,0 +1,193 @@
+// 测试内容：边界：整体移动后含 Copy 字段的自定义 Drop 仅在全部字段重新初始化后恢复，部分重初始化跳过父 Drop；覆盖纯 Copy 字段、混合 Copy/Guard 字段、嵌套结构与 @opaque Copy 句柄
+// 期望：编译并运行成功
+//@ run
+let mut OUTER_DROPS: i32 = 0
+let mut SUM: i32 = 0
+let mut GUARD_DROPS: i32 = 0
+let mut PAIR_DROPS: i32 = 0
+let mut NESTED_DROPS: i32 = 0
+let mut HANDLE_DROPS: i32 = 0
+
+type Guard struct {
+    mut id: i32,
+}
+
+impl Drop for Guard {
+    fn drop(self: &mut Self) {
+        GUARD_DROPS = GUARD_DROPS + 1
+    }
+}
+
+type Mixed struct {
+    mut a: i32,
+    mut b: Guard,
+}
+
+impl Drop for Mixed {
+    fn drop(self: &mut Self) {
+        OUTER_DROPS = OUTER_DROPS + 1
+        SUM = SUM + self.a
+    }
+}
+
+type CopyPair struct {
+    mut a: i32,
+    mut b: i32,
+}
+
+impl Drop for CopyPair {
+    fn drop(self: &mut Self) {
+        PAIR_DROPS = PAIR_DROPS + 1
+    }
+}
+
+type Inner struct {
+    mut x: i32,
+    mut g: Guard,
+}
+
+type Nested struct {
+    mut inner: Inner,
+    mut flag: bool,
+}
+
+impl Drop for Nested {
+    fn drop(self: &mut Self) {
+        NESTED_DROPS = NESTED_DROPS + 1
+    }
+}
+
+@opaque
+type Handle
+
+@import(malloc)
+fn c_malloc(size: usize) -> Handle
+
+@import(free)
+fn c_free(h: Handle) -> unit
+
+type HandleBox struct {
+    mut h: Handle,
+    mut g: Guard,
+}
+
+impl Drop for HandleBox {
+    fn drop(self: &mut Self) {
+        HANDLE_DROPS = HANDLE_DROPS + 1
+        c_free(self.h)
+    }
+}
+
+fn check(ok: bool) {
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        bad;
+        {}
+    }
+}
+
+fn main() {
+    // 整体移动后只重初始化 Guard 字段：父 Outer::drop 不得读取未初始化的 Copy 字段 a。
+    {
+        let mut o = Mixed { a: 7, b: Guard { id: 1 } }
+        let w = o
+        o.b = Guard { id: 2 }
+        let seen: i32 = w.a
+        let _ = seen
+    }
+    check(OUTER_DROPS == 1 && SUM == 7 && GUARD_DROPS == 2)
+
+    // 整体移动后只重初始化 Copy 字段：父 Drop 仍等待 Guard 字段。
+    {
+        let mut o = Mixed { a: 9, b: Guard { id: 3 } }
+        let w = o
+        o.a = 10
+        let seen: i32 = w.a
+        let _ = seen
+    }
+    check(OUTER_DROPS == 2 && SUM == 16 && GUARD_DROPS == 3)
+
+    // 全部字段重新初始化后恢复父 Drop。
+    {
+        let mut o = Mixed { a: 5, b: Guard { id: 4 } }
+        let w = o
+        o.a = 6
+        o.b = Guard { id: 5 }
+        let seen: i32 = w.a + o.a
+        let _ = seen
+    }
+    check(OUTER_DROPS == 4 && SUM == 27 && GUARD_DROPS == 5)
+
+    // 纯 Copy 字段的自定义 Drop：两个字段都重新初始化才恢复父 Drop。
+    {
+        let mut p = CopyPair { a: 1, b: 2 }
+        let q = p
+        p.a = 3
+        p.b = 4
+        let seen: i32 = q.a + p.b
+        let _ = seen
+    }
+    check(PAIR_DROPS == 2)
+
+    // 只重新初始化一个 Copy 字段不恢复父 Drop。
+    {
+        let mut p = CopyPair { a: 1, b: 2 }
+        let q = p
+        p.a = 3
+        let seen: i32 = q.a + p.a
+        let _ = seen
+    }
+    check(PAIR_DROPS == 3)
+
+    // 嵌套结构的 Copy 字段部分重初始化不恢复外层 Drop。
+    {
+        let mut n = Nested {
+            inner: Inner { x: 1, g: Guard { id: 6 } },
+            flag: false,
+        }
+        let w = n
+        n.inner.x = 2
+        n.flag = true
+        let seen: bool = w.flag
+        let _ = seen
+    }
+    check(NESTED_DROPS == 1 && GUARD_DROPS == 6)
+
+    // 嵌套结构全部字段重新初始化恢复外层 Drop。
+    {
+        let mut n = Nested {
+            inner: Inner { x: 10, g: Guard { id: 7 } },
+            flag: true,
+        }
+        let w = n
+        n.inner.x = 11
+        n.inner.g = Guard { id: 8 }
+        n.flag = true
+        let seen: bool = w.flag
+        let _ = seen
+    }
+    check(NESTED_DROPS == 3 && GUARD_DROPS == 8)
+
+    // @opaque Copy 句柄字段未重新初始化时不得提前恢复父 Drop（避免重复释放旧句柄）。
+    {
+        let mut box = HandleBox { h: c_malloc(8), g: Guard { id: 9 } }
+        let w = box
+        box.g = Guard { id: 10 }
+        let seen: i32 = w.g.id
+        let _ = seen
+    }
+    check(HANDLE_DROPS == 1 && GUARD_DROPS == 10)
+
+    // 句柄字段与 Guard 字段都重新初始化后恢复父 Drop 并释放新句柄。
+    {
+        let mut box = HandleBox { h: c_malloc(8), g: Guard { id: 11 } }
+        let w = box
+        box.h = c_malloc(8)
+        box.g = Guard { id: 12 }
+        let seen: i32 = w.g.id
+        let _ = seen
+    }
+    check(HANDLE_DROPS == 3 && GUARD_DROPS == 12)
+    {}
+}

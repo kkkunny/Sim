@@ -108,6 +108,10 @@ func (b *Backend) Generate(ctx *llvm.Context, program *lir.Program) (*ir.Module,
 
 // GenerateModules 按 LIR 包分别生成 LLVM 模块（每个包一个编译单元）。
 func (b *Backend) GenerateModules(ctx *llvm.Context, program *lir.Program) ([]*ir.Module, error) {
+	prepared, err := codegen.PrepareProgram(program)
+	if err != nil {
+		return nil, fmt.Errorf("prepare LLVM codegen: %w", err)
+	}
 	var modules []*ir.Module
 	cleanup := func() {
 		for _, module := range modules {
@@ -127,7 +131,7 @@ func (b *Backend) GenerateModules(ctx *llvm.Context, program *lir.Program) ([]*i
 		module := ir.NewModule(ctx, moduleName)
 		// ApplyTo 必须先于任何依赖数据布局的 IR 构造
 		b.tm.ApplyTo(module)
-		if err := codegen.GeneratePackageWithOptions(ctx, module, program, pkg, b.codegenOptions); err != nil {
+		if err := prepared.GeneratePackage(ctx, module, pkg, b.codegenOptions); err != nil {
 			module.Close()
 			cleanup()
 			return nil, fmt.Errorf("generate LLVM IR for package %q: %w", pkg.Path, err)

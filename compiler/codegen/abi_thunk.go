@@ -268,23 +268,9 @@ type abiOwnsPredicate struct {
 
 // collectABICallbackTargets 收集确实作为 ABI 函数指针实参传入的 Sim 函数符号，
 // 避免为签名相同但从未跨 ABI 传递的函数生成 thunk 与所有权比较。
-func collectABICallbackTargets(program *lir.Program) map[symbol.Key]bool {
+func collectABICallbackTargets(functions []*lir.Function, funcs map[symbol.Key]*lir.Function) map[symbol.Key]bool {
 	targets := make(map[symbol.Key]bool)
-	if program == nil {
-		return targets
-	}
-	funcs := make(map[symbol.Key]*lir.Function)
-	for _, pkg := range program.Packages {
-		if pkg == nil {
-			continue
-		}
-		for _, fn := range pkg.Functions {
-			if fn != nil {
-				funcs[fn.Symbol] = fn
-			}
-		}
-	}
-	for _, fn := range funcs {
+	for _, fn := range functions {
 		if fn == nil {
 			continue
 		}

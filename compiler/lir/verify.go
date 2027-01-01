@@ -185,6 +185,12 @@ func verifyTypeChildrenNonNil(t types.Type) error {
 				return fmt.Errorf("nominal type argument %d is nil", i)
 			}
 		}
+		// 接口 nil 与 typed-nil（例如 (*types.Struct)(nil)）需要区分：
+		// opaque 名义类型允许 Underlying 为接口 nil，但任何 typed-nil 都是非法的，
+		// 且 types.Walk 会跳过 nil 子节点，因此必须在此显式检查。
+		if t.Underlying != nil && isNilLIRType(t.Underlying) {
+			return fmt.Errorf("nominal type %s has nil underlying type", t)
+		}
 	case *types.Tuple:
 		for i, elem := range t.Elems {
 			if isNilLIRType(elem) {
@@ -210,6 +216,18 @@ func verifyTypeChildrenNonNil(t types.Type) error {
 					name = fmt.Sprintf("#%d", i)
 				}
 				return fmt.Errorf("struct field %q has nil type", name)
+			}
+		}
+	case *types.Enum:
+		for i, variant := range t.Variants {
+			// 无负载变体的 Type 是接口 nil，属于合法 unit 变体；
+			// typed-nil 负载类型必须显式拒绝。
+			if variant.Type != nil && isNilLIRType(variant.Type) {
+				name := variant.Name
+				if name == "" {
+					name = fmt.Sprintf("#%d", i)
+				}
+				return fmt.Errorf("enum variant %q has nil type", name)
 			}
 		}
 	case *types.Ref:

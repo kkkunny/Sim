@@ -1054,11 +1054,91 @@ func TestVerifyRejectsNilTypeChildren(t *testing.T) {
 			wantError: "nominal type argument 1 is nil",
 		},
 		{
+			name: "nominal typed nil underlying",
+			typ: func(*types.Context) types.Type {
+				return &types.Nominal{
+					PackagePath: "main",
+					Name:        "BadUnderlying",
+					Underlying:  (*types.Struct)(nil),
+				}
+			},
+			wantError: "nil underlying type",
+		},
+		{
+			name: "nominal typed nil underlying in context",
+			typ: func(ctx *types.Context) types.Type {
+				nominal := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "ContextBadUnderlying"})
+				ctx.SetNominalUnderlying(nominal, (*types.Struct)(nil))
+				return nominal
+			},
+			wantError: "nil underlying type",
+		},
+		{
+			name: "enum typed nil variant",
+			typ: func(*types.Context) types.Type {
+				return &types.Enum{
+					TagBits: 8,
+					Variants: []types.EnumVariant{
+						{Name: "Ok", Discriminant: 0, Type: types.I32},
+						{Name: "Bad", Discriminant: 1, Type: (*types.Struct)(nil)},
+					},
+				}
+			},
+			wantError: `enum variant "Bad" has nil type`,
+		},
+		{
+			name: "enum typed nil variant in nominal",
+			typ: func(ctx *types.Context) types.Type {
+				nominal := ctx.Nominal(types.NominalKey{PackagePath: "main", Name: "BadEnum"})
+				ctx.SetNominalUnderlying(nominal, &types.Enum{
+					TagBits:  8,
+					Variants: []types.EnumVariant{{Name: "Bad", Discriminant: 0, Type: (*types.Enum)(nil)}},
+				})
+				return nominal
+			},
+			wantError: `enum variant "Bad" has nil type`,
+		},
+		{
 			name: "array element",
 			typ: func(*types.Context) types.Type {
 				return &types.Array{Length: 2, Elem: nil}
 			},
 			wantError: "array element has nil type",
+		},
+		{
+			name: "array pattern length type",
+			typ: func(*types.Context) types.Type {
+				return &types.ArrayPattern{LengthParam: "N", LengthType: nil, Elem: types.I32}
+			},
+			wantError: "array pattern length type is nil",
+		},
+		{
+			name: "array pattern elem",
+			typ: func(*types.Context) types.Type {
+				return &types.ArrayPattern{LengthParam: "N", LengthType: types.Usize, Elem: nil}
+			},
+			wantError: "array pattern element has nil type",
+		},
+		{
+			name: "array pattern typed nil children",
+			typ: func(*types.Context) types.Type {
+				return &types.ArrayPattern{LengthParam: "N", LengthType: (*types.Struct)(nil), Elem: (*types.Enum)(nil)}
+			},
+			wantError: "array pattern length type is nil",
+		},
+		{
+			name: "const argument value type",
+			typ: func(*types.Context) types.Type {
+				return &types.ConstArg{Value: types.ConstValue{Kind: types.ConstInt, Int: 1}, ValueType: nil}
+			},
+			wantError: "const argument value type is nil",
+		},
+		{
+			name: "const argument typed nil value type",
+			typ: func(*types.Context) types.Type {
+				return &types.ConstArg{Value: types.ConstValue{Kind: types.ConstInt, Int: 1}, ValueType: (*types.Struct)(nil)}
+			},
+			wantError: "const argument value type is nil",
 		},
 	}
 	for _, tc := range tests {

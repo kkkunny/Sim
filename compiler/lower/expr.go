@@ -417,8 +417,11 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		if resType == nil {
 			resType = e.CalleeType.Result
 		}
+		if resType == nil {
+			resType = types.UnitType
+		}
 		if isUnitOrNever(resType) {
-			f.emit(&lir.CallIndirect{Pos: pos, Callee: callee, CalleeType: e.CalleeType, Args: args, Result: types.UnitType})
+			f.emit(&lir.CallIndirect{Pos: pos, Callee: callee, CalleeType: e.CalleeType, Args: args, Result: resType})
 			f.emitScopeDrops(f.currentScope())
 			f.popScope()
 			return lir.Operand{}, false
@@ -460,7 +463,7 @@ func (f *funcLowerer) lowerCall(e *hir.CallExpr) (lir.Operand, bool) {
 		resType = types.UnitType
 	}
 	if isUnitOrNever(resType) {
-		f.emit(&lir.Call{Pos: pos, Callee: e.Callee, Args: args, Result: types.UnitType})
+		f.emit(&lir.Call{Pos: pos, Callee: e.Callee, Args: args, Result: resType})
 		f.emitScopeDrops(f.currentScope())
 		f.popScope()
 		return lir.Operand{}, false
@@ -603,7 +606,7 @@ func (f *funcLowerer) lowerCompoundTraitAssign(e *hir.AssignExpr, target lir.Pla
 		return lir.Operand{}, false
 	}
 	if isUnitOrNever(resultType) {
-		f.emit(&lir.Call{Pos: pos, Callee: compound.Callee, Args: []lir.Operand{recv, rhs}, Result: types.UnitType})
+		f.emit(&lir.Call{Pos: pos, Callee: compound.Callee, Args: []lir.Operand{recv, rhs}, Result: resultType})
 		if !f.terminated {
 			f.initPlaceDrop(target)
 		}

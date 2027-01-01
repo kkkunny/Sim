@@ -100,7 +100,7 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 		return nil
 	}
 	hasDrop := b.l.needsDrop(typ)
-	if !hasDrop && !(trackInit && !b.l.tctx.IsCopy(typ)) {
+	if !hasDrop && !trackInit {
 		return nil
 	}
 	node := &dropNode{typ: typ}
@@ -117,7 +117,7 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 	}
 	addFieldChild := func(fieldType types.Type, childName string, index uint64) {
 		fieldHasDrop := b.l.needsDrop(fieldType)
-		if !fieldHasDrop && !(effectiveTrack && !b.l.tctx.IsCopy(fieldType)) {
+		if !fieldHasDrop && !effectiveTrack {
 			return
 		}
 		child := b.build(fieldType, childName, dims, effectiveTrack)
@@ -146,7 +146,7 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 				node.enumPayload = true
 			}
 		default:
-			if b.l.needsDrop(u) || (effectiveTrack && !b.l.tctx.IsCopy(u)) {
+			if b.l.needsDrop(u) || effectiveTrack {
 				if child := b.build(u, name+".new", dims, effectiveTrack); child != nil {
 					node.children = append(node.children, dropChild{transparent: true, node: child})
 				}
@@ -158,7 +158,7 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 		}
 	case *types.Tuple:
 		for i, elem := range t.Elems {
-			if !b.l.needsDrop(elem) && !(effectiveTrack && !b.l.tctx.IsCopy(elem)) {
+			if !b.l.needsDrop(elem) && !effectiveTrack {
 				continue
 			}
 			if child := b.build(elem, fmt.Sprintf("%s.t%d", name, i), dims, effectiveTrack); child != nil {
@@ -168,7 +168,7 @@ func (b *dropNodeBuilder) build(typ types.Type, name string, dims []uint64, trac
 			}
 		}
 	case *types.Array:
-		if t.Length > 0 && (b.l.needsDrop(t.Elem) || (effectiveTrack && !b.l.tctx.IsCopy(t.Elem))) {
+		if t.Length > 0 && (b.l.needsDrop(t.Elem) || effectiveTrack) {
 			elem := b.build(t.Elem, name+"[]", appendDropDim(dims, t.Length), effectiveTrack)
 			if elem != nil {
 				node.array = &dropArray{length: t.Length, elem: elem}
@@ -837,10 +837,19 @@ func (f *funcLowerer) initNodePath(node *dropNode, steps []dropStep, indices []d
 		return false
 	}
 	if node.hasFlag && !f.terminated {
+		// 祖先自身的自定义 Drop 只有在其完整字段集合均重新初始化后才恢复；
+		// 携带自定义 Drop 的节点为其所有字段（含 Copy 字段）建立初始化标志，
+		// 因此这里通过运行时检查整个子树标志来避免过早恢复父 Drop。
+		var value lir.Operand
+		if nodeHasTrackedChildren(node) {
+			value = f.emitNodeChildrenInitialized(node, indices, f.hirFn.Pos)
+		} else {
+			value = lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: true}, types.BoolType)
+		}
 		flagPlace := f.dropFlagPlace(node.flag, indices)
 		f.assign(flagPlace, &lir.Use{
 			Pos:   f.hirFn.Pos,
-			Value: lir.ConstOperand(lir.ConstValue{Kind: lir.ConstBool, Bool: true}, types.BoolType),
+			Value: value,
 		}, f.hirFn.Pos)
 	}
 	return true

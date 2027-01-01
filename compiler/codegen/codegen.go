@@ -21,10 +21,11 @@ func Generate(ctx *llvm.Context, module *ir.Module, program *lir.Program) error 
 }
 
 func GenerateWithOptions(ctx *llvm.Context, module *ir.Module, program *lir.Program, opts Options) error {
-	if program == nil {
-		return fmt.Errorf("missing LIR program")
+	prepared, err := PrepareProgram(program)
+	if err != nil {
+		return err
 	}
-	return generate(ctx, module, program, program.Functions(), allGlobals(program), true, false, opts)
+	return prepared.Generate(ctx, module, opts)
 }
 
 // GeneratePackageWithOptions 只把指定 LIR 包生成到一个 module 中；
@@ -36,24 +37,91 @@ func GeneratePackageWithOptions(ctx *llvm.Context, module *ir.Module, program *l
 	if pkg == nil {
 		return fmt.Errorf("missing LIR package")
 	}
-	return generate(ctx, module, program, pkg.Functions, pkg.Globals, pkg.Path == "", true, opts)
-}
-
-func allGlobals(program *lir.Program) []*lir.Global {
-	var result []*lir.Global
-	for _, pkg := range program.Packages {
-		result = append(result, pkg.Globals...)
+	prepared, err := PrepareProgram(program)
+	if err != nil {
+		return err
 	}
-	return result
+	return prepared.GeneratePackage(ctx, module, pkg, opts)
 }
 
-func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localFns []*lir.Function, localGlobals []*lir.Global, includeMain bool, externalSimSymbols bool, opts Options) error {
+// PreparedProgram 缓存整个 LIR 程序的函数/全局索引、ABI 回调目标扫描结果等
+// 全程序分析数据，供单模块生成或 Backend 按包生成多个模块时复用。
+type PreparedProgram struct {
+	program            *lir.Program
+	allFunctions       []*lir.Function
+	allGlobals         []*lir.Global
+	lirFunctions       map[symbol.Key]*lir.Function
+	lirGlobals         map[symbol.Key]*lir.Global
+	abiCallbackTargets map[symbol.Key]bool
+}
+
+// PrepareProgram 为 LIR 程序建立可复用的代码生成索引。
+func PrepareProgram(program *lir.Program) (*PreparedProgram, error) {
+	if program == nil {
+		return nil, fmt.Errorf("missing LIR program")
+	}
 	if program.Types == nil {
-		return fmt.Errorf("LIR program has no type context")
+		return nil, fmt.Errorf("LIR program has no type context")
 	}
 	if program.Main == nil {
-		return fmt.Errorf("LIR program has no main function")
+		return nil, fmt.Errorf("LIR program has no main function")
 	}
+	allFunctions := program.Functions()
+	seenSymbols := make(map[symbol.Key]bool, len(allFunctions))
+	lirFunctions := make(map[symbol.Key]*lir.Function, len(allFunctions))
+	for _, fn := range allFunctions {
+		if fn == nil {
+			continue
+		}
+		if seenSymbols[fn.Symbol] {
+			return nil, fmt.Errorf("duplicate LIR function %s", fn.Symbol)
+		}
+		seenSymbols[fn.Symbol] = true
+		lirFunctions[fn.Symbol] = fn
+	}
+	lirGlobals := make(map[symbol.Key]*lir.Global)
+	var allGlobals []*lir.Global
+	for _, pkg := range program.Packages {
+		if pkg == nil {
+			continue
+		}
+		allGlobals = append(allGlobals, pkg.Globals...)
+		for _, g := range pkg.Globals {
+			if g != nil {
+				lirGlobals[g.Symbol] = g
+			}
+		}
+	}
+	return &PreparedProgram{
+		program:            program,
+		allFunctions:       allFunctions,
+		allGlobals:         allGlobals,
+		lirFunctions:       lirFunctions,
+		lirGlobals:         lirGlobals,
+		abiCallbackTargets: collectABICallbackTargets(allFunctions, lirFunctions),
+	}, nil
+}
+
+// Generate 用已建立的程序索引把全部 LIR 生成到一个 module。
+func (p *PreparedProgram) Generate(ctx *llvm.Context, module *ir.Module, opts Options) error {
+	if p == nil || p.program == nil {
+		return fmt.Errorf("missing LIR program")
+	}
+	return generate(ctx, module, p.program, p, p.allFunctions, p.allGlobals, true, false, opts)
+}
+
+// GeneratePackage 用已建立的程序索引只生成指定 LIR 包对应的 module。
+func (p *PreparedProgram) GeneratePackage(ctx *llvm.Context, module *ir.Module, pkg *lir.Package, opts Options) error {
+	if p == nil || p.program == nil {
+		return fmt.Errorf("missing LIR program")
+	}
+	if pkg == nil {
+		return fmt.Errorf("missing LIR package")
+	}
+	return generate(ctx, module, p.program, p, pkg.Functions, pkg.Globals, pkg.Path == "", true, opts)
+}
+
+func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, prepared *PreparedProgram, localFns []*lir.Function, localGlobals []*lir.Global, includeMain bool, externalSimSymbols bool, opts Options) error {
 	opts, err := opts.normalized()
 	if err != nil {
 		return err
@@ -61,22 +129,8 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 	layout := module.DataLayout()
 	defer layout.Close()
 
-	allFunctions := program.Functions()
-	seenSymbols := make(map[symbol.Key]bool, len(allFunctions))
-	lirFunctions := make(map[symbol.Key]*lir.Function, len(allFunctions))
-	for _, fn := range allFunctions {
-		if seenSymbols[fn.Symbol] {
-			return fmt.Errorf("duplicate LIR function %s", fn.Symbol)
-		}
-		seenSymbols[fn.Symbol] = true
-		lirFunctions[fn.Symbol] = fn
-	}
-	lirGlobals := make(map[symbol.Key]*lir.Global)
-	for _, pkg := range program.Packages {
-		for _, g := range pkg.Globals {
-			lirGlobals[g.Symbol] = g
-		}
-	}
+	lirFunctions := prepared.lirFunctions
+	lirGlobals := prepared.lirGlobals
 	trapIntrinsic, ok := ir.FindIntrinsic("llvm.trap")
 	if !ok {
 		return fmt.Errorf("LLVM intrinsic llvm.trap not found")
@@ -113,7 +167,7 @@ func generate(ctx *llvm.Context, module *ir.Module, program *lir.Program, localF
 		abiPlans:           make(map[symbol.Key]*abiCallPlan),
 		abiThunks:          make(map[symbol.Key]ir.Function),
 		abiWrappers:        make(map[string]ir.Function),
-		abiCallbackTargets: collectABICallbackTargets(program),
+		abiCallbackTargets: prepared.abiCallbackTargets,
 		abiOwnsPredicates:  make(map[string]abiOwnsPredicate),
 		stringLiterals:     make(map[string]llvm.Value[llvm.PtrT]),
 		cStringLiterals:    make(map[string]llvm.Value[llvm.PtrT]),
