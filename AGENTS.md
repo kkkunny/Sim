@@ -322,10 +322,14 @@ runs formatting, vet, the full test suite, and `go test -race ./...` with LLVM
   (discovery and test execution), `harness_test.go` (compile/run helpers and
   process timeout cleanup), `runner_unit_test.go` (parser, runner,
   documentation-contract, example, and CI-workflow unit tests), and
-  `process_test.go` (process-group, `WaitDelay`, late PID-file reload cleanup,
-  orphan-zombie/subreaper handling, and trap validation tests; platform process
-  helpers live in `process_linux_test.go`/`process_other_test.go`, and
-  orphan-zombie-dependent tests gate on Linux `/proc` support).
+  `process_test.go` (process-group timeout, `WaitDelay`, late PID-file reload
+  cleanup, zombie decision unit tests, and trap validation tests),
+  `process_linux_test.go` (Linux `/proc` helpers plus the Linux-adopted
+  orphan-zombie/subreaper ownership test), and `process_other_test.go`
+  (non-Linux stubs for the platform process helpers). Tests that observe
+  orphan zombies or require Linux `/proc` semantics gate through
+  `requireLinuxProcZombieSupport` (checking `/proc/self/stat`); process-group
+  and `WaitDelay` tests gate only on `sh`/`setsid` availability.
   `docs_test.go` checks `docs/examples.md`: positive snippets must analyze,
   lower, generate LLVM modules, and link (with a synthetic `main` when absent);
   implemented negative examples must match every `// ERROR Gx` annotation

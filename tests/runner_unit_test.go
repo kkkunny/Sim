@@ -470,6 +470,12 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 		"`harness_test.go`",
 		"`runner_unit_test.go`",
 		"`process_test.go`",
+		"`process_linux_test.go`",
+		"`process_other_test.go`",
+		"Linux-adopted orphan-zombie/subreaper ownership test",
+		"`requireLinuxProcZombieSupport`",
+		"`/proc/self/stat`",
+		"process-group and `WaitDelay` tests gate only on `sh`/`setsid` availability",
 		"`examples/main.sim`",
 		"1 + 2 * 3",
 		"20 / 3 % 4",
@@ -645,25 +651,109 @@ func ciSplitYAMLMapping(line string) (key, value string, ok bool) {
 	return ciUnquoteYAMLKey(line[:colon]), strings.TrimSpace(line[colon+1:]), true
 }
 
+// ciRejectYAMLNodeProperty fails closed on YAML node properties (anchors,
+// aliases, and tags) that this small hand parser does not expand. Block scalar
+// bodies are skipped by the caller so shell content is not misread as YAML.
+func ciRejectYAMLNodeProperty(value string) error {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return nil
+	}
+	switch v[0] {
+	case '&':
+		return fmt.Errorf("unsupported YAML anchor in %q", v)
+	case '*':
+		return fmt.Errorf("unsupported YAML alias in %q", v)
+	case '!':
+		return fmt.Errorf("unsupported YAML tag in %q", v)
+	}
+	return nil
+}
+
+func ciIsBlockScalarHeader(value string) bool {
+	switch strings.TrimSpace(value) {
+	case "|", ">", "|-", ">-":
+		return true
+	}
+	return false
+}
+
+func ciValidateYAMLNodeProperties(lines []string) error {
+	blockScalarIndent := -1
+	for i, line := range lines {
+		if blockScalarIndent >= 0 {
+			if ciBlankOrComment(line) {
+				continue
+			}
+			if ciIndentOf(line) > blockScalarIndent {
+				continue
+			}
+			blockScalarIndent = -1
+		}
+		if ciBlankOrComment(line) {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "---" || trimmed == "..." {
+			continue
+		}
+		content := trimmed
+		if strings.HasPrefix(content, "- ") {
+			content = strings.TrimSpace(content[2:])
+		} else if content == "-" {
+			continue
+		}
+		if err := ciRejectYAMLNodeProperty(content); err != nil {
+			return fmt.Errorf("line %d: %w", i+1, err)
+		}
+		_, value, ok := ciSplitYAMLMapping(content)
+		if !ok {
+			continue
+		}
+		if err := ciRejectYAMLNodeProperty(value); err != nil {
+			return fmt.Errorf("line %d: %w", i+1, err)
+		}
+		if ciIsBlockScalarHeader(value) {
+			blockScalarIndent = ciIndentOf(line)
+		}
+	}
+	return nil
+}
+
 func parseCIWorkflow(raw string) (ciWorkflow, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	var wf ciWorkflow
 	wf.triggers = make(map[string]bool)
+	if err := ciValidateYAMLNodeProperties(lines); err != nil {
+		return ciWorkflow{}, err
+	}
 
 	// Parse top-level `on:` triggers. Both block mapping and inline sequence
 	// forms are accepted enough to require the documented push/pull_request
-	// triggers without allowing them to be omitted or commented out.
+	// triggers without allowing them to be omitted or commented out. Duplicate
+	// top-level mapping keys are rejected rather than silently taking one.
+	topLevelSeen := make(map[string]int)
 	onIndex := -1
 	inlineTriggers := ""
+	jobsIndex := -1
 	for i, line := range lines {
 		if ciBlankOrComment(line) || ciIndentOf(line) != 0 {
 			continue
 		}
 		key, value, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
-		if ok && key == "on" {
+		if !ok {
+			continue
+		}
+		if prev, dup := topLevelSeen[key]; dup {
+			return ciWorkflow{}, fmt.Errorf("duplicate top-level key %q at lines %d and %d", key, prev+1, i+1)
+		}
+		topLevelSeen[key] = i
+		switch key {
+		case "on":
 			onIndex = i
 			inlineTriggers = value
-			break
+		case "jobs":
+			jobsIndex = i
 		}
 	}
 	if onIndex < 0 {
@@ -686,6 +776,7 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 		}
 	} else {
 		triggerIndent := -1
+		triggerSeen := make(map[string]int)
 		for i := onIndex + 1; i < len(lines); i++ {
 			line := lines[i]
 			if ciBlankOrComment(line) {
@@ -705,30 +796,24 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 			if !ok {
 				continue
 			}
-			if key != "" {
-				wf.triggers[key] = true
+			if key == "" {
+				continue
 			}
+			if prev, dup := triggerSeen[key]; dup {
+				return ciWorkflow{}, fmt.Errorf("duplicate trigger key %q at lines %d and %d", key, prev+1, i+1)
+			}
+			triggerSeen[key] = i
+			wf.triggers[key] = true
 		}
 	}
 	if len(wf.triggers) == 0 {
 		return ciWorkflow{}, fmt.Errorf("CI workflow `on:` has no triggers")
 	}
-
-	jobsIndex := -1
-	for i, line := range lines {
-		if ciBlankOrComment(line) || ciIndentOf(line) != 0 {
-			continue
-		}
-		key, _, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
-		if ok && key == "jobs" {
-			jobsIndex = i
-			break
-		}
-	}
 	if jobsIndex < 0 {
 		return ciWorkflow{}, fmt.Errorf("CI workflow missing top-level `jobs:`")
 	}
 	checkIndex := -1
+	jobSeen := make(map[string]int)
 	for i := jobsIndex + 1; i < len(lines); i++ {
 		line := lines[i]
 		if ciBlankOrComment(line) {
@@ -737,18 +822,26 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 		if ciIndentOf(line) == 0 {
 			break
 		}
-		if ciIndentOf(line) == 2 {
-			key, _, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
-			if ok && key == "check" {
-				checkIndex = i
-				break
-			}
+		if ciIndentOf(line) != 2 {
+			continue
+		}
+		key, _, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+		if !ok {
+			return ciWorkflow{}, fmt.Errorf("line %d: invalid job mapping", i+1)
+		}
+		if prev, dup := jobSeen[key]; dup {
+			return ciWorkflow{}, fmt.Errorf("duplicate job key %q at lines %d and %d", key, prev+1, i+1)
+		}
+		jobSeen[key] = i
+		if key == "check" {
+			checkIndex = i
 		}
 	}
 	if checkIndex < 0 {
 		return ciWorkflow{}, fmt.Errorf("CI workflow missing `jobs.check`")
 	}
 	stepsIndex := -1
+	jobPropertySeen := make(map[string]int)
 	for i := checkIndex + 1; i < len(lines); i++ {
 		line := lines[i]
 		if ciBlankOrComment(line) {
@@ -765,20 +858,20 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 		if !ok {
 			continue
 		}
+		if prev, dup := jobPropertySeen[key]; dup {
+			return ciWorkflow{}, fmt.Errorf("duplicate jobs.check key %q at lines %d and %d", key, prev+1, i+1)
+		}
+		jobPropertySeen[key] = i
 		switch key {
 		case "runs-on":
-			if wf.runsOn == "" {
-				wf.runsOn = value
-			}
+			wf.runsOn = value
 		case "if":
 			wf.jobHasIf = true
 			wf.jobIfCondition = value
 		case "continue-on-error":
 			wf.jobContinueOnError = value
 		case "steps":
-			if stepsIndex < 0 {
-				stepsIndex = i
-			}
+			stepsIndex = i
 		}
 	}
 	if stepsIndex < 0 {
@@ -820,6 +913,7 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 		stepLines := append([]string{strings.Repeat(" ", 8) + first}, lines[start+1:end]...)
 		const propertyIndent = 8
 		var step ciWorkflowStep
+		stepPropertySeen := make(map[string]int)
 		for i := 0; i < len(stepLines); i++ {
 			line := stepLines[i]
 			if ciBlankOrComment(line) {
@@ -832,6 +926,10 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 			if !ok {
 				continue
 			}
+			if _, dup := stepPropertySeen[key]; dup {
+				return ciWorkflow{}, fmt.Errorf("duplicate step key %q in step %d", key, si+1)
+			}
+			stepPropertySeen[key] = i
 			switch key {
 			case "name":
 				step.name = value
@@ -882,14 +980,21 @@ func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
 }
 
 func ciTruthy(value string) bool {
-	v := strings.ToLower(strings.TrimSpace(value))
-	v = strings.Trim(v, `"'`)
-	switch v {
-	case "", "false", "no", "off", "0", "${{ false }}":
+	v := strings.TrimSpace(value)
+	if v == "" || v == "false" {
 		return false
-	default:
-		return true
 	}
+	if strings.HasPrefix(v, "${{") && strings.HasSuffix(v, "}}") {
+		expr := strings.TrimSpace(v[len("${{") : len(v)-len("}}")])
+		expr = strings.ToLower(strings.Join(strings.Fields(expr), ""))
+		switch expr {
+		case "false", "fromjson('false')", `fromjson("false")`:
+			return false
+		}
+	}
+	// Quoted "false", YAML 1.1 booleans such as no/off/0, and other values
+	// remain truthy so weakening conditions fail closed.
+	return true
 }
 
 func ciStepLabel(step ciWorkflowStep) string {
@@ -1064,6 +1169,105 @@ jobs:
 	}
 }
 
+func TestCIWorkflowParserRejectsDuplicateKeysAndUnsupportedYAML(t *testing.T) {
+	base := `on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        run: echo hi
+`
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "duplicate top-level key",
+			raw:  base + "jobs:\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n",
+			want: `duplicate top-level key "jobs"`,
+		},
+		{
+			name: "duplicate trigger key",
+			raw:  strings.Replace(base, "  pull_request:\n", "  pull_request:\n  pull_request:\n", 1),
+			want: `duplicate trigger key "pull_request"`,
+		},
+		{
+			name: "duplicate check job",
+			raw:  base + "  check:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n",
+			want: `duplicate job key "check"`,
+		},
+		{
+			name: "duplicate job property",
+			raw:  strings.Replace(base, "    runs-on: ubuntu-24.04\n", "    runs-on: ubuntu-24.04\n    if: false\n    if: false\n", 1),
+			want: `duplicate jobs.check key "if"`,
+		},
+		{
+			name: "duplicate step property",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        continue-on-error: false\n        continue-on-error: false\n        run: echo hi\n", 1),
+			want: `duplicate step key "continue-on-error"`,
+		},
+		{
+			name: "unsupported job anchor",
+			raw:  strings.Replace(base, "    runs-on: ubuntu-24.04\n", "    runs-on: &runner ubuntu-24.04\n", 1),
+			want: "unsupported YAML anchor",
+		},
+		{
+			name: "unsupported step tag",
+			raw:  strings.Replace(base, "        run: echo hi\n", "        run: !!str echo hi\n", 1),
+			want: "unsupported YAML tag",
+		},
+		{
+			name: "unsupported trigger alias",
+			raw:  strings.Replace(base, "  push:\n", "  push: *triggers\n", 1),
+			want: "unsupported YAML alias",
+		},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := parseCIWorkflow(tt.raw); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("parseCIWorkflow() = %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+
+	blockScalar := strings.Replace(base, "        run: echo hi\n", "        run: |\n          ! echo tag-like\n          & anchor-like\n          * alias-like\n", 1)
+	if _, err := parseCIWorkflow(blockScalar); err != nil {
+		t.Fatalf("block scalar shell content was misread as YAML node properties: %v", err)
+	}
+}
+
+func TestCITruthyOnlyAcceptsUnquotedFalseAndExplicitFalseExpressions(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{value: "", want: false},
+		{value: "false", want: false},
+		{value: " ${{ false }} ", want: false},
+		{value: "${{ FALSE }}", want: false},
+		{value: "${{ fromJSON('false') }}", want: false},
+		{value: `${{ fromJSON("false") }}`, want: false},
+		{value: "true", want: true},
+		{value: `"false"`, want: true},
+		{value: `'false'`, want: true},
+		{value: `"${{ false }}"`, want: true},
+		{value: "no", want: true},
+		{value: "off", want: true},
+		{value: "0", want: true},
+		{value: "${{ true }}", want: true},
+		{value: "${{ fromJSON('true') }}", want: true},
+	}
+	for _, tt := range cases {
+		if got := ciTruthy(tt.value); got != tt.want {
+			t.Errorf("ciTruthy(%q) = %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
 func TestCIWorkflowCheckJobRunsExpectedCommands(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
 	if err != nil {
@@ -1232,6 +1436,88 @@ func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
 			raw:  strings.Replace(raw, "    runs-on: ubuntu-24.04\n", "", 1),
 			want: "missing `runs-on`",
 		},
+		{
+			name: "duplicate check job",
+			raw:  raw + "  check:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n",
+			want: `duplicate job key "check"`,
+		},
+		{
+			name: "duplicate job if",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    if: false\n    if: false\n", 1),
+			want: `duplicate jobs.check key "if"`,
+		},
+		{
+			name: "duplicate job continue-on-error",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    continue-on-error: false\n    continue-on-error: false\n", 1),
+			want: `duplicate jobs.check key "continue-on-error"`,
+		},
+		{
+			name: "duplicate job steps",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n", 1),
+			want: `duplicate jobs.check key "steps"`,
+		},
+		{
+			name: "duplicate step if",
+			raw: strings.Replace(raw,
+				"      - name: Vet\n        run: go vet ./...\n",
+				"      - name: Vet\n        if: false\n        if: false\n        run: go vet ./...\n", 1),
+			want: `duplicate step key "if"`,
+		},
+		{
+			name: "duplicate step continue-on-error",
+			raw: strings.Replace(raw,
+				"      - name: Vet\n        run: go vet ./...\n",
+				"      - name: Vet\n        continue-on-error: false\n        continue-on-error: false\n        run: go vet ./...\n", 1),
+			want: `duplicate step key "continue-on-error"`,
+		},
+		{
+			name: "quoted job continue-on-error false",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    continue-on-error: \"false\"\n", 1),
+			want: "CI check job must not have truthy `continue-on-error",
+		},
+		{
+			name: "single-quoted step continue-on-error false",
+			raw: strings.Replace(raw,
+				"      - name: Test\n        run: go test ./...\n",
+				"      - name: Test\n        continue-on-error: 'false'\n        run: go test ./...\n", 1),
+			want: "must not have truthy `continue-on-error",
+		},
+		{
+			name: "yaml-ish job continue-on-error no",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    continue-on-error: no\n", 1),
+			want: "CI check job must not have truthy `continue-on-error",
+		},
+		{
+			name: "anchor in job property",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: &runner ubuntu-24.04\n", 1),
+			want: "unsupported YAML anchor",
+		},
+		{
+			name: "tag in step run",
+			raw: strings.Replace(raw,
+				"      - name: Vet\n        run: go vet ./...\n",
+				"      - name: Vet\n        run: !!str go vet ./...\n", 1),
+			want: "unsupported YAML tag",
+		},
+		{
+			name: "alias in job if",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    if: *condition\n", 1),
+			want: "unsupported YAML alias",
+		},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1251,5 +1537,14 @@ func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
 		"      - name: Vet\n        continue-on-error: false\n        run: go vet ./...\n", 1)
 	if err := validateCIWorkflowContract(allowed); err != nil {
 		t.Fatalf("CI workflow with explicit false continue-on-error rejected: %v", err)
+	}
+	allowedExpr := strings.Replace(raw,
+		"    runs-on: ubuntu-24.04\n",
+		"    runs-on: ubuntu-24.04\n    continue-on-error: ${{ false }}\n", 1)
+	allowedExpr = strings.Replace(allowedExpr,
+		"      - name: Vet\n        run: go vet ./...\n",
+		"      - name: Vet\n        continue-on-error: ${{ fromJSON('false') }}\n        run: go vet ./...\n", 1)
+	if err := validateCIWorkflowContract(allowedExpr); err != nil {
+		t.Fatalf("CI workflow with explicit false continue-on-error expressions rejected: %v", err)
 	}
 }

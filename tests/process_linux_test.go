@@ -3,6 +3,7 @@
 package tests
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,9 +60,25 @@ func setChildSubreaper(enabled bool) (previous bool, err error) {
 	return prior != 0, nil
 }
 
-func reapAdoptedZombie(pid int) {
+func reapAdoptedZombie(pid int) error {
+	if pid <= 0 {
+		return fmt.Errorf("invalid adopted zombie pid %d", pid)
+	}
 	var status syscall.WaitStatus
-	_, _ = syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+	reaped, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+	if err != nil {
+		return fmt.Errorf("wait4(%d): %w", pid, err)
+	}
+	if reaped == 0 {
+		return fmt.Errorf("wait4(%d): zombie was not ready to reap", pid)
+	}
+	if reaped != pid {
+		return fmt.Errorf("wait4(%d): reaped unexpected pid %d", pid, reaped)
+	}
+	if !status.Exited() && !status.Signaled() {
+		return fmt.Errorf("wait4(%d): unexpected wait status %v", pid, status)
+	}
+	return nil
 }
 
 func TestLinuxAdoptedOrphanZombieOwnedByTest(t *testing.T) {
@@ -77,7 +94,13 @@ func TestLinuxAdoptedOrphanZombieOwnedByTest(t *testing.T) {
 		t.Skipf("PR_SET_CHILD_SUBREAPER unavailable: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = setChildSubreaper(previous)
+		if _, err := setChildSubreaper(previous); err != nil {
+			t.Errorf("restore child subreaper to %v: %v", previous, err)
+			return
+		}
+		if got := isChildSubreaper(); got != previous {
+			t.Errorf("child subreaper after restore = %v, want %v", got, previous)
+		}
 	})
 	if !isChildSubreaper() {
 		t.Skip("child subreaper not enabled")
@@ -98,15 +121,19 @@ func TestLinuxAdoptedOrphanZombieOwnedByTest(t *testing.T) {
 		t.Fatalf("spawn orphan outer script: %v", err)
 	}
 	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	startTime, ok := linuxProcStartTime(pid)
+	if !ok {
+		t.Fatalf("read start time for orphan %d", pid)
+	}
 	t.Cleanup(func() {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		killVerifiedProcess(pid, startTime)
 	})
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 		if err == nil {
-			state, ppid, ok := parseLinuxProcStat(data)
+			state, ppid, _, ok := parseLinuxProcStat(data)
 			if ok && state == "Z" && ppid == os.Getpid() {
 				break
 			}
@@ -121,5 +148,10 @@ func TestLinuxAdoptedOrphanZombieOwnedByTest(t *testing.T) {
 	}
 	if !processTerminated(pid) {
 		t.Fatalf("adopted zombie %d reparented to subreaper test process must be treated as terminated", pid)
+	}
+	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		t.Fatalf("adopted zombie %d still exists in /proc after reaping: %s", pid, data)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat /proc/%d after reaping: %v", pid, err)
 	}
 }

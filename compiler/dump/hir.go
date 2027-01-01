@@ -158,13 +158,21 @@ func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function
 }
 
 // formatHIRTraitKey renders a trait key with the same qualified identity used
-// for impl headers, preserving package path and generic arguments instead of
-// relying on the unqualified declaration name.
+// for impl headers, preserving package path and decoding generic type argument
+// keys into human-readable types instead of exposing the internal types.Key
+// encoding.
 func formatHIRTraitKey(key hir.TraitKey) string {
 	if key.IsZero() {
 		return "<none>"
 	}
-	return key.String()
+	name := key.Name
+	if key.TypeArgs != "" {
+		name += "<" + formatTraitTypeArgs(key.TypeArgs) + ">"
+	}
+	if key.PackagePath == "" {
+		return name
+	}
+	return key.PackagePath + "::" + name
 }
 
 func printHIRTraitWhere(b *strings.Builder, constraints []hir.TraitConstraint) {

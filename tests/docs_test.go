@@ -222,6 +222,9 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 				}
 				name := fmt.Sprintf("docs-examples-negative-%s-%d.sim", sectionSlug(section.title), index)
 				sourceBytes := []byte(source)
+				// Keep an immutable copy so a compiler mutation of the slice
+				// passed to check cannot make the source-byte assertion vacuous.
+				wantSource := append([]byte(nil), sourceBytes...)
 				_, program, diags := check(name, sourceBytes)
 				var errors []report.Diagnostic
 				for _, diag := range diags {
@@ -263,12 +266,7 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 								line, diag.Code, diag.Position.Source, name)
 							continue
 						}
-						if !bytes.Equal(diag.Position.Source.Bytes(), sourceBytes) {
-							t.Errorf("line %d: diagnostic %s source bytes do not match compiled snippet",
-								line, diag.Code)
-							continue
-						}
-						if err := validateDocsErrorSpan(diag.Position, annotation.line, sourceBytes); err != nil {
+						if err := validateDocsErrorSpan(diag.Position, annotation.line, wantSource); err != nil {
 							t.Errorf("line %d: diagnostic %s %v",
 								line, diag.Code, err)
 							continue
@@ -345,6 +343,10 @@ func TestDocsNegativeSpanMustStayOnAnnotationLine(t *testing.T) {
 	trueBegin := strings.Index(source, "true")
 	line2 := strings.Index(source, "let y")
 	samePathDifferentBytes := reader.New("docs-span.sim", []byte("let x = true\nlet y = bogus\n"))
+	mutableSource := []byte(source)
+	immutableWant := append([]byte(nil), mutableSource...)
+	mutableSource[trueBegin] = 'X'
+	mutatedPosition := reader.New("docs-span.sim", mutableSource).Position(trueBegin, trueBegin+len("true"))
 	cases := []struct {
 		name       string
 		pos        reader.Position
@@ -352,6 +354,13 @@ func TestDocsNegativeSpanMustStayOnAnnotationLine(t *testing.T) {
 		line       int
 		wantErr    string
 	}{
+		{
+			name:       "mutated source rejected against immutable expected copy",
+			pos:        mutatedPosition,
+			wantSource: immutableWant,
+			line:       1,
+			wantErr:    "source bytes do not match compiled snippet",
+		},
 		{
 			name:       "same line span accepted",
 			pos:        src.Position(trueBegin, trueBegin+len("true")),

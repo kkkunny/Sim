@@ -157,20 +157,53 @@ func processTerminated(pid int) bool {
 	return errors.Is(err, syscall.ESRCH)
 }
 
-func parseLinuxProcStat(data []byte) (state string, ppid int, ok bool) {
+func parseLinuxProcStat(data []byte) (state string, ppid int, startTime uint64, ok bool) {
 	closeParen := strings.LastIndexByte(string(data), ')')
 	if closeParen < 0 || closeParen+2 >= len(data) {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	fields := strings.Fields(string(data[closeParen+2:]))
-	if len(fields) < 2 {
-		return "", 0, false
+	if len(fields) < 20 {
+		return "", 0, 0, false
 	}
 	ppid, err := strconv.Atoi(fields[1])
 	if err != nil {
-		return "", 0, false
+		return "", 0, 0, false
 	}
-	return fields[0], ppid, true
+	startTime, err = strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return "", 0, 0, false
+	}
+	return fields[0], ppid, startTime, true
+}
+
+// linuxProcStartTime returns the kernel start time identity for pid. Comparing
+// it before sending a cleanup signal prevents signalling an unrelated process
+// that reused the PID after the original process was reaped.
+func linuxProcStartTime(pid int) (uint64, bool) {
+	if runtime.GOOS != "linux" || pid <= 0 {
+		return 0, false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, false
+	}
+	_, _, startTime, ok := parseLinuxProcStat(data)
+	if !ok {
+		return 0, false
+	}
+	return startTime, true
+}
+
+func killVerifiedProcess(pid int, startTime uint64) {
+	if pid <= 0 || startTime == 0 {
+		return
+	}
+	current, ok := linuxProcStartTime(pid)
+	if !ok || current != startTime {
+		return
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
 func linuxZombieTerminal(state string, ppid, selfPID int, trackedDirectChild, reparentingParent bool) bool {
@@ -194,7 +227,7 @@ func linuxOrphanZombie(pid int) bool {
 	if err != nil {
 		return false
 	}
-	state, ppid, ok := parseLinuxProcStat(data)
+	state, ppid, _, ok := parseLinuxProcStat(data)
 	if !ok {
 		return false
 	}
@@ -203,15 +236,41 @@ func linuxOrphanZombie(pid int) bool {
 	reparentingParent := selfPID == 1 || isChildSubreaper()
 	terminal := linuxZombieTerminal(state, ppid, selfPID, tracked, reparentingParent)
 	if terminal && ppid == selfPID && !tracked {
-		reapAdoptedZombie(pid)
+		if err := reapAdoptedZombie(pid); err != nil {
+			return false
+		}
 	}
 	return terminal
 }
 
-func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
+func processTerminatedWithIdentity(pid int, startTime uint64) bool {
+	if pid <= 0 {
+		return true
+	}
+	if runtime.GOOS != "linux" || startTime == 0 {
+		return processTerminated(pid)
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return processTerminated(pid)
+	}
+	_, _, currentStart, ok := parseLinuxProcStat(data)
+	if !ok {
+		return processTerminated(pid)
+	}
+	if currentStart != startTime {
+		return true
+	}
+	return processTerminated(pid)
+}
+
+func waitProcessTerminatedIdentityQuiet(pid int, startTime uint64, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if processTerminated(pid) {
+		if processTerminatedWithIdentity(pid, startTime) {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -221,12 +280,15 @@ func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
 	}
 }
 
+func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
+	return waitProcessTerminatedIdentityQuiet(pid, 0, timeout)
+}
+
 func waitProcessTerminated(t *testing.T, pid int, timeout time.Duration) {
 	t.Helper()
 	if waitProcessTerminatedQuiet(pid, timeout) {
 		return
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Fatalf("descendant process %d is still alive after timeout", pid)
 }
 
@@ -343,13 +405,15 @@ const cleanupResultTimeout = 2 * time.Second
 
 func cleanupRunProcesses(t *testing.T, watchdog *killWatchdog, killer *processKiller, resultCh <-chan processRunResult, gotResult *bool) {
 	t.Helper()
-	cleanupRunProcessesWithTimeout(t, watchdog, killer, resultCh, gotResult, cleanupResultTimeout)
+	if err := cleanupRunProcessesWithTimeout(watchdog, killer, resultCh, gotResult, cleanupResultTimeout); err != nil {
+		t.Error(err)
+	}
 }
 
-func cleanupRunProcessesWithTimeout(t *testing.T, watchdog *killWatchdog, killer *processKiller, resultCh <-chan processRunResult, gotResult *bool, resultTimeout time.Duration) {
-	t.Helper()
+func cleanupRunProcessesWithTimeout(watchdog *killWatchdog, killer *processKiller, resultCh <-chan processRunResult, gotResult *bool, resultTimeout time.Duration) error {
 	watchdog.stopAndWait()
 	killer.kill()
+	var errs []error
 	if !*gotResult {
 		timer := time.NewTimer(resultTimeout)
 		select {
@@ -361,7 +425,7 @@ func cleanupRunProcessesWithTimeout(t *testing.T, watchdog *killWatchdog, killer
 				}
 			}
 		case <-timer.C:
-			t.Errorf("executable run did not finish during cleanup")
+			errs = append(errs, errors.New("executable run did not finish during cleanup"))
 		}
 	}
 	// Early test failures may occur before the test body records PIDs in the
@@ -370,14 +434,15 @@ func cleanupRunProcessesWithTimeout(t *testing.T, watchdog *killWatchdog, killer
 	shell, child := killer.killLoaded()
 	if shell > 0 {
 		if !waitProcessTerminatedQuiet(shell, 2*time.Second) {
-			t.Errorf("shell process %d was not reaped after cleanup", shell)
+			errs = append(errs, fmt.Errorf("shell process %d was not reaped after cleanup", shell))
 		}
 	}
 	if child > 0 {
 		if !waitProcessTerminatedQuiet(child, 2*time.Second) {
-			t.Errorf("%s %d was not reaped after cleanup", killer.childLabel, child)
+			errs = append(errs, fmt.Errorf("%s %d was not reaped after cleanup", killer.childLabel, child))
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func spawnOrphanWithPIDFile(t *testing.T, pidFile string) int {
@@ -423,19 +488,22 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 	// releases the result.
 	resultCh := make(chan processRunResult, 1)
 	gotResult := false
+	var cleanupErr error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		cleanupRunProcessesWithTimeout(t, watchdog, killer, resultCh, &gotResult, 10*time.Second)
+		cleanupErr = cleanupRunProcessesWithTimeout(watchdog, killer, resultCh, &gotResult, 10*time.Second)
 	}()
 	t.Cleanup(func() {
 		select {
 		case resultCh <- processRunResult{}:
 		default:
 		}
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
+		// Join deterministically: the cleanup helper's own waits are bounded,
+		// and the result send above unblocks a pending result wait.
+		<-done
+		if cleanupErr != nil {
+			t.Errorf("cleanup failed: %v", cleanupErr)
 		}
 	})
 
@@ -445,8 +513,12 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 		t.Fatal("cleanup did not run its first kill pass")
 	}
 	pid := spawnOrphanWithPIDFile(t, latePIDFile)
+	startTime, ok := linuxProcStartTime(pid)
+	if !ok {
+		t.Fatalf("read start time for late PID %d", pid)
+	}
 	t.Cleanup(func() {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		killVerifiedProcess(pid, startTime)
 	})
 	// The PID file appeared only after the cleanup's first kill pass, while
 	// cleanup is waiting for the run result. Releasing the result must make
@@ -463,8 +535,33 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cleanup did not finish after late PID file appeared")
 	}
-	if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
+	if cleanupErr != nil {
+		t.Fatalf("cleanup failed: %v", cleanupErr)
+	}
+	if !waitProcessTerminatedIdentityQuiet(pid, startTime, 2*time.Second) {
 		t.Fatalf("late PID %d was not terminated by cleanup", pid)
+	}
+}
+
+func TestCleanupRunProcessesReturnsResultTimeoutError(t *testing.T) {
+	var shellPID, childPID atomic.Int64
+	killer := newProcessKiller("", "", &shellPID, &childPID, "child")
+	watchdog := newKillWatchdog(time.Hour, func() {})
+	resultCh := make(chan processRunResult)
+	gotResult := false
+	err := cleanupRunProcessesWithTimeout(watchdog, killer, resultCh, &gotResult, 10*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "executable run did not finish during cleanup") {
+		t.Fatalf("cleanup error = %v, want result timeout error", err)
+	}
+}
+
+func TestReapAdoptedZombieReportsWaitError(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
+	if err := reapAdoptedZombie(os.Getpid()); err == nil {
+		t.Fatal("reapAdoptedZombie(self) = nil, want wait error")
+	}
+	if err := reapAdoptedZombie(-1); err == nil {
+		t.Fatal("reapAdoptedZombie(-1) = nil, want invalid pid error")
 	}
 }
 
@@ -596,7 +693,6 @@ func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
 }
 
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
-	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -621,6 +717,7 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 		cleanupRunProcesses(t, watchdog, killer, resultCh, &gotResult)
 	})
 	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	startTime, _ := linuxProcStartTime(pid)
 	descendantPID.Store(int64(pid))
 	if shell, ok := readPIDFile(shellPIDFile); ok {
 		shellPID.Store(int64(shell))
@@ -635,11 +732,12 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 	if elapsed > 5*time.Second {
 		t.Fatalf("timeout took %s, descendants may have kept Wait blocked", elapsed)
 	}
-	waitProcessTerminated(t, pid, 2*time.Second)
+	if !waitProcessTerminatedIdentityQuiet(pid, startTime, 2*time.Second) {
+		t.Fatalf("descendant process %d is still alive after timeout", pid)
+	}
 }
 
 func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
-	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -691,7 +789,6 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.T) {
-	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
