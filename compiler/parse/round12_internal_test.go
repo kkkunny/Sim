@@ -46,8 +46,11 @@ func TestParseLongTypeArgCallListBoundedWork(t *testing.T) {
 		t.Fatalf("parsing %d type arguments with generic calls took %s, want <%s", count, elapsed, parsePerfDeadline())
 	}
 	diags := reporter.Diagnostics()
-	if len(diags) != 1 || !strings.Contains(diags[0].Message, "attempt limit") {
-		t.Fatalf("diagnostics = %+v, want one type-argument attempt-limit error", diags)
+	if len(diags) != 0 {
+		t.Fatalf("diagnostics = %+v, want none", diags)
+	}
+	if p.typeArgLimitCount != 0 {
+		t.Fatalf("typeArgLimitCount = %d, want 0", p.typeArgLimitCount)
 	}
 	if want := 9*count + 8; len(p.tokens) != want {
 		t.Fatalf("scanned %d tokens, want %d", len(p.tokens), want)

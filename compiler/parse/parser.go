@@ -39,12 +39,15 @@ type Parser struct {
 	defaultCloserCache        []int8
 	lookaheadNextNonNewline   []int
 	closerSuffixCache         []closerSuffixCacheEntry
+	contextCloserSuffixCache  []closerSuffixCacheEntry
+	matchingRParenCache       []int
 }
 
 type closerSuffixCacheEntry struct {
 	valid bool
 	stop  int
 	count int
+	bound bool
 }
 
 // angleOverrideFingerprint 是当前泛型闭合/表达式运算符标注集合的确定性语义指纹。
@@ -110,6 +113,36 @@ func (s angleOverrideState) lookup(idx int) (int8, bool) {
 		return 0, false
 	}
 	return n.val, true
+}
+
+// hasAtOrAfter 报告 idx 及之后是否存在显式标注覆盖；只有扫描范围内没有任何
+// 覆盖时才能安全复用后缀前瞻缓存。
+func (s angleOverrideState) hasAtOrAfter(idx int) bool {
+	if s.root == nil || idx < 0 {
+		return false
+	}
+	if s.bits < 63 && uint64(idx) >= uint64(1)<<s.bits {
+		return false
+	}
+	return angleMapHasAtOrAfter(s.root, s.bits, 0, idx)
+}
+
+func angleMapHasAtOrAfter(n *angleMapNode, level uint8, base, idx int) bool {
+	if n == nil {
+		return false
+	}
+	if level == 0 {
+		return base >= idx
+	}
+	half := int(uint64(1) << uint(level-1))
+	mid := base + half
+	if idx >= mid {
+		return angleMapHasAtOrAfter(n.right, level-1, mid, idx)
+	}
+	if angleMapHasAtOrAfter(n.left, level-1, base, idx) {
+		return true
+	}
+	return angleMapHasAtOrAfter(n.right, level-1, mid, idx)
 }
 
 func (s angleOverrideState) withOverride(idx int, oldVal int8, hadOld bool, newVal int8, present bool) angleOverrideState {
@@ -316,8 +349,9 @@ func (p *Parser) scanToken() token.Token {
 // 使 tokenNesting[idx] 与 tokenAngleNesting[idx] 表示 token idx 之前的嵌套深度。
 // 结构嵌套只依赖词法 token，单独缓存且永不失效；泛型尖括号嵌套依赖标注状态，
 // 标注变化时从最早差异 token 起重算，并在越过最晚差异 token 且深度重新吻合后
-// 直接复用旧后缀，避免整段重算。closerSuffixCache 只缓存与标注无关的词法闭合符
-// 片段，因此推测解析回退不会清空它。
+// 直接复用旧后缀，避免整段重算。closerSuffixCache 与 contextCloserSuffixCache
+// 分别缓存词法/上下文闭合符片段，仅在扫描范围之后没有显式标注覆盖时复用或写入，
+// 因此推测解析回退不会污染结果。
 func (p *Parser) ensureTokenNesting(idx int) {
 	if idx <= 0 {
 		return
@@ -630,7 +664,44 @@ func (p *Parser) hasRemainingGtClosers(need int) bool {
 	return p.hasRemainingGtClosersFrom(idx, need-count)
 }
 
+// closerCountForLookaheadAt 返回上下文前瞻中 token idx 可贡献的泛型闭合符数量。
+// 显式 parser 标注优先；否则后跟表达式操作数的 `>`-like token 按表达式运算符处理，
+// 不计为列表闭合符。
+func (p *Parser) closerCountForLookaheadAt(idx int, tok token.Token, bound bool) int {
+	if v, ok := p.angleOverrides.lookup(idx); ok {
+		return int(v)
+	}
+	return p.contextualCloserCountAt(idx, tok, bound)
+}
+
+func (p *Parser) contextualCloserCountAt(idx int, tok token.Token, bound bool) int {
+	switch tok.Kind {
+	case token.Gt, token.Ge, token.Shr, token.ShrAssign:
+		if p.closerFollowedByOperandAt(idx, tok.Kind, bound) {
+			return 0
+		}
+		return closerRuneCount(tok)
+	default:
+		return 0
+	}
+}
+
+func (p *Parser) rawCloserCountForLookaheadAt(idx int, tok token.Token) int {
+	if v, ok := p.angleOverrides.lookup(idx); ok {
+		return int(v)
+	}
+	return closerRuneCount(tok)
+}
+
 func (p *Parser) hasRemainingGtClosersFrom(idx, need int) bool {
+	return p.hasRemainingGtClosersFromMode(idx, need, false)
+}
+
+func (p *Parser) hasRemainingGtClosersContextualFrom(idx, need int) bool {
+	return p.hasRemainingGtClosersFromMode(idx, need, true)
+}
+
+func (p *Parser) hasRemainingGtClosersFromMode(idx, need int, contextual bool) bool {
 	if need <= 0 {
 		return true
 	}
@@ -638,32 +709,43 @@ func (p *Parser) hasRemainingGtClosersFrom(idx, need int) bool {
 		return false
 	}
 	remaining := need
+	bound := p.typeArgBoundContext
+	cacheable := !p.angleOverrides.hasAtOrAfter(idx)
+	cache := &p.closerSuffixCache
+	if contextual {
+		cache = &p.contextCloserSuffixCache
+	}
 	type freshNode struct {
 		idx     int
 		closers int
 	}
 	var fresh []freshNode
 	finalizeFresh := func(frontier int) {
+		if !cacheable {
+			return
+		}
 		sum := 0
 		for i := len(fresh) - 1; i >= 0; i-- {
 			n := fresh[i]
 			sum += n.closers
 			if n.idx < frontier {
-				p.storeCloserSuffix(n.idx, frontier, sum)
+				p.storeCloserSuffix(cache, n.idx, frontier, sum, bound)
 			}
 		}
 		fresh = fresh[:0]
 	}
 	for {
-		if e, ok := p.lookupCloserSuffix(idx); ok {
-			if e.count >= remaining {
+		if cacheable {
+			if e, ok := p.lookupCloserSuffix(cache, idx); ok && e.bound == bound {
+				if e.count >= remaining {
+					finalizeFresh(idx)
+					return true
+				}
+				remaining -= e.count
 				finalizeFresh(idx)
-				return true
+				idx = e.stop
+				continue
 			}
-			remaining -= e.count
-			finalizeFresh(idx)
-			idx = e.stop
-			continue
 		}
 		tok := p.rawTokenAt(idx)
 		switch tok.Kind {
@@ -671,25 +753,37 @@ func (p *Parser) hasRemainingGtClosersFrom(idx, need int) bool {
 			finalizeFresh(idx)
 			return false
 		case token.Newline:
-			finalizeFresh(idx)
 			j := p.nextNonNewlineIndex(idx)
 			if p.structNestingAt(idx) == 0 {
 				next := p.rawTokenAt(j)
 				if next.Kind == token.Eof || next.Kind == token.Illegal ||
 					(startsDeclaration(next.Kind) && !p.newlineContinuesGenericArg(idx)) {
+					finalizeFresh(idx)
 					return false
 				}
 			}
+			if cacheable {
+				fresh = append(fresh, freshNode{idx: idx, closers: 0})
+			}
 			idx = j
 		default:
-			c := closerRuneCount(tok)
+			var c int
+			if contextual {
+				c = p.closerCountForLookaheadAt(idx, tok, bound)
+			} else {
+				c = p.rawCloserCountForLookaheadAt(idx, tok)
+			}
 			if c >= remaining {
-				fresh = append(fresh, freshNode{idx: idx, closers: c})
-				finalizeFresh(idx + 1)
+				if cacheable {
+					fresh = append(fresh, freshNode{idx: idx, closers: c})
+					finalizeFresh(idx + 1)
+				}
 				return true
 			}
 			remaining -= c
-			fresh = append(fresh, freshNode{idx: idx, closers: c})
+			if cacheable {
+				fresh = append(fresh, freshNode{idx: idx, closers: c})
+			}
 			idx++
 		}
 	}
@@ -791,22 +885,22 @@ func (p *Parser) rawTokenAt(idx int) token.Token {
 	return p.tokens[idx]
 }
 
-func (p *Parser) lookupCloserSuffix(idx int) (closerSuffixCacheEntry, bool) {
-	if idx < 0 || idx >= len(p.closerSuffixCache) {
+func (p *Parser) lookupCloserSuffix(cache *[]closerSuffixCacheEntry, idx int) (closerSuffixCacheEntry, bool) {
+	if idx < 0 || idx >= len(*cache) {
 		return closerSuffixCacheEntry{}, false
 	}
-	e := p.closerSuffixCache[idx]
+	e := (*cache)[idx]
 	return e, e.valid
 }
 
-func (p *Parser) storeCloserSuffix(idx, stop, count int) {
+func (p *Parser) storeCloserSuffix(cache *[]closerSuffixCacheEntry, idx, stop, count int, bound bool) {
 	if idx < 0 || stop <= idx {
 		return
 	}
-	if idx >= len(p.closerSuffixCache) {
-		p.closerSuffixCache = append(p.closerSuffixCache, make([]closerSuffixCacheEntry, idx+1-len(p.closerSuffixCache))...)
+	if idx >= len(*cache) {
+		*cache = append(*cache, make([]closerSuffixCacheEntry, idx+1-len(*cache))...)
 	}
-	p.closerSuffixCache[idx] = closerSuffixCacheEntry{valid: true, stop: stop, count: count}
+	(*cache)[idx] = closerSuffixCacheEntry{valid: true, stop: stop, count: count, bound: bound}
 }
 
 // lookaheadToken 返回绝对 token 下标 idx 处的 token，不移动解析游标。

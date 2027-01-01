@@ -181,6 +181,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 type typeArgCandidate struct {
 	arg         ast.TypeExpr
 	ok          bool
+	stop        bool
 	end         parserState
 	diags       []report.Diagnostic
 	supp        token.Token
@@ -275,6 +276,7 @@ func (p *Parser) parseTypeArgCandidate(argStart parserState, stop bool) typeArgC
 	cand := typeArgCandidate{
 		arg:         arg,
 		ok:          ok,
+		stop:        stop,
 		end:         end,
 		diags:       append([]report.Diagnostic(nil), reporter.Diagnostics()...),
 		supp:        p.typeArgSuppressed,
@@ -556,6 +558,13 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand typeArgCandidate, diags []report.Diagnostic) (typeArgSearchResult, bool) {
 	p := s.p
 	savedOverrides := p.angleOverrides
+	closerIdx := p.cursor
+	closerKind := p.current.Kind
+	closerSynthetic := p.isSyntheticCurrent()
+	closerFollowed := p.closerFollowedByOperandAt(closerIdx, closerKind, p.typeArgBoundContext)
+	if !cand.stop && !closerSynthetic && closerFollowed && p.greedyCloserStealsOperator(arg, closerKind) {
+		return typeArgSearchResult{}, false
+	}
 	if !p.consumeTypeArgGt() {
 		p.restoreAngleOverrides(savedOverrides)
 		return typeArgSearchResult{}, false
@@ -574,6 +583,22 @@ func (s *typeArgListSearch) finish(args []ast.TypeExpr, arg ast.TypeExpr, cand t
 		diags:     diags,
 		failState: p.saveState(),
 	}, true
+}
+
+// greedyCloserStealsOperator 报告贪婪表达式实参若用多字符 `>`-like token 闭合，
+// 是否会拆分出本应继续表达式的比较/移位/赋值运算符。
+func (p *Parser) greedyCloserStealsOperator(arg ast.TypeExpr, closer token.Kind) bool {
+	if _, ok := arg.(*ast.ConstArgExpr); !ok {
+		return false
+	}
+	switch closer {
+	case token.Ge:
+		return true
+	case token.Shr, token.ShrAssign:
+		return p.typeArgLists < closerRuneCountKind(closer)
+	default:
+		return false
+	}
 }
 
 func (p *Parser) recordTypeArgSuppressedChain(tok token.Token) {
@@ -822,26 +847,67 @@ func (p *Parser) typeArgCloserFollowedByOperand() bool {
 	if closeIdx < 0 {
 		return true
 	}
-	return p.hasRemainingGtClosersFrom(closeIdx+1, p.typeArgLists)
+	return p.hasRemainingGtClosersContextualFrom(closeIdx+1, p.typeArgLists)
 }
 
 // matchingRParenIndex 返回与 lparenIdx 处 `(` 匹配的 `)` token 下标，遇到
-// EOF/非法 token 时返回 -1。仅用于判断括号分组后是否还有足够泛型闭合符。
+// EOF/非法 token 时返回 -1。结果按左括号下标缓存并复用推测解析期间已配对的
+// 内层括号，避免嵌套候选反复扫描同一后缀。
 func (p *Parser) matchingRParenIndex(lparenIdx int) int {
-	depth := 0
-	for idx := lparenIdx; ; idx++ {
+	if lparenIdx < 0 {
+		return -1
+	}
+	if lparenIdx < len(p.matchingRParenCache) {
+		if cached := p.matchingRParenCache[lparenIdx]; cached != 0 {
+			return cached - 2
+		}
+	}
+	stack := []int{lparenIdx}
+	idx := lparenIdx + 1
+	for {
 		tok := p.rawTokenAt(idx)
 		switch tok.Kind {
 		case token.LParen:
-			depth++
+			if idx < len(p.matchingRParenCache) {
+				if cached := p.matchingRParenCache[idx]; cached != 0 {
+					closeIdx := cached - 2
+					if closeIdx < 0 {
+						p.storeMatchingRParenUnmatched(stack)
+						return -1
+					}
+					idx = closeIdx + 1
+					continue
+				}
+			}
+			stack = append(stack, idx)
 		case token.RParen:
-			depth--
-			if depth == 0 {
+			open := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			p.storeMatchingRParen(open, idx)
+			if len(stack) == 0 {
 				return idx
 			}
 		case token.Eof, token.Illegal:
+			p.storeMatchingRParenUnmatched(stack)
 			return -1
 		}
+		idx++
+	}
+}
+
+func (p *Parser) storeMatchingRParen(lparenIdx, rparenIdx int) {
+	if lparenIdx < 0 {
+		return
+	}
+	if lparenIdx >= len(p.matchingRParenCache) {
+		p.matchingRParenCache = append(p.matchingRParenCache, make([]int, lparenIdx+1-len(p.matchingRParenCache))...)
+	}
+	p.matchingRParenCache[lparenIdx] = rparenIdx + 2
+}
+
+func (p *Parser) storeMatchingRParenUnmatched(stack []int) {
+	for _, open := range stack {
+		p.storeMatchingRParen(open, -1)
 	}
 }
 

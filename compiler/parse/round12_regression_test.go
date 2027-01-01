@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/kkkunny/Sim/compiler/dump"
-	"github.com/kkkunny/Sim/compiler/report"
 )
 
 func TestParseLongTypeArgCallListPerf(t *testing.T) {
@@ -25,9 +24,8 @@ func TestParseLongTypeArgCallListPerf(t *testing.T) {
 			if elapsed >= parsePerfDeadline() {
 				t.Fatalf("parsing %d type arguments with generic calls took %s, want <%s", count, elapsed, parsePerfDeadline())
 			}
-			if len(diags) != 1 || diags[0].Code != report.InvalidTypeArguments ||
-				!strings.Contains(diags[0].Message, "attempt limit") {
-				t.Fatalf("diagnostics = %+v, want one type-argument attempt-limit error", diags)
+			if len(diags) != 0 {
+				t.Fatalf("diagnostics = %+v, want none", diags)
 			}
 		})
 	}
