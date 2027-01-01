@@ -40,6 +40,12 @@ func buildGlobalConstant(m *typeMapper, typ types.Type, value lir.ConstValue) (l
 		return ctx.ConstFloat(floatLLVMType(ctx, floatType), value.Float).Dyn(), nil
 	case lir.ConstNull:
 		return ctx.ConstNull(ctx.Ptr(0)).Dyn(), nil
+	case lir.ConstZero:
+		llvmType, err := m.typeOf(typ)
+		if err != nil {
+			return nil, err
+		}
+		return ctx.ConstZero(llvmType.DynType()).Dyn(), nil
 	case lir.ConstStr:
 		return nil, fmt.Errorf("string initializer is not supported for global type %s", typ)
 	case lir.ConstArray:

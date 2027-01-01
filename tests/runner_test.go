@@ -53,6 +53,7 @@ func TestSpec(t *testing.T) {
 	for _, path := range discoverTests(t) {
 		rel := filepath.ToSlash(path)
 		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read test: %v", err)

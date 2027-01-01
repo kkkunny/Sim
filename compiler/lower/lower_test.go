@@ -1,6 +1,7 @@
 package lower_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,6 +24,45 @@ func lowerSource(t *testing.T, source string) *lir.Program {
 		t.Fatalf("lower: %v", err)
 	}
 	return out
+}
+
+func TestLowerZeroAggregateLiteralCollapsesToConstZero(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("type Pair<T> = (T, T)\ntype Leaf struct { mut id: i32 }\n")
+	for i := 1; i <= 12; i++ {
+		if i == 1 {
+			b.WriteString("type P1 = Pair::<Leaf>\n")
+		} else {
+			fmt.Fprintf(&b, "type P%d = Pair::<P%d>\n", i, i-1)
+		}
+	}
+	b.WriteString("fn main() {\n    let p: P12\n    let _ = p\n}\n")
+
+	program := lowerSource(t, b.String())
+	fn := findFunction(t, program, "main")
+	zeroAssigns := 0
+	aggregates := 0
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Insts {
+			assign, ok := inst.(*lir.Assign)
+			if !ok {
+				continue
+			}
+			if use, ok := assign.Value.(*lir.Use); ok &&
+				use.Value.Kind == lir.OperandConst && use.Value.Const.Kind == lir.ConstZero {
+				zeroAssigns++
+			}
+			if _, ok := assign.Value.(*lir.Aggregate); ok {
+				aggregates++
+			}
+		}
+	}
+	if zeroAssigns != 1 || aggregates != 0 {
+		t.Fatalf("main zero aggregate lowering = %d ConstZero assigns, %d Aggregate assigns; want 1, 0", zeroAssigns, aggregates)
+	}
+	if len(fn.Locals) > 4 {
+		t.Fatalf("main has %d locals after zero aggregate collapse, want compact lowering", len(fn.Locals))
+	}
 }
 
 func findFunction(t *testing.T, program *lir.Program, name string) *lir.Function {

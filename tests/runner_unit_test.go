@@ -523,6 +523,7 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 }
 
 func TestExamplesMainCompilesAndRuns(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join("..", "examples", "main.sim")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -544,6 +545,7 @@ func TestExamplesMainCompilesAndRuns(t *testing.T) {
 }
 
 func TestExamplesMainSelfCheckTrapsOnWrongValue(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "examples", "main.sim"))
 	if err != nil {
 		t.Fatalf("read examples/main.sim: %v", err)

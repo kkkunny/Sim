@@ -82,6 +82,7 @@ func docsExamplesForTest(t *testing.T) []docsExampleSection {
 // listed sections for unimplemented features are skipped; the skipped set and
 // counts are asserted so new examples cannot be skipped by content heuristics.
 func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
+	t.Parallel()
 	wantSkipped := map[string]int{
 		"### 1.6 Arena 与句柄":                 1,
 		"#### 1.7.3 std::meta 类型内省与构造（待实现）": 1,
@@ -171,6 +172,7 @@ func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
 // Sections for unimplemented features are skipped only through the explicit
 // expected-skip set below.
 func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
+	t.Parallel()
 	wantSkipped := map[string]int{
 		"### 2.11.1 句柄无零值（G9，待实现）":             1,
 		"### 2.13 类型集合不能作为值类型（G1 / G13）":       1,

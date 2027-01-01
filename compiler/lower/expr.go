@@ -1,6 +1,8 @@
 package lower
 
 import (
+	"math"
+
 	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/lir"
@@ -121,7 +123,56 @@ func (f *funcLowerer) lowerExpr(expr hir.Expr) (lir.Operand, bool) {
 	}
 }
 
+// isZeroAggregateLiteral 报告聚合字面量是否完全由零值标量递归构成。
+// 这类值可直接编码为单个零初始化常量，避免按字段递归生成临时量和插入指令；
+// 浮点只接受正零，保证与 LLVM zeroinitializer 的位模式一致。
+func isZeroAggregateLiteral(expr hir.Expr) bool {
+	switch e := expr.(type) {
+	case *hir.BoolLit:
+		return e != nil && !e.Value
+	case *hir.IntLit:
+		return e != nil && e.Value == 0
+	case *hir.FloatLit:
+		return e != nil && e.Value == 0 && !math.Signbit(e.Value)
+	case *hir.ArrayLit:
+		if e == nil {
+			return false
+		}
+		for _, elem := range e.Elems {
+			if !isZeroAggregateLiteral(elem) {
+				return false
+			}
+		}
+		return true
+	case *hir.TupleLit:
+		if e == nil {
+			return false
+		}
+		for _, elem := range e.Elems {
+			if !isZeroAggregateLiteral(elem) {
+				return false
+			}
+		}
+		return true
+	case *hir.StructLit:
+		if e == nil {
+			return false
+		}
+		for _, field := range e.Fields {
+			if !isZeroAggregateLiteral(field) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (f *funcLowerer) lowerArrayLit(e *hir.ArrayLit) (lir.Operand, bool) {
+	if isZeroAggregateLiteral(e) {
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstZero}, e.Type), true
+	}
 	pos := e.Position()
 	f.pushScope()
 	elems := make([]lir.Operand, len(e.Elems))
@@ -143,6 +194,9 @@ func (f *funcLowerer) lowerArrayLit(e *hir.ArrayLit) (lir.Operand, bool) {
 }
 
 func (f *funcLowerer) lowerTupleLit(e *hir.TupleLit) (lir.Operand, bool) {
+	if isZeroAggregateLiteral(e) {
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstZero}, e.Type), true
+	}
 	pos := e.Position()
 	f.pushScope()
 	elems := make([]lir.Operand, len(e.Elems))
@@ -164,6 +218,9 @@ func (f *funcLowerer) lowerTupleLit(e *hir.TupleLit) (lir.Operand, bool) {
 }
 
 func (f *funcLowerer) lowerStructLit(e *hir.StructLit) (lir.Operand, bool) {
+	if isZeroAggregateLiteral(e) {
+		return lir.ConstOperand(lir.ConstValue{Kind: lir.ConstZero}, e.Type), true
+	}
 	pos := e.Position()
 	f.pushScope()
 	elems := make([]lir.Operand, len(e.Fields))

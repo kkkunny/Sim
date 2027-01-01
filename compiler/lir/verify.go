@@ -393,6 +393,8 @@ func verifyConstValue(tc *typeChecker, typ types.Type, v ConstValue, depth int, 
 			}
 		}
 		return nil
+	case ConstZero:
+		return nil
 	case ConstEnum:
 		en, ok := base.(*types.Enum)
 		if !ok {

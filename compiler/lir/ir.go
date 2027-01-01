@@ -18,6 +18,9 @@ const (
 	ConstTuple
 	ConstStruct
 	ConstEnum
+	// ConstZero 表示由 LLVM zeroinitializer 构造的全零值；lowering 仅在零字节
+	// 初始化与逐字段构造语义等价时生成（不含函数值、字符串、枚举等非零表示）。
+	ConstZero
 )
 
 type ConstValue struct {

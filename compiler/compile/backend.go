@@ -3,6 +3,7 @@ package compile
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/kkkunny/go-llvm"
 	"github.com/kkkunny/go-llvm/ir"
@@ -14,6 +15,8 @@ import (
 	"github.com/kkkunny/Sim/compiler/lir"
 	"github.com/kkkunny/Sim/compiler/runtime"
 )
+
+var initX86TargetOnce sync.Once
 
 // Backend 持有目标 LLVM 目标机与 ABI 策略，负责按包生成模块并输出目标文件
 type Backend struct {
@@ -35,7 +38,7 @@ func NewBackend(opts config.Options) (*Backend, error) {
 		return nil, err
 	}
 	// 当前唯一支持的 ABI 策略是 x86-64 System V，显式初始化 X86 目标。
-	target.Init(target.X86)
+	initX86TargetOnce.Do(func() { target.Init(target.X86) })
 	targ, err := target.FromTriple(triple)
 	if err != nil {
 		return nil, fmt.Errorf("resolve LLVM target for %q: %w", triple, err)

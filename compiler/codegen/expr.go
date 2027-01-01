@@ -58,6 +58,12 @@ func (g *functionGenerator) constOperandValue(op lir.Operand) (value, error) {
 		return v, err
 	case lir.ConstNull:
 		return g.ctx.ConstNull(g.ctx.Ptr(0)).Dyn(), nil
+	case lir.ConstZero:
+		t, err := g.shared.mapper.typeOf(op.Type)
+		if err != nil {
+			return value{}, err
+		}
+		return g.ctx.ConstZero(t.DynType()).Dyn(), nil
 	case lir.ConstArray, lir.ConstTuple, lir.ConstStruct, lir.ConstEnum:
 		constant, err := buildGlobalConstant(g.shared.mapper, op.Type, op.Const)
 		if err != nil {

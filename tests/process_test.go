@@ -821,6 +821,7 @@ func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
 }
 
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
+	t.Parallel()
 	requireCommandTools(t, "sh", "sleep")
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
@@ -864,6 +865,7 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
+	t.Parallel()
 	requireCommandTools(t, "sh", "setsid", "sleep")
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
@@ -910,6 +912,7 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.T) {
+	t.Parallel()
 	requireCommandTools(t, "sh", "setsid", "sleep")
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
@@ -958,6 +961,7 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 }
 
 func TestValidateTrapResultRuntimeSignals(t *testing.T) {
+	t.Parallel()
 	requireCommandTools(t, "sh")
 	panicExpect := trapExpectation{hasStderr: true, stderr: "panic: boom\n"}
 	cases := []struct {
