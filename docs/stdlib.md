@@ -107,3 +107,7 @@ type Handle<T> struct { ... }     // 不透明句柄；Copy；无零值
 - 标准库的 trait 实现必须遵守孤儿规则；`std` 中的 blanket impl（如 `Into`）不得与用户
   包中的 impl 冲突（全局重叠检查）。
 - `panic(msg: str)` 在 `std::prelude` 中声明，是唯一的 panic 入口。
+
+> 包路径解析提示：`std/prelude` 中由编译器合成的内建类型（`Option`/`Result`/`Ordering`）
+> 同样视为该包的公开类型声明，因此别名限定路径如 `p::Option` 不会误加载项目中同名的
+> 无关 `p/Option` 目录。
