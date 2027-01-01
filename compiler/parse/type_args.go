@@ -32,6 +32,7 @@ type typeArgMemoKey struct {
 	prefer      bool
 	listDepth   int
 	depth       int
+	angle       angleOverrideFingerprint
 }
 
 type typeArgMemoResult struct {
@@ -41,7 +42,7 @@ type typeArgMemoResult struct {
 	failed         bool
 	limitFailed    bool
 	diags          []report.Diagnostic
-	angleOverrides *angleOverrideNode
+	angleOverrides angleOverrideState
 }
 
 // parseTypeArgs 解析 turbofish 或 trait 约束中的 `<TypeArg, ...>` 实参列表。
@@ -63,6 +64,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 		prefer:      preferConservative,
 		listDepth:   p.typeArgLists,
 		depth:       p.typeArgDepth,
+		angle:       p.angleOverrides.fingerprint,
 	}
 	if p.typeArgMemo != nil {
 		if res, ok := p.typeArgMemo[key]; ok {
@@ -351,6 +353,7 @@ func (s *typeArgListSearch) memoKey() typeArgMemoKey {
 		prefer:      s.prefer,
 		listDepth:   p.typeArgLists,
 		depth:       p.typeArgDepth,
+		angle:       p.angleOverrides.fingerprint,
 	}
 }
 
@@ -795,8 +798,51 @@ func (p *Parser) parseTypeArgExprFrom(primary ast.Expr, inParen bool) ast.Expr {
 // 是否跟着可作为比较/移位右操作数的 token。跨行后紧跟声明关键字时按下一声明处理，
 // 但 `const 1` / `fn() {}` / `type` 这类可作为比较右操作数的表达式仍视为操作数，
 // 避免把类型别名结尾的 `>` 误当成与后续声明比较。
+//
+// 在泛型实参上下文里，`>`/`>>` 后紧跟 `(` 时可能是闭合列表后的调用实参，也可能是
+// 与括号分组右操作数的比较/移位。只有把括号分组当作右操作数消费后，后面仍有足够
+// 闭合符关闭所有未闭合的泛型实参列表时，才按运算符处理；否则优先闭合列表。
 func (p *Parser) typeArgCloserFollowedByOperand() bool {
-	return p.closerFollowedByOperandAt(p.cursor, p.current.Kind, p.typeArgBoundContext)
+	if !p.closerFollowedByOperandAt(p.cursor, p.current.Kind, p.typeArgBoundContext) {
+		return false
+	}
+	if p.typeArgLists == 0 {
+		return true
+	}
+	idx := p.cursor + 1
+	tok := p.rawTokenAt(idx)
+	if tok.Kind == token.Newline {
+		idx = p.nextNonNewlineIndex(idx)
+		tok = p.rawTokenAt(idx)
+	}
+	if tok.Kind != token.LParen {
+		return true
+	}
+	closeIdx := p.matchingRParenIndex(idx)
+	if closeIdx < 0 {
+		return true
+	}
+	return p.hasRemainingGtClosersFrom(closeIdx+1, p.typeArgLists)
+}
+
+// matchingRParenIndex 返回与 lparenIdx 处 `(` 匹配的 `)` token 下标，遇到
+// EOF/非法 token 时返回 -1。仅用于判断括号分组后是否还有足够泛型闭合符。
+func (p *Parser) matchingRParenIndex(lparenIdx int) int {
+	depth := 0
+	for idx := lparenIdx; ; idx++ {
+		tok := p.rawTokenAt(idx)
+		switch tok.Kind {
+		case token.LParen:
+			depth++
+		case token.RParen:
+			depth--
+			if depth == 0 {
+				return idx
+			}
+		case token.Eof, token.Illegal:
+			return -1
+		}
+	}
 }
 
 // closerFollowedByOperandAt 是 typeArgCloserFollowedByOperand 的按 token 下标版本，

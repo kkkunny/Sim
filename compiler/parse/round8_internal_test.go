@@ -240,6 +240,13 @@ func TestParseMemoKeyTracksEachContextFieldIndependently(t *testing.T) {
 				return p.makeMemoKey(parseMemoGroup)
 			},
 		},
+		{
+			name: "angle overrides",
+			mutate: func(p *Parser) parseMemoKey {
+				p.angleOverrides = p.angleOverrides.withOverride(0, 0, false, 1, true)
+				return p.makeMemoKey(parseMemoGroup)
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
