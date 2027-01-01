@@ -1,0 +1,17 @@
+// 测试内容：未声明泛型父 trait 链所需约束时关联类型约束仍报告 missing-trait-impl
+// 期望：编译错误 missing-trait-impl，位置覆盖关联类型取值
+//@ error missing-trait-impl
+trait Base<T> {}
+trait Sub<T>: Base::<T> {}
+
+trait Foo<T> {
+    type A: Base::<T>
+}
+
+type Marker struct {}
+
+impl<T> Foo::<T> for Marker {
+    type A = ⟦T⟧
+}
+
+fn main() {}

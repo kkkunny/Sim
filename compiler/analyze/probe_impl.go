@@ -88,35 +88,113 @@ func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subs
 		}
 		args[i] = substituteCopyPatternProxies(a.typeCtx, arg, patternBindings)
 	}
+	return a.probeTraitForGenericTemplate(tmpl, args, nil)
+}
+
+// registerProbeTrait 在当前探针作用域内登记 trait 视图，供探针期间的父 trait
+// 查找使用；调用方负责在阶段结束时清理作用域表，避免跨阶段残留。
+func (a *Analyzer) registerProbeTrait(trait *hir.Trait) {
+	if a == nil || trait == nil || a.genericImplStore == nil || a.genericImplStore.probeTraits == nil {
+		return
+	}
+	if a.traitByKey(trait.Key()) != nil {
+		return
+	}
+	a.genericImplStore.probeTraits[trait.Key()] = trait
+}
+
+// probeTraitForGenericTemplate 在探针上下文中构造泛型 trait 的轻量视图，并按模板
+// 参数替换递归构造父 trait 视图，保留泛型父 trait 链而不实例化真实 HIR trait。
+func (a *Analyzer) probeTraitForGenericTemplate(tmpl *genericTrait, args []types.Type, visiting map[hir.TraitKey]bool) *hir.Trait {
+	if tmpl == nil {
+		return nil
+	}
 	trait := &hir.Trait{
 		Name:        tmpl.name,
 		PackagePath: tmpl.packagePath,
 		Pub:         tmpl.builtin || (tmpl.decl != nil && tmpl.decl.Pub),
 		Builtin:     tmpl.builtin,
-		GenericArgs: args,
+		GenericArgs: append([]types.Type(nil), args...),
 		TypeArgs:    typeArgKey(args),
 	}
-	if tmpl.decl != nil {
-		for _, parentRef := range tmpl.decl.Supertraits {
-			if parentRef == nil {
-				continue
-			}
-			if _, matched := tmpl.owner.resolveGenericTraitTemplate(parentRef, false); matched {
-				continue
-			}
-			restore := tmpl.owner.swapTypeSubstAndReporter(nil)
-			parent := tmpl.owner.resolveTraitRef(parentRef)
-			restore()
-			if parent != nil {
-				trait.Supertraits = append(trait.Supertraits, parent.Key())
-			}
+	a.registerProbeTrait(trait)
+	if tmpl.builtin || tmpl.decl == nil || len(tmpl.decl.Supertraits) == 0 {
+		return trait
+	}
+	key := trait.Key()
+	if visiting == nil {
+		visiting = make(map[hir.TraitKey]bool)
+	}
+	if visiting[key] {
+		return trait
+	}
+	visiting[key] = true
+	defer delete(visiting, key)
+	owner := tmpl.owner
+	if owner == nil {
+		return trait
+	}
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for i, p := range tmpl.params {
+		if p != nil && i < len(args) {
+			subst[p.Name.Text] = args[i]
 		}
 	}
-	if a.genericImplStore != nil {
-		if a.genericImplStore.probeTraits == nil {
-			a.genericImplStore.probeTraits = make(map[hir.TraitKey]*hir.Trait)
+	constParams := constParamsMap(tmpl.params)
+	for _, parentRef := range tmpl.decl.Supertraits {
+		if parentRef == nil {
+			continue
 		}
-		a.genericImplStore.probeTraits[trait.Key()] = trait
+		parentTmpl, matched := owner.resolveGenericTraitTemplate(parentRef, false)
+		if matched {
+			if parentTmpl == nil {
+				continue
+			}
+			if parentTmpl.builtin {
+				restore := owner.swapTypeSubstAndReporter(subst)
+				parentArgs, ok := owner.resolveBuiltinTraitArgs(parentRef.Args)
+				restore()
+				if !ok || len(parentArgs) != len(parentTmpl.params) {
+					continue
+				}
+				if parent := prelude.BuiltinGenericTrait(parentTmpl.name, parentArgs); parent != nil {
+					trait.Supertraits = append(trait.Supertraits, parent.Key())
+				}
+				continue
+			}
+			if len(parentRef.Args) != len(parentTmpl.params) {
+				continue
+			}
+			parentArgs := make([]types.Type, len(parentRef.Args))
+			restore := owner.swapTypeSubstAndReporter(subst)
+			ok := true
+			for i, argExpr := range parentRef.Args {
+				var param *ast.TypeParam
+				if i < len(parentTmpl.params) {
+					param = parentTmpl.params[i]
+				}
+				arg := owner.buildTypePatternArg(argExpr, param, parentTmpl.owner, subst, constParams)
+				if arg == nil {
+					ok = false
+					break
+				}
+				parentArgs[i] = arg
+			}
+			restore()
+			if !ok {
+				continue
+			}
+			if parent := a.probeTraitForGenericTemplate(parentTmpl, parentArgs, visiting); parent != nil {
+				trait.Supertraits = append(trait.Supertraits, parent.Key())
+			}
+			continue
+		}
+		restore := owner.swapTypeSubstAndReporter(subst)
+		parent := owner.resolveTraitRef(parentRef)
+		restore()
+		if parent != nil {
+			trait.Supertraits = append(trait.Supertraits, parent.Key())
+		}
 	}
 	return trait
 }
@@ -150,21 +228,7 @@ func (a *Analyzer) resolveTraitRefLightweight(owner *Analyzer, ref *ast.TraitRef
 	if !ok {
 		return nil
 	}
-	trait := &hir.Trait{
-		Name:        tmpl.name,
-		PackagePath: tmpl.packagePath,
-		Pub:         tmpl.builtin || (tmpl.decl != nil && tmpl.decl.Pub),
-		Builtin:     tmpl.builtin,
-		GenericArgs: args,
-		TypeArgs:    typeArgKey(args),
-	}
-	if a.genericImplStore != nil {
-		if a.genericImplStore.probeTraits == nil {
-			a.genericImplStore.probeTraits = make(map[hir.TraitKey]*hir.Trait)
-		}
-		a.genericImplStore.probeTraits[trait.Key()] = trait
-	}
-	return trait
+	return a.probeTraitForGenericTemplate(tmpl, args, nil)
 }
 
 func (a *Analyzer) typeImplementsTraitProbe(trait *hir.Trait, t types.Type) bool {

@@ -209,7 +209,19 @@ func (a *Analyzer) analyzeBinary(expr *ast.BinaryExpr, expected types.Type) (hir
 // 其余一元运算要求操作数为对应类型。
 func (a *Analyzer) analyzeUnary(expr *ast.UnaryExpr, expected types.Type) (hir.Expr, types.Type) {
 	if expr.Op.Kind == token.Minus {
-		if lit, ok := expr.Operand.(*ast.IntegerLit); ok {
+		operand := expr.Operand
+		for {
+			switch wrapped := operand.(type) {
+			case *ast.GroupExpr:
+				operand = wrapped.Value
+				continue
+			case *ast.ConstExpr:
+				operand = wrapped.Value
+				continue
+			}
+			break
+		}
+		if lit, ok := operand.(*ast.IntegerLit); ok {
 			if floatType, ok := expected.(types.Float); ok {
 				var value float64
 				if lit.Value.Lit.IntOverflow {

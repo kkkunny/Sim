@@ -439,6 +439,61 @@ func bindArrayPatternLength(pattern *types.ArrayPattern, length uint64, bindings
 	return true
 }
 
+func unboundGenericImplArg(ctx *types.Context, gi *genericImpl, index int, param *ast.TypeParam) types.Type {
+	if param != nil && param.IsConst {
+		declared := gi.owner.constParamType(param)
+		if declared == nil {
+			declared = types.Usize
+		}
+		return &types.ConstArg{Value: zeroConstValue(declared), ValueType: declared}
+	}
+	name := fmt.Sprintf("%s:unbound:%d", gi.uid, index)
+	return ctx.GenericNominal(types.NominalKey{PackagePath: "$implunbound", Name: name}, nil)
+}
+
+func genericImplFallbackArgs(ctx *types.Context, gi *genericImpl) map[string]types.Type {
+	fallbacks := make(map[string]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		if p == nil {
+			continue
+		}
+		if pv, ok := gi.subst[p.Name.Text]; ok {
+			if pn, ok := isPatternVar(pv); ok {
+				arg := unboundGenericImplArg(ctx, gi, i, p)
+				if gi.owner != nil && gi.owner.genericImplParamHasCopyBound(gi, p) {
+					if nominal, ok := arg.(*types.Nominal); ok {
+						gi.owner.typeCtx.SetNominalInfo(nominal, types.NominalInfo{Copy: true})
+					}
+				}
+				fallbacks[pn.Name] = arg
+			}
+		}
+	}
+	return fallbacks
+}
+
+func resolveGenericImplPatternArg(ctx *types.Context, gi *genericImpl, bindings map[string]types.Type, v types.Type) (types.Type, bool) {
+	resolved := resolveBoundPattern(ctx, v, bindings)
+	if !patternContainsVar(resolved, bindings) {
+		return resolved, true
+	}
+	fallbacks := genericImplFallbackArgs(ctx, gi)
+	resolved = types.Substitute(ctx, resolved, func(current types.Type) types.Type {
+		n, ok := isPatternVar(current)
+		if !ok {
+			return nil
+		}
+		if fallback, exists := fallbacks[n.Name]; exists {
+			return fallback
+		}
+		return nil
+	}, types.SubstituteOptions{Edges: types.StructuralEdges})
+	if patternContainsVar(resolved, bindings) {
+		return nil, false
+	}
+	return resolved, true
+}
+
 func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings map[string]types.Type) ([]types.Type, bool) {
 	args := make([]types.Type, len(gi.params))
 	for i, p := range gi.params {
@@ -452,10 +507,11 @@ func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings
 				continue
 			}
 			v := gi.subst[p.Name.Text]
-			if patternContainsVar(v, bindings) {
+			resolved, ok := resolveGenericImplPatternArg(ctx, gi, bindings, v)
+			if !ok {
 				return nil, false
 			}
-			arg, ok := resolveBoundPattern(ctx, v, bindings).(*types.ConstArg)
+			arg, ok := resolved.(*types.ConstArg)
 			if !ok {
 				return nil, false
 			}
@@ -463,10 +519,11 @@ func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings
 			continue
 		}
 		v := gi.subst[p.Name.Text]
-		if patternContainsVar(v, bindings) {
+		resolved, ok := resolveGenericImplPatternArg(ctx, gi, bindings, v)
+		if !ok {
 			return nil, false
 		}
-		args[i] = resolveBoundPattern(ctx, v, bindings)
+		args[i] = resolved
 	}
 	return args, true
 }
@@ -1243,6 +1300,28 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	if target == nil {
 		return nil
 	}
+	probeArgs := false
+	for _, arg := range args {
+		if typeReferencesCopyProbe(arg) {
+			probeArgs = true
+			break
+		}
+	}
+	if probeArgs {
+		impl := &hir.TraitImpl{
+			Pos:         gi.decl.Position(),
+			TargetPos:   gi.decl.Target.Position(),
+			PackagePath: owner.packagePath,
+			SelfType:    target,
+			Methods:     make(map[string]*hir.Method),
+			AssocTypes:  make(map[string]types.Type),
+			AssocConsts: make(map[string]*hir.Const),
+		}
+		if trait != nil {
+			impl.Trait = trait.Key()
+		}
+		return impl
+	}
 	impl := &hir.TraitImpl{
 		Pos:         gi.decl.Position(),
 		TargetPos:   gi.decl.Target.Position(),
@@ -2009,6 +2088,13 @@ func typeReferencesAssocProbe(t types.Type) bool {
 	})
 }
 
+func typeReferencesCopyProbe(t types.Type) bool {
+	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
+		n, ok := current.(*types.Nominal)
+		return ok && n != nil && n.PackagePath == copyProbePackagePath
+	})
+}
+
 func (a *Analyzer) removeSyntheticTraitImpls(impls []*hir.TraitImpl) {
 	drop := make(map[*hir.TraitImpl]bool, len(impls))
 	for _, impl := range impls {
@@ -2046,27 +2132,72 @@ func (a *Analyzer) removeSyntheticTraitImpls(impls []*hir.TraitImpl) {
 		}
 		a.pkg.Impls = pkgImpls
 	}
+	if a.genericImplStore != nil && a.genericImplStore.probeTraits != nil {
+		clear(a.genericImplStore.probeTraits)
+	}
 }
 
-func substituteTraitPatternProxies(ctx *types.Context, trait *hir.Trait, proxies map[string]types.Type) *hir.Trait {
-	if trait == nil || len(trait.GenericArgs) == 0 || len(proxies) == 0 {
+func (a *Analyzer) substituteTraitPatternProxies(ctx *types.Context, trait *hir.Trait, proxies map[string]types.Type) *hir.Trait {
+	return a.substituteTraitPatternProxiesVisited(ctx, trait, proxies, make(map[hir.TraitKey]bool))
+}
+
+func (a *Analyzer) substituteTraitPatternProxiesVisited(ctx *types.Context, trait *hir.Trait, proxies map[string]types.Type, visiting map[hir.TraitKey]bool) *hir.Trait {
+	if trait == nil {
+		return nil
+	}
+	key := trait.Key()
+	if visiting[key] {
 		return trait
 	}
-	args := make([]types.Type, len(trait.GenericArgs))
-	changed := false
-	for i, arg := range trait.GenericArgs {
-		args[i] = substituteCopyPatternProxies(ctx, arg, proxies)
-		if args[i] != arg {
-			changed = true
+	visiting[key] = true
+	defer delete(visiting, key)
+	args := trait.GenericArgs
+	argsChanged := false
+	if len(args) > 0 && len(proxies) > 0 {
+		substituted := make([]types.Type, len(args))
+		for i, arg := range args {
+			substituted[i] = substituteCopyPatternProxies(ctx, arg, proxies)
+			if substituted[i] != arg {
+				argsChanged = true
+			}
+		}
+		if argsChanged {
+			args = substituted
 		}
 	}
-	if !changed {
+	var supertraits []hir.TraitKey
+	superChanged := false
+	for _, parentKey := range trait.Supertraits {
+		parent := a.traitByKeyForProbe(parentKey)
+		if parent == nil {
+			supertraits = append(supertraits, parentKey)
+			continue
+		}
+		sub := a.substituteTraitPatternProxiesVisited(ctx, parent, proxies, visiting)
+		if sub != nil && sub != parent {
+			a.registerProbeTrait(sub)
+			supertraits = append(supertraits, sub.Key())
+			superChanged = true
+		} else {
+			supertraits = append(supertraits, parentKey)
+		}
+	}
+	if !argsChanged && !superChanged {
 		return trait
 	}
 	cp := *trait
-	cp.GenericArgs = args
-	cp.TypeArgs = typeArgKey(args)
-	return &cp
+	if argsChanged {
+		cp.GenericArgs = args
+		cp.TypeArgs = typeArgKey(args)
+	}
+	if superChanged {
+		cp.Supertraits = supertraits
+	}
+	result := &cp
+	if argsChanged {
+		a.registerProbeTrait(result)
+	}
+	return result
 }
 
 func (a *Analyzer) checkGenericImplAssocBounds() {
@@ -2080,50 +2211,57 @@ func (a *Analyzer) checkGenericImplAssocBounds() {
 		if gi == nil || gi.inherent || gi.owner != a || (gi.trait == nil && gi.traitTmpl == nil) {
 			continue
 		}
-		assocBy := a.genericImplAssocBounds(gi)
-		if len(assocBy) == 0 {
+		a.checkGenericImplAssocBoundsForImpl(gi)
+	}
+}
+
+func (a *Analyzer) checkGenericImplAssocBoundsForImpl(gi *genericImpl) {
+	savedProbeTraits := a.genericImplStore.probeTraits
+	a.genericImplStore.probeTraits = make(map[hir.TraitKey]*hir.Trait)
+	defer func() { a.genericImplStore.probeTraits = savedProbeTraits }()
+	assocBy := a.genericImplAssocBounds(gi)
+	if len(assocBy) == 0 {
+		return
+	}
+	probes, synthetic := a.buildGenericImplAssocProbes(gi)
+	if len(synthetic) > 0 {
+		a.globalImpls = append(a.globalImpls, synthetic...)
+	}
+	for _, item := range gi.decl.Items {
+		it, ok := item.(*ast.ImplAssocType)
+		if !ok {
 			continue
 		}
-		probes, synthetic := a.buildGenericImplAssocProbes(gi)
-		if len(synthetic) > 0 {
-			a.globalImpls = append(a.globalImpls, synthetic...)
+		bounds := assocBy[it.Name.Text]
+		if len(bounds) == 0 || it.Value == nil {
+			continue
 		}
-		for _, item := range gi.decl.Items {
-			it, ok := item.(*ast.ImplAssocType)
-			if !ok {
-				continue
-			}
-			bounds := assocBy[it.Name.Text]
-			if len(bounds) == 0 || it.Value == nil {
-				continue
-			}
-			value := a.buildTypePatternQuiet(gi, it.Value)
-			if value == nil {
-				continue
-			}
-			display := formatGenericPatternType(value, gi.patternNames)
-			probedValue := substituteCopyPatternProxies(a.typeCtx, value, probes)
-			for _, boundKey := range bounds {
-				bound := a.traitByKey(boundKey)
-				if bound == nil {
-					bound = a.traitByKeyForProbe(boundKey)
-				}
-				if bound == nil {
-					continue
-				}
-				bound = substituteTraitPatternProxies(a.typeCtx, bound, probes)
-				if a.typeImplementsTrait(bound, probedValue) {
-					continue
-				}
-				a.reporter.Report(report.NewError(
-					it.Value.Position(), report.MissingTraitImpl,
-					"type `%s` does not implement trait `%s` required by associated type `%s`",
-					display, bound.Name, it.Name.Text,
-				).WithHelp("implement `%s` for `%s` or change the associated type", bound.Name, display))
-			}
+		value := a.buildTypePatternQuiet(gi, it.Value)
+		if value == nil {
+			continue
 		}
-		a.removeSyntheticTraitImpls(synthetic)
+		display := formatGenericPatternType(value, gi.patternNames)
+		probedValue := substituteCopyPatternProxies(a.typeCtx, value, probes)
+		for _, boundKey := range bounds {
+			bound := a.traitByKey(boundKey)
+			if bound == nil {
+				bound = a.traitByKeyForProbe(boundKey)
+			}
+			if bound == nil {
+				continue
+			}
+			bound = a.substituteTraitPatternProxies(a.typeCtx, bound, probes)
+			if a.typeImplementsTrait(bound, probedValue) {
+				continue
+			}
+			a.reporter.Report(report.NewError(
+				it.Value.Position(), report.MissingTraitImpl,
+				"type `%s` does not implement trait `%s` required by associated type `%s`",
+				display, bound.Name, it.Name.Text,
+			).WithHelp("implement `%s` for `%s` or change the associated type", bound.Name, display))
+		}
 	}
+	a.removeSyntheticTraitImpls(synthetic)
 }
 
 func (a *Analyzer) checkGenericImplSupertraits() {

@@ -1,0 +1,15 @@
+// 测试内容：带未使用泛型参数的泛型 trait 实现仍可匹配并满足类型约束
+// 期望：编译并运行成功
+//@ run
+trait Marker {}
+
+type X struct {}
+
+impl<T> Marker for X {}
+
+fn require<U: Marker>() {}
+
+fn main() {
+    require::<X>();
+    {}
+}

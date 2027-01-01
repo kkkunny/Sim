@@ -1,0 +1,35 @@
+// 测试内容：关联类型约束探针保留泛型与非泛型父 trait 链，类型参数约束与 where 复合约束均可证明
+// 期望：编译并运行成功
+//@ run
+trait Base<T> {}
+trait Sub<T>: Base::<T> {}
+trait PlainBase {}
+trait PlainSub: PlainBase {}
+
+trait Foo<T> {
+    type A: Base::<T>
+}
+
+trait PlainFoo {
+    type A: PlainBase
+}
+
+trait Inline<T> {
+    type A: Base::<T>
+}
+
+type Marker struct {}
+
+impl<T: Sub::<T>> Foo::<T> for Marker {
+    type A = T
+}
+
+impl<T> Inline::<T> for Marker where Marker: Sub::<T> {
+    type A = Marker
+}
+
+impl<T: PlainSub> PlainFoo for Marker {
+    type A = T
+}
+
+fn main() {}

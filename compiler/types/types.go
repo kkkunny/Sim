@@ -36,7 +36,6 @@ func (t Int) String() string {
 	return fmt.Sprintf("%s%d", prefix, t.Bits)
 }
 
-// Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
 // ConstKind 是编译期泛型实参值的类别（仅标量编译期值可作泛型实参）。
 type ConstKind uint8
 
@@ -262,6 +261,7 @@ type MetaType struct{}
 func (MetaType) typeNode()      {}
 func (MetaType) String() string { return "type" }
 
+// Unit 是表达式位置上的 unit 结果类型，仅用于赋值表达式；不能存储到绑定中。
 type Unit struct{}
 
 func (Unit) typeNode()      {}

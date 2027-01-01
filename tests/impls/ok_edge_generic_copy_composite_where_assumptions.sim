@@ -1,0 +1,42 @@
+// 测试内容：泛型 Copy 探针信任复合 where 约束与模板参数约束，复合字段类型按 Copy 假设校验
+// 期望：编译并运行成功
+//@ run
+trait Show {
+    fn show(self: &Self) -> i32
+}
+
+type Box<U> struct {
+    pub v: U,
+}
+
+type Inner<U: Show> struct {
+    pub v: U,
+}
+
+type Outer<T> struct {
+    pub b: Box::<T>,
+}
+
+impl<U: Copy> Copy for Box::<U> {}
+
+impl<U: Copy> Show for Box::<U> {
+    fn show(self: &Self) -> i32 { return 1 }
+}
+
+impl<T: Copy> Copy for Inner::<Box::<T>> where Box::<T>: Show {}
+
+impl<T> Copy for Outer::<T> where Box::<T>: Copy {}
+
+fn main() {
+    let a: Inner::<Box::<i32>> = Inner { v: Box { v: 3 } }
+    let b: Inner::<Box::<i32>> = a
+    let c: Inner::<Box::<i32>> = a
+    let o: Outer::<i32> = Outer { b: Box { v: 4 } }
+    let p: Outer::<i32> = o
+    let q: Outer::<i32> = o
+    if b.v.v != 3 || c.v.v != 3 || p.b.v != 4 || q.b.v != 4 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

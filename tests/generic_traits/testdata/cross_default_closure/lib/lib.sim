@@ -1,0 +1,7 @@
+pub trait Wrapper<T> {
+    fn wrap(self: &Self, x: T) -> T
+    fn keep(self: &Self, x: T) -> T {
+        let f = fn() -> T { return x }
+        return f()
+    }
+}

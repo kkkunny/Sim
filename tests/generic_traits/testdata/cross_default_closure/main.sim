@@ -1,0 +1,21 @@
+use lib as .
+
+type Local struct {
+    pub n: i32,
+}
+
+impl Wrapper::<i32> for Local {
+    fn wrap(self: &Self, x: i32) -> i32 {
+        return self.n + x
+    }
+}
+
+fn main() {
+    let local: Local = Local { n: 2 }
+    let value: i32 = local.keep(5)
+    if value != 5 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

@@ -61,6 +61,14 @@ func (a *Analyzer) premarkConcreteCopyImpls() {
 func (a *Analyzer) checkCopyImpls() {
 	a.resetLocalCopyMarkers()
 	a.markConcreteCopyImpls()
+	if a.genericImplStore != nil {
+		for _, gi := range a.genericImplStore.impls {
+			if gi == nil || gi.inherent || gi.trait == nil || !gi.copyAccepted || !isCopyTrait(gi.trait.Key()) {
+				continue
+			}
+			a.applyConcreteGenericCopyMarker(gi)
+		}
+	}
 
 	for _, impl := range a.pendingCopyChecks {
 		if impl == nil {

@@ -1,0 +1,24 @@
+// 测试内容：带未使用泛型参数的具体目标 Copy 实现应标记目标类型并按 Copy 语义工作
+// 期望：编译并运行成功
+//@ run
+type X struct {
+    pub x: i32,
+}
+
+impl<T> Copy for X {}
+
+fn use_twice(v: X) -> i32 {
+    let a: X = v
+    let b: X = v
+    return a.x + b.x
+}
+
+fn main() {
+    let x: X = X { x: 3 }
+    let n: i32 = use_twice(x)
+    if n != 6 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

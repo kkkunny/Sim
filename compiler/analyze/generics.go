@@ -60,7 +60,7 @@ type genericTraitActive struct {
 	args []types.Type
 }
 
-// genericTrait 是泛型 trait 模板（在 todo 101 中扩展）。
+// genericTrait 是泛型 trait 模板。
 type genericTrait struct {
 	owner       *Analyzer
 	pkg         *hir.Package
@@ -382,6 +382,14 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 	}
 	if a.genericImplStore != nil && a.genericImplStore.probeMode {
 		return a.typeImplementsTraitProbe(trait, t)
+	}
+	if a.inCopyProbeMode() {
+		if a.copyProbeAssumesTrait(t, trait.Key()) {
+			return true
+		}
+		if isCopyTrait(trait.Key()) && a.typeIsCopyInCopyProbe(t) {
+			return true
+		}
 	}
 	if n, ok := t.(*types.Nominal); ok && n != nil && n.PackagePath == copyProbePackagePath {
 		if isCopyTrait(trait.Key()) {
@@ -1675,7 +1683,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
-	savedHiddenLen := len(owner.hiddenFunctions)
 	mergedBounds := make(map[hir.TraitKey]bool)
 	for k := range env.boundTraits {
 		mergedBounds[k] = true
@@ -1693,11 +1700,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 	owner.currentTrait = trait
 
 	trait.Supertraits = owner.resolveTraitRefs(tmpl.decl.Supertraits)
-	type pendingDefault struct {
-		decl   *ast.FnDecl
-		method *hir.TraitMethod
-	}
-	var defaults []pendingDefault
 	seen := make(map[string]bool)
 	for _, item := range tmpl.decl.Items {
 		var itemName string
@@ -1735,9 +1737,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 			trait.Methods = append(trait.Methods, method)
 			owner.traitDeclStore.decls[method] = it.Decl
 			owner.traitDeclStore.substs[method] = copyTypeSubst(subst)
-			if it.Decl.Body != nil {
-				defaults = append(defaults, pendingDefault{decl: it.Decl, method: method})
-			}
 		case *ast.TraitAssocType:
 			assoc := &hir.TraitAssocType{
 				Name:    it.Name.Text,
@@ -1751,12 +1750,6 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 				trait.AssocConsts = append(trait.AssocConsts, assoc)
 			}
 		}
-	}
-	for _, item := range defaults {
-		item.method.Fn.Body = owner.analyzeFunctionBody(item.decl, item.method.Fn)
-	}
-	if owner.pkg != nil && len(owner.hiddenFunctions) > savedHiddenLen {
-		owner.pkg.HiddenFunctions = append(owner.pkg.HiddenFunctions, owner.hiddenFunctions[savedHiddenLen:]...)
 	}
 	success = true
 	return trait

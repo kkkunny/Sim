@@ -510,7 +510,7 @@ func (a *Analyzer) traitIsOrExtendsCopy(trait *hir.Trait) bool {
 			if isCopyTrait(parentKey) {
 				return true
 			}
-			if parent := a.traitByKey(parentKey); parent != nil && visit(parent) {
+			if parent := a.traitByKeyForProbe(parentKey); parent != nil && visit(parent) {
 				return true
 			}
 		}
@@ -720,6 +720,7 @@ func (a *Analyzer) checkGenericCopyImpls() {
 			}
 			if a.validateGenericCopyImplQuiet(gi) {
 				gi.copyAccepted = true
+				a.applyConcreteGenericCopyMarker(gi)
 				progress = true
 				a.refreshGenericTypeMarkers()
 			}
@@ -735,9 +736,78 @@ func (a *Analyzer) checkGenericCopyImpls() {
 			a.clearGenericCopyMarkers(gi, targetNom)
 		}
 	}
+	a.pruneCopyProbeInstances()
+}
+
+func (a *Analyzer) pruneCopyProbeInstances() {
+	if a == nil {
+		return
+	}
+	if a.genericTypeInstances != nil {
+		for tmpl, instances := range a.genericTypeInstances {
+			for key, instance := range instances {
+				if strings.Contains(key, copyProbePackagePath) || typeReferencesCopyProbe(instance) {
+					delete(instances, key)
+				}
+			}
+			if len(instances) == 0 {
+				delete(a.genericTypeInstances, tmpl)
+			}
+		}
+	}
+	if a.genericImplInstances != nil {
+		for gi, instances := range a.genericImplInstances {
+			for key := range instances {
+				if strings.Contains(key, copyProbePackagePath) {
+					delete(instances, key)
+				}
+			}
+			if len(instances) == 0 {
+				delete(a.genericImplInstances, gi)
+			}
+		}
+	}
+}
+
+// applyConcreteGenericCopyMarker 在已接受的泛型 Copy impl 目标是具体名义类型
+// （目标模式不含未绑定模式变量）时直接标记该类型，避免只有泛型类型实例化才应用 marker。
+func (a *Analyzer) applyConcreteGenericCopyMarker(gi *genericImpl) {
+	if gi == nil || a == nil {
+		return
+	}
+	targetNom, ok := gi.target.(*types.Nominal)
+	if !ok || targetNom == nil || patternContainsVar(gi.target, nil) {
+		return
+	}
+	args, ok := a.matchGenericImplTargetOnly(gi, targetNom)
+	if !ok {
+		return
+	}
+	subst := make(map[string]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		if p != nil {
+			subst[p.Name.Text] = args[i]
+		}
+	}
+	if ok, _ := a.checkTemplateBounds(gi.owner, gi.params, gi.where, subst, gi.decl.Target.Position(), false); !ok {
+		return
+	}
+	if !copyNominalComplete(a.typeCtx, targetNom) {
+		return
+	}
+	info := a.typeCtx.NominalInfo(targetNom)
+	if !info.Copy {
+		info.Copy = true
+		a.typeCtx.SetNominalInfo(targetNom, info)
+	}
 }
 
 func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
+	if a.genericImplStore != nil {
+		savedCopyProbeTraits := a.genericImplStore.copyProbeTraits
+		a.genericImplStore.copyProbeTraits = make(map[string]map[hir.TraitKey]bool)
+		defer func() { a.genericImplStore.copyProbeTraits = savedCopyProbeTraits }()
+	}
 	targetNom, ok := gi.target.(*types.Nominal)
 	if !ok || targetNom == nil {
 		a.reporter.Report(report.NewError(
@@ -822,7 +892,7 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 	switch u := inspecting.Underlying.(type) {
 	case *types.Struct:
 		for _, field := range u.Fields {
-			if a.typeCtx.IsCopy(field.Type) {
+			if a.typeIsCopyInCopyProbe(field.Type) {
 				continue
 			}
 			a.reporter.Report(report.NewError(
@@ -834,7 +904,7 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 		}
 	case *types.Enum:
 		for _, variant := range u.Variants {
-			if variant.Type == nil || a.typeCtx.IsCopy(variant.Type) {
+			if variant.Type == nil || a.typeIsCopyInCopyProbe(variant.Type) {
 				continue
 			}
 			a.reporter.Report(report.NewError(
@@ -845,7 +915,7 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 			valid = false
 		}
 	default:
-		if !a.typeCtx.IsCopy(u) {
+		if !a.typeIsCopyInCopyProbe(u) {
 			a.reporter.Report(report.NewError(
 				gi.decl.Target.Position(), report.NotCopy,
 				"type `%s` cannot implement Copy: underlying type `%s` is not Copy",
@@ -870,16 +940,156 @@ func (a *Analyzer) resolveTraitRefQuietForCopy(owner *Analyzer, ref *ast.TraitRe
 // registerCopyProbeDeclaredTraits 记录每个 Copy 探针在 impl/目标类型声明中明确
 // 声明的 trait 约束（含父 trait 传递），使泛型 Copy 校验中的 trait 检查只信任
 // 探针的 Copy 标记与已声明约束，而不是无条件放行任意 trait。
+func copyProbeCopyTraitKey() hir.TraitKey {
+	return hir.TraitKey{PackagePath: prelude.PackagePath, Name: "Copy", Builtin: true}
+}
+
+func (a *Analyzer) inCopyProbeMode() bool {
+	return a != nil && a.genericImplStore != nil && a.genericImplStore.copyProbeTraits != nil
+}
+
+func (a *Analyzer) copyProbeAssumesTrait(t types.Type, traitKey hir.TraitKey) bool {
+	if a == nil || t == nil || a.genericImplStore == nil || a.genericImplStore.copyProbeTraits == nil {
+		return false
+	}
+	traits := a.genericImplStore.copyProbeTraits[types.Key(t)]
+	return traits != nil && traits[traitKey]
+}
+
+// typeIsCopyInCopyProbe 在泛型 Copy 校验探针上下文中递归检查 Copy 语义：
+// 除检查类型上下文中的 Copy 标记外，还信任本次校验登记的复合 where/模板参数假设。
+func (a *Analyzer) typeIsCopyInCopyProbe(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	copyKey := copyProbeCopyTraitKey()
+	result := true
+	types.Walk(t, types.WalkVisitor{
+		Visit: func(node types.WalkNode) types.WalkAction {
+			switch current := node.Type.(type) {
+			case types.Bool, types.Int, types.Float, types.Unit, types.MetaType:
+				return types.WalkSkipChildren
+			case types.Str, types.Never, types.Self:
+				result = false
+				return types.WalkStop
+			case *types.Ref:
+				if current == nil || current.Mutable {
+					result = false
+					return types.WalkStop
+				}
+				return types.WalkSkipChildren
+			case *types.Tuple:
+				if current == nil {
+					result = false
+					return types.WalkStop
+				}
+				return types.WalkContinue
+			case *types.Array:
+				if current == nil {
+					result = false
+					return types.WalkStop
+				}
+				return types.WalkContinue
+			case *types.Nominal:
+				if current == nil {
+					result = false
+					return types.WalkStop
+				}
+				if a.copyProbeAssumesTrait(current, copyKey) {
+					return types.WalkSkipChildren
+				}
+				info := a.typeCtx.NominalInfo(current)
+				if info.Opaque || info.Copy {
+					return types.WalkSkipChildren
+				}
+				if info.CopyIfArgs {
+					if len(current.TypeArgs) == 0 {
+						result = false
+						return types.WalkStop
+					}
+					return types.WalkContinue
+				}
+				if a.inCopyProbeMode() && current.Underlying == nil {
+					if tmpl := a.findGenericTypeTemplateForNominal(a, current); tmpl != nil && tmpl.decl != nil {
+						if resolved := a.instantiateGenericTypeQuietly(tmpl, current.TypeArgs, tmpl.decl.Name.Pos); resolved != nil {
+							if a.typeCtx.IsCopy(resolved) || a.typeCtx.NominalInfo(current).Copy {
+								return types.WalkSkipChildren
+							}
+						}
+					}
+				}
+				result = false
+				return types.WalkStop
+			default:
+				result = false
+				return types.WalkStop
+			}
+		},
+		Edge: func(parent types.Type, child types.TypeChild) bool {
+			switch parent.(type) {
+			case *types.Tuple:
+				return child.Edge == types.EdgeTupleElem
+			case *types.Array:
+				return child.Edge == types.EdgeArrayElem
+			case *types.Nominal:
+				return child.Edge == types.EdgeNominalArg
+			default:
+				return false
+			}
+		},
+		OnCycle: func(types.WalkNode) types.WalkAction {
+			result = false
+			return types.WalkStop
+		},
+	})
+	return result
+}
+
+// registerCopyProbeDeclaredTraits 记录每个 Copy 探针以及复合 where/模板参数约束
+// 所声明的 trait 假设（含父 trait 传递），使泛型 Copy 校验中的 trait/Copy 检查
+// 只信任探针标记与本次声明的假设，而不是无条件放行任意 trait。
 func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *genericType, targetNom *types.Nominal, proxies map[string]types.Type) {
 	if a.genericImplStore == nil || gi == nil || targetNom == nil {
 		return
 	}
 	if a.genericImplStore.copyProbeTraits == nil {
-		a.genericImplStore.copyProbeTraits = make(map[string]map[hir.TraitKey]bool)
+		return
 	}
 	owner := gi.owner
 	if owner == nil {
 		owner = a
+	}
+	addAssumption := func(self types.Type, trait *hir.Trait) {
+		if self == nil || trait == nil {
+			return
+		}
+		key := types.Key(self)
+		declared := a.genericImplStore.copyProbeTraits[key]
+		if declared == nil {
+			declared = make(map[hir.TraitKey]bool)
+			a.genericImplStore.copyProbeTraits[key] = declared
+		}
+		var addTrait func(*hir.Trait, map[hir.TraitKey]bool)
+		addTrait = func(t *hir.Trait, seen map[hir.TraitKey]bool) {
+			if t == nil {
+				return
+			}
+			t = a.substituteTraitPatternProxies(a.typeCtx, t, proxies)
+			traitKey := t.Key()
+			if seen[traitKey] {
+				return
+			}
+			seen[traitKey] = true
+			declared[traitKey] = true
+			for _, parentKey := range t.Supertraits {
+				if parent := a.traitByKeyForCopyProbe(parentKey); parent != nil {
+					addTrait(parent, seen)
+				} else {
+					declared[parentKey] = true
+				}
+			}
+		}
+		addTrait(trait, make(map[hir.TraitKey]bool))
 	}
 	for _, p := range gi.params {
 		if p == nil || p.IsConst {
@@ -901,25 +1111,6 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 		if !ok || proxyNom == nil {
 			continue
 		}
-		declared := make(map[hir.TraitKey]bool)
-		var addTrait func(*hir.Trait, map[hir.TraitKey]bool)
-		addTrait = func(trait *hir.Trait, seen map[hir.TraitKey]bool) {
-			if trait == nil {
-				return
-			}
-			trait = substituteTraitPatternProxies(a.typeCtx, trait, proxies)
-			key := trait.Key()
-			if seen[key] {
-				return
-			}
-			seen[key] = true
-			declared[key] = true
-			for _, parentKey := range trait.Supertraits {
-				if parent := a.traitByKeyForCopyProbe(parentKey); parent != nil {
-					addTrait(parent, seen)
-				}
-			}
-		}
 		refs := append([]*ast.TraitRef(nil), p.Bounds...)
 		for _, constraint := range gi.where {
 			if constraint == nil || !typeExprIsNamedParam(constraint.Type, p.Name.Text) {
@@ -932,36 +1123,56 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 				continue
 			}
 			if trait := a.resolveTraitRefQuietForCopy(owner, ref, gi.subst); trait != nil {
-				addTrait(trait, make(map[hir.TraitKey]bool))
+				addAssumption(proxyNom, trait)
 			}
 		}
-		if tmpl == nil || tmpl.owner == nil || len(targetNom.TypeArgs) == 0 {
+	}
+	for _, constraint := range gi.where {
+		if constraint == nil || constraint.Type == nil {
 			continue
 		}
-		subst := make(map[string]types.Type, len(tmpl.params))
-		for j, tp := range tmpl.params {
-			if tp != nil && j < len(targetNom.TypeArgs) {
-				subst[tp.Name.Text] = targetNom.TypeArgs[j]
-			}
+		patternSelf := owner.buildTypePatternQuiet(gi, constraint.Type)
+		if patternSelf == nil {
+			continue
 		}
-		for j, arg := range targetNom.TypeArgs {
-			if j >= len(tmpl.params) || tmpl.params[j] == nil {
+		self := substituteCopyPatternProxies(a.typeCtx, patternSelf, proxies)
+		if self == nil {
+			continue
+		}
+		for _, ref := range constraint.Bounds {
+			if ref == nil {
 				continue
 			}
-			argPV, ok := isPatternVar(arg)
-			if !ok || argPV.Name != pn.Name {
-				continue
-			}
-			for _, ref := range tmpl.params[j].Bounds {
-				if ref == nil {
-					continue
-				}
-				if trait := a.resolveTraitRefQuietForCopy(tmpl.owner, ref, subst); trait != nil {
-					addTrait(trait, make(map[hir.TraitKey]bool))
-				}
+			if trait := a.resolveTraitRefQuietForCopy(owner, ref, gi.subst); trait != nil {
+				addAssumption(self, trait)
 			}
 		}
-		a.genericImplStore.copyProbeTraits[types.Key(proxyNom)] = declared
+	}
+	if tmpl == nil || tmpl.owner == nil || len(targetNom.TypeArgs) == 0 {
+		return
+	}
+	subst := make(map[string]types.Type, len(tmpl.params))
+	for j, tp := range tmpl.params {
+		if tp != nil && j < len(targetNom.TypeArgs) {
+			subst[tp.Name.Text] = targetNom.TypeArgs[j]
+		}
+	}
+	for j, arg := range targetNom.TypeArgs {
+		if j >= len(tmpl.params) || tmpl.params[j] == nil {
+			continue
+		}
+		actual := substituteCopyPatternProxies(a.typeCtx, arg, proxies)
+		if actual == nil {
+			continue
+		}
+		for _, ref := range tmpl.params[j].Bounds {
+			if ref == nil {
+				continue
+			}
+			if trait := a.resolveTraitRefQuietForCopy(tmpl.owner, ref, subst); trait != nil {
+				addAssumption(actual, trait)
+			}
+		}
 	}
 }
 

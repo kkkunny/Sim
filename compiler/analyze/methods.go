@@ -757,7 +757,10 @@ func (a *Analyzer) traitHasSupertrait(trait, target *hir.Trait) bool {
 		}
 		seen[t.Key()] = true
 		for _, parentKey := range t.Supertraits {
-			p := a.traitByKey(parentKey)
+			if sameTrait(parentKey, target) {
+				return true
+			}
+			p := a.traitByKeyForProbe(parentKey)
 			if p == nil {
 				continue
 			}
