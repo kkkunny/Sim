@@ -32,7 +32,17 @@ type Parser struct {
 	limitFailed               bool
 	failMemo                  map[parseMemoKey]parseMemoResult
 	tokenNesting              []int
+	tokenAngleNesting         []int
 	lookaheadNextNonNewline   []int
+	scanStructDepth           int
+	scanAngleDepth            int
+	closerSuffixCache         []closerSuffixCacheEntry
+}
+
+type closerSuffixCacheEntry struct {
+	valid bool
+	stop  int
+	count int
 }
 
 type parseMemoEntry uint8
@@ -73,7 +83,7 @@ type parserState struct {
 }
 
 func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
-	p := &Parser{lexer: lexer, reporter: reporter, cursor: -1, tokenNesting: []int{0}}
+	p := &Parser{lexer: lexer, reporter: reporter, cursor: -1, tokenNesting: []int{0}, tokenAngleNesting: []int{0}}
 	p.current = p.nextToken()
 	return p
 }
@@ -81,17 +91,48 @@ func New(lexer *lex.Lexer, reporter *report.Reporter) *Parser {
 func (p *Parser) scanToken() token.Token {
 	tok := p.lexer.Scan()
 	p.tokens = append(p.tokens, tok)
-	depth := p.tokenNesting[len(p.tokenNesting)-1]
 	switch tok.Kind {
 	case token.LBrace, token.LBracket, token.LParen:
-		depth++
+		p.scanStructDepth++
 	case token.RBrace, token.RBracket, token.RParen:
-		if depth > 0 {
-			depth--
+		if p.scanStructDepth > 0 {
+			p.scanStructDepth--
+		}
+	case token.Lt:
+		if genericAngleOpen(p.tokens, len(p.tokens)-1) {
+			p.scanAngleDepth++
+		}
+	case token.Gt, token.Ge:
+		if p.scanAngleDepth > 0 {
+			p.scanAngleDepth--
+		}
+	case token.Shr, token.ShrAssign:
+		if p.scanAngleDepth >= 2 {
+			p.scanAngleDepth -= 2
+		} else {
+			p.scanAngleDepth = 0
 		}
 	}
-	p.tokenNesting = append(p.tokenNesting, depth)
+	p.tokenNesting = append(p.tokenNesting, p.scanStructDepth+p.scanAngleDepth)
+	p.tokenAngleNesting = append(p.tokenAngleNesting, p.scanAngleDepth)
 	return tok
+}
+
+func genericAngleOpen(tokens []token.Token, idx int) bool {
+	if idx <= 0 || idx >= len(tokens) || tokens[idx].Kind != token.Lt {
+		return false
+	}
+	prev := tokens[idx-1]
+	if prev.Kind == token.ColonColon || prev.Kind == token.Impl {
+		return true
+	}
+	if idx >= 2 && prev.Kind == token.Ident {
+		switch tokens[idx-2].Kind {
+		case token.Fn, token.Type, token.Trait:
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Parser) nextToken() token.Token {
@@ -187,11 +228,10 @@ func closerRuneCount(tok token.Token) int {
 
 // hasRemainingGtClosers 按需向前查看 token 流，报告从当前逻辑 token（包含
 // 可能的合成闭合符切片）开始是否还有至少 need 个 `>` 闭合符可用，用于校验
-// 嵌套泛型实参能否逐层闭合。只有在括号/方括号/花括号之外的顶层换行后紧跟
-// 声明起始 token 时才提前停止，嵌套块内的语句换行不会截断闭合符计数。
-// 无论处于何种嵌套深度，连续换行整段按 token 下标缓存跳过，避免块内/括号内
-// 逐行重扫造成二次复杂度；查看是惰性的，找到足够的闭合符或声明边界后立即停止，
-// 不会扫描文件剩余部分。
+// 嵌套泛型实参能否逐层闭合。只有在括号/方括号/花括号及泛型尖括号之外的顶层
+// 换行后紧跟声明起始 token 时才提前停止，嵌套块内的语句换行不会截断闭合符计数。
+// 查询按 token 下标缓存聚合的闭合符数量与停止边界，并惰性扫描；一旦找到足够
+// 闭合符或声明边界立即停止，避免嵌套层重复扫描长后缀造成二次复杂度。
 func (p *Parser) hasRemainingGtClosers(need int) bool {
 	if need <= 0 {
 		return true
@@ -200,31 +240,159 @@ func (p *Parser) hasRemainingGtClosers(need int) bool {
 		return false
 	}
 	count := 0
-	for idx := p.cursor; ; {
-		tok := p.lookaheadToken(idx)
+	idx := p.cursor
+	if p.isSyntheticCurrent() {
+		count += closerRuneCount(p.current)
+		if count >= need {
+			return true
+		}
+		idx++
+	}
+	remaining := need - count
+	type freshNode struct {
+		idx     int
+		closers int
+	}
+	var fresh []freshNode
+	finalizeFresh := func(frontier int) {
+		sum := 0
+		for i := len(fresh) - 1; i >= 0; i-- {
+			n := fresh[i]
+			sum += n.closers
+			if n.idx < frontier {
+				p.storeCloserSuffix(n.idx, frontier, sum)
+			}
+		}
+		fresh = fresh[:0]
+	}
+	for {
+		if e, ok := p.lookupCloserSuffix(idx); ok {
+			if e.count >= remaining {
+				finalizeFresh(idx)
+				return true
+			}
+			remaining -= e.count
+			finalizeFresh(idx)
+			idx = e.stop
+			continue
+		}
+		tok := p.rawTokenAt(idx)
 		switch tok.Kind {
 		case token.Eof, token.Illegal:
+			finalizeFresh(idx)
 			return false
 		case token.Newline:
 			j := p.nextNonNewlineIndex(idx)
-			if p.tokenNesting[idx] == 0 {
-				next := p.lookaheadToken(j)
-				if next.Kind == token.Eof || next.Kind == token.Illegal {
-					return false
-				}
-				if startsDeclaration(next.Kind) {
+			if p.structNestingAt(idx) == 0 {
+				next := p.rawTokenAt(j)
+				if next.Kind == token.Eof || next.Kind == token.Illegal ||
+					(startsDeclaration(next.Kind) && !p.newlineContinuesGenericArg(idx)) {
+					finalizeFresh(idx)
 					return false
 				}
 			}
+			fresh = append(fresh, freshNode{idx: idx, closers: 0})
 			idx = j
 		default:
-			count += closerRuneCount(tok)
-			if count >= need {
+			c := closerRuneCount(tok)
+			if c >= remaining {
+				fresh = append(fresh, freshNode{idx: idx, closers: c})
+				finalizeFresh(idx + 1)
 				return true
 			}
+			remaining -= c
+			fresh = append(fresh, freshNode{idx: idx, closers: c})
 			idx++
 		}
 	}
+}
+
+func (p *Parser) isSyntheticCurrent() bool {
+	if p.cursor < 0 || p.cursor >= len(p.tokens) {
+		return false
+	}
+	real := p.tokens[p.cursor]
+	return p.current.Kind != real.Kind || p.current.Text != real.Text ||
+		p.current.Pos.Source != real.Pos.Source ||
+		p.current.Pos.Begin != real.Pos.Begin ||
+		p.current.Pos.End != real.Pos.End
+}
+
+func (p *Parser) currentNestingDepth() int {
+	if p.cursor < 0 || p.cursor >= len(p.tokenNesting) {
+		return 0
+	}
+	depth := p.tokenNesting[p.cursor]
+	if p.isSyntheticCurrent() && p.cursor < len(p.tokens) {
+		remaining := closerRuneCount(p.current)
+		original := closerRuneCount(p.tokens[p.cursor])
+		if original > remaining {
+			depth -= original - remaining
+			if depth < 0 {
+				depth = 0
+			}
+		}
+	}
+	return depth
+}
+
+func (p *Parser) structNestingAt(idx int) int {
+	total := p.tokenNestingAt(idx)
+	if idx >= 0 && idx < len(p.tokenAngleNesting) {
+		return total - p.tokenAngleNesting[idx]
+	}
+	return total
+}
+
+func (p *Parser) tokenNestingAt(idx int) int {
+	if idx < 0 || idx >= len(p.tokenNesting) {
+		return 0
+	}
+	return p.tokenNesting[idx]
+}
+
+func (p *Parser) newlineContinuesGenericArg(idx int) bool {
+	if idx < 0 || idx >= len(p.tokenAngleNesting) || p.tokenAngleNesting[idx] <= 0 {
+		return false
+	}
+	prevIdx := idx - 1
+	for prevIdx >= 0 && prevIdx < len(p.tokens) && p.tokens[prevIdx].Kind == token.Newline {
+		prevIdx--
+	}
+	if prevIdx < 0 || prevIdx >= len(p.tokens) {
+		return false
+	}
+	switch p.tokens[prevIdx].Kind {
+	case token.Comma, token.Lt:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *Parser) rawTokenAt(idx int) token.Token {
+	for len(p.tokens) <= idx {
+		p.scanToken()
+	}
+	return p.tokens[idx]
+}
+
+func (p *Parser) lookupCloserSuffix(idx int) (closerSuffixCacheEntry, bool) {
+	if idx < 0 || idx >= len(p.closerSuffixCache) {
+		return closerSuffixCacheEntry{}, false
+	}
+	e := p.closerSuffixCache[idx]
+	return e, e.valid
+}
+
+func (p *Parser) storeCloserSuffix(idx, stop, count int) {
+	if idx < 0 || stop <= idx {
+		return
+	}
+	if idx >= len(p.closerSuffixCache) {
+		p.closerSuffixCache = append(p.closerSuffixCache, make([]closerSuffixCacheEntry, idx+1-len(p.closerSuffixCache))...)
+	}
+	p.closerSuffixCache[idx] = closerSuffixCacheEntry{valid: true, stop: stop, count: count}
 }
 
 // lookaheadToken 返回绝对 token 下标 idx 处的 token，不移动解析游标。
@@ -238,13 +406,16 @@ func (p *Parser) lookaheadToken(idx int) token.Token {
 // nextNonNewlineIndex 返回从新行 token 下标 idx 起第一个非换行 token 的绝对下标。
 // 同一连续换行段内的所有换行位置都会缓存结果，供嵌套泛型闭合时 O(1) 跳过。
 func (p *Parser) nextNonNewlineIndex(idx int) int {
+	if idx < 0 {
+		return idx + 1
+	}
 	if idx < len(p.lookaheadNextNonNewline) {
 		if next := p.lookaheadNextNonNewline[idx]; next != 0 {
 			return next - 1
 		}
 	}
 	j := idx + 1
-	for p.lookaheadToken(j).Kind == token.Newline {
+	for p.rawTokenAt(j).Kind == token.Newline {
 		j++
 	}
 	if need := j - len(p.lookaheadNextNonNewline); need > 0 {
@@ -256,16 +427,38 @@ func (p *Parser) nextNonNewlineIndex(idx int) int {
 	return j
 }
 
-func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
+func (p *Parser) bumpTypeArgAttempt(pos reader.Position) bool {
 	if p.typeArgBudget == nil {
 		return true
 	}
 	p.typeArgBudget.attempts++
+	p.typeArgBudget.work++
 	if p.typeArgBudget.attempts > maxTypeArgAttempts {
 		p.typeArgLimitError(pos, "type argument disambiguation exceeds parser attempt limit")
 		return false
 	}
+	if p.typeArgBudget.work > maxTypeArgWork {
+		p.typeArgLimitError(pos, "type argument disambiguation exceeds parser attempt limit")
+		return false
+	}
 	return true
+}
+
+func (p *Parser) consumeTypeArgAttempt(pos reader.Position) bool {
+	return p.bumpTypeArgAttempt(pos)
+}
+
+func (p *Parser) typeArgAttemptCount() int {
+	if p.typeArgBudget == nil {
+		return 0
+	}
+	return p.typeArgBudget.attempts
+}
+
+func (p *Parser) addTypeArgAttempts(delta int) {
+	if p.typeArgBudget != nil {
+		p.typeArgBudget.attempts += delta
+	}
 }
 
 func (p *Parser) limitError(code report.Code, pos reader.Position, message string) {
@@ -550,8 +743,8 @@ func (p *Parser) synchronizeDeclaration() {
 			if p.current.Kind == token.Eof {
 				return
 			}
-			if p.tokenNesting[p.cursor] == 0 && startsDeclaration(p.current.Kind) &&
-				(p.cursor == 0 || isSeparator(p.tokens[p.cursor-1].Kind)) {
+			if p.currentNestingDepth() == 0 && startsDeclaration(p.current.Kind) &&
+				p.separatorBeforeCurrent() {
 				return
 			}
 			p.current = p.nextToken()
@@ -620,6 +813,13 @@ func (p *Parser) recoverStatement() {
 			p.current = p.nextToken()
 		}
 	}
+}
+
+func (p *Parser) separatorBeforeCurrent() bool {
+	if p.cursor <= 0 || p.cursor-1 >= len(p.tokens) {
+		return p.cursor <= 0
+	}
+	return isSeparator(p.tokens[p.cursor-1].Kind)
 }
 
 func startsDeclaration(kind token.Kind) bool {

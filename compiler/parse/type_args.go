@@ -10,6 +10,7 @@ import (
 const (
 	maxTypeArgDepth    = 1024
 	maxTypeArgAttempts = 20000
+	maxTypeArgWork     = maxTypeArgAttempts * 8
 )
 
 type parsedTypeArg struct {
@@ -20,6 +21,7 @@ type parsedTypeArg struct {
 
 type typeArgBudget struct {
 	attempts int
+	work     int
 }
 
 type typeArgMemoKey struct {
@@ -33,11 +35,12 @@ type typeArgMemoKey struct {
 }
 
 type typeArgMemoResult struct {
-	args    []ast.TypeExpr
-	cursor  int
-	current token.Token
-	failed  bool
-	diags   []report.Diagnostic
+	args        []ast.TypeExpr
+	cursor      int
+	current     token.Token
+	failed      bool
+	limitFailed bool
+	diags       []report.Diagnostic
 }
 
 // parseTypeArgs 解析 turbofish 或 trait 约束中的 `<TypeArg, ...>` 实参列表。
@@ -65,6 +68,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 			p.cursor = res.cursor
 			p.current = res.current
 			p.failed = res.failed
+			p.limitFailed = res.limitFailed
 			for i := range res.diags {
 				d := res.diags[i]
 				p.reporter.Report(&d)
@@ -80,9 +84,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 		p.typeArgBudget = &typeArgBudget{}
 	}
 	limitBefore := p.typeArgLimitCount
-	p.typeArgBudget.attempts++
-	if p.typeArgBudget.attempts > maxTypeArgAttempts {
-		p.typeArgLimitError(p.current.Pos, "type argument disambiguation exceeds parser attempt limit")
+	if !p.bumpTypeArgAttempt(p.current.Pos) {
 		return nil
 	}
 	p.typeArgDepth++
@@ -112,6 +114,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 	p.typeArgSuppressed = token.Token{}
 	p.hasTypeArgSuppressed = false
 	p.failed = false
+	p.limitFailed = false
 
 	args, ok := p.parseTypeArgsListBody()
 	if ok && !p.failed && !p.typeArgContinuationPlausible() {
@@ -129,6 +132,7 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 	endCursor := p.cursor
 	endCurrent := p.current
 	endFailed := p.failed || !ok
+	endLimitFailed := p.limitFailed
 
 	p.reporter = outerReporter
 	p.typeArgExpr = outerExpr
@@ -140,17 +144,19 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 	p.cursor = endCursor
 	p.current = endCurrent
 	p.failed = endFailed
+	p.limitFailed = endLimitFailed
 
 	res := typeArgMemoResult{
-		cursor:  endCursor,
-		current: endCurrent,
-		failed:  endFailed,
-		diags:   diags,
+		cursor:      endCursor,
+		current:     endCurrent,
+		failed:      endFailed,
+		limitFailed: p.limitFailed,
+		diags:       diags,
 	}
 	if ok {
 		res.args = args
 	}
-	if p.typeArgLimitCount == limitBefore {
+	if p.typeArgLimitCount == limitBefore && !endLimitFailed {
 		if p.typeArgMemo == nil {
 			p.typeArgMemo = make(map[typeArgMemoKey]typeArgMemoResult)
 		}
@@ -168,19 +174,23 @@ func (p *Parser) parseTypeArgsContext(bound bool) []ast.TypeExpr {
 }
 
 type typeArgCandidate struct {
-	arg     ast.TypeExpr
-	ok      bool
-	end     parserState
-	diags   []report.Diagnostic
-	supp    token.Token
-	hasSupp bool
+	arg         ast.TypeExpr
+	ok          bool
+	end         parserState
+	diags       []report.Diagnostic
+	supp        token.Token
+	hasSupp     bool
+	budgetDelta int
+	limitDelta  int
 }
 
 type typeArgSearchResult struct {
-	args      []ast.TypeExpr
-	ok        bool
-	diags     []report.Diagnostic
-	failState parserState
+	args          []ast.TypeExpr
+	ok            bool
+	diags         []report.Diagnostic
+	failState     parserState
+	attemptsDelta int
+	limitDelta    int
 }
 
 type typeArgListSearch struct {
@@ -230,6 +240,8 @@ func (p *Parser) parseTypeArgsListBody() ([]ast.TypeExpr, bool) {
 
 func (p *Parser) parseTypeArgCandidate(argStart parserState, stop bool) typeArgCandidate {
 	p.restoreState(argStart)
+	baseAttempts := p.typeArgAttemptCount()
+	baseLimit := p.typeArgLimitCount
 	reporter := report.NewReporter()
 	p.reporter = reporter
 	p.typeArgStop = stop
@@ -239,10 +251,7 @@ func (p *Parser) parseTypeArgCandidate(argStart parserState, stop bool) typeArgC
 	p.failed = false
 	var arg ast.TypeExpr
 	if p.typeArgBudget != nil {
-		p.typeArgBudget.attempts++
-		if p.typeArgBudget.attempts > maxTypeArgAttempts {
-			p.typeArgLimitError(p.current.Pos, "type argument disambiguation exceeds parser attempt limit")
-		}
+		p.bumpTypeArgAttempt(p.current.Pos)
 	}
 	if !p.failed {
 		arg = p.parseTypeArg()
@@ -252,13 +261,21 @@ func (p *Parser) parseTypeArgCandidate(argStart parserState, stop bool) typeArgC
 		p.skipNewlines()
 	}
 	end := p.saveState()
+	attemptsDelta := p.typeArgAttemptCount() - baseAttempts
+	limitDelta := p.typeArgLimitCount - baseLimit
+	if p.typeArgBudget != nil {
+		p.typeArgBudget.attempts = baseAttempts
+	}
+	p.typeArgLimitCount = baseLimit
 	cand := typeArgCandidate{
-		arg:     arg,
-		ok:      ok,
-		end:     end,
-		diags:   append([]report.Diagnostic(nil), reporter.Diagnostics()...),
-		supp:    p.typeArgSuppressed,
-		hasSupp: p.hasTypeArgSuppressed,
+		arg:         arg,
+		ok:          ok,
+		end:         end,
+		diags:       append([]report.Diagnostic(nil), reporter.Diagnostics()...),
+		supp:        p.typeArgSuppressed,
+		hasSupp:     p.hasTypeArgSuppressed,
+		budgetDelta: attemptsDelta,
+		limitDelta:  limitDelta,
 	}
 	return cand
 }
@@ -277,6 +294,8 @@ func chooseTypeArgFailure(current, next typeArgSearchResult) typeArgSearchResult
 	if !current.ok && len(next.diags) == 0 && next.failState.cursor > current.failState.cursor {
 		cur := current
 		cur.failState = next.failState
+		cur.attemptsDelta = next.attemptsDelta
+		cur.limitDelta = next.limitDelta
 		return cur
 	}
 	if !current.ok && len(current.diags) == 0 && len(next.diags) == 0 &&
@@ -287,14 +306,36 @@ func chooseTypeArgFailure(current, next typeArgSearchResult) typeArgSearchResult
 }
 
 type typeArgSearchFrame struct {
-	pathDiags   []report.Diagnostic
-	key         typeArgMemoKey
-	limitBefore int
-	candidates  [2]typeArgCandidate
-	next        int
-	bestFail    typeArgSearchResult
-	haveFail    bool
-	pendingCand typeArgCandidate
+	pathDiags       []report.Diagnostic
+	key             typeArgMemoKey
+	limitBefore     int
+	entryAttempts   int
+	entryLimitCount int
+	candidates      [2]typeArgCandidate
+	next            int
+	bestFail        typeArgSearchResult
+	haveFail        bool
+	pendingCand     typeArgCandidate
+	trialAttempts   int
+	trialLimitCount int
+	trialActive     bool
+}
+
+func (f *typeArgSearchFrame) beginTrial(p *Parser) {
+	f.trialAttempts = p.typeArgAttemptCount()
+	f.trialLimitCount = p.typeArgLimitCount
+	f.trialActive = true
+}
+
+func (f *typeArgSearchFrame) rollbackTrial(p *Parser) {
+	if !f.trialActive {
+		return
+	}
+	if p.typeArgBudget != nil {
+		p.typeArgBudget.attempts = f.trialAttempts
+	}
+	p.typeArgLimitCount = f.trialLimitCount
+	f.trialActive = false
 }
 
 func (s *typeArgListSearch) memoKey() typeArgMemoKey {
@@ -323,21 +364,27 @@ func (s *typeArgListSearch) initialFrame(pathDiags []report.Diagnostic) (*typeAr
 	p := s.p
 	key := s.memoKey()
 	if res, ok := s.failed[key]; ok {
+		res.attemptsDelta = 0
+		res.limitDelta = 0
 		return nil, &res
 	}
-	limitBefore := p.typeArgLimitCount
+	entryLimit := p.typeArgLimitCount
+	entryAttempts := p.typeArgAttemptCount()
 	argStart := p.saveState()
 	greedy := p.parseTypeArgCandidate(argStart, false)
 	conservative := p.parseTypeArgCandidate(argStart, true)
+	p.restoreState(argStart)
 	candidates := [2]typeArgCandidate{greedy, conservative}
 	if s.prefer {
 		candidates = [2]typeArgCandidate{conservative, greedy}
 	}
 	return &typeArgSearchFrame{
-		pathDiags:   pathDiags,
-		key:         key,
-		limitBefore: limitBefore,
-		candidates:  candidates,
+		pathDiags:       pathDiags,
+		key:             key,
+		limitBefore:     entryLimit,
+		entryAttempts:   entryAttempts,
+		entryLimitCount: entryLimit,
+		candidates:      candidates,
 	}, nil
 }
 
@@ -362,6 +409,11 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 			if res.ok {
 				return res
 			}
+			if f.trialActive {
+				res.attemptsDelta += f.pendingCand.budgetDelta
+				res.limitDelta += f.pendingCand.limitDelta
+				f.rollbackTrial(p)
+			}
 			if len(res.diags) == 0 && len(f.pendingCand.diags) > 0 {
 				res.diags = f.pendingCand.diags
 			}
@@ -369,15 +421,18 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 			continue
 		}
 		if f.next >= len(f.candidates) {
+			f.rollbackTrial(p)
 			if !f.haveFail {
 				f.bestFail = typeArgSearchResult{ok: false, failState: p.saveState()}
 			}
-			if p.typeArgLimitCount == f.limitBefore {
+			if f.bestFail.limitDelta == 0 && !f.bestFail.failState.limitFailed {
 				s.failed[f.key] = f.bestFail
 			}
 			res := f.bestFail
 			stack = stack[:len(stack)-1]
 			if len(stack) == 0 {
+				p.addTypeArgAttempts(res.attemptsDelta)
+				p.typeArgLimitCount += res.limitDelta
 				return res
 			}
 			path = path[:len(stack)-1]
@@ -388,9 +443,11 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 		f.next++
 		if !cand.ok {
 			res := typeArgSearchResult{
-				ok:        false,
-				diags:     cand.diags,
-				failState: cand.end,
+				ok:            false,
+				diags:         cand.diags,
+				failState:     cand.end,
+				attemptsDelta: cand.budgetDelta,
+				limitDelta:    cand.limitDelta,
 			}
 			if cand.hasSupp && len(res.diags) == 0 {
 				res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
@@ -412,21 +469,27 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 				"associated type equality constraints are not supported",
 			).WithHelp("use a generic method with an associated type projection instead of `Trait::<Item = T>`")
 			s.recordFrameFailure(f, typeArgSearchResult{
-				ok:        false,
-				diags:     []report.Diagnostic{diag},
-				failState: p.saveState(),
+				ok:            false,
+				diags:         []report.Diagnostic{diag},
+				failState:     p.saveState(),
+				attemptsDelta: cand.budgetDelta,
+				limitDelta:    cand.limitDelta,
 			})
 		case token.Comma:
 			p.advance()
 			p.skipNewlines()
 			if isTypeArgCloserToken(p.current.Kind) {
 				if res, ok := s.finish(path, cand.arg, cand, diags); ok {
+					p.addTypeArgAttempts(cand.budgetDelta)
+					p.typeArgLimitCount += cand.limitDelta
 					return res
 				}
 				res := typeArgSearchResult{
-					ok:        false,
-					diags:     cand.diags,
-					failState: p.saveState(),
+					ok:            false,
+					diags:         cand.diags,
+					failState:     p.saveState(),
+					attemptsDelta: cand.budgetDelta,
+					limitDelta:    cand.limitDelta,
 				}
 				if cand.hasSupp && len(res.diags) == 0 {
 					res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
@@ -435,12 +498,17 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 				continue
 			}
 			f.pendingCand = cand
+			f.beginTrial(p)
+			p.addTypeArgAttempts(cand.budgetDelta)
+			p.typeArgLimitCount += cand.limitDelta
 			child, childCached := s.initialFrame(diags)
 			if childCached != nil {
 				res := *childCached
-				if res.ok {
-					return res
-				}
+				res.attemptsDelta = 0
+				res.limitDelta = 0
+				f.rollbackTrial(p)
+				res.attemptsDelta += cand.budgetDelta
+				res.limitDelta += cand.limitDelta
 				if len(res.diags) == 0 && len(cand.diags) > 0 {
 					res.diags = cand.diags
 				}
@@ -451,12 +519,16 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 			stack = append(stack, child)
 		case token.Gt, token.Shr, token.Ge, token.ShrAssign:
 			if res, ok := s.finish(path, cand.arg, cand, diags); ok {
+				p.addTypeArgAttempts(cand.budgetDelta)
+				p.typeArgLimitCount += cand.limitDelta
 				return res
 			}
 			res := typeArgSearchResult{
-				ok:        false,
-				diags:     cand.diags,
-				failState: p.saveState(),
+				ok:            false,
+				diags:         cand.diags,
+				failState:     p.saveState(),
+				attemptsDelta: cand.budgetDelta,
+				limitDelta:    cand.limitDelta,
 			}
 			if cand.hasSupp && len(res.diags) == 0 {
 				res.diags = []report.Diagnostic{p.chainedComparisonDiagnostic(cand.supp)}
@@ -464,9 +536,11 @@ func (s *typeArgListSearch) search(pathDiags []report.Diagnostic) typeArgSearchR
 			s.recordFrameFailure(f, res)
 		default:
 			s.recordFrameFailure(f, typeArgSearchResult{
-				ok:        false,
-				diags:     cand.diags,
-				failState: cand.end,
+				ok:            false,
+				diags:         cand.diags,
+				failState:     cand.end,
+				attemptsDelta: cand.budgetDelta,
+				limitDelta:    cand.limitDelta,
 			})
 		}
 	}
@@ -712,7 +786,8 @@ func (p *Parser) parseTypeArgExprFrom(primary ast.Expr, inParen bool) ast.Expr {
 
 // typeArgCloserFollowedByOperand 报告当前位置的 `>`/`>>` 后（跳过可续行的换行）
 // 是否跟着可作为比较/移位右操作数的 token。跨行后紧跟声明关键字时按下一声明处理，
-// 避免把类型别名结尾的 `>` 当成与后续 `type`/`fn` 声明比较。
+// 但 `const 1` / `fn() {}` / `type` 这类可作为比较右操作数的表达式仍视为操作数，
+// 避免把类型别名结尾的 `>` 误当成与后续声明比较。
 func (p *Parser) typeArgCloserFollowedByOperand() bool {
 	idx := p.cursor + 1
 	tok := p.lookaheadToken(idx)
@@ -723,12 +798,38 @@ func (p *Parser) typeArgCloserFollowedByOperand() bool {
 		tok = p.lookaheadToken(idx)
 	}
 	if skippedNewline && startsDeclaration(tok.Kind) {
-		return false
+		if p.current.Kind != token.Gt || !startsExprComparisonOperand(tok.Kind) ||
+			p.newlineKeywordStartsDeclaration(idx, tok) {
+			return false
+		}
 	}
 	if p.typeArgBoundContext && (tok.Kind == token.BitAnd || tok.Kind == token.AndAnd) {
 		return false
 	}
 	return startsExprComparisonOperand(tok.Kind)
+}
+
+// newlineKeywordStartsDeclaration 区分跨行后作为比较右操作数的 const/fn/type
+// 表达式与真正的顶层声明关键字：`const 1` / `fn() {}` / `type` 是表达式操作数，
+// `const Name:` / `fn name` / `type Name` 则是新声明。
+func (p *Parser) newlineKeywordStartsDeclaration(idx int, tok token.Token) bool {
+	if !startsDeclaration(tok.Kind) {
+		return false
+	}
+	switch tok.Kind {
+	case token.Const:
+		next := p.rawTokenAt(idx + 1)
+		if next.Kind != token.Ident {
+			return false
+		}
+		return p.rawTokenAt(idx+2).Kind == token.Colon
+	case token.Fn:
+		return p.rawTokenAt(idx+1).Kind != token.LParen
+	case token.Type:
+		return p.rawTokenAt(idx+1).Kind == token.Ident
+	default:
+		return true
+	}
 }
 
 func (p *Parser) resolveParsedTypeArg(node parsedTypeArg, inParen bool) parsedTypeArg {

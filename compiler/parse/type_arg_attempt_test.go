@@ -8,7 +8,7 @@ import (
 )
 
 func TestParseTypeArgAttemptLimitDiagnostic(t *testing.T) {
-	const argCount = 12000
+	const argCount = 20000
 	var b strings.Builder
 	b.WriteString("type T = A::<")
 	for i := 0; i < argCount; i++ {

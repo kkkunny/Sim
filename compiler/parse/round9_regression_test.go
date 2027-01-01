@@ -59,8 +59,8 @@ func TestParseNestedGenericNewlineLookaheadInNestedContextsBoundedTime(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
 			file, diags := parseSource(tc.source)
-			if elapsed := time.Since(start); elapsed >= 2*time.Second {
-				t.Fatalf("parsing nested generics with newline runs took %s, want <2s", elapsed)
+			if elapsed := time.Since(start); elapsed >= parsePerfDeadline() {
+				t.Fatalf("parsing nested generics with newline runs took %s, want <%s", elapsed, parsePerfDeadline())
 			}
 			if len(diags) != 0 {
 				t.Fatalf("unexpected diagnostics: %+v", diags)
