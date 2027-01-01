@@ -3,6 +3,7 @@ package analyze
 import (
 	"fmt"
 
+	"github.com/kkkunny/Sim/compiler/abi"
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/reader"
@@ -112,13 +113,9 @@ func (a *Analyzer) resolveGlobal(sym *globalSymbol) bool {
 		}
 	}
 	mark := a.reporter.Mark()
-	prevMode := a.constMode
-	prevScope := a.scope
-	a.constMode = true
-	a.scope = nil
+	restoreScope := a.swapConstScope()
 	expr, actual := a.analyzeExprWith(decl.Value, expected)
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if expr == nil || actual == nil {
 		sym.failed = true
 		return false
@@ -184,5 +181,5 @@ func (a *Analyzer) checkGlobalType(global *hir.Global, typ types.Type, pos reade
 }
 
 func isABICompatibleGlobalType(ctx *types.Context, t types.Type) bool {
-	return isABIValueType(ctx, t)
+	return abi.IsValueType(ctx, t)
 }

@@ -4,7 +4,6 @@ import (
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/prelude"
-	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
@@ -56,14 +55,8 @@ func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subs
 		return nil
 	}
 	owner := gi.owner
-	savedSubst := owner.typeSubst
-	savedReporter := owner.reporter
-	owner.typeSubst = subst
-	owner.reporter = report.NewReporter()
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.reporter = savedReporter
-	}()
+	restore := owner.swapTypeSubstAndReporter(subst)
+	defer restore()
 	tmpl, matched := owner.resolveGenericTraitTemplate(ref, false)
 	if !matched {
 		return owner.resolveTraitRef(ref)
@@ -111,13 +104,9 @@ func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subs
 			if _, matched := tmpl.owner.resolveGenericTraitTemplate(parentRef, false); matched {
 				continue
 			}
-			savedSubst := tmpl.owner.typeSubst
-			savedReporter := tmpl.owner.reporter
-			tmpl.owner.typeSubst = nil
-			tmpl.owner.reporter = report.NewReporter()
+			restore := tmpl.owner.swapTypeSubstAndReporter(nil)
 			parent := tmpl.owner.resolveTraitRef(parentRef)
-			tmpl.owner.typeSubst = savedSubst
-			tmpl.owner.reporter = savedReporter
+			restore()
 			if parent != nil {
 				trait.Supertraits = append(trait.Supertraits, parent.Key())
 			}
@@ -138,14 +127,8 @@ func (a *Analyzer) resolveTraitRefLightweight(owner *Analyzer, ref *ast.TraitRef
 	if owner == nil || ref == nil {
 		return nil
 	}
-	savedSubst := owner.typeSubst
-	savedReporter := owner.reporter
-	owner.typeSubst = subst
-	owner.reporter = report.NewReporter()
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.reporter = savedReporter
-	}()
+	restore := owner.swapTypeSubstAndReporter(subst)
+	defer restore()
 	tmpl, matched := owner.resolveGenericTraitTemplate(ref, false)
 	if !matched {
 		return owner.resolveTraitRef(ref)

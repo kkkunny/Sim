@@ -353,11 +353,10 @@ func (a *Analyzer) coerceImplicitEnumSum(expr ast.Expr, value hir.Expr, actual, 
 }
 
 func (a *Analyzer) analyzeConstExpr(expr *ast.ConstExpr, expected expectation) (hir.Expr, types.Type) {
-	prevMode := a.constMode
 	mark := a.reporter.Mark()
-	a.constMode = true
+	restoreMode := a.swapConstMode()
 	value, typ := a.analyzeExprWith(expr.Value, expected)
-	a.constMode = prevMode
+	restoreMode()
 	if value == nil || typ == nil || mark.Changed() {
 		return nil, nil
 	}

@@ -637,65 +637,6 @@ func (c *Context) IsOpaque(t Type) bool {
 	return ok && c.NominalInfo(n).Opaque
 }
 
-// IsCopy 报告类型在上下文语义下是否具有 Copy 语义。
-func (c *Context) IsCopy(t Type) bool {
-	return c.isCopy(t, make(map[Type]bool))
-}
-
-func (c *Context) isCopy(t Type, visiting map[Type]bool) bool {
-	switch t := t.(type) {
-	case Bool, Int, Float, Unit, MetaType:
-		return true
-	case Str, Never, Self:
-		return false
-	case *Ref:
-		return t != nil && !t.Mutable
-	case *Tuple:
-		if t == nil || visiting[t] {
-			return false
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		for _, elem := range t.Elems {
-			if !c.isCopy(elem, visiting) {
-				return false
-			}
-		}
-		return true
-	case *Array:
-		if t == nil || visiting[t] {
-			return false
-		}
-		visiting[t] = true
-		defer delete(visiting, t)
-		return c.isCopy(t.Elem, visiting)
-	case *Nominal:
-		if t == nil {
-			return false
-		}
-		info := c.NominalInfo(t)
-		if info.Opaque || info.Copy {
-			return true
-		}
-		if info.CopyIfArgs {
-			if len(t.TypeArgs) == 0 || visiting[t] {
-				return false
-			}
-			visiting[t] = true
-			defer delete(visiting, t)
-			for _, arg := range t.TypeArgs {
-				if !c.isCopy(arg, visiting) {
-					return false
-				}
-			}
-			return true
-		}
-		return false
-	default:
-		return false
-	}
-}
-
 func (c *Context) Tuple(elems []Type) *Tuple {
 	c.ensure()
 	c.syncPlaceholders()

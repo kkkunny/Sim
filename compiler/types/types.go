@@ -320,8 +320,26 @@ func (*Function) typeNode() {}
 
 func (f *Function) String() string { return formatType(f, make(map[Type]bool)) }
 
+// FormatOptions 控制类型文本渲染的钩子；零值保持默认格式。
+type FormatOptions struct {
+	// NominalName 可替换某个名义类型的默认渲染；handled 为 true 时 text 作为
+	// 整个名义类型的文本（不再展开类型实参）。
+	NominalName func(*Nominal) (text string, handled bool)
+	// ArrayLengthParam 映射 ArrayPattern 的长度参数名。
+	ArrayLengthParam func(string) string
+}
+
+// FormatType 按 opts 渲染类型文本，使用当前遍历路径避免递归类型无限展开。
+func FormatType(t Type, opts FormatOptions) string {
+	return formatTypeOptions(t, make(map[Type]bool), opts)
+}
+
 // formatType 渲染类型文本；visiting 记录递归路径，避免递归函数类型导致无限展开。
 func formatType(t Type, visiting map[Type]bool) string {
+	return formatTypeOptions(t, visiting, FormatOptions{})
+}
+
+func formatTypeOptions(t Type, visiting map[Type]bool, opts FormatOptions) string {
 	if t == nil {
 		return "<nil>"
 	}
@@ -344,13 +362,18 @@ func formatType(t Type, visiting map[Type]bool) string {
 	case Never:
 		return "never"
 	case *Nominal:
+		if opts.NominalName != nil {
+			if text, handled := opts.NominalName(t); handled {
+				return text
+			}
+		}
 		if len(t.TypeArgs) > 0 {
 			result := t.Name + "<"
 			for i, arg := range t.TypeArgs {
 				if i > 0 {
 					result += ", "
 				}
-				result += formatType(arg, visiting)
+				result += formatTypeOptions(arg, visiting, opts)
 			}
 			return result + ">"
 		}
@@ -364,13 +387,17 @@ func formatType(t Type, visiting map[Type]bool) string {
 			if i > 0 {
 				result += ", "
 			}
-			result += formatType(elem, visiting)
+			result += formatTypeOptions(elem, visiting, opts)
 		}
 		return result + ")"
 	case *Array:
-		return fmt.Sprintf("[%d]%s", t.Length, formatType(t.Elem, visiting))
+		return fmt.Sprintf("[%d]%s", t.Length, formatTypeOptions(t.Elem, visiting, opts))
 	case *ArrayPattern:
-		return fmt.Sprintf("[%s]%s", t.LengthParam, formatType(t.Elem, visiting))
+		length := t.LengthParam
+		if opts.ArrayLengthParam != nil {
+			length = opts.ArrayLengthParam(length)
+		}
+		return fmt.Sprintf("[%s]%s", length, formatTypeOptions(t.Elem, visiting, opts))
 	case *Struct:
 		if len(t.Fields) == 0 {
 			return "struct {}"
@@ -380,7 +407,7 @@ func formatType(t Type, visiting map[Type]bool) string {
 			if i > 0 {
 				result += ","
 			}
-			result += " " + field.Name + ": " + formatType(field.Type, visiting)
+			result += " " + field.Name + ": " + formatTypeOptions(field.Type, visiting, opts)
 		}
 		return result + " }"
 	case *Enum:
@@ -394,7 +421,7 @@ func formatType(t Type, visiting map[Type]bool) string {
 			}
 			result += " " + variant.Name
 			if variant.Type != nil {
-				result += ": " + formatType(variant.Type, visiting)
+				result += ": " + formatTypeOptions(variant.Type, visiting, opts)
 			}
 		}
 		return result + " }"
@@ -406,27 +433,27 @@ func formatType(t Type, visiting map[Type]bool) string {
 		return "Self::" + t.Name
 	case *Ref:
 		if t.Mutable {
-			return "&mut " + formatType(t.Elem, visiting)
+			return "&mut " + formatTypeOptions(t.Elem, visiting, opts)
 		}
-		return "&" + formatType(t.Elem, visiting)
+		return "&" + formatTypeOptions(t.Elem, visiting, opts)
 	case *Ptr:
 		if t.Elem == nil {
 			return "ptr"
 		}
-		return "*" + formatType(t.Elem, visiting)
+		return "*" + formatTypeOptions(t.Elem, visiting, opts)
 	case *Function:
 		result := "("
 		for i, param := range t.Params {
 			if i > 0 {
 				result += ", "
 			}
-			result += formatType(param, visiting)
+			result += formatTypeOptions(param, visiting, opts)
 		}
 		result += ") -> "
 		if t.Result == nil {
 			return result + "unit"
 		}
-		return result + formatType(t.Result, visiting)
+		return result + formatTypeOptions(t.Result, visiting, opts)
 	case *ConstArg:
 		return t.String()
 	default:
@@ -520,63 +547,4 @@ func Equal(a, b Type) bool {
 func IsNever(t Type) bool {
 	_, ok := t.(Never)
 	return ok
-}
-
-// HasZero 报告类型是否具有零值。暂无零值类型将在后续特性中加入。
-func HasZero(t Type) bool {
-	return hasZero(t, make(map[Type]bool))
-}
-
-func hasZero(t Type, visiting map[Type]bool) bool {
-	if t == nil {
-		return false
-	}
-	if visiting[t] {
-		// 递归环只能经由函数类型等间接构造形成；环上假定可构造零值。
-		return true
-	}
-	visiting[t] = true
-	switch t := t.(type) {
-	case *Nominal:
-		if t.Underlying == nil {
-			return false
-		}
-		return hasZero(t.Underlying, visiting)
-	case Bool, Int, Float, Str:
-		return true
-	case *Array:
-		if t.Length == 0 {
-			return true
-		}
-		return hasZero(t.Elem, visiting)
-	case *Tuple:
-		for _, elem := range t.Elems {
-			if !hasZero(elem, visiting) {
-				return false
-			}
-		}
-		return true
-	case *Struct:
-		for _, field := range t.Fields {
-			if !hasZero(field.Type, visiting) {
-				return false
-			}
-		}
-		return true
-	case *Enum:
-		if len(t.Variants) == 0 {
-			return false
-		}
-		first := t.Variants[0]
-		return first.Type == nil || hasZero(first.Type, visiting)
-	case *Ref:
-		return false
-	case *Function:
-		if t.Result == nil || Equal(t.Result, UnitType) {
-			return true
-		}
-		return hasZero(t.Result, visiting)
-	default:
-		return false
-	}
 }

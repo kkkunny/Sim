@@ -13,14 +13,6 @@ func isABIFunction(fn *hir.Function) bool {
 	return fn != nil && (fn.External || fn.ExportSymbol != "")
 }
 
-func isABIValueType(ctx *types.Context, t types.Type) bool { return abi.IsValueType(ctx, t) }
-
-func isABIFieldType(ctx *types.Context, t types.Type) bool { return abi.IsFieldType(ctx, t) }
-
-func isABIParamType(ctx *types.Context, t types.Type) bool { return abi.IsParamType(ctx, t) }
-
-func isABIReturnType(ctx *types.Context, t types.Type) bool { return abi.IsReturnType(ctx, t) }
-
 // validateABIAttrSymbol 校验 C ABI 符号名的保留与唯一性：`main` 为入口包装保留，
 // `@export` 符号必须唯一且不能与程序中任何 `@import` 符号冲突。返回 false 表示
 // 属性语义无效，调用方应使该属性不生效。
@@ -99,7 +91,7 @@ func (a *Analyzer) validateReprCStructFields(sym *typeSymbol, decl *ast.TypeDecl
 			continue
 		}
 		fieldType := st.Fields[i].Type
-		if isABIFieldType(a.typeCtx, fieldType) {
+		if abi.IsFieldType(a.typeCtx, fieldType) {
 			continue
 		}
 		a.reporter.Report(report.NewError(
@@ -118,7 +110,7 @@ func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
 		if param == nil || param.Local == nil || param.Local.Type == nil {
 			continue
 		}
-		if isABIParamType(a.typeCtx, param.Local.Type) {
+		if abi.IsParamType(a.typeCtx, param.Local.Type) {
 			continue
 		}
 		pos := param.Pos
@@ -137,7 +129,7 @@ func (a *Analyzer) validateABIFunction(fn *hir.Function, decl *ast.FnDecl) {
 			"%s function parameter `%s` has ABI-incompatible type `%s`", kind, param.Local.Name, param.Local.Type,
 		).WithHelp("%s", abiTypeHelp(param.Local.Type)))
 	}
-	if decl.Result != nil && fn.Result != nil && !isABIReturnType(a.typeCtx, fn.Result) {
+	if decl.Result != nil && fn.Result != nil && !abi.IsReturnType(a.typeCtx, fn.Result) {
 		a.reporter.Report(report.NewError(
 			decl.Result.Position(), report.InvalidABIType,
 			"%s function has ABI-incompatible return type `%s`", kind, fn.Result,

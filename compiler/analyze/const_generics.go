@@ -42,9 +42,8 @@ func (a *Analyzer) constParamType(param *ast.TypeParam) types.Type {
 		return nil
 	}
 	a.constParamChecked[param] = true
-	saved := a.typeSubst
-	a.typeSubst = nil
-	defer func() { a.typeSubst = saved }()
+	restoreSubst := a.swapTypeSubst(nil)
+	defer restoreSubst()
 	typ := a.resolveTypeExprAt(param.Type, typePosForbidden)
 	if typ == nil {
 		return nil
@@ -223,15 +222,14 @@ func (a *Analyzer) resolveConstGenericArg(owner *Analyzer, param *ast.TypeParam,
 		a.reportConstArgTypeMismatch(param, argExpr)
 		return nil, false
 	}
-	prevMode := a.constMode
-	a.constMode = true
+	restoreMode := a.swapConstMode()
 	value, actual := a.analyzeExprWith(expr, expectation{
 		typ:    declared,
 		pos:    argExpr.Position(),
 		reason: fmt.Sprintf("const generic parameter `%s` has type `%s` here", param.Name.Text, declared),
 		code:   report.InvalidTypeArguments,
 	})
-	a.constMode = prevMode
+	restoreMode()
 	if value == nil || actual == nil {
 		return nil, false
 	}
@@ -412,19 +410,15 @@ func (a *Analyzer) evalConstPatternArg(arg ast.TypeExpr, declared types.Type) (*
 	if expr == nil {
 		return nil, false
 	}
-	prevMode := a.constMode
-	prevScope := a.scope
-	a.constMode = true
-	a.scope = nil
 	mark := a.reporter.Mark()
+	restoreScope := a.swapConstScope()
 	value, actual := a.analyzeExprWith(expr, expectation{
 		typ:    declared,
 		pos:    arg.Position(),
 		reason: fmt.Sprintf("const generic pattern argument has type `%s` here", declared),
 		code:   report.InvalidTypeArguments,
 	})
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if mark.Changed() || value == nil || actual == nil || !types.Equal(actual, declared) {
 		return nil, false
 	}

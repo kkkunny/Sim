@@ -17,60 +17,23 @@ func (a *Analyzer) inCompileTimeContext() bool {
 	return a.constMode || a.compileTimeDepth > 0
 }
 
+// compileTimeOnlyEdges 列出检查编译期专用类型时遍历的结构字段
+// （不深入 ArrayPattern、Ptr 与 ConstArg 内部字段）。
+const compileTimeOnlyEdges = types.EdgeNominalArg |
+	types.EdgeNominalUnderlying |
+	types.EdgeTupleElem |
+	types.EdgeArrayElem |
+	types.EdgeStructField |
+	types.EdgeEnumVariant |
+	types.EdgeRefElem |
+	types.EdgeFunctionParam |
+	types.EdgeFunctionResult
+
 // typeContainsCompileTimeOnly 递归报告类型是否包含只能在编译期存在的类型值类型。
 func typeContainsCompileTimeOnly(t types.Type) bool {
-	return typeContainsCompileTimeOnlyVisited(t, make(map[types.Type]bool))
-}
-
-func typeContainsCompileTimeOnlyVisited(t types.Type, visiting map[types.Type]bool) bool {
-	if t == nil || visiting[t] {
-		return false
-	}
-	visiting[t] = true
-	defer delete(visiting, t)
-	switch t := t.(type) {
-	case types.MetaType:
-		return true
-	case *types.Nominal:
-		for _, arg := range t.TypeArgs {
-			if typeContainsCompileTimeOnlyVisited(arg, visiting) {
-				return true
-			}
-		}
-		if t.Underlying != nil {
-			return typeContainsCompileTimeOnlyVisited(t.Underlying, visiting)
-		}
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if typeContainsCompileTimeOnlyVisited(elem, visiting) {
-				return true
-			}
-		}
-	case *types.Array:
-		return typeContainsCompileTimeOnlyVisited(t.Elem, visiting)
-	case *types.Struct:
-		for _, field := range t.Fields {
-			if typeContainsCompileTimeOnlyVisited(field.Type, visiting) {
-				return true
-			}
-		}
-	case *types.Enum:
-		for _, variant := range t.Variants {
-			if variant.Type != nil && typeContainsCompileTimeOnlyVisited(variant.Type, visiting) {
-				return true
-			}
-		}
-	case *types.Ref:
-		return typeContainsCompileTimeOnlyVisited(t.Elem, visiting)
-	case *types.Function:
-		for _, param := range t.Params {
-			if typeContainsCompileTimeOnlyVisited(param, visiting) {
-				return true
-			}
-		}
-		return typeContainsCompileTimeOnlyVisited(t.Result, visiting)
-	}
-	return false
+	return types.ContainsType(t, compileTimeOnlyEdges, func(current types.Type) bool {
+		return types.IsMetaType(current)
+	})
 }
 
 func functionUsesCompileTimeTypes(fn *hir.Function) bool {
@@ -103,14 +66,10 @@ func typeValueExpr(pos reader.Position, t types.Type) hir.Expr {
 }
 
 func (a *Analyzer) resolveConstTypeValueExpr(expr ast.Expr) types.Type {
-	prevMode := a.constMode
-	prevScope := a.scope
 	mark := a.reporter.Mark()
-	a.constMode = true
-	a.scope = nil
+	restoreScope := a.swapConstScope()
 	h, typ := a.analyzeExprWith(expr, expectation{typ: types.MetaType{}})
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if h == nil || typ == nil || mark.Changed() {
 		return nil
 	}

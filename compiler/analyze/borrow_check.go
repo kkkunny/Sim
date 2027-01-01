@@ -576,13 +576,6 @@ func borrowPlaceName(p borrowPlace) string {
 	return placeDisplay(movePlace{local: p.local, steps: p.steps})
 }
 
-func borrowPlacesName(places []borrowPlace) string {
-	if len(places) == 0 {
-		return "<value>"
-	}
-	return borrowPlaceName(places[0])
-}
-
 func (c *borrowChecker) sortedActive(s *borrowState) []int {
 	ids := make([]int, 0, len(s.active))
 	for id := range s.active {
@@ -1733,10 +1726,6 @@ func (c *borrowChecker) checkBlock(block *hir.Block, s *borrowState, value bool)
 		c.checkStmt(stmt, s)
 	}
 	return result
-}
-
-func (c *borrowChecker) checkBlockValue(block *hir.Block, s *borrowState) borrowRefValue {
-	return c.checkBlock(block, s, true)
 }
 
 func (c *borrowChecker) checkExprStmtValue(stmt *hir.ExprStmt, s *borrowState) borrowRefValue {

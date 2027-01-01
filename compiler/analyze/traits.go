@@ -30,9 +30,8 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 		return
 	}
 	sym.resolved = true
-	prevTrait := a.currentTrait
-	a.currentTrait = sym.hir
-	defer func() { a.currentTrait = prevTrait }()
+	restoreTrait := a.swapCurrentTrait(sym.hir)
+	defer restoreTrait()
 	sym.hir.Supertraits = a.resolveTraitRefs(sym.decl.Supertraits)
 	seen := make(map[string]bool)
 	for _, item := range sym.decl.Items {
@@ -112,17 +111,13 @@ func (a *Analyzer) analyzeTraitConst(trait *hir.Trait, decl *ast.TraitConst) *hi
 		return assoc
 	}
 	mark := a.reporter.Mark()
-	prevMode := a.constMode
-	prevScope := a.scope
-	a.constMode = true
-	a.scope = nil
+	restoreScope := a.swapConstScope()
 	expr, actual := a.analyzeExprWith(decl.Value, expectation{
 		typ:    declared,
 		pos:    decl.Type.Position(),
 		reason: fmt.Sprintf("associated constant `%s` is declared with type `%s` here", assoc.Name, declared),
 	})
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if expr == nil || actual == nil {
 		return assoc
 	}

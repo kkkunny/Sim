@@ -124,88 +124,78 @@ func verifyDropGlues(program *Program, funcs map[symbol.Key]*Function) error {
 }
 
 func verifyType(tctx *types.Context, t types.Type) error {
-	return verifyTypeVisiting(tctx, t, false, make(map[types.Type]bool))
+	return verifyTypeWithAllowUnit(tctx, t, false)
 }
 
 func verifyTypeAllowUnit(tctx *types.Context, t types.Type) error {
-	return verifyTypeVisiting(tctx, t, true, make(map[types.Type]bool))
+	return verifyTypeWithAllowUnit(tctx, t, true)
 }
 
-func verifyTypeVisiting(tctx *types.Context, t types.Type, allowUnit bool, visiting map[types.Type]bool) error {
+func verifyTypeWithAllowUnit(tctx *types.Context, t types.Type, allowUnit bool) error {
 	if t == nil {
 		return fmt.Errorf("nil type")
 	}
-	if types.Equal(t, types.UnitType) || types.IsNever(t) {
-		if allowUnit {
-			return nil
-		}
-		return fmt.Errorf("type %s is not storable in LIR", t)
-	}
-	if visiting[t] {
-		return nil
-	}
-	visiting[t] = true
-	defer delete(visiting, t)
-	switch t := t.(type) {
-	case types.Self, *types.Projection:
-		return fmt.Errorf("abstract type %s in LIR", t)
-	case types.MetaType:
-		return fmt.Errorf("compile-time type %s in LIR", t)
-	case *types.Nominal:
-		if t.PackagePath == "" && t.Name == "" {
-			return fmt.Errorf("nominal type without identity")
-		}
-		for _, arg := range t.TypeArgs {
-			if err := verifyTypeVisiting(tctx, arg, false, visiting); err != nil {
-				return err
+	var err error
+	allowByNode := make(map[types.Type]bool)
+	types.Walk(t, types.WalkVisitor{
+		Visit: func(node types.WalkNode) types.WalkAction {
+			if err != nil {
+				return types.WalkStop
 			}
-		}
-		if t.Underlying == nil {
-			if !tctx.IsOpaque(t) {
-				return fmt.Errorf("nominal type %s has no underlying type", t)
-			}
-		} else if !tctx.IsOpaque(t) {
-			if err := verifyTypeVisiting(tctx, t.Underlying, allowUnit, visiting); err != nil {
-				return err
-			}
-		}
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if err := verifyTypeVisiting(tctx, elem, false, visiting); err != nil {
-				return err
-			}
-		}
-	case *types.Array:
-		return verifyTypeVisiting(tctx, t.Elem, false, visiting)
-	case *types.Ref:
-		return verifyTypeVisiting(tctx, t.Elem, false, visiting)
-	case *types.Ptr:
-		if t.Elem != nil {
-			return verifyTypeVisiting(tctx, t.Elem, false, visiting)
-		}
-	case *types.Function:
-		for _, param := range t.Params {
-			if err := verifyTypeVisiting(tctx, param, false, visiting); err != nil {
-				return err
-			}
-		}
-		return verifyTypeVisiting(tctx, t.Result, true, visiting)
-	case *types.Struct:
-		for _, field := range t.Fields {
-			if err := verifyTypeVisiting(tctx, field.Type, false, visiting); err != nil {
-				return err
-			}
-		}
-	case *types.Enum:
-		for _, variant := range t.Variants {
-			if variant.Type != nil {
-				if err := verifyTypeVisiting(tctx, variant.Type, false, visiting); err != nil {
-					return err
+			typ := node.Type
+			allowed := allowUnit
+			if node.Parent != nil {
+				switch node.Edge {
+				case types.EdgeFunctionResult:
+					allowed = true
+				case types.EdgeNominalUnderlying:
+					allowed = allowByNode[node.Parent]
+				default:
+					allowed = false
 				}
 			}
-		}
-	}
-	return nil
+			allowByNode[typ] = allowed
+			if types.Equal(typ, types.UnitType) || types.IsNever(typ) {
+				if allowed {
+					return types.WalkSkipChildren
+				}
+				err = fmt.Errorf("type %s is not storable in LIR", typ)
+				return types.WalkStop
+			}
+			switch typ := typ.(type) {
+			case types.Self, *types.Projection:
+				err = fmt.Errorf("abstract type %s in LIR", typ)
+				return types.WalkStop
+			case types.MetaType:
+				err = fmt.Errorf("compile-time type %s in LIR", typ)
+				return types.WalkStop
+			case *types.Nominal:
+				if typ.PackagePath == "" && typ.Name == "" {
+					err = fmt.Errorf("nominal type without identity")
+					return types.WalkStop
+				}
+			}
+			return types.WalkContinue
+		},
+		Leave: func(node types.WalkNode) {
+			if err != nil {
+				return
+			}
+			nominal, ok := node.Type.(*types.Nominal)
+			if ok && nominal.Underlying == nil && !tctx.IsOpaque(nominal) {
+				err = fmt.Errorf("nominal type %s has no underlying type", nominal)
+			}
+		},
+		Edge: func(parent types.Type, child types.TypeChild) bool {
+			if child.Edge == types.EdgeNominalUnderlying {
+				if nominal, ok := parent.(*types.Nominal); ok && tctx.IsOpaque(nominal) {
+					return false
+				}
+			}
+			return true
+		},
+	})
+	return err
 }
 
 func verifyConstValue(tctx *types.Context, typ types.Type, v ConstValue, depth int, allowStr bool) error {

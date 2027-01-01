@@ -168,7 +168,9 @@ clear, orthogonal language and avoid special cases in the compiler.
   here. `hir.Walk`/`WalkProgram` provides the shared read-only HIR visitor used
   by structural analyses; `compiler/types` defines types and `TypeContext`
   (interning, nominal key identity, derived properties, canonical key caching
-  with placeholder invalidation) without depending on LLVM.
+  with placeholder invalidation, plus cycle-safe `Walk`/`ContainsType` and
+  context-interning `Substitute` shared by semantic traversals) without
+  depending on LLVM.
 - `compiler/lir` is the target-independent execution IR: concrete functions,
   typed locals, basic blocks with explicit terminators, place-based operands,
   explicit calls, heap/env operations, string operations and explicit

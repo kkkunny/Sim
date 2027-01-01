@@ -100,46 +100,13 @@ func typeArgKey(args []types.Type) string {
 const maxGenericRecursiveInstantiations = 64
 
 // typeContainsSubterm 报告 container 是否在结构上包含 target（含相等）。
-func typeContainsSubterm(container, target types.Type, visiting map[types.Type]bool) bool {
+func typeContainsSubterm(container, target types.Type) bool {
 	if container == nil || target == nil {
 		return false
 	}
-	if types.Equal(container, target) {
-		return true
-	}
-	if visiting[container] {
-		return false
-	}
-	visiting[container] = true
-	defer delete(visiting, container)
-	switch t := container.(type) {
-	case *types.Nominal:
-		for _, arg := range t.TypeArgs {
-			if typeContainsSubterm(arg, target, visiting) {
-				return true
-			}
-		}
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if typeContainsSubterm(elem, target, visiting) {
-				return true
-			}
-		}
-	case *types.Array:
-		return typeContainsSubterm(t.Elem, target, visiting)
-	case *types.ArrayPattern:
-		return typeContainsSubterm(t.Elem, target, visiting)
-	case *types.Ref:
-		return typeContainsSubterm(t.Elem, target, visiting)
-	case *types.Function:
-		for _, param := range t.Params {
-			if typeContainsSubterm(param, target, visiting) {
-				return true
-			}
-		}
-		return typeContainsSubterm(t.Result, target, visiting)
-	}
-	return false
+	return types.ContainsType(container, types.StructuralEdges, func(current types.Type) bool {
+		return types.Equal(current, target)
+	})
 }
 
 // typeArgsGrow 报告 newArgs 是否通过类型构造器严格包裹了某个 activeArgs 中的实参
@@ -154,7 +121,7 @@ func typeArgsGrow(newArgs, activeArgs []types.Type) bool {
 			if activeArg == nil || types.Equal(newArg, activeArg) {
 				continue
 			}
-			if typeContainsSubterm(newArg, activeArg, make(map[types.Type]bool)) {
+			if typeContainsSubterm(newArg, activeArg) {
 				return true
 			}
 		}
@@ -476,9 +443,8 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 
 func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypeParam, where []*ast.Constraint, subst map[string]types.Type, pos reader.Position, reportMissing bool) (bool, map[hir.TraitKey]bool) {
 	bounds := make(map[string][]*hir.Trait)
-	savedSubst := tmplOwner.typeSubst
-	tmplOwner.typeSubst = subst
-	defer func() { tmplOwner.typeSubst = savedSubst }()
+	restoreSubst := tmplOwner.swapTypeSubst(subst)
+	defer restoreSubst()
 	for _, param := range params {
 		if param.IsConst {
 			continue
@@ -530,10 +496,9 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 		}
 		var typ types.Type
 		if constraint.Type != nil {
-			saved := tmplOwner.typeSubst
-			tmplOwner.typeSubst = subst
+			restore := tmplOwner.swapTypeSubst(subst)
 			typ = tmplOwner.resolveTypeExprAt(constraint.Type, typePosForbidden)
-			tmplOwner.typeSubst = saved
+			restore()
 		}
 		if typ == nil {
 			continue
@@ -612,7 +577,8 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
-	owner.typeSubst = subst
+	restoreSubst := owner.swapTypeSubst(subst)
+	defer restoreSubst()
 	mergedBounds := make(map[hir.TraitKey]bool)
 	for k := range env.boundTraits {
 		mergedBounds[k] = true
@@ -834,7 +800,8 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		}
 		env := owner.enterInstantiation(requester)
 		defer env.restore()
-		owner.typeSubst = subst
+		restoreSubst := owner.swapTypeSubst(subst)
+		defer restoreSubst()
 		resolved := owner.resolveTypeExprAt(decl.Underlying, typePosForbidden)
 		if resolved == nil {
 			return nil
@@ -868,7 +835,8 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 	tmpl.active[len(tmpl.active)-1].resolvingBody = true
 	env := owner.enterInstantiation(requester)
 	defer env.restore()
-	owner.typeSubst = subst
+	restoreSubst := owner.swapTypeSubst(subst)
+	defer restoreSubst()
 	var underlying types.Type
 	switch {
 	case decl.Struct != nil:
@@ -929,31 +897,18 @@ func (a *Analyzer) reportUnexpectedTypeArgs(expr *ast.CallExpr, name string) {
 
 func resolveGenericMethodType(gm *genericMethod, fallbackSelf types.Type, subst map[string]types.Type, expr ast.TypeExpr, pos typePosition) types.Type {
 	owner := gm.owner
-	savedSubst := owner.typeSubst
-	savedTrait := owner.currentTrait
-	savedImpl := owner.currentImpl
-	savedSelf := owner.implSelf
-	owner.typeSubst = subst
-	owner.currentTrait = gm.trait
-	owner.currentImpl = gm.impl
 	effSelf := gm.selfType
 	if effSelf == nil {
 		effSelf = fallbackSelf
 	}
-	owner.implSelf = effSelf
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.currentTrait = savedTrait
-		owner.currentImpl = savedImpl
-		owner.implSelf = savedSelf
-	}()
+	restore := owner.swapTypeResolution(subst, gm.trait, gm.impl, effSelf)
+	defer restore()
 	return owner.resolveTypeExprAt(expr, pos)
 }
 
 func resolveTypeWithSubst(owner *Analyzer, subst map[string]types.Type, expr ast.TypeExpr, pos typePosition) types.Type {
-	saved := owner.typeSubst
-	owner.typeSubst = subst
-	defer func() { owner.typeSubst = saved }()
+	restore := owner.swapTypeSubst(subst)
+	defer restore()
 	return owner.resolveTypeExprAt(expr, pos)
 }
 
@@ -1608,11 +1563,6 @@ func (a *Analyzer) resolveGenericTraitTemplate(ref *ast.TraitRef, reportPrivate 
 	return tmpl, true
 }
 
-func (a *Analyzer) lookupGenericTraitTemplate(ref *ast.TraitRef) *genericTrait {
-	tmpl, _ := a.resolveGenericTraitTemplate(ref, true)
-	return tmpl
-}
-
 // genericTraitSupertraitGraphCyclic 报告从 tmpl 出发的泛型父 trait 图是否成环。
 // 成环时 checkTraitCycles 已报告 cyclic-trait，实例化只需确定性停止，避免重复诊断。
 func genericTraitSupertraitGraphCyclic(tmpl *genericTrait) bool {
@@ -1944,20 +1894,8 @@ func (a *Analyzer) concreteTraitMethodExists(selfType types.Type, traitKey hir.T
 }
 
 func (a *Analyzer) resolveGenericMethodSignature(owner *Analyzer, decl *ast.FnDecl, trait *hir.Trait, impl *hir.TraitImpl, implSelf types.Type, subst map[string]types.Type) (*hir.Function, hir.ReceiverKind, bool) {
-	savedSubst := owner.typeSubst
-	savedTrait := owner.currentTrait
-	savedImpl := owner.currentImpl
-	savedSelf := owner.implSelf
-	owner.typeSubst = subst
-	owner.currentTrait = trait
-	owner.currentImpl = impl
-	owner.implSelf = implSelf
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.currentTrait = savedTrait
-		owner.currentImpl = savedImpl
-		owner.implSelf = savedSelf
-	}()
+	restore := owner.swapTypeResolution(subst, trait, impl, implSelf)
+	defer restore()
 	displayOwner := "inherent"
 	if trait != nil {
 		displayOwner = trait.Name

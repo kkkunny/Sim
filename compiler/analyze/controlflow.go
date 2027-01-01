@@ -248,10 +248,9 @@ func (a *Analyzer) analyzeIf(expr *ast.IfExpr, expected types.Type) (hir.Expr, t
 }
 
 func (a *Analyzer) evalIfConstCondition(cond *ast.ConstExpr) (bool, bool) {
-	prevMode := a.constMode
-	a.constMode = true
+	restoreMode := a.swapConstMode()
 	value, typ := a.analyzeExprWith(cond.Value, expectation{})
-	a.constMode = prevMode
+	restoreMode()
 	if value == nil || typ == nil {
 		return false, false
 	}

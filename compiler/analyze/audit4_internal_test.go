@@ -53,7 +53,14 @@ func TestRecursiveTypePatternHelpersAreCycleSafe(t *testing.T) {
 		t.Fatal("recursive function type containing named pattern var should report it")
 	}
 	proxies := map[string]types.Type{"$implvar:p:0": types.I32}
-	if !typeContainsProxyPattern(recursiveWithVar, proxies, make(map[types.Type]bool)) {
+	if !types.ContainsType(recursiveWithVar, types.StructuralEdges, func(current types.Type) bool {
+		n, ok := isPatternVar(current)
+		if !ok {
+			return false
+		}
+		_, exists := proxies[n.Name]
+		return exists
+	}) {
 		t.Fatal("recursive function type should contain proxy pattern var")
 	}
 	substituted := substituteCopyPatternProxies(ctx, recursiveWithVar, proxies)

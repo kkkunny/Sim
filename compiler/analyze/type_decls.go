@@ -427,13 +427,9 @@ func (a *Analyzer) resolveTypeRef(name token.Token, argExprs []ast.TypeExpr) typ
 
 func (a *Analyzer) evalArrayLength(expr ast.Expr) (uint64, bool) {
 	mark := a.reporter.Mark()
-	prevMode := a.constMode
-	prevScope := a.scope
-	a.constMode = true
-	a.scope = nil
+	restoreScope := a.swapConstScope()
 	h, typ := a.analyzeExpr(expr, nil)
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if h == nil || typ == nil || mark.Changed() {
 		return 0, false
 	}
@@ -820,62 +816,26 @@ func (a *Analyzer) reportReferenceEscape(pos reader.Position, format string, arg
 // typeContainsForbiddenRef 报告类型中是否包含不允许存入聚合/跨边界的引用类型。
 // 函数类型的参数位置允许引用（E1），因此不把函数类型参数中的引用视为禁止项。
 func typeContainsForbiddenRef(t types.Type) bool {
-	return typeContainsRefImpl(t, false, make(map[types.Type]bool))
-}
-
-func typeContainsRefImpl(t types.Type, includeFunctionParams bool, visiting map[types.Type]bool) bool {
-	if t == nil || visiting[t] {
-		return false
-	}
-	visiting[t] = true
-	defer delete(visiting, t)
-	switch t := t.(type) {
-	case *types.Ref:
-		return true
-	case *types.Nominal:
-		for _, arg := range t.TypeArgs {
-			if typeContainsRefImpl(arg, includeFunctionParams, visiting) {
-				return true
+	const edges = types.EdgeNominalArg |
+		types.EdgeNominalUnderlying |
+		types.EdgeStructField |
+		types.EdgeEnumVariant |
+		types.EdgeTupleElem |
+		types.EdgeArrayElem |
+		types.EdgeRefElem
+	found := false
+	types.Walk(t, types.WalkVisitor{
+		Edges: edges,
+		Visit: func(node types.WalkNode) types.WalkAction {
+			switch node.Type.(type) {
+			case *types.Ref:
+				found = true
+				return types.WalkStop
+			case *types.Function:
+				return types.WalkSkipChildren
 			}
-		}
-		if t.Underlying != nil && typeContainsRefImpl(t.Underlying, includeFunctionParams, visiting) {
-			return true
-		}
-		return false
-	case *types.Struct:
-		for _, field := range t.Fields {
-			if typeContainsRefImpl(field.Type, includeFunctionParams, visiting) {
-				return true
-			}
-		}
-		return false
-	case *types.Enum:
-		for _, variant := range t.Variants {
-			if variant.Type != nil && typeContainsRefImpl(variant.Type, includeFunctionParams, visiting) {
-				return true
-			}
-		}
-		return false
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if typeContainsRefImpl(elem, includeFunctionParams, visiting) {
-				return true
-			}
-		}
-		return false
-	case *types.Array:
-		return typeContainsRefImpl(t.Elem, includeFunctionParams, visiting)
-	case *types.Function:
-		if includeFunctionParams {
-			for _, param := range t.Params {
-				if typeContainsRefImpl(param, includeFunctionParams, visiting) {
-					return true
-				}
-			}
-			return typeContainsRefImpl(t.Result, includeFunctionParams, visiting)
-		}
-		return false
-	default:
-		return false
-	}
+			return types.WalkContinue
+		},
+	})
+	return found
 }

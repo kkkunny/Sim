@@ -33,11 +33,7 @@ const (
 type compileTimeContext struct {
 	constMode        bool
 	compileTimeDepth int
-	scope            *localScope
-	typeSubst        map[string]types.Type
-	currentImpl      *hir.TraitImpl
-	implSelf         types.Type
-	currentTrait     *hir.Trait
+	resolution       typeResolutionState
 }
 
 // enterRuntimeBodyContext 在按需分析待处理方法体前保存并清除调用方的编译期与泛型上下文，
@@ -46,30 +42,18 @@ func (a *Analyzer) enterRuntimeBodyContext() compileTimeContext {
 	ctx := compileTimeContext{
 		constMode:        a.constMode,
 		compileTimeDepth: a.compileTimeDepth,
-		scope:            a.scope,
-		typeSubst:        a.typeSubst,
-		currentImpl:      a.currentImpl,
-		implSelf:         a.implSelf,
-		currentTrait:     a.currentTrait,
+		resolution:       a.captureTypeResolution(),
 	}
 	a.constMode = false
 	a.compileTimeDepth = 0
-	a.scope = nil
-	a.typeSubst = nil
-	a.currentImpl = nil
-	a.implSelf = nil
-	a.currentTrait = nil
+	a.restoreTypeResolution(typeResolutionState{})
 	return ctx
 }
 
 func (a *Analyzer) restoreCompileTimeContext(ctx compileTimeContext) {
 	a.constMode = ctx.constMode
 	a.compileTimeDepth = ctx.compileTimeDepth
-	a.scope = ctx.scope
-	a.typeSubst = ctx.typeSubst
-	a.currentImpl = ctx.currentImpl
-	a.implSelf = ctx.implSelf
-	a.currentTrait = ctx.currentTrait
+	a.restoreTypeResolution(ctx.resolution)
 }
 
 func (a *Analyzer) analyzePendingFunction(decl *ast.FnDecl, fn *hir.Function) {
@@ -313,17 +297,13 @@ func (a *Analyzer) resolveConst(sym *constSymbol) bool {
 	}
 	mark := a.reporter.Mark()
 	sym.state = constEvaluating
-	prevMode := a.constMode
-	prevScope := a.scope
-	a.constMode = true
-	a.scope = nil
+	restoreScope := a.swapConstScope()
 	expr, actual := a.analyzeExprWith(sym.decl.Value, expectation{
 		typ:    sym.hir.Type,
 		pos:    sym.decl.Type.Position(),
 		reason: fmt.Sprintf("constant `%s` is declared with type `%s` here", sym.hir.Name, sym.hir.Type),
 	})
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if expr == nil || actual == nil {
 		sym.state = constFailed
 		return false

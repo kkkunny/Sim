@@ -22,9 +22,8 @@ func (a *Analyzer) buildTypePatternQuiet(gi *genericImpl, expr ast.TypeExpr) typ
 	if a == nil || gi == nil || expr == nil {
 		return nil
 	}
-	saved := a.reporter
-	a.reporter = report.NewReporter()
-	defer func() { a.reporter = saved }()
+	restore := a.swapReporter(report.NewReporter())
+	defer restore()
 	return a.buildTypePattern(expr, gi.subst, constParamsMap(gi.params))
 }
 
@@ -287,20 +286,8 @@ func (a *Analyzer) resolveTypeInImplContext(owner *Analyzer, expr ast.TypeExpr, 
 	if owner == nil || expr == nil {
 		return nil
 	}
-	savedSubst := owner.typeSubst
-	savedTrait := owner.currentTrait
-	savedImpl := owner.currentImpl
-	savedSelf := owner.implSelf
-	owner.typeSubst = subst
-	owner.currentTrait = trait
-	owner.currentImpl = impl
-	owner.implSelf = self
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.currentTrait = savedTrait
-		owner.currentImpl = savedImpl
-		owner.implSelf = savedSelf
-	}()
+	restore := owner.swapTypeResolution(subst, trait, impl, self)
+	defer restore()
 	return owner.resolveTypeExprAt(expr, typePosForbidden)
 }
 
@@ -403,20 +390,8 @@ func (a *Analyzer) genericImplAssocBounds(gi *genericImpl) map[string][]hir.Trai
 			subst[p.Name.Text] = gi.traitArgs[i]
 		}
 	}
-	savedSubst := owner.typeSubst
-	savedTrait := owner.currentTrait
-	savedImpl := owner.currentImpl
-	savedSelf := owner.implSelf
-	owner.typeSubst = subst
-	owner.currentTrait = a.validationTraitContext(gi)
-	owner.currentImpl = a.validationTraitImpl(gi)
-	owner.implSelf = gi.target
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.currentTrait = savedTrait
-		owner.currentImpl = savedImpl
-		owner.implSelf = savedSelf
-	}()
+	restore := owner.swapTypeResolution(subst, a.validationTraitContext(gi), a.validationTraitImpl(gi), gi.target)
+	defer restore()
 	out := make(map[string][]hir.TraitKey)
 	for _, item := range tmpl.decl.Items {
 		at, ok := item.(*ast.TraitAssocType)
@@ -566,13 +541,9 @@ func (a *Analyzer) traitRefIsCopyFrom(owner *Analyzer, ref *ast.TraitRef, subst 
 	if owner == nil || ref == nil || len(ref.Segments) == 0 {
 		return false
 	}
-	savedSubst := owner.typeSubst
-	savedReporter := owner.reporter
-	owner.typeSubst = subst
-	owner.reporter = report.NewReporter()
+	restore := owner.swapTypeSubstAndReporter(subst)
 	trait := owner.resolveTraitRef(ref)
-	owner.typeSubst = savedSubst
-	owner.reporter = savedReporter
+	restore()
 	return a.traitIsOrExtendsCopy(trait)
 }
 
@@ -607,160 +578,30 @@ func (a *Analyzer) findGenericTypeTemplateForCopyTarget(gi *genericImpl, n *type
 	return a.findGenericTypeTemplateForNominal(gi.owner, n)
 }
 
-func typeContainsProxyPattern(t types.Type, proxies map[string]types.Type, visiting map[types.Type]bool) bool {
-	if t == nil {
-		return false
-	}
-	if n, ok := isPatternVar(t); ok {
-		_, exists := proxies[n.Name]
-		return exists
-	}
-	if visiting[t] {
-		return false
-	}
-	visiting[t] = true
-	defer delete(visiting, t)
-	switch t := t.(type) {
-	case *types.Nominal:
-		for _, arg := range t.TypeArgs {
-			if typeContainsProxyPattern(arg, proxies, visiting) {
-				return true
-			}
-		}
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if typeContainsProxyPattern(elem, proxies, visiting) {
-				return true
-			}
-		}
-	case *types.Array:
-		return typeContainsProxyPattern(t.Elem, proxies, visiting)
-	case *types.ArrayPattern:
-		return typeContainsProxyPattern(t.Elem, proxies, visiting)
-	case *types.Ref:
-		return typeContainsProxyPattern(t.Elem, proxies, visiting)
-	case *types.Function:
-		for _, param := range t.Params {
-			if typeContainsProxyPattern(param, proxies, visiting) {
-				return true
-			}
-		}
-		return typeContainsProxyPattern(t.Result, proxies, visiting)
-	}
-	return false
-}
-
 func substituteCopyPatternProxies(ctx *types.Context, t types.Type, proxies map[string]types.Type) types.Type {
 	if t == nil || len(proxies) == 0 {
 		return t
 	}
-	if !typeContainsProxyPattern(t, proxies, make(map[types.Type]bool)) {
-		return t
-	}
-	return substituteCopyPatternProxiesVisited(ctx, t, proxies, make(map[types.Type]types.Type))
-}
-
-func substituteCopyPatternProxiesVisited(ctx *types.Context, t types.Type, proxies map[string]types.Type, memo map[types.Type]types.Type) types.Type {
-	if t == nil {
-		return nil
-	}
-	if n, ok := isPatternVar(t); ok {
+	return types.Substitute(ctx, t, func(current types.Type) types.Type {
+		n, ok := isPatternVar(current)
+		if !ok {
+			return nil
+		}
 		if proxy, ok := proxies[n.Name]; ok {
 			return proxy
 		}
-		return t
-	}
-	if existing, ok := memo[t]; ok {
-		return existing
-	}
-	switch t := t.(type) {
-	case *types.Nominal:
-		if len(t.TypeArgs) == 0 {
-			return t
-		}
-		memo[t] = t
-		args := make([]types.Type, len(t.TypeArgs))
-		changed := false
-		for i, arg := range t.TypeArgs {
-			args[i] = substituteCopyPatternProxiesVisited(ctx, arg, proxies, memo)
-			if args[i] != arg {
-				changed = true
+		return nil
+	}, types.SubstituteOptions{
+		Edges: types.StructuralEdges,
+		RebuildNominal: func(original *types.Nominal, args []types.Type) types.Type {
+			if original.PackagePath == prelude.PackagePath && prelude.IsGenericName(original.Name) {
+				if n, ok := prelude.Instantiate(ctx, original.Name, args); ok {
+					return n
+				}
 			}
-		}
-		if !changed {
-			return t
-		}
-		var result types.Type
-		if t.PackagePath == prelude.PackagePath && prelude.IsGenericName(t.Name) {
-			if n, ok := prelude.Instantiate(ctx, t.Name, args); ok {
-				result = n
-			}
-		}
-		if result == nil {
-			result = ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
-		}
-		memo[t] = result
-		return result
-	case *types.Tuple:
-		memo[t] = t
-		elems := make([]types.Type, len(t.Elems))
-		changed := false
-		for i, elem := range t.Elems {
-			elems[i] = substituteCopyPatternProxiesVisited(ctx, elem, proxies, memo)
-			if elems[i] != elem {
-				changed = true
-			}
-		}
-		if !changed {
-			return t
-		}
-		result := ctx.Tuple(elems)
-		memo[t] = result
-		return result
-	case *types.Array:
-		memo[t] = t
-		elem := substituteCopyPatternProxiesVisited(ctx, t.Elem, proxies, memo)
-		if elem == t.Elem {
-			return t
-		}
-		result := ctx.Array(t.Length, elem)
-		memo[t] = result
-		return result
-	case *types.ArrayPattern:
-		memo[t] = t
-		elem := substituteCopyPatternProxiesVisited(ctx, t.Elem, proxies, memo)
-		if elem == t.Elem {
-			return t
-		}
-		result := ctx.ArrayPattern(t.LengthParam, t.LengthType, elem)
-		memo[t] = result
-		return result
-	case *types.Ref:
-		memo[t] = t
-		elem := substituteCopyPatternProxiesVisited(ctx, t.Elem, proxies, memo)
-		if elem == t.Elem {
-			return t
-		}
-		result := ctx.Ref(elem, t.Mutable)
-		memo[t] = result
-		return result
-	case *types.Function:
-		if !typeContainsProxyPattern(t, proxies, make(map[types.Type]bool)) {
-			memo[t] = t
-			return t
-		}
-		placeholder := ctx.NewFunctionPlaceholder()
-		memo[t] = placeholder
-		params := make([]types.Type, len(t.Params))
-		for i, param := range t.Params {
-			params[i] = substituteCopyPatternProxiesVisited(ctx, param, proxies, memo)
-		}
-		result := substituteCopyPatternProxiesVisited(ctx, t.Result, proxies, memo)
-		ctx.FillFunctionPlaceholder(placeholder, params, result)
-		return placeholder
-	default:
-		return t
-	}
+			return ctx.GenericNominal(types.NominalKey{PackagePath: original.PackagePath, Name: original.Name}, args)
+		},
+	})
 }
 
 func (a *Analyzer) instantiateGenericTypeQuietly(tmpl *genericType, args []types.Type, pos reader.Position) types.Type {
@@ -848,9 +689,8 @@ func (a *Analyzer) clearGenericCopyMarkers(gi *genericImpl, targetNom *types.Nom
 // Copy impl 做结构化校验：字段/负载/底层必须为 Copy，类型参数只有带 Copy 约束
 // 才能出现在存储位置。无效声明一律报 not-copy，不再在实例化时静默忽略。
 func (a *Analyzer) validateGenericCopyImplQuiet(gi *genericImpl) bool {
-	saved := a.reporter
-	a.reporter = report.NewReporter()
-	defer func() { a.reporter = saved }()
+	restore := a.swapReporter(report.NewReporter())
+	defer restore()
 	return a.validateGenericCopyImpl(gi)
 }
 
@@ -1021,13 +861,9 @@ func (a *Analyzer) resolveTraitRefQuietForCopy(owner *Analyzer, ref *ast.TraitRe
 	if owner == nil || ref == nil {
 		return nil
 	}
-	savedSubst := owner.typeSubst
-	savedReporter := owner.reporter
-	owner.typeSubst = subst
-	owner.reporter = report.NewReporter()
+	restore := owner.swapTypeSubstAndReporter(subst)
 	trait := owner.resolveTraitRef(ref)
-	owner.typeSubst = savedSubst
-	owner.reporter = savedReporter
+	restore()
 	return trait
 }
 

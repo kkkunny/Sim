@@ -678,9 +678,8 @@ func tailPosition(block *ast.Block) reader.Position {
 }
 
 func (a *Analyzer) analyzeBlock(block *ast.Block, scope *localScope, expected expectation, tailUsed bool) *hir.Block {
-	prev := a.scope
-	a.scope = scope
-	defer func() { a.scope = prev }()
+	restoreScope := a.swapScope(scope)
+	defer restoreScope()
 
 	result := &hir.Block{Pos: block.Position(), Type: types.UnitType, Stmts: []hir.Stmt{}}
 	terminated := false

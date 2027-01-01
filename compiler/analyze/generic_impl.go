@@ -472,58 +472,52 @@ func extractGenericImplPatternArgs(ctx *types.Context, gi *genericImpl, bindings
 }
 
 func patternVarOccurs(name string, t types.Type, bindings map[string]types.Type) bool {
-	return patternVarOccursVisited(name, t, bindings, make(map[string]bool), make(map[types.Type]bool))
-}
-
-func patternVarOccursVisited(name string, t types.Type, bindings map[string]types.Type, seenNames map[string]bool, seenTypes map[types.Type]bool) bool {
-	if t == nil {
-		return false
-	}
-	if n, ok := isPatternVar(t); ok {
-		if n.Name == name {
-			return true
-		}
-		if seenNames[n.Name] {
+	seenNames := make(map[string]bool)
+	var occurs func(types.Type) bool
+	occurs = func(current types.Type) bool {
+		if current == nil {
 			return false
 		}
-		seenNames[n.Name] = true
-		if bound, exists := bindings[n.Name]; exists {
-			return patternVarOccursVisited(name, bound, bindings, seenNames, seenTypes)
-		}
-		return false
-	}
-	if seenTypes[t] {
-		return false
-	}
-	seenTypes[t] = true
-	switch t := t.(type) {
-	case *types.Nominal:
-		for _, arg := range t.TypeArgs {
-			if patternVarOccursVisited(name, arg, bindings, seenNames, seenTypes) {
+		if n, ok := isPatternVar(current); ok {
+			if n.Name == name {
 				return true
 			}
-		}
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if patternVarOccursVisited(name, elem, bindings, seenNames, seenTypes) {
-				return true
+			if seenNames[n.Name] {
+				return false
 			}
-		}
-	case *types.Array:
-		return patternVarOccursVisited(name, t.Elem, bindings, seenNames, seenTypes)
-	case *types.ArrayPattern:
-		return patternVarOccursVisited(name, t.Elem, bindings, seenNames, seenTypes)
-	case *types.Ref:
-		return patternVarOccursVisited(name, t.Elem, bindings, seenNames, seenTypes)
-	case *types.Function:
-		for _, param := range t.Params {
-			if patternVarOccursVisited(name, param, bindings, seenNames, seenTypes) {
-				return true
+			seenNames[n.Name] = true
+			bound, exists := bindings[n.Name]
+			if !exists {
+				return false
 			}
+			return occurs(bound)
 		}
-		return patternVarOccursVisited(name, t.Result, bindings, seenNames, seenTypes)
+		found := false
+		types.Walk(current, types.WalkVisitor{
+			Edges: types.StructuralEdges,
+			Visit: func(node types.WalkNode) types.WalkAction {
+				n, ok := isPatternVar(node.Type)
+				if !ok {
+					return types.WalkContinue
+				}
+				if n.Name == name {
+					found = true
+					return types.WalkStop
+				}
+				if seenNames[n.Name] {
+					return types.WalkSkipChildren
+				}
+				seenNames[n.Name] = true
+				if bound, exists := bindings[n.Name]; exists && occurs(bound) {
+					found = true
+					return types.WalkStop
+				}
+				return types.WalkSkipChildren
+			},
+		})
+		return found
 	}
-	return false
+	return occurs(t)
 }
 
 type typePatternPair struct {
@@ -695,147 +689,70 @@ func unifyTypePatternsVisited(ctx *types.Context, left, right types.Type, bindin
 }
 
 func patternContainsVar(t types.Type, bindings map[string]types.Type) bool {
-	return patternContainsVarVisited(t, bindings, make(map[string]bool), make(map[types.Type]bool))
-}
-
-func patternContainsVarVisited(t types.Type, bindings map[string]types.Type, seenNames map[string]bool, seenTypes map[types.Type]bool) bool {
-	if t == nil {
-		return false
-	}
-	if n, ok := isPatternVar(t); ok {
-		bound, exists := bindings[n.Name]
-		if !exists {
-			return true
-		}
-		if seenNames[n.Name] {
+	seenNames := make(map[string]bool)
+	var contains func(types.Type) bool
+	contains = func(current types.Type) bool {
+		if current == nil {
 			return false
 		}
-		seenNames[n.Name] = true
-		return patternContainsVarVisited(bound, bindings, seenNames, seenTypes)
-	}
-	if seenTypes[t] {
-		return false
-	}
-	seenTypes[t] = true
-	switch t := t.(type) {
-	case *types.Nominal:
-		for _, arg := range t.TypeArgs {
-			if patternContainsVarVisited(arg, bindings, seenNames, seenTypes) {
+		if n, ok := isPatternVar(current); ok {
+			bound, exists := bindings[n.Name]
+			if !exists {
 				return true
 			}
-		}
-	case *types.Tuple:
-		for _, e := range t.Elems {
-			if patternContainsVarVisited(e, bindings, seenNames, seenTypes) {
-				return true
+			if seenNames[n.Name] {
+				return false
 			}
+			seenNames[n.Name] = true
+			return contains(bound)
 		}
-	case *types.Array:
-		return patternContainsVarVisited(t.Elem, bindings, seenNames, seenTypes)
-	case *types.ArrayPattern:
-		return patternContainsVarVisited(t.Elem, bindings, seenNames, seenTypes)
-	case *types.Ref:
-		return patternContainsVarVisited(t.Elem, bindings, seenNames, seenTypes)
-	case *types.Function:
-		for _, p := range t.Params {
-			if patternContainsVarVisited(p, bindings, seenNames, seenTypes) {
-				return true
-			}
-		}
-		return patternContainsVarVisited(t.Result, bindings, seenNames, seenTypes)
+		found := false
+		types.Walk(current, types.WalkVisitor{
+			Edges: types.StructuralEdges,
+			Visit: func(node types.WalkNode) types.WalkAction {
+				n, ok := isPatternVar(node.Type)
+				if !ok {
+					return types.WalkContinue
+				}
+				bound, exists := bindings[n.Name]
+				if !exists {
+					found = true
+					return types.WalkStop
+				}
+				if seenNames[n.Name] {
+					return types.WalkSkipChildren
+				}
+				seenNames[n.Name] = true
+				if contains(bound) {
+					found = true
+					return types.WalkStop
+				}
+				return types.WalkSkipChildren
+			},
+		})
+		return found
 	}
-	return false
+	return contains(t)
 }
 
 func resolveBoundPattern(ctx *types.Context, t types.Type, bindings map[string]types.Type) types.Type {
-	return resolveBoundPatternVisited(ctx, t, bindings, make(map[string]bool), make(map[types.Type]bool))
+	return resolveBoundPatternSeen(ctx, t, bindings, make(map[string]bool))
 }
 
-func resolveBoundPatternVisited(ctx *types.Context, t types.Type, bindings map[string]types.Type, seenNames map[string]bool, visited map[types.Type]bool) types.Type {
-	if t == nil {
-		return t
-	}
-	if n, ok := isPatternVar(t); ok {
+func resolveBoundPatternSeen(ctx *types.Context, t types.Type, bindings map[string]types.Type, seenNames map[string]bool) types.Type {
+	return types.Substitute(ctx, t, func(current types.Type) types.Type {
+		n, ok := isPatternVar(current)
+		if !ok {
+			return nil
+		}
 		bound, exists := bindings[n.Name]
 		if !exists || seenNames[n.Name] {
-			return t
+			return nil
 		}
 		seenNames[n.Name] = true
 		defer delete(seenNames, n.Name)
-		return resolveBoundPatternVisited(ctx, bound, bindings, seenNames, visited)
-	}
-	if visited[t] {
-		return t
-	}
-	visited[t] = true
-	defer delete(visited, t)
-	switch t := t.(type) {
-	case *types.Nominal:
-		if len(t.TypeArgs) == 0 {
-			return t
-		}
-		args := make([]types.Type, len(t.TypeArgs))
-		changed := false
-		for i, a := range t.TypeArgs {
-			args[i] = resolveBoundPatternVisited(ctx, a, bindings, seenNames, visited)
-			if args[i] != a {
-				changed = true
-			}
-		}
-		if !changed {
-			return t
-		}
-		return ctx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
-	case *types.Tuple:
-		elems := make([]types.Type, len(t.Elems))
-		changed := false
-		for i, e := range t.Elems {
-			elems[i] = resolveBoundPatternVisited(ctx, e, bindings, seenNames, visited)
-			if elems[i] != e {
-				changed = true
-			}
-		}
-		if !changed {
-			return t
-		}
-		return ctx.Tuple(elems)
-	case *types.Array:
-		elem := resolveBoundPatternVisited(ctx, t.Elem, bindings, seenNames, visited)
-		if elem == t.Elem {
-			return t
-		}
-		return ctx.Array(t.Length, elem)
-	case *types.ArrayPattern:
-		elem := resolveBoundPatternVisited(ctx, t.Elem, bindings, seenNames, visited)
-		if elem == t.Elem {
-			return t
-		}
-		return ctx.ArrayPattern(t.LengthParam, t.LengthType, elem)
-	case *types.Ref:
-		elem := resolveBoundPatternVisited(ctx, t.Elem, bindings, seenNames, visited)
-		if elem == t.Elem {
-			return t
-		}
-		return ctx.Ref(elem, t.Mutable)
-	case *types.Function:
-		params := make([]types.Type, len(t.Params))
-		changed := false
-		for i, p := range t.Params {
-			params[i] = resolveBoundPatternVisited(ctx, p, bindings, seenNames, visited)
-			if params[i] != p {
-				changed = true
-			}
-		}
-		result := resolveBoundPatternVisited(ctx, t.Result, bindings, seenNames, visited)
-		if result != t.Result {
-			changed = true
-		}
-		if !changed {
-			return t
-		}
-		return ctx.Function(params, result)
-	}
-	return t
+		return resolveBoundPatternSeen(ctx, bound, bindings, seenNames)
+	}, types.SubstituteOptions{Edges: types.StructuralEdges})
 }
 
 func (a *Analyzer) registerGenericImpl(decl *ast.ImplDecl, pkg *hir.Package) {
@@ -990,63 +907,23 @@ func (gi *genericImpl) displayTarget() string {
 }
 
 func formatGenericPatternType(t types.Type, names map[string]string) string {
-	return formatGenericPatternTypeVisited(t, names, make(map[types.Type]bool))
-}
-
-func formatGenericPatternTypeVisited(t types.Type, names map[string]string, visiting map[types.Type]bool) string {
-	if t == nil {
-		return "<nil>"
-	}
-	if n, ok := isPatternVar(t); ok {
-		if name, ok := names[n.Name]; ok {
-			return name
-		}
-	}
-	if visiting[t] {
-		return "..."
-	}
-	visiting[t] = true
-	defer delete(visiting, t)
-	switch t := t.(type) {
-	case *types.Nominal:
-		if len(t.TypeArgs) == 0 {
-			return t.Name
-		}
-		parts := make([]string, len(t.TypeArgs))
-		for i, arg := range t.TypeArgs {
-			parts[i] = formatGenericPatternTypeVisited(arg, names, visiting)
-		}
-		return t.Name + "<" + strings.Join(parts, ", ") + ">"
-	case *types.Tuple:
-		parts := make([]string, len(t.Elems))
-		for i, elem := range t.Elems {
-			parts[i] = formatGenericPatternTypeVisited(elem, names, visiting)
-		}
-		return "(" + strings.Join(parts, ", ") + ")"
-	case *types.Array:
-		return fmt.Sprintf("[%d]%s", t.Length, formatGenericPatternTypeVisited(t.Elem, names, visiting))
-	case *types.ArrayPattern:
-		name := t.LengthParam
-		if mapped, ok := names[name]; ok {
-			name = mapped
-		}
-		return fmt.Sprintf("[%s]%s", name, formatGenericPatternTypeVisited(t.Elem, names, visiting))
-	case *types.Ref:
-		if t.Mutable {
-			return "&mut " + formatGenericPatternTypeVisited(t.Elem, names, visiting)
-		}
-		return "&" + formatGenericPatternTypeVisited(t.Elem, names, visiting)
-	case *types.Function:
-		params := make([]string, len(t.Params))
-		for i, p := range t.Params {
-			params[i] = formatGenericPatternTypeVisited(p, names, visiting)
-		}
-		return "(" + strings.Join(params, ", ") + ") -> " + formatGenericPatternTypeVisited(t.Result, names, visiting)
-	case *types.ConstArg:
-		return t.String()
-	default:
-		return t.String()
-	}
+	return types.FormatType(t, types.FormatOptions{
+		NominalName: func(nominal *types.Nominal) (string, bool) {
+			if nominal == nil || nominal.PackagePath != "$implvar" {
+				return "", false
+			}
+			if mapped, ok := names[nominal.Name]; ok {
+				return mapped, true
+			}
+			return "", false
+		},
+		ArrayLengthParam: func(param string) string {
+			if mapped, ok := names[param]; ok {
+				return mapped
+			}
+			return param
+		},
+	})
 }
 
 func (a *Analyzer) registerGenericImplTemplates(pkg *hir.Package) {
@@ -1892,9 +1769,8 @@ func (a *Analyzer) templateGenericSupertraits(gi *genericImpl) []*hir.Trait {
 				subst[p.Name.Text] = gi.traitArgs[i]
 			}
 		}
-		saved := owner.typeSubst
-		owner.typeSubst = subst
-		defer func() { owner.typeSubst = saved }()
+		restoreSubst := owner.swapTypeSubst(subst)
+		defer restoreSubst()
 		var result []*hir.Trait
 		for _, ref := range tmpl.decl.Supertraits {
 			if ref == nil {
@@ -2055,23 +1931,10 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 	}
 
 	owner := gi.owner
-	savedSubst := owner.typeSubst
-	savedReporter := owner.reporter
-	savedTrait := owner.currentTrait
-	savedImpl := owner.currentImpl
-	savedSelf := owner.implSelf
-	owner.typeSubst = probeSubst
-	owner.reporter = report.NewReporter()
-	owner.currentTrait = nil
-	owner.currentImpl = nil
-	owner.implSelf = nil
-	defer func() {
-		owner.typeSubst = savedSubst
-		owner.reporter = savedReporter
-		owner.currentTrait = savedTrait
-		owner.currentImpl = savedImpl
-		owner.implSelf = savedSelf
-	}()
+	restoreContext := owner.swapTypeResolution(probeSubst, nil, nil, nil)
+	restoreReporter := owner.swapReporter(report.NewReporter())
+	defer restoreReporter()
+	defer restoreContext()
 
 	var synthetic []*hir.TraitImpl
 	seenImpl := make(map[string]bool)
@@ -2139,42 +2002,11 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 	return probes, synthetic
 }
 
-func typeReferencesAssocProbe(t types.Type, visiting map[types.Type]bool) bool {
-	if t == nil || visiting[t] {
-		return false
-	}
-	visiting[t] = true
-	switch t := t.(type) {
-	case *types.Nominal:
-		if t.PackagePath == implAssocProbePackagePath {
-			return true
-		}
-		for _, arg := range t.TypeArgs {
-			if typeReferencesAssocProbe(arg, visiting) {
-				return true
-			}
-		}
-	case *types.Tuple:
-		for _, elem := range t.Elems {
-			if typeReferencesAssocProbe(elem, visiting) {
-				return true
-			}
-		}
-	case *types.Array:
-		return typeReferencesAssocProbe(t.Elem, visiting)
-	case *types.ArrayPattern:
-		return typeReferencesAssocProbe(t.Elem, visiting)
-	case *types.Ref:
-		return typeReferencesAssocProbe(t.Elem, visiting)
-	case *types.Function:
-		for _, param := range t.Params {
-			if typeReferencesAssocProbe(param, visiting) {
-				return true
-			}
-		}
-		return typeReferencesAssocProbe(t.Result, visiting)
-	}
-	return false
+func typeReferencesAssocProbe(t types.Type) bool {
+	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
+		n, ok := current.(*types.Nominal)
+		return ok && n != nil && n.PackagePath == implAssocProbePackagePath
+	})
 }
 
 func (a *Analyzer) removeSyntheticTraitImpls(impls []*hir.TraitImpl) {
@@ -2194,7 +2026,7 @@ func (a *Analyzer) removeSyntheticTraitImpls(impls []*hir.TraitImpl) {
 		if strings.Contains(impl.Trait.TypeArgs, implAssocProbePackagePath) {
 			return true
 		}
-		return typeReferencesAssocProbe(impl.SelfType, make(map[types.Type]bool))
+		return typeReferencesAssocProbe(impl.SelfType)
 	}
 	filtered := a.globalImpls[:0]
 	for _, impl := range a.globalImpls {

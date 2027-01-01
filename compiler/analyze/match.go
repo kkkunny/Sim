@@ -30,11 +30,10 @@ func (a *Analyzer) analyzeMatch(expr *ast.MatchExpr, expected expectation) (hir.
 	var arms []*hir.MatchArm
 	for _, arm := range expr.Arms {
 		armScope := newLocalScope(a.scope)
-		prevScope := a.scope
-		a.scope = armScope
+		restoreScope := a.swapScope(armScope)
 		pattern, patternOK := a.analyzePattern(arm.Pattern, scrutineeType, armScope)
 		if !patternOK {
-			a.scope = prevScope
+			restoreScope()
 			patternsOK = false
 			ok = false
 			for _, b := range armScope.order {
@@ -57,7 +56,7 @@ func (a *Analyzer) analyzeMatch(expr *ast.MatchExpr, expected expectation) (hir.
 		}
 		mark := a.reporter.Mark()
 		value, valueType := a.analyzeExprWith(arm.Value, armExpected)
-		a.scope = prevScope
+		restoreScope()
 		armOK := value != nil && valueType != nil && !mark.Changed()
 		if armOK {
 			if resultType == nil {

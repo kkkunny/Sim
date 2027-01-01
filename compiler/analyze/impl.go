@@ -56,16 +56,9 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	if trait == nil {
 		return
 	}
-	prevImpl := a.currentImpl
-	prevSelf := a.implSelf
-	prevTrait := a.currentTrait
-	a.currentImpl = nil
-	a.implSelf = nil
-	a.currentTrait = nil
+	restoreTarget := a.swapTypeResolution(a.typeSubst, nil, nil, nil)
 	target := a.resolveTypeExpr(decl.Target)
-	a.currentImpl = prevImpl
-	a.implSelf = prevSelf
-	a.currentTrait = prevTrait
+	restoreTarget()
 	if target == nil {
 		return
 	}
@@ -124,14 +117,8 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 	if isCopyTrait(trait.Key()) {
 		a.pendingCopyChecks = append(a.pendingCopyChecks, impl)
 	}
-	a.currentImpl = impl
-	a.implSelf = target
-	a.currentTrait = trait
-	defer func() {
-		a.currentImpl = prevImpl
-		a.implSelf = prevSelf
-		a.currentTrait = prevTrait
-	}()
+	restoreContext := a.swapTypeResolution(a.typeSubst, trait, impl, target)
+	defer restoreContext()
 
 	traitMethods := make(map[string]*hir.TraitMethod)
 	for _, m := range trait.Methods {
@@ -355,10 +342,9 @@ func (a *Analyzer) processImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 			continue
 		}
 		traitSubst := a.traitMethodSubstitution(tm)
-		prevSubst := a.typeSubst
-		a.typeSubst = traitSubst
+		restoreSubst := a.swapTypeSubst(traitSubst)
 		fn, receiver := a.analyzeImplFnSignature(trait, decl, methodDecl, target)
-		a.typeSubst = prevSubst
+		restoreSubst()
 		if fn == nil {
 			continue
 		}
@@ -473,64 +459,17 @@ func (a *Analyzer) implSignatureMatches(trait *hir.Trait, tm *hir.TraitMethod, f
 }
 
 func (a *Analyzer) substituteTraitType(t types.Type, selfType types.Type, impl *hir.TraitImpl) types.Type {
-	return a.substituteTraitTypeVisited(t, selfType, impl, make(map[types.Type]bool))
-}
-
-func (a *Analyzer) substituteTraitTypeVisited(t types.Type, selfType types.Type, impl *hir.TraitImpl, visiting map[types.Type]bool) types.Type {
-	if t == nil {
-		return nil
-	}
-	if types.Equal(t, types.SelfType) {
-		return selfType
-	}
-	if visiting[t] {
-		return t
-	}
-	visiting[t] = true
-	defer delete(visiting, t)
-	switch t := t.(type) {
-	case *types.Projection:
-		if impl != nil {
-			if concrete, ok := impl.AssocTypes[t.Name]; ok {
+	return types.Substitute(a.typeCtx, t, func(current types.Type) types.Type {
+		if _, ok := current.(types.Self); ok {
+			return selfType
+		}
+		if projection, ok := current.(*types.Projection); ok && impl != nil {
+			if concrete, ok := impl.AssocTypes[projection.Name]; ok {
 				return concrete
 			}
 		}
-		return t
-	case *types.Nominal:
-		if len(t.TypeArgs) == 0 {
-			return t
-		}
-		args := make([]types.Type, len(t.TypeArgs))
-		changed := false
-		for i, arg := range t.TypeArgs {
-			args[i] = a.substituteTraitTypeVisited(arg, selfType, impl, visiting)
-			if !types.Equal(args[i], arg) {
-				changed = true
-			}
-		}
-		if !changed {
-			return t
-		}
-		return a.typeCtx.GenericNominal(types.NominalKey{PackagePath: t.PackagePath, Name: t.Name}, args)
-	case *types.Ref:
-		return a.typeCtx.Ref(a.substituteTraitTypeVisited(t.Elem, selfType, impl, visiting), t.Mutable)
-	case *types.Tuple:
-		elems := make([]types.Type, len(t.Elems))
-		for i, e := range t.Elems {
-			elems[i] = a.substituteTraitTypeVisited(e, selfType, impl, visiting)
-		}
-		return a.typeCtx.Tuple(elems)
-	case *types.Array:
-		return a.typeCtx.Array(t.Length, a.substituteTraitTypeVisited(t.Elem, selfType, impl, visiting))
-	case *types.Function:
-		params := make([]types.Type, len(t.Params))
-		for i, p := range t.Params {
-			params[i] = a.substituteTraitTypeVisited(p, selfType, impl, visiting)
-		}
-		return a.typeCtx.Function(params, a.substituteTraitTypeVisited(t.Result, selfType, impl, visiting))
-	default:
-		return t
-	}
+		return nil
+	}, types.SubstituteOptions{Edges: types.StructuralEdges})
 }
 
 func (a *Analyzer) analyzeImplConst(trait *hir.Trait, tc *hir.TraitConst, decl *ast.ImplConst, selfType types.Type) *hir.Const {
@@ -547,17 +486,13 @@ func (a *Analyzer) analyzeImplConst(trait *hir.Trait, tc *hir.TraitConst, decl *
 		return nil
 	}
 	mark := a.reporter.Mark()
-	prevMode := a.constMode
-	prevScope := a.scope
-	a.constMode = true
-	a.scope = nil
+	restoreScope := a.swapConstScope()
 	expr, actual := a.analyzeExprWith(decl.Value, expectation{
 		typ:    declared,
 		pos:    decl.Type.Position(),
 		reason: fmt.Sprintf("associated constant `%s` is declared with type `%s` here", decl.Name.Text, declared),
 	})
-	a.constMode = prevMode
-	a.scope = prevScope
+	restoreScope()
 	if expr == nil || actual == nil {
 		return nil
 	}
@@ -596,16 +531,9 @@ func receiverKindName(kind hir.ReceiverKind) string {
 }
 
 func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
-	prevImpl := a.currentImpl
-	prevSelf := a.implSelf
-	prevTrait := a.currentTrait
-	a.currentImpl = nil
-	a.implSelf = nil
-	a.currentTrait = nil
+	restoreTarget := a.swapTypeResolution(a.typeSubst, nil, nil, nil)
 	target := a.resolveTypeExpr(decl.Target)
-	a.currentImpl = prevImpl
-	a.implSelf = prevSelf
-	a.currentTrait = prevTrait
+	restoreTarget()
 	if target == nil {
 		return
 	}
@@ -623,12 +551,8 @@ func (a *Analyzer) processInherentImpl(decl *ast.ImplDecl, pkg *hir.Package) {
 		).WithHelp("move this impl into the package that defines the type"))
 		return
 	}
-	a.implSelf = target
-	defer func() {
-		a.currentImpl = prevImpl
-		a.implSelf = prevSelf
-		a.currentTrait = prevTrait
-	}()
+	restoreContext := a.swapTypeResolution(a.typeSubst, a.currentTrait, a.currentImpl, target)
+	defer restoreContext()
 	seen := make(map[string]bool)
 	for _, item := range decl.Items {
 		switch it := item.(type) {

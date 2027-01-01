@@ -2,7 +2,6 @@ package analyze
 
 import (
 	"github.com/kkkunny/Sim/compiler/hir"
-	"github.com/kkkunny/Sim/compiler/types"
 )
 
 // instantiationEnv 保存并恢复泛型模板实例化期间的 Analyzer 上下文。
@@ -13,12 +12,8 @@ type instantiationEnv struct {
 	requester *Analyzer
 	cross     bool
 
-	subst       map[string]types.Type
+	resolution  typeResolutionState
 	fn          *hir.Function
-	scope       *localScope
-	trait       *hir.Trait
-	impl        *hir.TraitImpl
-	self        types.Type
 	loops       []*loopInfo
 	constMode   bool
 	boundTraits map[hir.TraitKey]bool
@@ -30,24 +25,16 @@ func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 	env := &instantiationEnv{
 		owner:       a,
 		requester:   requester,
-		subst:       a.typeSubst,
+		resolution:  a.captureTypeResolution(),
 		fn:          a.currentFunction,
-		scope:       a.scope,
-		trait:       a.currentTrait,
-		impl:        a.currentImpl,
-		self:        a.implSelf,
 		loops:       a.loops,
 		constMode:   a.constMode,
 		boundTraits: a.boundTraits,
 		globImpls:   a.globalImpls,
 		globMethods: a.globalMethods,
 	}
-	a.typeSubst = nil
+	a.restoreTypeResolution(typeResolutionState{})
 	a.currentFunction = nil
-	a.scope = nil
-	a.currentTrait = nil
-	a.currentImpl = nil
-	a.implSelf = nil
 	a.loops = nil
 	a.constMode = false
 	if requester != nil && requester != a {
@@ -66,12 +53,8 @@ func (env *instantiationEnv) restore() {
 		a.globalImpls = env.globImpls
 		a.globalMethods = env.globMethods
 	}
-	a.typeSubst = env.subst
+	a.restoreTypeResolution(env.resolution)
 	a.currentFunction = env.fn
-	a.scope = env.scope
-	a.currentTrait = env.trait
-	a.currentImpl = env.impl
-	a.implSelf = env.self
 	a.loops = env.loops
 	a.constMode = env.constMode
 	a.boundTraits = env.boundTraits
