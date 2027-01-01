@@ -1,0 +1,14 @@
+// 测试内容：实参携带的共享引用借用必须覆盖后续实参求值，不能与可变借用实参重叠
+// 期望：编译错误 borrow-conflict，位置覆盖冲突的可变借用实参
+//@ error borrow-conflict
+fn take(a: &i32, b: &mut i32) -> i32 {
+    return *a + *b
+}
+
+fn main() {
+    let mut x: i32 = 1
+    let r: &i32 = &x
+    let v: i32 = take(r, ⟦&mut x⟧)
+    let _ = v
+    {}
+}

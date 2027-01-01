@@ -1399,7 +1399,14 @@ func (c *borrowChecker) evalExpr(expr hir.Expr, s *borrowState) borrowRefValue {
 			c.markTemp(s, id)
 		}
 		for _, arg := range e.Args {
-			_ = c.evalExpr(arg, s)
+			argVal := c.evalExpr(arg, s)
+			for id := range argVal.loans {
+				s.active[id] = true
+				if s.holders[id] == nil {
+					s.holders[id] = make(map[*hir.Local]bool)
+				}
+				c.markTemp(s, id)
+			}
 		}
 		c.popTempScope(s)
 		if !c.exprCarriesLoans(e) {
@@ -2087,7 +2094,11 @@ func (c *borrowChecker) checkExprStmtValue(stmt *hir.ExprStmt, s *borrowState) b
 	c.releaseDeadRefsBeforeStmt(stmt, s)
 	val := c.evalExpr(stmt.Value, s)
 	if live, ok := c.live.stmtLiveOut[stmt]; ok {
+		// 表达式结果携带的借用可能仍由源引用局部持有；在调用方接管结果前
+		// 不能把这些源引用当作死亡而释放，否则后续实参求值会漏掉冲突。
+		protected := c.protectRefHolders(s, val.loans)
 		c.releaseDeadRefs(s, live)
+		c.protectedRefs = protected
 	}
 	return val
 }

@@ -1,0 +1,18 @@
+// 测试内容：引用实参的借用在调用实参求值期间保持活跃，不能移动被借用值
+// 期望：编译错误 borrow-conflict，位置覆盖移动的实参
+//@ error borrow-conflict
+type P struct {
+    n: i32,
+}
+
+fn f(r: &P, v: P) -> i32 {
+    return r.n + v.n
+}
+
+fn main() {
+    let p = P { n: 1 }
+    let r: &P = &p
+    let v: i32 = f(r, ⟦p⟧)
+    let _ = v
+    {}
+}

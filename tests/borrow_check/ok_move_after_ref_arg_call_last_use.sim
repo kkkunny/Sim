@@ -1,0 +1,24 @@
+// 测试内容：引用实参在调用中保持活跃，最后一次使用后其借用随调用结束释放
+// 期望：编译并运行成功
+//@ run
+type P struct {
+    n: i32,
+}
+
+fn f(r: &P, v: P) -> i32 {
+    return r.n + v.n
+}
+
+fn main() {
+    let p = P { n: 1 }
+    let r: &P = &p
+    let a: i32 = f(r, P { n: 2 })
+    let moved = p
+    let ok: bool = a == 3 && moved.n == 1
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

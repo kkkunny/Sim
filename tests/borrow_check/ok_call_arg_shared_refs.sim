@@ -1,0 +1,21 @@
+// 测试内容：共享引用实参可与不相交引用实参共存，调用结束后借用按 NLL 释放
+// 期望：编译并运行成功
+//@ run
+fn sum(a: &i32, b: &i32) -> i32 {
+    return *a + *b
+}
+
+fn main() {
+    let mut x: i32 = 1
+    let y: i32 = 2
+    let r: &i32 = &x
+    let v: i32 = sum(r, &y)
+    x = 3
+    let ok: bool = v == 3 && x == 3
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

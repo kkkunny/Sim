@@ -1,0 +1,26 @@
+// 测试内容：引用实参只借用其指向的值，可同时移动其他不相交的值作为实参
+// 期望：编译并运行成功
+//@ run
+type P struct {
+    n: i32,
+}
+
+fn f(r: &P, v: P) -> i32 {
+    return r.n + v.n
+}
+
+fn main() {
+    let p = P { n: 1 }
+    let q = P { n: 2 }
+    let r: &P = &q
+    let a: i32 = f(r, p)
+    let p2 = P { n: 3 }
+    let b: i32 = f(r, p2)
+    let ok: bool = a == 3 && b == 5
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}

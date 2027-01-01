@@ -251,19 +251,12 @@ func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) li
 		return lc.expr(e.Value, targetOut, ctx)
 	case *hir.CallExpr:
 		out := cloneLive(liveOut)
-		// callee 引用的函数/引用局部在实参求值与调用完成期间仍被调用使用，
-		// 包括间接解引用、if/match/block 等 callee 表达式中的局部；
-		// 不能因为 callee 表达式本身求值结束就被当作死亡而释放其捕获借用。
-		if e.CalleeValue != nil {
-			hir.WalkExpr(e.CalleeValue, hir.Visitor{
-				Expr: func(calleeExpr hir.Expr) {
-					lr, ok := calleeExpr.(*hir.LocalRef)
-					if !ok || lr.Local == nil || !isRefLocal(lr.Local) {
-						return
-					}
-					liveAdd(out, lr.Local)
-				},
-			})
+		// callee 与实参引用的函数/引用局部在实参求值与调用完成期间仍被调用使用，
+		// 包括间接解引用、if/match/block 等表达式中的局部；不能因为某个操作数
+		// 求值结束就被当作死亡而释放其捕获借用或底层借用。
+		lc.addCallRefLocalsLive(out, e.CalleeValue)
+		for _, arg := range e.Args {
+			lc.addCallRefLocalsLive(out, arg)
 		}
 		for i := len(e.Args) - 1; i >= 0; i-- {
 			out = lc.expr(e.Args[i], out, ctx)
@@ -353,6 +346,21 @@ func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) li
 		return lc.forExpr(e, liveOut, ctx)
 	}
 	return cloneLive(liveOut)
+}
+
+func (lc *liveChecker) addCallRefLocalsLive(out liveSet, expr hir.Expr) {
+	if expr == nil {
+		return
+	}
+	hir.WalkExpr(expr, hir.Visitor{
+		Expr: func(operand hir.Expr) {
+			lr, ok := operand.(*hir.LocalRef)
+			if !ok || lr.Local == nil || !isRefLocal(lr.Local) {
+				return
+			}
+			liveAdd(out, lr.Local)
+		},
+	})
 }
 
 func patternRefLocals(pattern hir.Pattern) []*hir.Local {

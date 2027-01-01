@@ -1,0 +1,21 @@
+// 测试内容：block 值实参携带的共享引用可与不相交可变借用实参共存
+// 期望：编译并运行成功
+//@ run
+fn update(a: &i32, b: &mut i32) -> i32 {
+    *b = *b + *a
+    return *b
+}
+
+fn main() {
+    let mut x: i32 = 3
+    let mut y: i32 = 4
+    let r: &i32 = &x
+    let v: i32 = update({ r }, &mut y)
+    let ok: bool = v == 7 && x == 3 && y == 7
+    if ok {
+    } else {
+        let bad: i32 = 1 / 0
+        let _ = bad
+    }
+    {}
+}
