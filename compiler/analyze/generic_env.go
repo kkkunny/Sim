@@ -78,24 +78,16 @@ func (env *instantiationEnv) restore() {
 }
 
 func mergeTraitImpls(dst, src []*hir.TraitImpl) []*hir.TraitImpl {
-	seen := make(map[*hir.TraitImpl]bool, len(dst))
-	for _, v := range dst {
-		if v != nil {
-			seen[v] = true
-		}
-	}
-	for _, v := range src {
-		if v == nil || seen[v] {
-			continue
-		}
-		seen[v] = true
-		dst = append(dst, v)
-	}
-	return dst
+	return mergeUniquePointers(dst, src)
 }
 
 func mergeMethods(dst, src []*hir.Method) []*hir.Method {
-	seen := make(map[*hir.Method]bool, len(dst))
+	return mergeUniquePointers(dst, src)
+}
+
+// mergeUniquePointers 将 src 中尚未出现在 dst 里的非 nil 指针按原顺序追加到 dst。
+func mergeUniquePointers[T any](dst, src []*T) []*T {
+	seen := make(map[*T]bool, len(dst))
 	for _, v := range dst {
 		if v != nil {
 			seen[v] = true

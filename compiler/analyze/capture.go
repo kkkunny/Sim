@@ -67,16 +67,15 @@ func (a *Analyzer) analyzeClosures(pkg *hir.Package) {
 
 func (a *Analyzer) closureDepth(fn *hir.Function) int {
 	depth := 0
-	for cur := fn; cur != nil; {
+	seen := make(map[*hir.Function]bool)
+	for cur := fn; cur != nil && !seen[cur]; {
+		seen[cur] = true
 		parent := a.closureParents[cur]
 		if parent == nil {
 			break
 		}
 		depth++
 		cur = parent
-		if depth > 128 {
-			break
-		}
 	}
 	return depth
 }
@@ -147,13 +146,13 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 		}
 	}
 	// 收集局部变量持有的闭包值，迭代到不动点。
-	for iter := 0; ; iter++ {
+	for {
 		changed := false
 		var visit func(fn *hir.Function)
 		visit = func(fn *hir.Function) {
-			var walkBlock func(*hir.Block)
-			walkStmt := func(stmt hir.Stmt) {}
-			var walkExpr func(hir.Expr)
+			if fn == nil {
+				return
+			}
 			mergeInto := func(local *hir.Local, set map[*hir.Function]bool) {
 				if local == nil || len(set) == 0 {
 					return
@@ -170,105 +169,38 @@ func (a *Analyzer) computeClosureEscapes(pkg *hir.Package, closureSet map[*hir.F
 					}
 				}
 			}
-			walkBlock = func(block *hir.Block) {
-				if block == nil {
-					return
-				}
-				for _, stmt := range block.Stmts {
-					walkStmt(stmt)
-				}
-			}
-			walkStmt = func(stmt hir.Stmt) {
-				switch s := stmt.(type) {
-				case *hir.BlockStmt:
-					walkBlock(s.Block)
-				case *hir.LetStmt:
-					walkExpr(s.Init)
-					if s.Local != nil {
-						mergeInto(s.Local, globalClosures(s.Init, nil))
+			hir.WalkBlock(fn.Body, hir.Visitor{
+				Stmt: func(stmt hir.Stmt) {
+					let, ok := stmt.(*hir.LetStmt)
+					if !ok || let.Local == nil {
+						return
 					}
-				case *hir.DiscardStmt:
-					walkExpr(s.Value)
-				case *hir.ExprStmt:
-					walkExpr(s.Value)
-				case *hir.ReturnStmt:
-					walkExpr(s.Value)
-				case *hir.BreakStmt:
-					walkExpr(s.Value)
-				}
-			}
-			walkExpr = func(expr hir.Expr) {
-				if expr == nil {
-					return
-				}
-				switch e := expr.(type) {
-				case *hir.BlockExpr:
-					walkBlock(e.Block)
-				case *hir.IfExpr:
-					walkExpr(e.Cond)
-					walkBlock(e.Then)
-					walkExpr(e.Else)
-				case *hir.ForExpr:
-					walkExpr(e.Cond)
-					walkBlock(e.Body)
-				case *hir.MatchExpr:
-					walkExpr(e.Scrutinee)
-					scrutineeClosures := globalClosures(e.Scrutinee, localClosures)
-					for _, arm := range e.Arms {
-						forEachPatternBindingLocal(arm.Pattern, func(local *hir.Local) {
-							if len(scrutineeClosures) > 0 {
-								mergeInto(local, scrutineeClosures)
+					mergeInto(let.Local, globalClosures(let.Init, nil))
+				},
+				Expr: func(expr hir.Expr) {
+					switch e := expr.(type) {
+					case *hir.MatchExpr:
+						scrutineeClosures := globalClosures(e.Scrutinee, localClosures)
+						if len(scrutineeClosures) == 0 {
+							return
+						}
+						for _, arm := range e.Arms {
+							if arm == nil {
+								continue
 							}
-						})
-						walkExpr(arm.Value)
-					}
-				case *hir.CallExpr:
-					walkExpr(e.CalleeValue)
-					for _, arg := range e.Args {
-						walkExpr(arg)
-					}
-				case *hir.AssignExpr:
-					walkExpr(e.Value)
-					if lr, ok := e.Target.(*hir.LocalRef); ok && lr.Local != nil {
+							forEachPatternBindingLocal(arm.Pattern, func(local *hir.Local) {
+								mergeInto(local, scrutineeClosures)
+							})
+						}
+					case *hir.AssignExpr:
+						lr, ok := e.Target.(*hir.LocalRef)
+						if !ok || lr.Local == nil {
+							return
+						}
 						mergeInto(lr.Local, globalClosures(e.Value, nil))
 					}
-					walkExpr(e.Target)
-				case *hir.BinaryExpr:
-					walkExpr(e.Left)
-					walkExpr(e.Right)
-				case *hir.LogicalExpr:
-					walkExpr(e.Left)
-					walkExpr(e.Right)
-				case *hir.UnaryExpr:
-					walkExpr(e.Operand)
-				case *hir.CastExpr:
-					walkExpr(e.Value)
-				case *hir.TupleLit:
-					for _, x := range e.Elems {
-						walkExpr(x)
-					}
-				case *hir.ArrayLit:
-					for _, x := range e.Elems {
-						walkExpr(x)
-					}
-				case *hir.StructLit:
-					for _, x := range e.Fields {
-						walkExpr(x)
-					}
-				case *hir.EnumLit:
-					walkExpr(e.Payload)
-				case *hir.FieldExpr:
-					walkExpr(e.Base)
-				case *hir.BorrowExpr:
-					walkExpr(e.Value)
-				case *hir.DerefExpr:
-					walkExpr(e.Value)
-				case *hir.IndexExpr:
-					walkExpr(e.Base)
-					walkExpr(e.Index)
-				}
-			}
-			walkBlock(fn.Body)
+				},
+			})
 		}
 		for _, fn := range functions {
 			visit(fn)
@@ -422,113 +354,32 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 		reqMap[cap] = &capRequirement{}
 	}
 	// 传播嵌套闭包对外层捕获的需求。
-	var propagateNested func(hir.Expr)
-	var propagateBlock func(*hir.Block)
-	propagateNested = func(expr hir.Expr) {
-		if expr == nil {
-			return
-		}
-		switch e := expr.(type) {
-		case *hir.FnExpr:
-			if e.Function != nil {
-				for _, innerCap := range e.Function.Captures {
-					if innerCap.SourceCapture == nil {
-						continue
-					}
-					r := reqMap[innerCap.SourceCapture]
-					if r == nil {
-						continue
-					}
-					switch innerCap.Mode {
-					case hir.CaptureMove:
-						r.moved = true
-						r.bodyMove = true
-					case hir.CaptureMut:
-						r.mut = true
-					default:
-						r.read = true
-					}
+	hir.WalkBlock(fn.Body, hir.Visitor{
+		Expr: func(expr hir.Expr) {
+			e, ok := expr.(*hir.FnExpr)
+			if !ok || e.Function == nil {
+				return
+			}
+			for _, innerCap := range e.Function.Captures {
+				if innerCap.SourceCapture == nil {
+					continue
+				}
+				r := reqMap[innerCap.SourceCapture]
+				if r == nil {
+					continue
+				}
+				switch innerCap.Mode {
+				case hir.CaptureMove:
+					r.moved = true
+					r.bodyMove = true
+				case hir.CaptureMut:
+					r.mut = true
+				default:
+					r.read = true
 				}
 			}
-		case *hir.BlockExpr:
-			propagateBlock(e.Block)
-		case *hir.IfExpr:
-			propagateNested(e.Cond)
-			propagateBlock(e.Then)
-			propagateNested(e.Else)
-		case *hir.ForExpr:
-			propagateNested(e.Cond)
-			propagateBlock(e.Body)
-		case *hir.MatchExpr:
-			propagateNested(e.Scrutinee)
-			for _, arm := range e.Arms {
-				propagateNested(arm.Value)
-			}
-		case *hir.CallExpr:
-			propagateNested(e.CalleeValue)
-			for _, arg := range e.Args {
-				propagateNested(arg)
-			}
-		case *hir.AssignExpr:
-			propagateNested(e.Target)
-			propagateNested(e.Value)
-		case *hir.BinaryExpr:
-			propagateNested(e.Left)
-			propagateNested(e.Right)
-		case *hir.LogicalExpr:
-			propagateNested(e.Left)
-			propagateNested(e.Right)
-		case *hir.UnaryExpr:
-			propagateNested(e.Operand)
-		case *hir.CastExpr:
-			propagateNested(e.Value)
-		case *hir.TupleLit:
-			for _, x := range e.Elems {
-				propagateNested(x)
-			}
-		case *hir.ArrayLit:
-			for _, x := range e.Elems {
-				propagateNested(x)
-			}
-		case *hir.StructLit:
-			for _, x := range e.Fields {
-				propagateNested(x)
-			}
-		case *hir.EnumLit:
-			propagateNested(e.Payload)
-		case *hir.FieldExpr:
-			propagateNested(e.Base)
-		case *hir.BorrowExpr:
-			propagateNested(e.Value)
-		case *hir.DerefExpr:
-			propagateNested(e.Value)
-		case *hir.IndexExpr:
-			propagateNested(e.Base)
-			propagateNested(e.Index)
-		}
-	}
-	propagateBlock = func(block *hir.Block) {
-		if block == nil {
-			return
-		}
-		for _, stmt := range block.Stmts {
-			switch s := stmt.(type) {
-			case *hir.BlockStmt:
-				propagateBlock(s.Block)
-			case *hir.LetStmt:
-				propagateNested(s.Init)
-			case *hir.DiscardStmt:
-				propagateNested(s.Value)
-			case *hir.ExprStmt:
-				propagateNested(s.Value)
-			case *hir.ReturnStmt:
-				propagateNested(s.Value)
-			case *hir.BreakStmt:
-				propagateNested(s.Value)
-			}
-		}
-	}
-	propagateBlock(fn.Body)
+		},
+	})
 	a.scanCaptureUsesBlock(fn.Body, reqMap)
 
 	for _, cap := range fn.Captures {
@@ -754,43 +605,37 @@ func (a *Analyzer) scanCaptureUsesExpr(expr hir.Expr, ctx capUse, reqMap map[*hi
 
 func (a *Analyzer) finalizeRestrictedValues(pkg *hir.Package, closures []*hir.Function) {
 	localRestricted := make(map[*hir.Local]bool)
-	closureSet := make(map[*hir.Function]bool)
-	for _, fn := range closures {
-		closureSet[fn] = true
-	}
 	var functions []*hir.Function
 	functions = append(functions, pkg.Functions...)
 	functions = append(functions, pkg.HiddenFunctions...)
-	for iter := 0; ; iter++ {
+	for {
 		a.restrictedLocals = localRestricted
 		changed := false
 		for _, fn := range functions {
-			var markBlock func(*hir.Block)
-			var markExpr func(hir.Expr)
-			var visitExpr func(hir.Expr)
-			visitExpr = func(expr hir.Expr) {
-				if expr == nil {
-					return
-				}
-				switch e := expr.(type) {
-				case *hir.FnExpr:
-					if e.Function != nil && e.Function.Restricted && e.Function.Body == nil {
+			if fn == nil {
+				continue
+			}
+			hir.WalkBlock(fn.Body, hir.Visitor{
+				Stmt: func(stmt hir.Stmt) {
+					let, ok := stmt.(*hir.LetStmt)
+					if !ok || let.Local == nil {
+						return
+					}
+					if a.isRestrictedExpr(let.Init) && !localRestricted[let.Local] {
+						localRestricted[let.Local] = true
 						changed = true
 					}
-				case *hir.BlockExpr:
-					markBlock(e.Block)
-				case *hir.IfExpr:
-					visitExpr(e.Cond)
-					markBlock(e.Then)
-					visitExpr(e.Else)
-				case *hir.ForExpr:
-					visitExpr(e.Cond)
-					markBlock(e.Body)
-				case *hir.MatchExpr:
-					restrictedScrutinee := a.isRestrictedExpr(e.Scrutinee)
-					visitExpr(e.Scrutinee)
-					for _, arm := range e.Arms {
-						if restrictedScrutinee {
+				},
+				Expr: func(expr hir.Expr) {
+					switch e := expr.(type) {
+					case *hir.MatchExpr:
+						if !a.isRestrictedExpr(e.Scrutinee) {
+							return
+						}
+						for _, arm := range e.Arms {
+							if arm == nil {
+								continue
+							}
 							forEachPatternBindingLocal(arm.Pattern, func(local *hir.Local) {
 								if !localRestricted[local] {
 									localRestricted[local] = true
@@ -798,82 +643,16 @@ func (a *Analyzer) finalizeRestrictedValues(pkg *hir.Package, closures []*hir.Fu
 								}
 							})
 						}
-						visitExpr(arm.Value)
-					}
-				case *hir.CallExpr:
-					visitExpr(e.CalleeValue)
-					for _, arg := range e.Args {
-						visitExpr(arg)
-					}
-				case *hir.AssignExpr:
-					if lr, ok := e.Target.(*hir.LocalRef); ok && lr.Local != nil && a.isRestrictedExpr(e.Value) && !localRestricted[lr.Local] {
+					case *hir.AssignExpr:
+						lr, ok := e.Target.(*hir.LocalRef)
+						if !ok || lr.Local == nil || !a.isRestrictedExpr(e.Value) || localRestricted[lr.Local] {
+							return
+						}
 						localRestricted[lr.Local] = true
 						changed = true
 					}
-					visitExpr(e.Target)
-					visitExpr(e.Value)
-				case *hir.BinaryExpr:
-					visitExpr(e.Left)
-					visitExpr(e.Right)
-				case *hir.LogicalExpr:
-					visitExpr(e.Left)
-					visitExpr(e.Right)
-				case *hir.UnaryExpr:
-					visitExpr(e.Operand)
-				case *hir.CastExpr:
-					visitExpr(e.Value)
-				case *hir.TupleLit:
-					for _, elem := range e.Elems {
-						visitExpr(elem)
-					}
-				case *hir.ArrayLit:
-					for _, elem := range e.Elems {
-						visitExpr(elem)
-					}
-				case *hir.StructLit:
-					for _, field := range e.Fields {
-						visitExpr(field)
-					}
-				case *hir.EnumLit:
-					visitExpr(e.Payload)
-				case *hir.FieldExpr:
-					visitExpr(e.Base)
-				case *hir.BorrowExpr:
-					visitExpr(e.Value)
-				case *hir.DerefExpr:
-					visitExpr(e.Value)
-				case *hir.IndexExpr:
-					visitExpr(e.Base)
-					visitExpr(e.Index)
-				}
-			}
-			markExpr = func(expr hir.Expr) { visitExpr(expr) }
-			markBlock = func(block *hir.Block) {
-				if block == nil {
-					return
-				}
-				for _, stmt := range block.Stmts {
-					switch s := stmt.(type) {
-					case *hir.BlockStmt:
-						markBlock(s.Block)
-					case *hir.LetStmt:
-						if s.Local != nil && a.isRestrictedExpr(s.Init) && !localRestricted[s.Local] {
-							localRestricted[s.Local] = true
-							changed = true
-						}
-						markExpr(s.Init)
-					case *hir.DiscardStmt:
-						markExpr(s.Value)
-					case *hir.ExprStmt:
-						markExpr(s.Value)
-					case *hir.ReturnStmt:
-						markExpr(s.Value)
-					case *hir.BreakStmt:
-						markExpr(s.Value)
-					}
-				}
-			}
-			markBlock(fn.Body)
+				},
+			})
 		}
 		for _, fn := range closures {
 			for _, cap := range fn.Captures {
@@ -916,120 +695,55 @@ func (a *Analyzer) validateClosureEscapes(pkg *hir.Package, closures []*hir.Func
 	var functions []*hir.Function
 	functions = append(functions, pkg.Functions...)
 	functions = append(functions, pkg.HiddenFunctions...)
-	var walkExpr func(hir.Expr)
-	var walkBlock func(*hir.Block)
-	var walkStmt func(hir.Stmt)
-	walkExpr = func(expr hir.Expr) {
-		if expr == nil {
-			return
-		}
-		switch e := expr.(type) {
-		case *hir.StructLit:
-			for _, field := range e.Fields {
-				if a.isRestrictedExpr(field) {
-					a.reportRestrictedEscape(field.Position(), "be stored in a struct field")
-				}
-				walkExpr(field)
-			}
-		case *hir.TupleLit:
-			for _, elem := range e.Elems {
-				if a.isRestrictedExpr(elem) {
-					a.reportRestrictedEscape(elem.Position(), "be stored in a tuple")
-				}
-				walkExpr(elem)
-			}
-		case *hir.ArrayLit:
-			for _, elem := range e.Elems {
-				if a.isRestrictedExpr(elem) {
-					a.reportRestrictedEscape(elem.Position(), "be stored in an array")
-				}
-				walkExpr(elem)
-			}
-		case *hir.EnumLit:
-			if a.isRestrictedExpr(e.Payload) {
-				a.reportRestrictedEscape(e.Payload.Position(), "be stored in an enum payload")
-			}
-			walkExpr(e.Payload)
-		case *hir.CallExpr:
-			if e.CalleeValue != nil {
-				walkExpr(e.CalleeValue)
-			}
-			for _, arg := range e.Args {
-				if a.isRestrictedExpr(arg) {
-					a.reportRestrictedEscape(arg.Position(), "be passed to another function")
-				}
-				walkExpr(arg)
-			}
-		case *hir.AssignExpr:
-			if e.Value != nil && !isLocalRefTarget(e.Target) && a.isRestrictedExpr(e.Value) {
-				a.reportRestrictedEscape(e.Value.Position(), "be stored in a field or container")
-			}
-			walkExpr(e.Target)
-			walkExpr(e.Value)
-		case *hir.BlockExpr:
-			walkBlock(e.Block)
-		case *hir.IfExpr:
-			walkExpr(e.Cond)
-			walkBlock(e.Then)
-			walkExpr(e.Else)
-		case *hir.ForExpr:
-			walkExpr(e.Cond)
-			walkBlock(e.Body)
-		case *hir.MatchExpr:
-			walkExpr(e.Scrutinee)
-			for _, arm := range e.Arms {
-				walkExpr(arm.Value)
-			}
-		case *hir.BinaryExpr:
-			walkExpr(e.Left)
-			walkExpr(e.Right)
-		case *hir.LogicalExpr:
-			walkExpr(e.Left)
-			walkExpr(e.Right)
-		case *hir.UnaryExpr:
-			walkExpr(e.Operand)
-		case *hir.CastExpr:
-			walkExpr(e.Value)
-		case *hir.FieldExpr:
-			walkExpr(e.Base)
-		case *hir.BorrowExpr:
-			walkExpr(e.Value)
-		case *hir.DerefExpr:
-			walkExpr(e.Value)
-		case *hir.IndexExpr:
-			walkExpr(e.Base)
-			walkExpr(e.Index)
-		}
-	}
-	walkBlock = func(block *hir.Block) {
-		if block == nil {
-			return
-		}
-		for _, stmt := range block.Stmts {
-			walkStmt(stmt)
-		}
-	}
-	walkStmt = func(stmt hir.Stmt) {
-		switch s := stmt.(type) {
-		case *hir.BlockStmt:
-			walkBlock(s.Block)
-		case *hir.LetStmt:
-			walkExpr(s.Init)
-		case *hir.DiscardStmt:
-			walkExpr(s.Value)
-		case *hir.ExprStmt:
-			walkExpr(s.Value)
-		case *hir.ReturnStmt:
-			if a.isRestrictedExpr(s.Value) {
-				a.reportRestrictedEscape(s.Value.Position(), "be returned from the current function")
-			}
-			walkExpr(s.Value)
-		case *hir.BreakStmt:
-			walkExpr(s.Value)
-		}
-	}
 	for _, fn := range functions {
-		walkBlock(fn.Body)
+		if fn == nil {
+			continue
+		}
+		hir.WalkBlock(fn.Body, hir.Visitor{
+			Stmt: func(stmt hir.Stmt) {
+				ret, ok := stmt.(*hir.ReturnStmt)
+				if !ok || !a.isRestrictedExpr(ret.Value) {
+					return
+				}
+				a.reportRestrictedEscape(ret.Value.Position(), "be returned from the current function")
+			},
+			Expr: func(expr hir.Expr) {
+				switch e := expr.(type) {
+				case *hir.StructLit:
+					for _, field := range e.Fields {
+						if a.isRestrictedExpr(field) {
+							a.reportRestrictedEscape(field.Position(), "be stored in a struct field")
+						}
+					}
+				case *hir.TupleLit:
+					for _, elem := range e.Elems {
+						if a.isRestrictedExpr(elem) {
+							a.reportRestrictedEscape(elem.Position(), "be stored in a tuple")
+						}
+					}
+				case *hir.ArrayLit:
+					for _, elem := range e.Elems {
+						if a.isRestrictedExpr(elem) {
+							a.reportRestrictedEscape(elem.Position(), "be stored in an array")
+						}
+					}
+				case *hir.EnumLit:
+					if e.Payload != nil && a.isRestrictedExpr(e.Payload) {
+						a.reportRestrictedEscape(e.Payload.Position(), "be stored in an enum payload")
+					}
+				case *hir.CallExpr:
+					for _, arg := range e.Args {
+						if a.isRestrictedExpr(arg) {
+							a.reportRestrictedEscape(arg.Position(), "be passed to another function")
+						}
+					}
+				case *hir.AssignExpr:
+					if e.Value != nil && !isLocalRefTarget(e.Target) && a.isRestrictedExpr(e.Value) {
+						a.reportRestrictedEscape(e.Value.Position(), "be stored in a field or container")
+					}
+				}
+			},
+		})
 	}
 }
 

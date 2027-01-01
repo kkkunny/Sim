@@ -111,10 +111,6 @@ func (b *builder) materialize(rv lir.Rvalue, typ types.Type, pos reader.Position
 	return lir.PlaceOperand(lir.LocalPlace(local), typ)
 }
 
-func (b *builder) materializeUse(op lir.Operand, pos reader.Position, prefix string) lir.Operand {
-	return b.materialize(&lir.Use{Pos: pos, Value: op}, op.Type, pos, prefix)
-}
-
 func (b *builder) finish() {
 	for _, block := range b.fn.Blocks {
 		if block.Term == nil {

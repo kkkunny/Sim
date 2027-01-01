@@ -147,16 +147,11 @@ func collectScopedPatternLocals(pattern hir.Pattern, scope int, ls *lexicalScope
 	if pattern == nil {
 		return
 	}
-	switch p := pattern.(type) {
-	case *hir.BindingPattern:
-		if p.Local != nil {
-			ls.locals[p.Local] = scope
-		}
-	case *hir.TuplePattern:
-		for _, elem := range p.Elems {
-			collectScopedPatternLocals(elem, scope, ls)
-		}
-	case *hir.VariantPattern:
-		collectScopedPatternLocals(p.Payload, scope, ls)
-	}
+	hir.WalkPattern(pattern, hir.Visitor{
+		Pattern: func(pattern hir.Pattern) {
+			if binding, ok := pattern.(*hir.BindingPattern); ok && binding.Local != nil {
+				ls.locals[binding.Local] = scope
+			}
+		},
+	})
 }

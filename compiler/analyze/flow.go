@@ -304,16 +304,11 @@ func forEachPatternBindingLocal(pattern hir.Pattern, visit func(*hir.Local)) {
 	if pattern == nil || visit == nil {
 		return
 	}
-	switch p := pattern.(type) {
-	case *hir.BindingPattern:
-		if p.Local != nil {
-			visit(p.Local)
-		}
-	case *hir.TuplePattern:
-		for _, elem := range p.Elems {
-			forEachPatternBindingLocal(elem, visit)
-		}
-	case *hir.VariantPattern:
-		forEachPatternBindingLocal(p.Payload, visit)
-	}
+	hir.WalkPattern(pattern, hir.Visitor{
+		Pattern: func(pattern hir.Pattern) {
+			if binding, ok := pattern.(*hir.BindingPattern); ok && binding.Local != nil {
+				visit(binding.Local)
+			}
+		},
+	})
 }

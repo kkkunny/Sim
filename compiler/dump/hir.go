@@ -216,6 +216,10 @@ func printHIRBlock(b *strings.Builder, block *hir.Block, depth int) {
 			}
 		case *hir.ExprStmt:
 			printHIRExpr(b, s.Value)
+		default:
+			if stmt != nil {
+				panic(fmt.Sprintf("dump.HIR: unsupported statement %T", stmt))
+			}
 		}
 		b.WriteByte('\n')
 	}
@@ -271,6 +275,10 @@ func printHIRPattern(b *strings.Builder, pattern hir.Pattern) {
 			b.WriteByte('(')
 			printHIRPattern(b, p.Payload)
 			b.WriteByte(')')
+		}
+	default:
+		if pattern != nil {
+			panic(fmt.Sprintf("dump.HIR: unsupported pattern %T", pattern))
 		}
 	}
 }
@@ -479,5 +487,9 @@ func printHIRExpr(b *strings.Builder, expr hir.Expr) {
 	case *hir.DerefExpr:
 		b.WriteByte('*')
 		printHIRExpr(b, e.Value)
+	default:
+		if expr != nil {
+			panic(fmt.Sprintf("dump.HIR: unsupported expression %T", expr))
+		}
 	}
 }

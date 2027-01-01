@@ -343,25 +343,13 @@ func (lc *liveChecker) exprInner(expr hir.Expr, liveOut liveSet, ctx liveCtx) li
 
 func patternRefLocals(pattern hir.Pattern) []*hir.Local {
 	var out []*hir.Local
-	var visit func(hir.Pattern)
-	visit = func(p hir.Pattern) {
-		if p == nil {
-			return
-		}
-		switch p := p.(type) {
-		case *hir.BindingPattern:
-			if isRefLocal(p.Local) {
-				out = append(out, p.Local)
+	hir.WalkPattern(pattern, hir.Visitor{
+		Pattern: func(pattern hir.Pattern) {
+			if binding, ok := pattern.(*hir.BindingPattern); ok && isRefLocal(binding.Local) {
+				out = append(out, binding.Local)
 			}
-		case *hir.TuplePattern:
-			for _, elem := range p.Elems {
-				visit(elem)
-			}
-		case *hir.VariantPattern:
-			visit(p.Payload)
-		}
-	}
-	visit(pattern)
+		},
+	})
 	return out
 }
 

@@ -379,11 +379,6 @@ func (l *lowerer) abiCallerCleanupNeedsGlue(t types.Type) bool {
 	return l.needsDrop(t)
 }
 
-func (l *lowerer) newGeneratedSymbol(prefix string) symbol.Key {
-	l.genCounter++
-	return symbol.Key{Name: fmt.Sprintf("$lir$%s$%d", prefix, l.genCounter)}
-}
-
 func convertConstAggregateElems(elems []hir.ConstValue) []lir.ConstValue {
 	out := make([]lir.ConstValue, len(elems))
 	for i, elem := range elems {
