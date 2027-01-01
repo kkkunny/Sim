@@ -309,8 +309,8 @@ fn bad() {
 ### 2.2 返回引用（G5 / E2）
 
 ```sim
-fn bad(x: &i32) -> &i32 {
-    return x            // ERROR G5: 返回类型不得含引用
+fn bad(x: &i32) -> &i32 {   // ERROR G5: 返回类型不得含引用
+    return x
 }
 ```
 
@@ -370,8 +370,8 @@ fn bad() {
 type E enum { A, B }
 
 fn bad(e: E) -> i32 {
-    match e {
-        E::A => 1,      // ERROR G6: 缺少 E::B
+    match e {               // ERROR G6: 缺少 E::B
+        E::A => 1,
     }
 }
 ```
@@ -380,9 +380,9 @@ fn bad(e: E) -> i32 {
 
 ```sim
 // 假设本包既未定义 Show，也未定义 Option
-impl Show for Option::<i32> {
+impl Show for Option::<i32> {    // ERROR G10: 孤儿规则（trait 与类型都在 std）
     fn show(self: &Self) -> str {
-        return "opt"    // ERROR G10: 孤儿规则（trait 与类型都在 std）
+        return "opt"
     }
 }
 ```
@@ -396,8 +396,10 @@ fn max<T: PartialOrd & Copy>(a: T, b: T) -> T {
 
 type NoOrd struct { v: i32 }
 
+impl Copy for NoOrd {}
+
 fn bad(a: NoOrd, b: NoOrd) -> NoOrd {
-    return max(a, b)    // ERROR G10: NoOrd 未实现 PartialOrd/Copy
+    return max(a, b)    // ERROR G10: NoOrd 未实现 PartialOrd
 }
 ```
 
@@ -405,21 +407,30 @@ fn bad(a: NoOrd, b: NoOrd) -> NoOrd {
 
 ```sim
 fn loop_const<const N: usize>() -> usize {
-    return const loop_const::<N>()           // ERROR G12: 编译期递归
+    return loop_const::<N>()                 // ERROR G12: 编译期递归
 }
+
+const RECURSIVE: usize = loop_const::<1>()
 
 fn bad(x: usize) -> usize {
     return const x + 1                      // ERROR G12: 依赖运行期参数 x
 }
 ```
 
-### 2.11 引用/句柄无零值（G9）
+### 2.11 引用无零值（G9）
 
 ```sim
 fn bad() {
     let r: &i32           // ERROR G9: 引用类型没有零值
-    let h: Handle::<i32>    // ERROR G9: Handle 没有零值
     let _ = r
+}
+```
+
+### 2.11.1 句柄无零值（G9，待实现）
+
+```sim
+fn bad() {
+    let h: Handle::<i32>    // ERROR G9: Handle 没有零值
     let _ = h
 }
 ```
@@ -468,16 +479,16 @@ fn bad() {
 ### 2.16 属性参数或目标非法（G15）
 
 ```sim
-@repr(c)
-type BadEnum enum { A }       // ERROR G15: @repr(c) 只能用于 struct 定义
+@repr(c)                      // ERROR G15: @repr(c) 只能用于 struct 定义
+type BadEnum enum { A }
 
-@must_use
-fn not_a_type() -> i32 {      // ERROR G15: @must_use 只能用于顶层 type 定义
+@must_use                     // ERROR G15: @must_use 只能用于顶层 type 定义
+fn not_a_type() -> i32 {
     return 0
 }
 
-@import(c_puts)
-fn puts(s: str) -> i32 {      // ERROR G15: @import 函数必须无函数体
+@import(c_puts)               // ERROR G15: @import 函数必须无函数体
+fn puts(s: str) -> i32 {
     return 0
 }
 ```
@@ -505,7 +516,7 @@ fn bad5() {
 }
 ```
 
-### 2.18 `break` 带值规则错误（G2 / G7）
+### 2.18 `break` 带值规则错误（G7）
 
 ```sim
 fn bad1() -> i32 {
@@ -522,7 +533,7 @@ fn bad2() {
             break 1;          // 类型 i32
         }
         if false {
-            break "x";        // ERROR G2: break 值类型不一致
+            break "x";        // ERROR G7: break 值类型不一致
         }
     }
 }
@@ -533,7 +544,7 @@ fn bad3() {
             break;            // unit
         }
         if false {
-            break 1;          // ERROR G2: unit 与 i32 类型不一致
+            break 1;          // ERROR G7: unit 与 i32 类型不一致
         }
     }
 }

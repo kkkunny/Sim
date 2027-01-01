@@ -381,7 +381,7 @@ func TestCategoryForAllCodes(t *testing.T) {
 		NestingLimit: CategoryG1,
 
 		TypeMismatch: CategoryG2, ConditionTypeMismatch: CategoryG2, OperatorTypeMismatch: CategoryG2,
-		AssignmentTypeMismatch: CategoryG2, ArgumentTypeMismatch: CategoryG2, BreakTypeMismatch: CategoryG2,
+		AssignmentTypeMismatch: CategoryG2, ArgumentTypeMismatch: CategoryG2,
 		IndexTypeMismatch: CategoryG2, IntegerLiteralOutOfRange: CategoryG2, FloatLiteralOutOfRange: CategoryG2,
 		InvalidCast: CategoryG2, InvalidArrayLength: CategoryG2, UnitNotReturnType: CategoryG2,
 		UnitNotStorable: CategoryG2, InvalidIndex: CategoryG2, NotCallable: CategoryG2,
@@ -404,8 +404,9 @@ func TestCategoryForAllCodes(t *testing.T) {
 		VariantArgCount: CategoryG6, PatternArgCount: CategoryG6, InvalidPatternBinding: CategoryG6,
 		NonExhaustiveMatch: CategoryG6,
 
-		ReturnTypeMismatch: CategoryG7, TryMismatch: CategoryG7, MissingReturn: CategoryG7,
-		MissingMain: CategoryG7, BreakOutsideLoop: CategoryG7, InvalidBreakValue: CategoryG7,
+		ReturnTypeMismatch: CategoryG7, BreakTypeMismatch: CategoryG7, TryMismatch: CategoryG7,
+		MissingReturn: CategoryG7, MissingMain: CategoryG7, BreakOutsideLoop: CategoryG7,
+		InvalidBreakValue:   CategoryG7,
 		ContinueOutsideLoop: CategoryG7,
 
 		PrivateItem: CategoryG8, PrivateField: CategoryG8, MissingField: CategoryG8,
@@ -465,10 +466,13 @@ func TestCategoryForAllCodes(t *testing.T) {
 		t.Fatalf("read docs/guarantees.md: %v", err)
 	}
 	documented := make(map[Category]bool)
+	guaranteeRows := make(map[Category]string)
 	for _, line := range strings.Split(string(doc), "\n") {
 		fields := strings.Split(line, "|")
 		if len(fields) >= 3 {
-			documented[Category(strings.TrimSpace(fields[1]))] = true
+			category := Category(strings.TrimSpace(fields[1]))
+			documented[category] = true
+			guaranteeRows[category] = line
 		}
 	}
 	for _, want := range expected {
@@ -478,6 +482,14 @@ func TestCategoryForAllCodes(t *testing.T) {
 	}
 	if !strings.Contains(string(doc), "| G4 |") || !strings.Contains(string(doc), "`Drop` 类型实现 `Copy`") {
 		t.Error("docs/guarantees.md G4 must describe the Drop/Copy conflict")
+	}
+	// G7 明确列出 `break Expr` 类型一致性，因此 break-type-mismatch 必须映射到 G7，
+	// 不能因实现细节落到通用类型错误 G2。
+	if row := guaranteeRows[CategoryG7]; !strings.Contains(row, "`break Expr`") || !strings.Contains(row, "类型一致") {
+		t.Errorf("docs/guarantees.md G7 must describe break Expr type consistency, got %q", row)
+	}
+	if got := CategoryFor(BreakTypeMismatch); got != CategoryG7 {
+		t.Errorf("CategoryFor(%q) = %q, want G7 from docs/guarantees.md", BreakTypeMismatch, got)
 	}
 	if !strings.Contains(string(doc), "FallbackCategory") || !strings.Contains(string(doc), "`G1`") {
 		t.Error("docs/guarantees.md must document FallbackCategory fallback G1")

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -68,22 +69,14 @@ func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 	}
 }
 
+// processTerminated reports whether pid has been fully reaped. A zombie still
+// exists until its parent calls wait, so kill(pid, 0) succeeding means it is
+// not yet reaped.
 func processTerminated(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	if errors.Is(err, syscall.ESRCH) {
+	if pid <= 0 {
 		return true
 	}
-	if err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	// A zombie has terminated even if its parent has not reaped it yet.
-	data, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if readErr != nil {
-		// The process was reaped between kill(0) and reading /proc.
-		return errors.Is(readErr, os.ErrNotExist)
-	}
-	closeParen := strings.LastIndexByte(string(data), ')')
-	return closeParen >= 0 && closeParen+2 < len(data) && data[closeParen+2] == 'Z'
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
@@ -108,6 +101,215 @@ func waitProcessTerminated(t *testing.T, pid int, timeout time.Duration) {
 	t.Fatalf("descendant process %d is still alive after timeout", pid)
 }
 
+type processRunResult struct {
+	stdout []byte
+	stderr []byte
+	err    error
+}
+
+type killWatchdog struct {
+	timer    *time.Timer
+	done     chan struct{}
+	once     sync.Once
+	stopOnce sync.Once
+	kill     func()
+}
+
+func newKillWatchdog(timeout time.Duration, kill func()) *killWatchdog {
+	w := &killWatchdog{done: make(chan struct{}), kill: kill}
+	w.timer = time.AfterFunc(timeout, func() {
+		defer close(w.done)
+		w.once.Do(w.kill)
+	})
+	return w
+}
+
+// stopAndWait stops the watchdog timer and joins an already-started callback.
+// It is idempotent so both the test body and cleanup can call it safely.
+func (w *killWatchdog) stopAndWait() {
+	w.stopOnce.Do(func() {
+		if !w.timer.Stop() {
+			<-w.done
+		}
+	})
+}
+
+func (w *killWatchdog) killOnce() {
+	w.once.Do(w.kill)
+}
+
+type processKiller struct {
+	mu           sync.Mutex
+	killed       map[int]bool
+	shellPIDFile string
+	childPIDFile string
+	shellPID     *atomic.Int64
+	childPID     *atomic.Int64
+	childLabel   string
+}
+
+func newProcessKiller(shellPIDFile, childPIDFile string, shellPID, childPID *atomic.Int64, childLabel string) *processKiller {
+	return &processKiller{
+		killed:       make(map[int]bool),
+		shellPIDFile: shellPIDFile,
+		childPIDFile: childPIDFile,
+		shellPID:     shellPID,
+		childPID:     childPID,
+		childLabel:   childLabel,
+	}
+}
+
+func (k *processKiller) kill() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if pid := loadPID(k.shellPID, k.shellPIDFile); pid > 0 {
+		k.killLocked(pid, true)
+	}
+	if pid := loadPID(k.childPID, k.childPIDFile); pid > 0 {
+		k.killLocked(pid, false)
+	}
+}
+
+func (k *processKiller) killLocked(pid int, processGroup bool) {
+	if k.killed[pid] {
+		return
+	}
+	k.killed[pid] = true
+	if processTerminated(pid) {
+		return
+	}
+	if processGroup {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+func loadPID(atomicPID *atomic.Int64, path string) int {
+	if pid := int(atomicPID.Load()); pid > 0 {
+		return pid
+	}
+	if pid, ok := readPIDFile(path); ok {
+		atomicPID.Store(int64(pid))
+		return pid
+	}
+	return 0
+}
+
+func cleanupRunProcesses(t *testing.T, watchdog *killWatchdog, killer *processKiller, resultCh <-chan processRunResult, gotResult *bool) {
+	t.Helper()
+	watchdog.stopAndWait()
+	killer.kill()
+	if !*gotResult {
+		select {
+		case <-resultCh:
+		case <-time.After(2 * time.Second):
+			t.Errorf("executable run did not finish during cleanup")
+		}
+	}
+	// Early test failures may occur before the test body records PIDs in the
+	// atomics, so load them from the PID files again during cleanup.
+	if shell := loadPID(killer.shellPID, killer.shellPIDFile); shell > 0 {
+		if !waitProcessTerminatedQuiet(shell, 2*time.Second) {
+			t.Errorf("shell process %d was not reaped after cleanup", shell)
+		}
+	}
+	if child := loadPID(killer.childPID, killer.childPIDFile); child > 0 {
+		if !waitProcessTerminatedQuiet(child, 2*time.Second) {
+			t.Errorf("%s %d was not reaped after cleanup", killer.childLabel, child)
+		}
+	}
+}
+
+func TestKillWatchdogStopsAndJoinsCallback(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	watchdog := newKillWatchdog(time.Millisecond, func() {
+		calls.Add(1)
+		close(started)
+		<-release
+	})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog callback did not start")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		watchdog.stopAndWait()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("stopAndWait returned before the running watchdog callback finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stopAndWait did not return after the watchdog callback finished")
+	}
+	watchdog.stopAndWait()
+	watchdog.killOnce()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("watchdog kill calls = %d, want 1", got)
+	}
+}
+
+func TestKillWatchdogStoppedTimerKillsOnceInCleanup(t *testing.T) {
+	var calls atomic.Int32
+	watchdog := newKillWatchdog(time.Hour, func() { calls.Add(1) })
+	watchdog.stopAndWait()
+	watchdog.stopAndWait()
+	watchdog.killOnce()
+	watchdog.killOnce()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("watchdog kill calls = %d, want 1", got)
+	}
+}
+
+func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err == nil {
+			closeParen := strings.LastIndexByte(string(data), ')')
+			if closeParen >= 0 && closeParen+2 < len(data) && data[closeParen+2] == 'Z' {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("child %d did not become a zombie", pid)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if processTerminated(pid) {
+		_ = cmd.Wait()
+		t.Fatalf("zombie child %d must not be reported as reaped", pid)
+	}
+	if waitProcessTerminatedQuiet(pid, 50*time.Millisecond) {
+		_ = cmd.Wait()
+		t.Fatalf("zombie child %d must not be treated as reaped", pid)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait child %d: %v", pid, err)
+	}
+	if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
+		t.Fatalf("reaped child %d was not detected as terminated", pid)
+	}
+}
+
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
@@ -119,56 +321,18 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 		"printf '%%s\\n' $$ > %s\nsleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
 		shellQuote(shellPIDFile), shellQuote(pidFile),
 	))
-	type runResult struct {
-		stdout []byte
-		stderr []byte
-		err    error
-	}
 	var shellPID, descendantPID atomic.Int64
-	killChildren := func() {
-		if pid := int(shellPID.Load()); pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-		if pid := int(descendantPID.Load()); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if pid, ok := readPIDFile(shellPIDFile); ok {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if pid, ok := readPIDFile(pidFile); ok {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	resultCh := make(chan runResult, 1)
+	killer := newProcessKiller(shellPIDFile, pidFile, &shellPID, &descendantPID, "descendant")
+	resultCh := make(chan processRunResult, 1)
 	start := time.Now()
 	go func() {
 		stdout, stderr, err := runExecutableWithTimeout(script, time.Second)
-		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
+		resultCh <- processRunResult{stdout: stdout, stderr: stderr, err: err}
 	}()
-	watchdog := time.AfterFunc(5*time.Second, killChildren)
+	watchdog := newKillWatchdog(5*time.Second, killer.kill)
 	gotResult := false
 	t.Cleanup(func() {
-		watchdog.Stop()
-		killChildren()
-		if !gotResult {
-			select {
-			case <-resultCh:
-			case <-time.After(2 * time.Second):
-			}
-		}
-		pid := int(descendantPID.Load())
-		if pid <= 0 {
-			if parsed, ok := readPIDFile(pidFile); ok {
-				pid = parsed
-				descendantPID.Store(int64(pid))
-			}
-		}
-		if pid > 0 {
-			if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
-				t.Errorf("descendant process %d was not reaped after cleanup", pid)
-			}
-		}
+		cleanupRunProcesses(t, watchdog, killer, resultCh, &gotResult)
 	})
 	pid := waitForPIDFile(t, pidFile, 5*time.Second)
 	descendantPID.Store(int64(pid))
@@ -177,7 +341,7 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 	}
 	res := <-resultCh
 	gotResult = true
-	watchdog.Stop()
+	watchdog.stopAndWait()
 	elapsed := time.Since(start)
 	if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
 		t.Fatalf("timeout error = %v, want timed out", res.err)
@@ -202,57 +366,19 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 		"printf '%%s\\n' $$ > %s\nsetsid sleep 30 &\nprintf '%%s\\n' $! > %s\nwait\n",
 		shellQuote(shellPIDFile), shellQuote(pidFile),
 	))
-	type runResult struct {
-		stdout []byte
-		stderr []byte
-		err    error
-	}
 	var shellPID, escapedPID atomic.Int64
-	killChildren := func() {
-		if pid := int(shellPID.Load()); pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-		if pid := int(escapedPID.Load()); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if pid, ok := readPIDFile(shellPIDFile); ok {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if pid, ok := readPIDFile(pidFile); ok {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	resultCh := make(chan runResult, 1)
+	killer := newProcessKiller(shellPIDFile, pidFile, &shellPID, &escapedPID, "escaped descendant")
+	resultCh := make(chan processRunResult, 1)
 	timeout := 500 * time.Millisecond
 	start := time.Now()
 	go func() {
 		stdout, stderr, err := runExecutableWithTimeout(script, timeout)
-		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
+		resultCh <- processRunResult{stdout: stdout, stderr: stderr, err: err}
 	}()
-	watchdog := time.AfterFunc(5*time.Second, killChildren)
+	watchdog := newKillWatchdog(5*time.Second, killer.kill)
 	gotResult := false
 	t.Cleanup(func() {
-		watchdog.Stop()
-		killChildren()
-		if !gotResult {
-			select {
-			case <-resultCh:
-			case <-time.After(2 * time.Second):
-			}
-		}
-		pid := int(escapedPID.Load())
-		if pid <= 0 {
-			if parsed, ok := readPIDFile(pidFile); ok {
-				pid = parsed
-				escapedPID.Store(int64(pid))
-			}
-		}
-		if pid > 0 {
-			if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
-				t.Errorf("escaped descendant %d was not reaped after cleanup", pid)
-			}
-		}
+		cleanupRunProcesses(t, watchdog, killer, resultCh, &gotResult)
 	})
 	pid := waitForPIDFile(t, pidFile, 5*time.Second)
 	escapedPID.Store(int64(pid))
@@ -261,7 +387,7 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 	}
 	res := <-resultCh
 	gotResult = true
-	watchdog.Stop()
+	watchdog.stopAndWait()
 	elapsed := time.Since(start)
 	if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
 		t.Fatalf("timeout error = %v, want timed out", res.err)
@@ -291,61 +417,18 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 		"printf '%%s\\n' $$ > %s\nsetsid sleep 30 &\nprintf '%%s\\n' $! > %s\nprintf 'done\\n'\nexit 0\n",
 		shellQuote(shellPIDFile), shellQuote(pidFile),
 	))
-	type runResult struct {
-		stdout []byte
-		stderr []byte
-		err    error
-	}
 	var shellPID, escapedPID atomic.Int64
-	killChildren := func() {
-		if pid := int(shellPID.Load()); pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		}
-		if pid := int(escapedPID.Load()); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if pid, ok := readPIDFile(shellPIDFile); ok {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		if pid, ok := readPIDFile(pidFile); ok {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	resultCh := make(chan runResult, 1)
+	killer := newProcessKiller(shellPIDFile, pidFile, &shellPID, &escapedPID, "escaped descendant")
+	resultCh := make(chan processRunResult, 1)
 	start := time.Now()
 	go func() {
 		stdout, stderr, err := runExecutableWithTimeout(script, 5*time.Second)
-		resultCh <- runResult{stdout: stdout, stderr: stderr, err: err}
+		resultCh <- processRunResult{stdout: stdout, stderr: stderr, err: err}
 	}()
-	watchdog := time.AfterFunc(5*time.Second, killChildren)
+	watchdog := newKillWatchdog(5*time.Second, killer.kill)
 	gotResult := false
 	t.Cleanup(func() {
-		watchdog.Stop()
-		killChildren()
-		if !gotResult {
-			select {
-			case <-resultCh:
-			case <-time.After(2 * time.Second):
-			}
-		}
-		if shell := int(shellPID.Load()); shell > 0 {
-			if !waitProcessTerminatedQuiet(shell, 2*time.Second) {
-				t.Errorf("shell process %d was not reaped after cleanup", shell)
-			}
-		}
-		pid := int(escapedPID.Load())
-		if pid <= 0 {
-			if parsed, ok := readPIDFile(pidFile); ok {
-				pid = parsed
-				escapedPID.Store(int64(pid))
-			}
-		}
-		if pid > 0 {
-			if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
-				t.Errorf("escaped descendant %d was not reaped after cleanup", pid)
-			}
-		}
+		cleanupRunProcesses(t, watchdog, killer, resultCh, &gotResult)
 	})
 	pid := waitForPIDFile(t, pidFile, 5*time.Second)
 	escapedPID.Store(int64(pid))
@@ -354,7 +437,7 @@ func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.
 	}
 	res := <-resultCh
 	gotResult = true
-	watchdog.Stop()
+	watchdog.stopAndWait()
 	elapsed := time.Since(start)
 	if !errors.Is(res.err, exec.ErrWaitDelay) {
 		t.Fatalf("run error = %v, want exec.ErrWaitDelay", res.err)

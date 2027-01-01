@@ -1,0 +1,10 @@
+// 测试内容：`->` 后出现空行时不再续行，缺失返回类型触发语法错误
+// 期望：编译错误 expected-token，位置覆盖空行换行
+//@ error expected-token
+fn value() ->
+⟦
+⟧    i32 {
+    return 1
+}
+
+fn main() {}

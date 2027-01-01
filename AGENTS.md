@@ -315,15 +315,16 @@ runs formatting, vet, the full test suite, and `go test -race ./...` with LLVM
   filename prefixes, directive/prefix agreement, and per-directory positive,
   negative, and boundary coverage. Its runner harness spans `runner_test.go`
   (discovery and test execution), `harness_test.go` (compile/run helpers and
-  process timeout cleanup), `runner_unit_test.go` (parser, runner, and
-  documentation-contract unit tests), and `process_test.go` (process-group,
-  `WaitDelay`, and trap validation tests). `docs_test.go` checks
-  `docs/examples.md`: positive snippets must analyze, lower, and generate LLVM
-  modules (snippets defining `main` are also linked), implemented negative
-  examples must fail with their expected categories, and the exact set of
-  unimplemented skipped sections is asserted. Extend the runner when a new
-  runtime behavior (e.g. traps or compile flags) needs a new directive; do not
-  add undocumented directives.
+  process timeout cleanup), `runner_unit_test.go` (parser, runner,
+  documentation-contract, example, and CI-workflow unit tests), and
+  `process_test.go` (process-group, `WaitDelay`, and trap validation tests).
+  `docs_test.go` checks `docs/examples.md`: positive snippets must analyze,
+  lower, generate LLVM modules, and link (with a synthetic `main` when absent);
+  implemented negative examples must match every `// ERROR Gx` annotation
+  one-for-one in count, line/span, and category against the report mapping; and
+  the exact set of unimplemented skipped sections is asserted. Extend the runner
+  when a new runtime behavior (e.g. traps or compile flags) needs a new
+  directive; do not add undocumented directives.
 - A feature is not complete (do not tick its TODO item) until its positive,
   negative, and boundary tests are committed and passing. Fixing a bug starts
   with a minimal `.sim` regression test.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -315,6 +316,92 @@ func TestRunJSONDiagnostics(t *testing.T) {
 			if _, ok := label["range"].(map[string]any); !ok {
 				t.Fatalf("diagnostic %d label missing range: %+v", i, label)
 			}
+		}
+	}
+}
+
+func TestRunNestingLimitDiagnosticJSONAndText(t *testing.T) {
+	dir := t.TempDir()
+	const bangs = 1023
+	prefix := "fn main() {\n    let x = "
+	source := prefix + strings.Repeat("!", bangs) + "true\n}\n"
+	path := writeSim(t, dir, "nesting_limit.sim", source)
+	triggerOffset := len(prefix) + bangs - 1
+	const line = 2
+	column := triggerOffset - len("fn main() {\n") + 1
+
+	code, stdout, stderr := runCLI(t, "--error-format=json", "analyze", path)
+	if code != exitFailure {
+		t.Fatalf("nesting limit JSON exit = %d, want %d\nstderr:\n%s", code, exitFailure, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout should be empty on error, got %q", stdout)
+	}
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly one JSON diagnostic, got %d:\n%s", len(lines), stderr)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &decoded); err != nil {
+		t.Fatalf("diagnostic is not JSON: %v\n%s", err, lines[0])
+	}
+	if decoded["code"] != "nesting-limit" || decoded["category"] != "G1" {
+		t.Fatalf("diagnostic metadata = %+v, want nesting-limit / G1", decoded)
+	}
+	if decoded["path"] != path {
+		t.Fatalf("diagnostic path = %v, want %s", decoded["path"], path)
+	}
+	message, _ := decoded["message"].(string)
+	if !strings.Contains(message, "expression nesting exceeds parser limit") {
+		t.Fatalf("diagnostic message = %q, want parser nesting limit", message)
+	}
+	rangeMap, ok := decoded["range"].(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostic missing range: %+v", decoded)
+	}
+	start, ok := rangeMap["start"].(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostic missing range.start: %+v", rangeMap)
+	}
+	end, ok := rangeMap["end"].(map[string]any)
+	if !ok {
+		t.Fatalf("diagnostic missing range.end: %+v", rangeMap)
+	}
+	wantStart := map[string]any{
+		"offset": float64(triggerOffset),
+		"line":   float64(line),
+		"column": float64(column),
+	}
+	wantEnd := map[string]any{
+		"offset": float64(triggerOffset + 1),
+		"line":   float64(line),
+		"column": float64(column + 1),
+	}
+	for key, want := range wantStart {
+		if start[key] != want {
+			t.Errorf("range.start.%s = %v, want %v (trigger token is the last `!`)", key, start[key], want)
+		}
+	}
+	for key, want := range wantEnd {
+		if end[key] != want {
+			t.Errorf("range.end.%s = %v, want %v (trigger token is the last `!`)", key, end[key], want)
+		}
+	}
+
+	textCode, textStdout, textStderr := runCLI(t, "analyze", path)
+	if textCode != exitFailure {
+		t.Fatalf("nesting limit text exit = %d, want %d\nstderr:\n%s", textCode, exitFailure, textStderr)
+	}
+	if textStdout != "" {
+		t.Fatalf("stdout should be empty on error, got %q", textStdout)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("%s:%d:%d: error[nesting-limit]:", path, line, column),
+		"expression nesting exceeds parser limit",
+		"= category: G1",
+	} {
+		if !strings.Contains(textStderr, want) {
+			t.Errorf("text diagnostic missing %q:\n%s", want, textStderr)
 		}
 	}
 }

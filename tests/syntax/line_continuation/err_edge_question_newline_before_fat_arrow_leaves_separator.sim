@@ -1,0 +1,7 @@
+// 测试内容：`?` 后换行遇到 `=>` 时不续行，换行保留为语句分隔符
+// 期望：编译错误 unexpected-token，位置覆盖下一行行首的 `=>`
+//@ error unexpected-token
+fn main() {
+    let x = opt?
+    ⟦=>⟧ i32
+}

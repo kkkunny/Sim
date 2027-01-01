@@ -75,10 +75,10 @@ func docsExamplesForTest(t *testing.T) []docsExampleSection {
 
 // TestDocsExamplesPositiveSnippetsCompile checks every implemented positive
 // example in docs/examples.md through analysis, lowering, LLVM module
-// generation, and native linking when the snippet itself defines main. Only
-// the explicitly listed sections for unimplemented features are skipped; the
-// skipped set and counts are asserted so new examples cannot be skipped by
-// content heuristics.
+// generation, and native linking. Snippets without a main function get a
+// synthetic `fn main() {}` for both analysis and linking. Only the explicitly
+// listed sections for unimplemented features are skipped; the skipped set and
+// counts are asserted so new examples cannot be skipped by content heuristics.
 func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
 	wantSkipped := map[string]int{
 		"### 1.6 Arena 与句柄":                 1,
@@ -121,8 +121,7 @@ func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
 			index := i + 1
 			t.Run(fmt.Sprintf("%s/%d", section.title, index), func(t *testing.T) {
 				source := snippet
-				hasMain := strings.Contains(source, "fn main(")
-				if !hasMain {
+				if !strings.Contains(source, "fn main(") {
 					source += "\nfn main() {}\n"
 				}
 				name := fmt.Sprintf("docs-examples-positive-%s-%d.sim", sectionSlug(section.title), index)
@@ -139,10 +138,8 @@ func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
 					t.Fatalf("GenerateModules failed: %v\nsource:\n%s", err, source)
 				}
 				codegen.Close()
-				if hasMain {
-					if _, err := compileTestExecutable(t, session, program); err != nil {
-						t.Fatalf("failed to compile/link snippet with main: %v\nsource:\n%s", err, source)
-					}
+				if _, err := compileTestExecutable(t, session, program); err != nil {
+					t.Fatalf("failed to compile/link snippet: %v\nsource:\n%s", err, source)
 				}
 			})
 		}
@@ -165,18 +162,20 @@ func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
 }
 
 // TestDocsExamplesNegativeSnippetsReject checks every implemented negative
-// example in docs/examples.md fails with exactly the G-categories annotated by
-// its `// ERROR Gx` comments. Sections for unimplemented features are skipped
-// only through the explicit expected-skip set below.
+// example in docs/examples.md fails with exactly one error diagnostic per
+// `// ERROR Gx` annotation, with matching category, source line, and a
+// non-empty source span. The expected category must also agree with the
+// compiler/report code-to-category mapping. Sections for unimplemented
+// features are skipped only through the explicit expected-skip set below.
 func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 	wantSkipped := map[string]int{
-		"### 2.11 引用/句柄无零值（G9）":                1,
+		"### 2.11.1 句柄无零值（G9，待实现）":             1,
 		"### 2.13 类型集合不能作为值类型（G1 / G13）":       1,
 		"### 2.15 `--no-panic` 下调用 panic（G14）": 1,
 	}
 	const (
-		wantNegativeBlocks = 18
-		wantChecked        = 15
+		wantNegativeBlocks = 19
+		wantChecked        = 16
 	)
 
 	sections := docsExamplesForTest(t)
@@ -214,37 +213,74 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 				if !strings.Contains(source, "fn main(") {
 					source += "\nfn main() {}\n"
 				}
-				wantCategories := docsExpectedErrorCategories(snippet)
-				if len(wantCategories) == 0 {
+				wantAnnotations := docsErrorAnnotations(t, snippet)
+				if len(wantAnnotations) == 0 {
 					t.Fatal("negative snippet has no `// ERROR Gx` category annotation")
 				}
 				name := fmt.Sprintf("docs-examples-negative-%s-%d.sim", sectionSlug(section.title), index)
 				_, program, diags := check(name, []byte(source))
 				var errors []report.Diagnostic
-				gotCategories := make(map[report.Category]bool)
 				for _, diag := range diags {
 					if diag.Severity != report.SeverityError {
 						continue
 					}
 					errors = append(errors, diag)
-					gotCategories[diag.Category] = true
 				}
 				if len(errors) == 0 {
 					t.Fatalf("expected compilation errors %v, got none:\n%s\nsource:\n%s",
-						wantCategories, formatDiagnostics(diags), source)
+						wantAnnotations, formatDiagnostics(diags), source)
 				}
 				if program != nil {
 					t.Errorf("AnalyzeSource returned a program despite error diagnostics")
 				}
-				for category := range wantCategories {
-					if !gotCategories[category] {
-						t.Errorf("missing expected error category %s:\n%s", category, formatDiagnostics(diags))
-					}
+				if len(errors) != len(wantAnnotations) {
+					t.Fatalf("expected %d error diagnostics matching %v, got %d:\n%s\nsource:\n%s",
+						len(wantAnnotations), wantAnnotations, len(errors), formatDiagnostics(diags), source)
 				}
-				for category := range gotCategories {
-					if !wantCategories[category] {
-						t.Errorf("unexpected error category %s:\n%s", category, formatDiagnostics(diags))
+				claimed := make([]bool, len(errors))
+				for _, annotation := range wantAnnotations {
+					matched := -1
+					for i, diag := range errors {
+						if claimed[i] {
+							continue
+						}
+						line, _ := diag.Position.LineCol()
+						if line != annotation.line || diag.Category != annotation.category {
+							continue
+						}
+						mapped, ok := report.KnownCategoryFor(diag.Code)
+						if !ok || mapped != annotation.category {
+							t.Errorf("line %d: diagnostic %s category %s disagrees with report mapping %s (known=%v)",
+								line, diag.Code, diag.Category, mapped, ok)
+							continue
+						}
+						if diag.Position.Source == nil || diag.Position.Source.Path() != name {
+							t.Errorf("line %d: diagnostic %s has source %v, want %s",
+								line, diag.Code, diag.Position.Source, name)
+							continue
+						}
+						if diag.Position.Begin < 0 || diag.Position.End > len(source) || diag.Position.Begin >= diag.Position.End {
+							t.Errorf("line %d: diagnostic %s has invalid span [%d,%d) for source length %d",
+								line, diag.Code, diag.Position.Begin, diag.Position.End, len(source))
+							continue
+						}
+						matched = i
+						break
 					}
+					if matched < 0 {
+						t.Errorf("missing diagnostic on line %d with category %s for `// ERROR` annotation:\n%s",
+							annotation.line, annotation.category, formatDiagnostics(diags))
+						continue
+					}
+					claimed[matched] = true
+				}
+				for i, diag := range errors {
+					if claimed[i] {
+						continue
+					}
+					line, col := diag.Position.LineCol()
+					t.Errorf("unexpected error diagnostic %s at %d:%d (%s): %s",
+						diag.Code, line, col, diag.Category, diag.Message)
 				}
 			})
 		}
@@ -266,17 +302,27 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 	}
 }
 
-func docsExpectedErrorCategories(snippet string) map[report.Category]bool {
-	categories := make(map[report.Category]bool)
-	for _, line := range strings.Split(snippet, "\n") {
-		if !docsErrorComment.MatchString(line) {
+type docsErrorAnnotation struct {
+	line     int
+	category report.Category
+}
+
+func docsErrorAnnotations(t *testing.T, snippet string) []docsErrorAnnotation {
+	t.Helper()
+	var annotations []docsErrorAnnotation
+	for i, line := range strings.Split(snippet, "\n") {
+		location := docsErrorComment.FindStringIndex(line)
+		if location == nil {
 			continue
 		}
-		for _, token := range docsErrorCategoryToken.FindAllString(line, -1) {
-			categories[report.Category(token)] = true
+		comment := line[location[0]:]
+		tokens := docsErrorCategoryToken.FindAllString(comment, -1)
+		if len(tokens) != 1 {
+			t.Fatalf("line %d: `// ERROR` annotation must name exactly one G-category, got %v: %s", i+1, tokens, line)
 		}
+		annotations = append(annotations, docsErrorAnnotation{line: i + 1, category: report.Category(tokens[0])})
 	}
-	return categories
+	return annotations
 }
 
 func sectionSlug(title string) string {

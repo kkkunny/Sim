@@ -487,8 +487,199 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 			t.Errorf("README.md missing testing note %q", want)
 		}
 	}
-	ci := read(".github/workflows/ci.yml")
-	if !strings.Contains(ci, "go test -race ./...") {
-		t.Error("CI workflow race step must run `go test -race ./...`")
+}
+
+func TestExamplesMainCompilesAndRuns(t *testing.T) {
+	path := filepath.Join("..", "examples", "main.sim")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read examples/main.sim: %v", err)
+	}
+	source := string(raw)
+	for _, want := range []string{"1 + 2 * 3", "20 / 3 % 4"} {
+		if !strings.Contains(source, want) {
+			t.Errorf("examples/main.sim missing documented arithmetic %q", want)
+		}
+	}
+	session, program, diags := check(path, raw)
+	if len(diags) != 0 || program == nil {
+		t.Fatalf("examples/main.sim failed to analyze:\n%s", formatDiagnostics(diags))
+	}
+	if err := compileAndRun(t, session, program, testCase{}); err != nil {
+		t.Fatalf("examples/main.sim failed to compile and run: %v", err)
+	}
+}
+
+type ciWorkflowStep struct {
+	name string
+	run  string
+}
+
+// ciCheckJobSteps parses the jobs.check.steps list from the workflow and
+// returns each step's name and executable `run:` content. It deliberately
+// ignores comments and non-run fields so a command mentioned in a step name or
+// comment cannot satisfy the CI contract check.
+func ciCheckJobSteps(t *testing.T, raw string) []ciWorkflowStep {
+	t.Helper()
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	indentOf := func(line string) int {
+		return len(line) - len(strings.TrimLeft(line, " "))
+	}
+	blankOrComment := func(line string) bool {
+		trimmed := strings.TrimSpace(line)
+		return trimmed == "" || strings.HasPrefix(trimmed, "#")
+	}
+	jobsIndex := -1
+	for i, line := range lines {
+		if !blankOrComment(line) && indentOf(line) == 0 && strings.TrimSpace(line) == "jobs:" {
+			jobsIndex = i
+			break
+		}
+	}
+	if jobsIndex < 0 {
+		t.Fatal("CI workflow missing top-level `jobs:`")
+	}
+	checkIndex := -1
+	for i := jobsIndex + 1; i < len(lines); i++ {
+		line := lines[i]
+		if blankOrComment(line) {
+			continue
+		}
+		if indentOf(line) == 0 {
+			break
+		}
+		if indentOf(line) == 2 && strings.TrimSpace(line) == "check:" {
+			checkIndex = i
+			break
+		}
+	}
+	if checkIndex < 0 {
+		t.Fatal("CI workflow missing `jobs.check`")
+	}
+	stepsIndex := -1
+	for i := checkIndex + 1; i < len(lines); i++ {
+		line := lines[i]
+		if blankOrComment(line) {
+			continue
+		}
+		if indentOf(line) <= 2 {
+			break
+		}
+		if indentOf(line) == 4 && strings.TrimSpace(line) == "steps:" {
+			stepsIndex = i
+			break
+		}
+	}
+	if stepsIndex < 0 {
+		t.Fatal("CI workflow missing `jobs.check.steps`")
+	}
+	var starts []int
+	for i := stepsIndex + 1; i < len(lines); i++ {
+		line := lines[i]
+		if blankOrComment(line) {
+			continue
+		}
+		if indentOf(line) < 6 {
+			break
+		}
+		if indentOf(line) == 6 && strings.HasPrefix(strings.TrimSpace(line), "- ") {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) == 0 {
+		t.Fatal("CI workflow `jobs.check.steps` has no steps")
+	}
+	var steps []ciWorkflowStep
+	for si, start := range starts {
+		end := len(lines)
+		if si+1 < len(starts) {
+			end = starts[si+1]
+		} else {
+			for i := start + 1; i < len(lines); i++ {
+				line := lines[i]
+				if blankOrComment(line) {
+					continue
+				}
+				if indentOf(line) < 6 {
+					end = i
+					break
+				}
+			}
+		}
+		first := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[start]), "- "))
+		stepLines := append([]string{strings.Repeat(" ", 8) + first}, lines[start+1:end]...)
+		var step ciWorkflowStep
+		for i := 0; i < len(stepLines); i++ {
+			line := stepLines[i]
+			if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			colon := strings.IndexByte(strings.TrimSpace(line), ':')
+			if colon < 0 {
+				continue
+			}
+			trimmed := strings.TrimSpace(line)
+			key := strings.TrimSpace(trimmed[:colon])
+			value := strings.TrimSpace(trimmed[colon+1:])
+			switch key {
+			case "name":
+				step.name = value
+			case "run":
+				if value == "|" || value == ">" || value == "|-" || value == ">-" {
+					runIndent := indentOf(line)
+					var runLines []string
+					for j := i + 1; j < len(stepLines); j++ {
+						next := stepLines[j]
+						if strings.TrimSpace(next) == "" {
+							continue
+						}
+						if indentOf(next) <= runIndent {
+							break
+						}
+						runLines = append(runLines, strings.TrimSpace(next))
+						i = j
+					}
+					step.run = strings.Join(runLines, "\n")
+				} else {
+					step.run = value
+				}
+			}
+		}
+		steps = append(steps, step)
+	}
+	return steps
+}
+
+func TestCIWorkflowCheckJobRunsExpectedCommands(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+	}
+	steps := ciCheckJobSteps(t, string(raw))
+	got := make(map[string]string)
+	for _, step := range steps {
+		if step.name == "" {
+			continue
+		}
+		if _, exists := got[step.name]; exists {
+			t.Errorf("CI workflow has duplicate step name %q", step.name)
+		}
+		got[step.name] = step.run
+	}
+	want := map[string]string{
+		"Check formatting": "make fmt-check",
+		"Vet":              "go vet ./...",
+		"Test":             "go test ./...",
+		"Race tests":       "go test -race ./...",
+	}
+	for name, wantRun := range want {
+		run, ok := got[name]
+		if !ok {
+			t.Errorf("CI workflow check job missing step %q", name)
+			continue
+		}
+		if strings.TrimSpace(run) != wantRun {
+			t.Errorf("CI step %q run = %q, want exact executable run line %q", name, run, wantRun)
+		}
 	}
 }

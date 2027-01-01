@@ -59,8 +59,9 @@ linker driver links it into an executable.
 
 Run tests with `go test ./...`. CI also runs `go test -race ./...` so
 concurrent compiler and runner tests are covered by the race detector.
-`tests/docs_test.go` analyzes, lowers, and generates LLVM modules for positive
-snippets in `docs/examples.md` (linking snippets that define `main`), verifies
-implemented negative examples fail with their documented categories, and
-asserts the exact set of unimplemented skipped sections. Use `make fmt`,
-`make fmt-check`, and `make vet` for formatting and static checks.
+`tests/docs_test.go` analyzes, lowers, generates LLVM modules, and links every
+positive snippet in `docs/examples.md` (adding a synthetic `main` when absent),
+verifies implemented negative examples match each `// ERROR Gx` annotation's
+count, line, span, and category, and asserts the exact set of unimplemented
+skipped sections. Use `make fmt`, `make fmt-check`, and `make vet` for
+formatting and static checks.

@@ -177,7 +177,6 @@ var categoryByCode = map[Code]Category{
 	OperatorTypeMismatch:     CategoryG2,
 	AssignmentTypeMismatch:   CategoryG2,
 	ArgumentTypeMismatch:     CategoryG2,
-	BreakTypeMismatch:        CategoryG2,
 	IndexTypeMismatch:        CategoryG2,
 	IntegerLiteralOutOfRange: CategoryG2,
 	FloatLiteralOutOfRange:   CategoryG2,
@@ -236,6 +235,7 @@ var categoryByCode = map[Code]Category{
 
 	// G7：控制流与返回
 	ReturnTypeMismatch:  CategoryG7,
+	BreakTypeMismatch:   CategoryG7,
 	TryMismatch:         CategoryG7,
 	MissingReturn:       CategoryG7,
 	MissingMain:         CategoryG7,

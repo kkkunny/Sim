@@ -1,0 +1,10 @@
+// 测试内容：共享引用 &T 与独占引用 &mut T 都没有零值，省略初始化器是编译错误
+// 期望：两条 missing-zero-value，位置分别覆盖 &i32 与 &mut i32 类型标注
+//@ error missing-zero-value
+//@ error missing-zero-value
+fn main() {
+    let r: ⟦&i32⟧
+    let m: ⟦&mut i32⟧
+    let _ = r
+    let _ = m
+}
