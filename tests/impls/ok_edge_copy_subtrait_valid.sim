@@ -1,0 +1,15 @@
+// 测试内容：子 trait 继承 Copy 且具体父 trait 实现存在时两个 impl 均被接纳
+// 期望：编译并运行成功
+//@ run
+trait MyCopy: Copy {}
+type S struct {}
+impl Copy for S {}
+impl MyCopy for S {}
+
+fn main() {
+    let a = S {}
+    let b = a
+    let c = a
+    let _ = (b, c)
+    {}
+}

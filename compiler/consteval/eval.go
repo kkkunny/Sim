@@ -420,6 +420,18 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 // evalAggregateRaw 读取 place 表达式的原始聚合值而不复制根聚合；调用方只对
 // 最终选中的子值复制一次并计费。
 func (ev *Evaluator) evalAggregateRaw(expr hir.Expr) (hir.ConstValue, bool, error) {
+	if expr == nil {
+		return hir.ConstValue{}, false, nil
+	}
+	pos := expr.Position()
+	if err := ev.step(pos); err != nil {
+		return hir.ConstValue{}, false, err
+	}
+	if ev.depth >= ev.limits.MaxDepth {
+		return hir.ConstValue{}, false, ev.fail(pos, ErrorDepthLimit, "compile-time evaluation exceeded nesting limit")
+	}
+	ev.depth++
+	defer func() { ev.depth-- }()
 	switch e := expr.(type) {
 	case *hir.LocalRef:
 		if e.Local == nil {
@@ -788,6 +800,15 @@ func (ev *Evaluator) resolveConstPlace(target hir.Expr, fallback reader.Position
 	if target == nil {
 		return nil, nil, ev.fail(fallback, ErrorUnsupported, "assignment target is missing")
 	}
+	pos := target.Position()
+	if err := ev.step(pos); err != nil {
+		return nil, nil, err
+	}
+	if ev.depth >= ev.limits.MaxDepth {
+		return nil, nil, ev.fail(pos, ErrorDepthLimit, "compile-time evaluation exceeded nesting limit")
+	}
+	ev.depth++
+	defer func() { ev.depth-- }()
 	switch t := target.(type) {
 	case *hir.LocalRef:
 		if t.Local == nil {
@@ -856,7 +877,15 @@ func (ev *Evaluator) readConstPlace(local *hir.Local, steps []constPlaceStep, po
 	if !ok {
 		return hir.ConstValue{}, ev.fail(pos, ErrorNotConstant, "assignment target `%s` is not a compile-time local", localName(local))
 	}
+	depth := ev.depth
 	for _, step := range steps {
+		if err := ev.step(pos); err != nil {
+			return hir.ConstValue{}, err
+		}
+		if depth >= ev.limits.MaxDepth {
+			return hir.ConstValue{}, ev.fail(pos, ErrorDepthLimit, "compile-time evaluation exceeded nesting limit")
+		}
+		depth++
 		elems, err := constPlaceValueContainer(&value, step, pos)
 		if err != nil {
 			return hir.ConstValue{}, err
@@ -883,7 +912,15 @@ func (ev *Evaluator) writeConstPlace(local *hir.Local, steps []constPlaceStep, v
 		return err
 	}
 	cur := &clonedRoot
+	depth := ev.depth
 	for _, step := range steps {
+		if err := ev.step(pos); err != nil {
+			return err
+		}
+		if depth >= ev.limits.MaxDepth {
+			return ev.fail(pos, ErrorDepthLimit, "compile-time evaluation exceeded nesting limit")
+		}
+		depth++
 		elems, err := constPlaceValueContainer(cur, step, pos)
 		if err != nil {
 			return err

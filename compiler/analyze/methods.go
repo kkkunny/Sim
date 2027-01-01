@@ -48,7 +48,7 @@ func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
 
 func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
 	for _, impl := range a.globalImpls {
-		if impl == nil || a.isExcludedImpl(impl) || !sameTrait(impl.Trait, trait) || !types.Equal(impl.SelfType, selfType) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isConcreteImplBlocked(impl) || !sameTrait(impl.Trait, trait) || !types.Equal(impl.SelfType, selfType) {
 			continue
 		}
 		if a.isValidationOnlyImplHidden(impl) {
@@ -542,6 +542,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 	if ref, ok := recvType.(*types.Ref); ok {
 		base = ref.Elem
 	}
+	hasExplicitTypeArgs := len(callTypeArgs(expr)) > 0
 	if _, st, ok := types.AsStruct(base); ok && st.FieldIndex(field.Field.Text) >= 0 {
 		fld, fldType := a.resolveField(recv, recvType, field.Field, field.Position())
 		if fld == nil || fldType == nil {
@@ -557,15 +558,17 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 		return nil, nil
 	}
 	var inherent *hir.Method
-	for _, m := range a.globalMethods {
-		if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
-			continue
+	if !hasExplicitTypeArgs {
+		for _, m := range a.globalMethods {
+			if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
+				continue
+			}
+			if a.isValidationOnlyMethodHidden(m) {
+				continue
+			}
+			inherent = m
+			break
 		}
-		if a.isValidationOnlyMethodHidden(m) {
-			continue
-		}
-		inherent = m
-		break
 	}
 	if inherent != nil {
 		return a.buildMethodCall(expr, field, recv, recvType, inherent)
@@ -574,14 +577,16 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 		return a.analyzeGenericMethodCall(expr, field, recv, recvType, gm, base, expected)
 	}
 	a.instantiateGenericInherentImplsFor(base)
-	for _, m := range a.globalMethods {
-		if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
-			continue
+	if !hasExplicitTypeArgs {
+		for _, m := range a.globalMethods {
+			if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
+				continue
+			}
+			if a.isValidationOnlyMethodHidden(m) {
+				continue
+			}
+			return a.buildMethodCall(expr, field, recv, recvType, m)
 		}
-		if a.isValidationOnlyMethodHidden(m) {
-			continue
-		}
-		return a.buildMethodCall(expr, field, recv, recvType, m)
 	}
 	if gm := a.findGenericInherentMethod(base, field.Field.Text); gm != nil {
 		return a.analyzeGenericMethodCall(expr, field, recv, recvType, gm, base, expected)
@@ -612,7 +617,11 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 	}
 	a.instantiateGenericTraitImplsFor(base)
 	candidates, genericCandidates := a.collectMethodCandidates(base, field.Field.Text)
-	candidates = append(candidates, a.builtinMethodCandidates(base, field.Field.Text, expected)...)
+	if hasExplicitTypeArgs {
+		candidates = nil
+	} else {
+		candidates = append(candidates, a.builtinMethodCandidates(base, field.Field.Text, expected)...)
+	}
 	total := len(candidates) + len(genericCandidates)
 	if total == 1 {
 		if len(candidates) == 1 {
@@ -634,6 +643,15 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 		).WithHelp("use fully qualified call syntax `Trait::%s(receiver, ...)`", field.Field.Text))
 		return nil, nil
 	}
+	if gm := a.findHiddenGenericInherentMethod(base, field.Field.Text); gm != nil {
+		mark := a.reporter.Mark()
+		if result, typ := a.analyzeGenericMethodCall(expr, field, recv, recvType, gm, base, expected); result != nil {
+			return result, typ
+		}
+		if mark.Changed() {
+			return nil, nil
+		}
+	}
 	// 找到同名关联函数时给出针对性的误用诊断。
 	if a.findInherentAssocFn(base, field.Field.Text) != nil || a.findGenericInherentAssocFn(base, field.Field.Text) != nil {
 		a.reporter.Report(report.NewError(
@@ -651,14 +669,32 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 			return nil, nil
 		}
 	}
+	var relatedTraits []*hir.Trait
 	for _, tr := range a.visibleTraits() {
 		if tm := a.findTraitMethod(tr, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
-			a.reporter.Report(report.NewError(
-				expr.Position(), report.MissingTraitImpl,
-				"type `%s` does not implement trait `%s`", base, tr.Name,
-			).WithHelp("implement `%s` for `%s`", tr.Name, base))
-			return nil, nil
+			if a.methodMissingTraitCandidate(tr, base) {
+				relatedTraits = append(relatedTraits, tr)
+			}
 		}
+	}
+	if len(relatedTraits) == 1 {
+		tr := relatedTraits[0]
+		a.reporter.Report(report.NewError(
+			expr.Position(), report.MissingTraitImpl,
+			"type `%s` does not implement trait `%s`", base, tr.Name,
+		).WithHelp("implement `%s` for `%s`", tr.Name, base))
+		return nil, nil
+	}
+	if len(relatedTraits) > 1 {
+		names := make([]string, 0, len(relatedTraits))
+		for _, tr := range relatedTraits {
+			names = append(names, tr.Name)
+		}
+		a.reporter.Report(report.NewError(
+			field.Field.Pos, report.MethodNotFound,
+			"type `%s` has no method `%s`", base, field.Field.Text,
+		).WithHelp("implement one of the candidate traits (%s) for `%s`", joinNames(names), base))
+		return nil, nil
 	}
 	if desc, ok := prelude.GenericTraitByMethod(field.Field.Text); ok &&
 		desc.Method != nil && desc.Method.Receiver == hir.ReceiverNone &&
@@ -785,6 +821,9 @@ func (a *Analyzer) collectMethodCandidates(base types.Type, name string) ([]*hir
 	if a.genericMethodStore != nil {
 		for _, gm := range a.genericMethodStore.methods {
 			if gm == nil || gm.inherent || gm.trait == nil || gm.receiver == hir.ReceiverNone {
+				continue
+			}
+			if a.isValidationOnlyGenericMethodHidden(gm) {
 				continue
 			}
 			if gm.name != name || gm.selfType == nil || !types.Equal(gm.selfType, base) {
@@ -1083,6 +1122,42 @@ func (a *Analyzer) traitHasSupertrait(trait, target *hir.Trait) bool {
 		return false
 	}
 	return visit(trait)
+}
+
+// methodMissingTraitCandidate 判断 trait 是否与该类型真正相关（约束、假设或
+// 存在的泛型/具体实现模板），避免把无关可见 trait 的方法名误报为缺失实现。
+func (a *Analyzer) methodMissingTraitCandidate(trait *hir.Trait, base types.Type) bool {
+	if a == nil || trait == nil || base == nil {
+		return false
+	}
+	if !a.traitInScope(trait) {
+		return false
+	}
+	if a.boundTraits[trait.Key()] {
+		return true
+	}
+	if a.currentTrait != nil && (sameTrait(a.currentTrait.Key(), trait) || a.traitHasSupertrait(a.currentTrait, trait)) {
+		return true
+	}
+	if a.assumptionsImplyTrait(a.typeAssumptions, base, trait) {
+		return true
+	}
+	for _, assumed := range a.assumedTraitsForType(a.typeAssumptions, base) {
+		if sameTrait(assumed.Key(), trait) || a.traitHasSupertrait(assumed, trait) {
+			return true
+		}
+	}
+	if a.genericImplStore != nil {
+		for _, gi := range a.genericImplStore.impls {
+			if gi == nil || gi.inherent {
+				continue
+			}
+			if _, ok := a.matchGenericImpl(gi, trait, base); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *Analyzer) visibleTraits() []*hir.Trait {

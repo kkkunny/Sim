@@ -1,0 +1,8 @@
+// 测试内容：泛型 const impl 的父 trait 检查不得被特殊长度 N=0 的实现误满足
+// 期望：编译错误 missing-supertrait-impl，位置覆盖 impl 目标类型
+//@ error missing-supertrait-impl
+trait Base {}
+trait Sub: Base {}
+impl Base for [0]i32 {}
+impl<const N: usize> Sub for ⟦[N]i32⟧ {}
+fn main() {}

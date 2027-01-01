@@ -16,10 +16,13 @@ import (
 // 实现的 trait 集合（含传递父 trait）。它用于默认方法体验证、泛型辅助实例以及
 // 最终所有权/借用检查，使抽象 Self、Self::Projection 与 where 约束保持一致。
 type validationAssumptions struct {
-	byType    map[string]map[hir.TraitKey]bool
-	implyMemo map[string]bool
-	copyMemo  map[string]bool
-	traitMemo map[string]bool
+	byType          map[string]map[hir.TraitKey]bool
+	implyMemo       map[string]bool
+	copyMemo        map[string]bool
+	traitMemo       map[string]bool
+	stamp           uint64
+	provisional     bool
+	validationScope uint64
 }
 
 func newValidationAssumptions() *validationAssumptions {
@@ -44,7 +47,20 @@ func (v *validationAssumptions) clone() *validationAssumptions {
 	if len(out.byType) == 0 {
 		return nil
 	}
+	out.stamp = v.stamp
+	out.provisional = v.provisional
+	out.validationScope = v.validationScope
 	return out
+}
+
+func (v *validationAssumptions) markProvisional(scope uint64) {
+	if v == nil {
+		return
+	}
+	v.provisional = true
+	if scope != 0 {
+		v.validationScope = scope
+	}
 }
 
 func (v *validationAssumptions) empty() bool {
@@ -76,6 +92,17 @@ func mergeValidationAssumptions(groups ...*validationAssumptions) *validationAss
 	if !changed {
 		return nil
 	}
+	for _, group := range groups {
+		if group == nil {
+			continue
+		}
+		if group.provisional {
+			out.provisional = true
+			if out.validationScope == 0 && group.validationScope != 0 {
+				out.validationScope = group.validationScope
+			}
+		}
+	}
 	return out
 }
 
@@ -95,12 +122,16 @@ func (a *Analyzer) ensureAssumptionSet(ass *validationAssumptions, typ types.Typ
 	ass.implyMemo = nil
 	ass.copyMemo = nil
 	ass.traitMemo = nil
+	ass.stamp++
 	return set
 }
 
 func (a *Analyzer) addTraitKeyToAssumptions(ass *validationAssumptions, typ types.Type, traitKey hir.TraitKey) {
 	if a == nil || ass == nil || typ == nil || traitKey.IsZero() {
 		return
+	}
+	if ok, scope := a.validationProvenance(); ok {
+		ass.markProvisional(scope)
 	}
 	set := a.ensureAssumptionSet(ass, typ)
 	var add func(hir.TraitKey)
@@ -156,6 +187,9 @@ func (a *Analyzer) buildTraitAssumptions(trait *hir.Trait, methodWhere []hir.Tra
 		return nil
 	}
 	ass := newValidationAssumptions()
+	if ok, scope := a.validationProvenance(); ok {
+		ass.markProvisional(scope)
+	}
 	if a.traitDeclStore != nil {
 		if stored := a.traitDeclStore.traitAssumptions[trait]; stored != nil {
 			ass = mergeValidationAssumptions(ass, stored)
@@ -211,7 +245,7 @@ func (a *Analyzer) assumptionsImplyTraitKey(ass *validationAssumptions, typ type
 	if len(set) == 0 {
 		return false
 	}
-	memoKey := types.Key(typ) + "|" + canonicalTraitKey(targetKey).String()
+	memoKey := types.Key(typ) + "|" + canonicalTraitKey(targetKey).String() + "|" + a.memoCacheEpochKey()
 	if ass.implyMemo != nil {
 		if value, ok := ass.implyMemo[memoKey]; ok {
 			return value
@@ -367,6 +401,43 @@ func addTraitKeyClosure(keys map[hir.TraitKey]bool, trait *hir.Trait, lookup fun
 	add(trait)
 }
 
+func (a *Analyzer) bumpValidationState() {
+	if a == nil {
+		return
+	}
+	a.validationStateEpoch++
+	if a.genericImplStore != nil {
+		a.genericImplStore.stateGeneration++
+	}
+}
+
+// memoCacheEpochKey 汇总可能改变假设推导缓存结果的可变状态：Copy marker 版本、
+// 实现/实例表、排除实现、探针上下文、当前假设与验证作用域等。
+func (a *Analyzer) memoCacheEpochKey() string {
+	if a == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "a%p|e%d|", a, a.validationStateEpoch)
+	if a.typeCtx != nil {
+		fmt.Fprintf(&b, "i%d|", a.typeCtx.InfoVersion())
+	}
+	fmt.Fprintf(&b, "g%d|m%d|", len(a.globalImpls), len(a.globalMethods))
+	if a.genericImplStore != nil {
+		s := a.genericImplStore
+		fmt.Fprintf(&b, "s%d|p%t|", s.stateGeneration, s.probeMode)
+		fmt.Fprintf(&b, "c%d|%p|%d|t%d|%p|%d|", s.copyProbeScope, s.copyProbeTraits, len(s.copyProbeTraits), s.probeTraitsScope, s.probeTraits, len(s.probeTraits))
+		fmt.Fprintf(&b, "n%d|%d|", s.nextProbeScope, s.nextValidationScope)
+	}
+	fmt.Fprintf(&b, "x%p|", a.excludedImpl)
+	if a.typeAssumptions != nil {
+		fmt.Fprintf(&b, "a%p:%d:%t:%d|", a.typeAssumptions, a.typeAssumptions.stamp, a.typeAssumptions.provisional, a.typeAssumptions.validationScope)
+	}
+	fmt.Fprintf(&b, "v%d:%d|", a.validationOnlyDepth, a.currentValidationScopeID())
+	fmt.Fprintf(&b, "t%d|%d|", len(a.traitSymbols), len(a.globTraits))
+	return b.String()
+}
+
 // validationAssumptionSignature 生成当前请求方验证假设上下文的确定性签名，
 // 用于判断缓存泛型实例是否在相同假设上下文下创建。
 func validationAssumptionSignature(a *Analyzer) string {
@@ -429,6 +500,13 @@ func writeSignatureBoundTraits(b *strings.Builder, traits map[hir.TraitKey]bool)
 	}
 }
 
+func writeSignatureScopeStack(b *strings.Builder, scopes []uint64) {
+	writeSignatureField(b, strconv.Itoa(len(scopes)))
+	for _, scope := range scopes {
+		writeSignatureField(b, strconv.FormatUint(scope, 10))
+	}
+}
+
 // validationAssumptionSignatureFor 同时纳入请求方与模板所有者的探针/验证状态，
 // 使依赖 owner.inGenericCopyValidation 或探针上下文身份的缓存实例不会被误复用。
 // 所有字段使用长度前缀编码，避免假设/类型键中的分隔符造成碰撞。
@@ -451,9 +529,11 @@ func validationAssumptionSignatureFor(owner, requester *Analyzer) string {
 	ownerCopyProbe := false
 	ownerProbeTraits := false
 	var ownerCopyScope, ownerProbeScope uint64
+	var ownerScopes []uint64
 	if owner != nil && owner != requester {
 		ownerCopyValidation = owner.inGenericCopyValidation
-		ownerValidationOnly = owner.inValidationOnlyContext()
+		ownerValidationOnly = owner.inHypotheticalValidationContext()
+		ownerScopes = owner.validationScopeStack
 		if owner.genericImplStore != nil {
 			ownerProbeMode = owner.genericImplStore.probeMode
 			ownerCopyProbe = owner.genericImplStore.copyProbeTraits != nil
@@ -465,6 +545,12 @@ func validationAssumptionSignatureFor(owner, requester *Analyzer) string {
 	writeSignatureBoolFlags(&b, ownerCopyValidation, ownerValidationOnly, ownerProbeMode, ownerCopyProbe, ownerProbeTraits)
 	writeSignatureField(&b, strconv.FormatUint(ownerCopyScope, 10))
 	writeSignatureField(&b, strconv.FormatUint(ownerProbeScope, 10))
+	writeSignatureScopeStack(&b, a.validationScopeStack)
+	writeSignatureScopeStack(&b, ownerScopes)
+	if owner != nil {
+		writeSignatureAssumptionMap(&b, owner.typeAssumptions)
+		writeSignatureBoundTraits(&b, owner.boundTraits)
+	}
 	writeSignatureAssumptionMap(&b, a.typeAssumptions)
 	writeSignatureBoundTraits(&b, a.boundTraits)
 	copyProbe := a.inCopyProbeMode()
@@ -485,15 +571,92 @@ func validationAssumptionSignatureFor(owner, requester *Analyzer) string {
 
 const maxRecordedAssumptionSignatures = 8
 
+func readSignatureField(cur string) (string, string, bool) {
+	idx := strings.IndexByte(cur, ':')
+	if idx <= 0 {
+		return "", cur, false
+	}
+	length, err := strconv.Atoi(cur[:idx])
+	if err != nil || length < 0 || idx+1+length > len(cur) {
+		return "", cur, false
+	}
+	return cur[idx+1 : idx+1+length], cur[idx+1+length:], true
+}
+
+func parseSignatureScopeIDs(sig string) []string {
+	cur := sig
+	version, rest, ok := readSignatureField(cur)
+	if !ok || version != "v2" {
+		return nil
+	}
+	cur = rest
+	top, rest, ok := readSignatureField(cur)
+	if !ok {
+		return nil
+	}
+	cur = rest
+	// validationOnlyDepth
+	if _, rest, ok = readSignatureField(cur); !ok {
+		return nil
+	}
+	cur = rest
+	// owner flags
+	if _, rest, ok = readSignatureField(cur); !ok {
+		return nil
+	}
+	cur = rest
+	// ownerCopyScope, ownerProbeScope
+	for i := 0; i < 2; i++ {
+		if _, rest, ok = readSignatureField(cur); !ok {
+			return nil
+		}
+		cur = rest
+	}
+	var result []string
+	seen := make(map[string]bool)
+	add := func(scope string) {
+		if scope != "" && !seen[scope] {
+			seen[scope] = true
+			result = append(result, scope)
+		}
+	}
+	add(top)
+	for i := 0; i < 2; i++ {
+		countField, rest, ok := readSignatureField(cur)
+		if !ok {
+			return result
+		}
+		cur = rest
+		count, err := strconv.Atoi(countField)
+		if err != nil || count < 0 {
+			return result
+		}
+		for j := 0; j < count; j++ {
+			scope, rest, ok := readSignatureField(cur)
+			if !ok {
+				return result
+			}
+			cur = rest
+			add(scope)
+		}
+	}
+	return result
+}
+
 func encodeAssumptionSignature(sig string) string {
-	return "s" + hex.EncodeToString([]byte(sig))
+	scopePrefix := strings.Join(parseSignatureScopeIDs(sig), ",")
+	return "s" + scopePrefix + ":" + hex.EncodeToString([]byte(sig))
 }
 
 func decodeAssumptionSignatureToken(token string) (string, bool) {
 	if !strings.HasPrefix(token, "s") {
 		return "", false
 	}
-	decoded, err := hex.DecodeString(token[1:])
+	rest := token[1:]
+	if idx := strings.IndexByte(rest, ':'); idx >= 0 {
+		rest = rest[idx+1:]
+	}
+	decoded, err := hex.DecodeString(rest)
 	if err != nil {
 		return "", false
 	}
@@ -537,6 +700,62 @@ func setGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K,
 		parts = parts[len(parts)-maxRecordedAssumptionSignatures:]
 	}
 	m[key] = strings.Join(parts, "\x00")
+	registerAssumptionScopeRef(tmpl, key, sig)
+}
+
+func assumptionTemplateOwner(tmpl any) *Analyzer {
+	switch t := tmpl.(type) {
+	case *genericImpl:
+		return t.owner
+	case *genericFn:
+		return t.owner
+	case *genericType:
+		return t.owner
+	case *genericTrait:
+		return t.owner
+	case *genericMethod:
+		return t.owner
+	default:
+		return nil
+	}
+}
+
+func assumptionKindOf(tmpl any) assumptionKeyKind {
+	switch tmpl.(type) {
+	case *genericImpl:
+		return assumptionKeyGenericImpl
+	case *genericFn:
+		return assumptionKeyGenericFn
+	case *genericType:
+		return assumptionKeyGenericType
+	case *genericTrait:
+		return assumptionKeyGenericTrait
+	case *genericMethod:
+		return assumptionKeyGenericMethod
+	default:
+		return 0
+	}
+}
+
+func registerAssumptionScopeRef(tmpl any, key, sig string) {
+	owner := assumptionTemplateOwner(tmpl)
+	kind := assumptionKindOf(tmpl)
+	if owner == nil || kind == 0 || owner.validationRegistry == nil {
+		return
+	}
+	reg := owner.validationRegistry
+	if reg.scopeAssumptionKeys == nil {
+		reg.scopeAssumptionKeys = make(map[uint64][]assumptionScopeKeyRef)
+	}
+	for _, scopeStr := range parseSignatureScopeIDs(sig) {
+		scope, err := strconv.ParseUint(scopeStr, 10, 64)
+		if err != nil || scope == 0 {
+			continue
+		}
+		reg.scopeAssumptionKeys[scope] = append(reg.scopeAssumptionKeys[scope], assumptionScopeKeyRef{
+			analyzer: owner, kind: kind, tmpl: tmpl, key: key,
+		})
+	}
 }
 
 // hasGenericAssumptionSignature 报告该缓存实例是否已在给定假设签名下校验过；
@@ -644,36 +863,210 @@ func filterAssumptionSignatureKeyMap[K comparable](keys map[K]map[string]string,
 	}
 }
 
+func assumptionTokenOwnedByScopes(token string, want map[string]bool) bool {
+	if !strings.HasPrefix(token, "s") {
+		return false
+	}
+	rest := token[1:]
+	if idx := strings.IndexByte(rest, ':'); idx >= 0 {
+		for _, scope := range strings.Split(rest[:idx], ",") {
+			if scope != "" && want[scope] {
+				return true
+			}
+		}
+		return false
+	}
+	if sig, ok := decodeAssumptionSignatureToken(token); ok {
+		if scope, ok := assumptionSignatureScopeField(sig); ok {
+			return want[scope]
+		}
+	}
+	return false
+}
+
+func filterAssumptionScopeTokens(recorded string, want map[string]bool) string {
+	if recorded == "" {
+		return ""
+	}
+	parts := assumptionSignatureTokens(recorded)
+	kept := parts[:0]
+	for _, part := range parts {
+		if !assumptionTokenOwnedByScopes(part, want) {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, "\x00")
+}
+
 // clearValidationScopeAssumptionSignatures 在验证作用域退出时清除该作用域的
-// 缓存假设签名，防止每个验证任务都永久累积新的签名 token。
+// 缓存假设签名与探针 trait 缓存，只处理作用域索引登记的键，避免每次退出都
+// 扫描所有分析器的全部缓存表。
 func (a *Analyzer) clearValidationScopeAssumptionSignatures(scopeIDs ...uint64) {
 	if a == nil || len(scopeIDs) == 0 {
 		return
 	}
 	want := make(map[string]bool, len(scopeIDs))
+	scopeSet := make(map[uint64]bool, len(scopeIDs))
 	for _, id := range scopeIDs {
 		if id != 0 {
 			want[strconv.FormatUint(id, 10)] = true
+			scopeSet[id] = true
 		}
 	}
 	if len(want) == 0 {
 		return
 	}
-	drop := func(sig string) bool {
-		scope, ok := assumptionSignatureScopeField(sig)
-		return ok && want[scope]
+	var refs []assumptionScopeKeyRef
+	if a.validationRegistry != nil && a.validationRegistry.scopeAssumptionKeys != nil {
+		for _, id := range scopeIDs {
+			refs = append(refs, a.validationRegistry.scopeAssumptionKeys[id]...)
+			delete(a.validationRegistry.scopeAssumptionKeys, id)
+		}
 	}
+	// 清理关联的探针 trait 缓存与 validationScopes 父映射。
+	cleanStores := func(target *Analyzer) {
+		if target == nil || target.genericImplStore == nil {
+			return
+		}
+		store := target.genericImplStore
+		if store.probeTraitCache != nil {
+			for cacheKey := range store.probeTraitCache {
+				if scopeSet[cacheKey.validationScope] {
+					delete(store.probeTraitCache, cacheKey)
+				}
+			}
+		}
+		if store.validationScopes != nil {
+			for id := range scopeSet {
+				delete(store.validationScopes, id)
+			}
+		}
+	}
+	cleanStores(a)
+	if a.validationRegistry != nil {
+		for _, target := range a.validationRegistry.analyzers {
+			cleanStores(target)
+		}
+	}
+	filterKey := func(recorded string) (string, bool) {
+		filtered := filterAssumptionScopeTokens(recorded, want)
+		return filtered, filtered != recorded
+	}
+	deleteKey := func(target *Analyzer, kind assumptionKeyKind, tmpl any, key string) {
+		if target == nil {
+			return
+		}
+		switch kind {
+		case assumptionKeyGenericImpl:
+			gi, _ := tmpl.(*genericImpl)
+			if m := target.genericImplAssumptionKeys[gi]; m != nil {
+				if filtered, changed := filterKey(m[key]); changed {
+					if filtered == "" {
+						delete(m, key)
+					} else {
+						m[key] = filtered
+					}
+				}
+				if len(m) == 0 {
+					delete(target.genericImplAssumptionKeys, gi)
+				}
+			}
+		case assumptionKeyGenericFn:
+			tm, _ := tmpl.(*genericFn)
+			if m := target.genericFnAssumptionKeys[tm]; m != nil {
+				if filtered, changed := filterKey(m[key]); changed {
+					if filtered == "" {
+						delete(m, key)
+					} else {
+						m[key] = filtered
+					}
+				}
+				if len(m) == 0 {
+					delete(target.genericFnAssumptionKeys, tm)
+				}
+			}
+		case assumptionKeyGenericType:
+			tm, _ := tmpl.(*genericType)
+			if m := target.genericTypeAssumptionKeys[tm]; m != nil {
+				if filtered, changed := filterKey(m[key]); changed {
+					if filtered == "" {
+						delete(m, key)
+					} else {
+						m[key] = filtered
+					}
+				}
+				if len(m) == 0 {
+					delete(target.genericTypeAssumptionKeys, tm)
+				}
+			}
+		case assumptionKeyGenericTrait:
+			tm, _ := tmpl.(*genericTrait)
+			if m := target.genericTraitAssumptionKeys[tm]; m != nil {
+				if filtered, changed := filterKey(m[key]); changed {
+					if filtered == "" {
+						delete(m, key)
+					} else {
+						m[key] = filtered
+					}
+				}
+				if len(m) == 0 {
+					delete(target.genericTraitAssumptionKeys, tm)
+				}
+			}
+		case assumptionKeyGenericMethod:
+			tm, _ := tmpl.(*genericMethod)
+			if m := target.genericMethodAssumptionKeys[tm]; m != nil {
+				if filtered, changed := filterKey(m[key]); changed {
+					if filtered == "" {
+						delete(m, key)
+					} else {
+						m[key] = filtered
+					}
+				}
+				if len(m) == 0 {
+					delete(target.genericMethodAssumptionKeys, tm)
+				}
+			}
+		}
+	}
+	if len(refs) > 0 {
+		seenRefs := make(map[assumptionScopeKeyRef]bool, len(refs))
+		for _, ref := range refs {
+			if seenRefs[ref] {
+				continue
+			}
+			seenRefs[ref] = true
+			deleteKey(ref.analyzer, ref.kind, ref.tmpl, ref.key)
+		}
+		return
+	}
+	// 未登记的旧式/测试键回退到全量清理。
 	seen := make(map[*Analyzer]bool)
 	clearOn := func(target *Analyzer) {
 		if target == nil || seen[target] {
 			return
 		}
 		seen[target] = true
-		filterAssumptionSignatureKeyMap(target.genericTypeAssumptionKeys, drop)
-		filterAssumptionSignatureKeyMap(target.genericTraitAssumptionKeys, drop)
-		filterAssumptionSignatureKeyMap(target.genericImplAssumptionKeys, drop)
-		filterAssumptionSignatureKeyMap(target.genericMethodAssumptionKeys, drop)
-		filterAssumptionSignatureKeyMap(target.genericFnAssumptionKeys, drop)
+		filterAssumptionSignatureKeyMap(target.genericTypeAssumptionKeys, func(sig string) bool {
+			scope, ok := assumptionSignatureScopeField(sig)
+			return ok && want[scope]
+		})
+		filterAssumptionSignatureKeyMap(target.genericTraitAssumptionKeys, func(sig string) bool {
+			scope, ok := assumptionSignatureScopeField(sig)
+			return ok && want[scope]
+		})
+		filterAssumptionSignatureKeyMap(target.genericImplAssumptionKeys, func(sig string) bool {
+			scope, ok := assumptionSignatureScopeField(sig)
+			return ok && want[scope]
+		})
+		filterAssumptionSignatureKeyMap(target.genericMethodAssumptionKeys, func(sig string) bool {
+			scope, ok := assumptionSignatureScopeField(sig)
+			return ok && want[scope]
+		})
+		filterAssumptionSignatureKeyMap(target.genericFnAssumptionKeys, func(sig string) bool {
+			scope, ok := assumptionSignatureScopeField(sig)
+			return ok && want[scope]
+		})
 	}
 	clearOn(a)
 	if a.validationRegistry != nil {
@@ -681,6 +1074,27 @@ func (a *Analyzer) clearValidationScopeAssumptionSignatures(scopeIDs ...uint64) 
 			clearOn(target)
 		}
 	}
+}
+
+// validationProvenance 报告当前分析器是否处于假设性验证上下文，并返回其验证
+// 作用域。除显式验证深度外，继承的验证假设本身也携带该来源，避免快照假设在
+// 作用域外被误当成真实上下文。
+func (a *Analyzer) validationProvenance() (bool, uint64) {
+	if a == nil {
+		return false, 0
+	}
+	if a.inValidationOnlyContext() {
+		return true, a.currentValidationScopeID()
+	}
+	if a.typeAssumptions != nil && a.typeAssumptions.provisional {
+		return true, a.typeAssumptions.validationScope
+	}
+	return false, 0
+}
+
+func (a *Analyzer) inHypotheticalValidationContext() bool {
+	ok, _ := a.validationProvenance()
+	return ok
 }
 
 func (a *Analyzer) recordFunctionAssumptions(fn *hir.Function) {

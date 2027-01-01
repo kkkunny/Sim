@@ -105,6 +105,10 @@ type analyzerState struct {
 	compileTimeDepth            int
 	intrinsicFns                map[string]*hir.Function
 	concreteImplWhere           map[*hir.TraitImpl][]hir.TraitConstraint
+	concreteImplAdmitted        map[*hir.TraitImpl]bool
+	concreteImplAdmissionActive bool
+	deferTypeBounds             int
+	pendingTypeBoundChecks      []deferredTypeBoundCheck
 	inGenericCopyValidation     bool
 }
 
@@ -159,25 +163,27 @@ func newAnalyzerState() analyzerState {
 		constParamChecked:           make(map[*ast.TypeParam]bool),
 		intrinsicFns:                make(map[string]*hir.Function),
 		concreteImplWhere:           make(map[*hir.TraitImpl][]hir.TraitConstraint),
+		concreteImplAdmitted:        make(map[*hir.TraitImpl]bool),
 	}
 }
 
 type Analyzer struct {
-	reporter           *report.Reporter
-	typeCtx            *types.Context
-	symbols            *hir.SymbolTable
-	preludeExports     []*packageExports
-	packagePath        string
-	projectPackages    map[string]*packageExports
-	typeMeta           *typeMetaStore
-	globalImpls        []*hir.TraitImpl
-	globalMethods      []*hir.Method
-	genericMethodStore *genericMethodStore
-	genericImplStore   *genericImplStore
-	traitDeclStore     *traitDeclStore
-	validationRegistry *validationRegistry
-	standalone         bool
-	projectMode        bool
+	reporter             *report.Reporter
+	typeCtx              *types.Context
+	symbols              *hir.SymbolTable
+	preludeExports       []*packageExports
+	packagePath          string
+	projectPackages      map[string]*packageExports
+	typeMeta             *typeMetaStore
+	globalImpls          []*hir.TraitImpl
+	globalMethods        []*hir.Method
+	genericMethodStore   *genericMethodStore
+	genericImplStore     *genericImplStore
+	traitDeclStore       *traitDeclStore
+	validationRegistry   *validationRegistry
+	validationStateEpoch uint64
+	standalone           bool
+	projectMode          bool
 	analyzerState
 }
 
@@ -266,6 +272,10 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.validationOnlyDepth = 0
 	a.validationScopeStack = nil
 	a.pendingConcreteWhereChecks = nil
+	a.concreteImplAdmitted = make(map[*hir.TraitImpl]bool)
+	a.concreteImplAdmissionActive = false
+	a.deferTypeBounds = 0
+	a.pendingTypeBoundChecks = nil
 	a.excludedImpl = nil
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
 	a.hiddenCounter = 0
@@ -599,13 +609,10 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.ensurePendingImplsProcessed(pkg)
 	a.checkGenericCopyImpls()
 	a.refreshGenericTypeMarkers()
-	a.checkAssociatedTypeBounds()
 	a.checkGenericImplAssocBounds()
-	a.checkImplSupertraits()
-	a.checkGenericImplSupertraits()
-	a.checkCopyImpls()
+	a.checkConcreteImpls()
 	a.refreshGenericTypeMarkers()
-	a.checkConcreteImplWheres()
+	a.checkGenericImplSupertraits()
 	a.checkCopyDropConflicts()
 	a.checkImplTraitWhere()
 	a.checkGenericImplTraitWhere()
@@ -648,18 +655,17 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.instantiateConcreteGenericTraitRefs(file)
 	if !a.projectMode {
 		validateGenericTraitDefaultsAcross([]*Analyzer{a})
-	}
-	if !a.reporter.HasErrors() {
-		a.applyAllGenericMarkerFixpoint()
-		a.checkAssociatedTypeBounds()
-	}
-	a.syncHiddenFunctions()
-	if !a.projectMode {
+		if !a.reporter.HasErrors() {
+			if !a.applyAllGenericMarkerFixpoint() {
+				a.reporter.Report(report.NewError(
+					reader.Position{}, report.Code("internal-error"),
+					"internal error: generic marker fixpoint did not converge",
+				))
+			}
+		}
+		a.syncHiddenFunctions()
 		a.filterValidationMetadata()
-	}
-	a.runFinalPasses(pkg)
-	if !a.projectMode && !a.reporter.HasErrors() {
-		a.applyAllGenericMarkerFixpoint()
+		a.runFinalPasses(pkg)
 	}
 	a.hasNewFunctions = false
 	a.symbols.RegisterPackage(pkg)
@@ -678,10 +684,6 @@ func (a *Analyzer) runFinalPasses(pkg *hir.Package) {
 	restoreValidation := a.installValidationFunctions(pkg)
 	defer restoreValidation()
 	a.analyzeClosures(pkg)
-	if a.reporter.HasErrors() {
-		return
-	}
-	a.checkAssociatedTypeBounds()
 	if a.reporter.HasErrors() {
 		return
 	}

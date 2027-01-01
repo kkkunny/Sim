@@ -146,18 +146,26 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 		program.Packages = append(program.Packages, pkg)
 	}
 	validateGenericTraitDefaultsAcross(analyzers)
-	applyProjectMarkerFixpoint(analyzers)
+	if !applyProjectMarkerFixpoint(analyzers) {
+		reporter.Report(report.NewError(
+			reader.Position{}, report.Code("internal-error"),
+			"internal error: generic marker fixpoint did not converge",
+		))
+		filterValidationMetadataAcross(analyzers)
+		return program
+	}
 	if !syncValidationHiddenFunctions(analyzers, validationRegistry) {
 		reporter.Report(report.NewError(
 			reader.Position{}, report.Code("internal-error"),
 			"internal error: hidden function synchronization did not converge",
 		))
+		filterValidationMetadataAcross(analyzers)
 		return program
 	}
 	filterValidationMetadataAcross(analyzers)
 	if !reporter.HasErrors() {
 		for _, a := range analyzers {
-			if a == nil || a.pkg == nil || !a.hasNewFunctions {
+			if a == nil || a.pkg == nil {
 				continue
 			}
 			a.hasNewFunctions = false
@@ -165,9 +173,6 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 			if reporter.HasErrors() {
 				break
 			}
-		}
-		if !reporter.HasErrors() {
-			applyProjectMarkerFixpoint(analyzers)
 		}
 	}
 	return program

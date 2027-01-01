@@ -453,14 +453,6 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 				}
 			}
 		}
-		for _, impl := range a.pendingCopyChecks {
-			if impl == nil || !types.Equal(impl.SelfType, t) {
-				continue
-			}
-			if n, ok := t.(*types.Nominal); ok && !a.typeIsDrop(n) && copyNominalComplete(a.typeCtx, n) {
-				return true
-			}
-		}
 		return false
 	}
 	if a.findTraitImpl(trait, t) != nil {
@@ -468,7 +460,7 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 	}
 	// 父 trait 传递：实现子 trait 即满足父 trait。
 	for _, impl := range a.globalImpls {
-		if impl == nil || a.isExcludedImpl(impl) || !types.Equal(impl.SelfType, t) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isConcreteImplBlocked(impl) || !types.Equal(impl.SelfType, t) {
 			continue
 		}
 		if a.isValidationOnlyImplHidden(impl) {
@@ -623,6 +615,7 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 		return nil
 	}
 	owner := tmpl.owner
+	defer owner.bumpValidationState()
 	args, ok := owner.instantiateConstGenericArgs(owner, tmpl.params, args, pos)
 	if !ok {
 		return nil
@@ -648,7 +641,7 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 			}
 			setGenericAssumptionKey(owner.genericFnAssumptionKeys, tmpl, key, assumptionSig)
 		}
-		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) &&
+		if !owner.inHypotheticalValidationContext() && !(requester != nil && requester.inHypotheticalValidationContext()) &&
 			owner.isValidationActive(existing) {
 			owner.promoteValidationFunctionGraph(existing)
 		}
@@ -772,6 +765,44 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 	return fn
 }
 
+type deferredTypeBoundCheck struct {
+	checker *Analyzer
+	owner   *Analyzer
+	tmpl    *genericType
+	subst   map[string]types.Type
+	pos     reader.Position
+}
+
+func (a *Analyzer) checkInstantiatedGenericTypeBounds(checker, owner *Analyzer, tmpl *genericType, subst map[string]types.Type, pos reader.Position) bool {
+	if checker == nil {
+		checker = owner
+	}
+	if owner == nil {
+		owner = a
+	}
+	if checker == nil {
+		checker = a
+	}
+	holder := checker
+	if holder == nil || holder.deferTypeBounds == 0 {
+		if owner != nil && owner.deferTypeBounds > 0 {
+			holder = owner
+		}
+	}
+	if holder != nil && holder.deferTypeBounds > 0 {
+		holder.pendingTypeBoundChecks = append(holder.pendingTypeBoundChecks, deferredTypeBoundCheck{
+			checker: checker,
+			owner:   owner,
+			tmpl:    tmpl,
+			subst:   copyTypeSubst(subst),
+			pos:     pos,
+		})
+		return true
+	}
+	ok, _, _ := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, nil, subst, pos, true)
+	return ok
+}
+
 func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, requester *Analyzer, pos reader.Position) types.Type {
 	if tmpl == nil || len(args) != len(tmpl.params) {
 		a.reporter.Report(report.NewError(
@@ -781,6 +812,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 		return nil
 	}
 	owner := tmpl.owner
+	defer owner.bumpValidationState()
 	args, ok := owner.instantiateConstGenericArgs(owner, tmpl.params, args, pos)
 	if !ok {
 		return nil
@@ -830,17 +862,15 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 					owner.genericTypeRevalidating = make(map[genericTypeRevalidationKey]bool)
 				}
 				if owner.genericTypeRevalidating[revalKey] {
-					return existing
-				}
-				okBounds, _, _ := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, nil, subst, pos, true)
-				if !okBounds {
+					// 重校验期间再次进入同一模板/实参说明约束或包含类型自引用，
+					// 直接以循环失败终止，避免无限递归。
 					return nil
 				}
-				// 先记录签名再重新应用 marker，避免约束中的自引用类型在 marker
-				// 实例化/校验期间再次进入同一缓存重校验而无限递归。
-				setGenericAssumptionKey(owner.genericTypeAssumptionKeys, tmpl, key, assumptionSig)
 				owner.genericTypeRevalidating[revalKey] = true
 				defer delete(owner.genericTypeRevalidating, revalKey)
+				if !checker.checkInstantiatedGenericTypeBounds(checker, owner, tmpl, subst, pos) {
+					return nil
+				}
 				if decl.Assign.Kind == token.Assign {
 					a.revalidateContainedGenericTypes(checker, existing, pos, map[string]bool{})
 				} else if nominal, ok := existing.(*types.Nominal); ok && nominal != nil {
@@ -851,6 +881,8 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 					a.revalidateContainedGenericTypes(checker, nominal.Underlying, pos, seen)
 					checker.applyGenericMarkerImpls(nominal, pos)
 				}
+				// 仅在约束及包含类型全部重校验成功后记录假设签名。
+				setGenericAssumptionKey(owner.genericTypeAssumptionKeys, tmpl, key, assumptionSig)
 				return existing
 			} else {
 				return existing
@@ -916,7 +948,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 					delete(owner.genericTypeInstances[tmpl], key)
 				}
 			}()
-			if ok, _ := checker.checkTemplateBounds(owner, tmpl.params, nil, subst, pos, true); !ok {
+			if !checker.checkInstantiatedGenericTypeBounds(checker, owner, tmpl, subst, pos) {
 				return nil
 			}
 			tmpl.active[len(tmpl.active)-1].resolvingBody = true
@@ -947,7 +979,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 			return nil
 		}
 		owner.genericTypeInstances[tmpl][key] = resolved
-		if ok, _, _ := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, nil, subst, pos, true); !ok {
+		if !checker.checkInstantiatedGenericTypeBounds(checker, owner, tmpl, subst, pos) {
 			delete(owner.genericTypeInstances[tmpl], key)
 			return nil
 		}
@@ -965,7 +997,7 @@ func (a *Analyzer) instantiateGenericType(tmpl *genericType, args []types.Type, 
 			delete(owner.genericTypeInstances[tmpl], key)
 		}
 	}()
-	if ok, _, _ := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, nil, subst, pos, true); !ok {
+	if !checker.checkInstantiatedGenericTypeBounds(checker, owner, tmpl, subst, pos) {
 		return nil
 	}
 	if nominal.Underlying != nil {
@@ -1806,6 +1838,7 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 		return nil
 	}
 	owner := tmpl.owner
+	defer owner.bumpValidationState()
 	args, ok := owner.instantiateConstGenericArgs(owner, tmpl.params, args, pos)
 	if !ok {
 		return nil
@@ -2112,20 +2145,51 @@ func (a *Analyzer) registerTraitGenericMethod(trait *hir.Trait, decl *ast.FnDecl
 }
 
 func (a *Analyzer) findGenericInherentMethod(selfType types.Type, name string) *genericMethod {
+	if a.genericMethodStore == nil {
+		return nil
+	}
 	for _, gm := range a.genericMethodStore.methods {
-		if gm != nil && gm.inherent && gm.name == name && gm.selfType != nil && types.Equal(gm.selfType, selfType) {
-			return gm
+		if gm == nil || !gm.inherent || gm.name != name || gm.selfType == nil || !types.Equal(gm.selfType, selfType) {
+			continue
 		}
+		if a.isValidationOnlyGenericMethodHidden(gm) {
+			continue
+		}
+		return gm
+	}
+	return nil
+}
+
+func (a *Analyzer) findHiddenGenericInherentMethod(selfType types.Type, name string) *genericMethod {
+	if a == nil || a.genericMethodStore == nil {
+		return nil
+	}
+	for _, gm := range a.genericMethodStore.methods {
+		if gm == nil || !gm.inherent || gm.name != name || gm.receiver == hir.ReceiverNone ||
+			gm.selfType == nil || !types.Equal(gm.selfType, selfType) {
+			continue
+		}
+		if !a.isValidationOnlyGenericMethodHidden(gm) {
+			continue
+		}
+		return gm
 	}
 	return nil
 }
 
 func (a *Analyzer) findGenericInherentAssocFn(selfType types.Type, name string) *genericMethod {
+	if a.genericMethodStore == nil {
+		return nil
+	}
 	for _, gm := range a.genericMethodStore.methods {
-		if gm != nil && gm.inherent && gm.receiver == hir.ReceiverNone && gm.name == name &&
-			gm.selfType != nil && types.Equal(gm.selfType, selfType) {
-			return gm
+		if gm == nil || !gm.inherent || gm.receiver != hir.ReceiverNone || gm.name != name ||
+			gm.selfType == nil || !types.Equal(gm.selfType, selfType) {
+			continue
 		}
+		if a.isValidationOnlyGenericMethodHidden(gm) {
+			continue
+		}
+		return gm
 	}
 	return nil
 }
@@ -2372,6 +2436,7 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 		return nil
 	}
 	owner := gm.owner
+	defer owner.bumpValidationState()
 	args, ok := owner.instantiateConstGenericArgs(owner, gm.decl.TypeParams, args, pos)
 	if !ok {
 		return nil
@@ -2386,6 +2451,16 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	checker := requester
 	if checker == nil {
 		checker = owner
+	}
+	if checker.isValidationOnlyGenericMethodHidden(gm) {
+		if !checker.inHypotheticalValidationContext() {
+			subst := copyTypeSubst(gm.baseSubst)
+			for i, p := range gm.decl.TypeParams {
+				subst[p.Name.Text] = args[i]
+			}
+			a.checkGenericMethodBounds(gm, checker, effSelf, subst, pos, true)
+		}
+		return nil
 	}
 	key := scopedGenericInstanceKey(types.Key(effSelf)+"|"+typeArgKey(args), effectiveValidationScope(owner, requester))
 	subst := copyTypeSubst(gm.baseSubst)
@@ -2404,17 +2479,18 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 			}
 			setGenericAssumptionKey(owner.genericMethodAssumptionKeys, gm, key, assumptionSig)
 		}
-		if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) {
-			if owner.isValidationOnlyGenericMethod(gm) {
+		if !owner.inHypotheticalValidationContext() && !(requester != nil && requester.inHypotheticalValidationContext()) &&
+			!checker.isValidationOnlyGenericMethodHidden(gm) {
+			if owner.isValidationOnlyGenericMethod(gm) && !checker.isValidationOnlyGenericMethodHidden(gm) {
 				owner.clearValidationGenericMethodMarker(gm)
 			}
-			if owner.isValidationOnlyMethod(existing) {
+			if owner.isValidationOnlyMethod(existing) && !checker.isValidationOnlyMethodHidden(existing) {
 				owner.clearValidationMethodMarker(existing)
 			}
-			if gm.impl != nil && owner.isValidationOnlyImpl(gm.impl) {
+			if gm.impl != nil && owner.isValidationOnlyImpl(gm.impl) && !checker.isValidationOnlyImplHidden(gm.impl) {
 				owner.clearValidationImplMarker(gm.impl)
 				for _, m := range gm.impl.Methods {
-					if m != nil && owner.isValidationOnlyMethod(m) {
+					if m != nil && owner.isValidationOnlyMethod(m) && !checker.isValidationOnlyMethodHidden(m) {
 						owner.clearValidationMethodMarker(m)
 					}
 					if m != nil && m.Fn != nil && owner.isValidationActive(m.Fn) {
@@ -2432,14 +2508,15 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	if !okBounds {
 		return nil
 	}
-	if !owner.inValidationOnlyContext() && !(requester != nil && requester.inValidationOnlyContext()) {
+	if !owner.inHypotheticalValidationContext() && !(requester != nil && requester.inHypotheticalValidationContext()) &&
+		!checker.isValidationOnlyGenericMethodHidden(gm) {
 		if owner.isValidationOnlyGenericMethod(gm) {
 			owner.clearValidationGenericMethodMarker(gm)
 		}
-		if gm.impl != nil && owner.isValidationOnlyImpl(gm.impl) {
+		if gm.impl != nil && owner.isValidationOnlyImpl(gm.impl) && !checker.isValidationOnlyImplHidden(gm.impl) {
 			owner.clearValidationImplMarker(gm.impl)
 			for _, m := range gm.impl.Methods {
-				if m != nil && owner.isValidationOnlyMethod(m) {
+				if m != nil && owner.isValidationOnlyMethod(m) && !checker.isValidationOnlyMethodHidden(m) {
 					owner.clearValidationMethodMarker(m)
 				}
 				if m != nil && m.Fn != nil && owner.isValidationActive(m.Fn) {

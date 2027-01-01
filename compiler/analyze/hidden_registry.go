@@ -1,7 +1,6 @@
 package analyze
 
 import (
-	"fmt"
 	"sort"
 
 	"github.com/kkkunny/Sim/compiler/hir"
@@ -11,13 +10,33 @@ import (
 // validationRegistry 在项目内所有分析器之间共享验证期隐藏函数的归属、激活状态
 // 与真实隐藏函数标记，使跨包泛型实例提升、剪枝与元数据清理看到同一张图。
 type validationRegistry struct {
-	active           map[*hir.Function]bool
-	owner            map[*hir.Function]*Analyzer
-	realHidden       map[*hir.Function]bool
-	analyzers        []*Analyzer
-	analyzerIndex    map[*Analyzer]int
-	dirty            map[*Analyzer]bool
-	promotionVersion uint64
+	active                map[*hir.Function]bool
+	owner                 map[*hir.Function]*Analyzer
+	realHidden            map[*hir.Function]bool
+	analyzers             []*Analyzer
+	analyzerIndex         map[*Analyzer]int
+	dirty                 map[*Analyzer]bool
+	promotionVersion      uint64
+	scopeAssumptionKeys   map[uint64][]assumptionScopeKeyRef
+	unregisteredOrder     map[*Analyzer]uint64
+	nextUnregisteredOrder uint64
+}
+
+type assumptionKeyKind uint8
+
+const (
+	assumptionKeyGenericImpl assumptionKeyKind = iota + 1
+	assumptionKeyGenericFn
+	assumptionKeyGenericType
+	assumptionKeyGenericTrait
+	assumptionKeyGenericMethod
+)
+
+type assumptionScopeKeyRef struct {
+	analyzer *Analyzer
+	kind     assumptionKeyKind
+	tmpl     any
+	key      string
 }
 
 func newValidationRegistry() *validationRegistry {
@@ -100,6 +119,7 @@ func (a *Analyzer) markValidationOnlyActive(fn *hir.Function) {
 	if a == nil || fn == nil {
 		return
 	}
+	a.bumpValidationState()
 	reg := a.ensureValidationRegistry()
 	if reg.owner[fn] == nil {
 		reg.owner[fn] = a
@@ -121,6 +141,7 @@ func (a *Analyzer) clearValidationActive(fn *hir.Function) {
 	if a == nil || fn == nil {
 		return
 	}
+	a.bumpValidationState()
 	if a.validationRegistry != nil {
 		delete(a.validationRegistry.active, fn)
 	}
@@ -132,6 +153,15 @@ func (r *validationRegistry) markDirty(a *Analyzer) {
 	}
 	if r.dirty == nil {
 		r.dirty = make(map[*Analyzer]bool)
+	}
+	if r.unregisteredOrder == nil {
+		r.unregisteredOrder = make(map[*Analyzer]uint64)
+	}
+	if _, registered := r.analyzerIndex[a]; !registered {
+		if _, seen := r.unregisteredOrder[a]; !seen {
+			r.nextUnregisteredOrder++
+			r.unregisteredOrder[a] = r.nextUnregisteredOrder
+		}
 	}
 	r.dirty[a] = true
 }
@@ -145,20 +175,28 @@ func (r *validationRegistry) takeDirty() []*Analyzer {
 		out = append(out, a)
 	}
 	clear(r.dirty)
-	indexOf := func(a *Analyzer) int {
+	indexOf := func(a *Analyzer) (uint64, bool) {
 		if idx, ok := r.analyzerIndex[a]; ok {
-			return idx
+			return uint64(idx), true
 		}
-		return len(r.analyzers) + 1
+		if ord, ok := r.unregisteredOrder[a]; ok {
+			return ord, false
+		}
+		return 0, false
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].packagePath != out[j].packagePath {
 			return out[i].packagePath < out[j].packagePath
 		}
-		if gi, gj := indexOf(out[i]), indexOf(out[j]); gi != gj {
-			return gi < gj
+		oi, ri := indexOf(out[i])
+		oj, rj := indexOf(out[j])
+		if ri != rj {
+			return ri
 		}
-		return fmt.Sprintf("%p", out[i]) < fmt.Sprintf("%p", out[j])
+		if oi != oj {
+			return oi < oj
+		}
+		return false
 	})
 	return out
 }
@@ -187,7 +225,7 @@ func (a *Analyzer) registerHiddenFunction(fn *hir.Function) {
 		}
 		return
 	}
-	if a.inValidationOnlyContext() {
+	if a.inHypotheticalValidationContext() {
 		a.registerValidationOnlyFunction(fn)
 		return
 	}
@@ -254,10 +292,16 @@ func (a *Analyzer) inValidationOnlyContext() bool {
 }
 
 func (a *Analyzer) currentValidationScopeID() uint64 {
-	if a == nil || len(a.validationScopeStack) == 0 {
+	if a == nil {
 		return 0
 	}
-	return a.validationScopeStack[len(a.validationScopeStack)-1]
+	if len(a.validationScopeStack) > 0 {
+		return a.validationScopeStack[len(a.validationScopeStack)-1]
+	}
+	if a.typeAssumptions != nil && a.typeAssumptions.provisional {
+		return a.typeAssumptions.validationScope
+	}
+	return 0
 }
 
 // validationScopeVisible 报告验证作用域 markerScope 是否对当前活跃验证作用域可见。
@@ -335,7 +379,7 @@ func (a *Analyzer) isValidationOnlyFunction(fn *hir.Function) bool {
 	if a == nil || fn == nil {
 		return false
 	}
-	if a.validationOnlyDepth > 0 {
+	if a.inHypotheticalValidationContext() {
 		return true
 	}
 	return a.isValidationActive(fn)
@@ -368,9 +412,21 @@ func (a *Analyzer) installValidationFunctions(pkg *hir.Package) func() {
 
 // markValidationMethod 记录在验证上下文生成的隐藏方法，供收尾时剥离元数据。
 func (a *Analyzer) markValidationMethod(method *hir.Method) {
-	if a == nil || method == nil || !a.inValidationOnlyContext() || a.genericImplStore == nil {
+	if a == nil || method == nil || a.genericImplStore == nil {
 		return
 	}
+	ok, scope := a.validationProvenance()
+	if !ok {
+		return
+	}
+	a.markValidationMethodAtScope(method, scope)
+}
+
+func (a *Analyzer) markValidationMethodAtScope(method *hir.Method, scope uint64) {
+	if a == nil || method == nil || a.genericImplStore == nil {
+		return
+	}
+	a.bumpValidationState()
 	if a.genericImplStore.validationMethods == nil {
 		a.genericImplStore.validationMethods = make(map[*hir.Method]bool)
 	}
@@ -378,14 +434,26 @@ func (a *Analyzer) markValidationMethod(method *hir.Method) {
 		a.genericImplStore.validationMethodScopes = make(map[*hir.Method]uint64)
 	}
 	a.genericImplStore.validationMethods[method] = true
-	a.genericImplStore.validationMethodScopes[method] = a.currentValidationScopeID()
+	a.genericImplStore.validationMethodScopes[method] = scope
 }
 
 // markValidationImpl 记录在验证上下文生成的隐藏 impl，供收尾时剥离元数据。
 func (a *Analyzer) markValidationImpl(impl *hir.TraitImpl) {
-	if a == nil || impl == nil || !a.inValidationOnlyContext() || a.genericImplStore == nil {
+	if a == nil || impl == nil || a.genericImplStore == nil {
 		return
 	}
+	ok, scope := a.validationProvenance()
+	if !ok {
+		return
+	}
+	a.markValidationImplAtScope(impl, scope)
+}
+
+func (a *Analyzer) markValidationImplAtScope(impl *hir.TraitImpl, scope uint64) {
+	if a == nil || impl == nil || a.genericImplStore == nil {
+		return
+	}
+	a.bumpValidationState()
 	if a.genericImplStore.validationImpls == nil {
 		a.genericImplStore.validationImpls = make(map[*hir.TraitImpl]bool)
 	}
@@ -393,7 +461,7 @@ func (a *Analyzer) markValidationImpl(impl *hir.TraitImpl) {
 		a.genericImplStore.validationImplScopes = make(map[*hir.TraitImpl]uint64)
 	}
 	a.genericImplStore.validationImpls[impl] = true
-	a.genericImplStore.validationImplScopes[impl] = a.currentValidationScopeID()
+	a.genericImplStore.validationImplScopes[impl] = scope
 }
 
 func (a *Analyzer) isValidationOnlyGenericMethod(gm *genericMethod) bool {
@@ -407,6 +475,7 @@ func (a *Analyzer) clearValidationGenericMethodMarker(gm *genericMethod) {
 	if a == nil || gm == nil || a.genericImplStore == nil {
 		return
 	}
+	a.bumpValidationState()
 	if a.genericImplStore.validationGenericMethods != nil {
 		delete(a.genericImplStore.validationGenericMethods, gm)
 	}
@@ -433,6 +502,7 @@ func (a *Analyzer) clearValidationMethodMarker(method *hir.Method) {
 	if a == nil || method == nil || a.genericImplStore == nil {
 		return
 	}
+	a.bumpValidationState()
 	if a.genericImplStore.validationMethods != nil {
 		delete(a.genericImplStore.validationMethods, method)
 	}
@@ -445,6 +515,7 @@ func (a *Analyzer) clearValidationImplMarker(impl *hir.TraitImpl) {
 	if a == nil || impl == nil || a.genericImplStore == nil {
 		return
 	}
+	a.bumpValidationState()
 	if a.genericImplStore.validationImpls != nil {
 		delete(a.genericImplStore.validationImpls, impl)
 	}
@@ -499,19 +570,16 @@ func filterValidationMetadataAcross(analyzers []*Analyzer) {
 			a.filterValidationMetadataInternal(false)
 		}
 	}
-	var store *genericImplStore
-	var ctx *types.Context
+	storeCtx := make(map[*genericImplStore]*types.Context)
 	for _, a := range analyzers {
-		if a != nil && a.genericImplStore != nil {
-			if store == nil {
-				store = a.genericImplStore
-			}
-			if ctx == nil {
-				ctx = a.typeCtx
-			}
+		if a == nil || a.genericImplStore == nil {
+			continue
+		}
+		if existing, ok := storeCtx[a.genericImplStore]; !ok || existing == nil {
+			storeCtx[a.genericImplStore] = a.typeCtx
 		}
 	}
-	if store != nil {
+	for store, ctx := range storeCtx {
 		clearValidationMarkerMaps(store)
 		resetProbeNominalInfos(ctx, store)
 	}
@@ -521,6 +589,7 @@ func (a *Analyzer) filterValidationMetadataInternal(clearMarkers bool) {
 	if a == nil || a.genericImplStore == nil {
 		return
 	}
+	a.bumpValidationState()
 	store := a.genericImplStore
 	pruneCopyProbeState(a)
 	a.pruneValidationInstances()
@@ -621,6 +690,9 @@ func clearValidationMarkerMaps(store *genericImplStore) {
 	}
 	if store.validationGenericMethodScopes != nil {
 		clear(store.validationGenericMethodScopes)
+	}
+	if store.validationScopes != nil {
+		clear(store.validationScopes)
 	}
 }
 
@@ -1034,6 +1106,10 @@ func (a *Analyzer) syncHiddenFunctions() bool {
 // 工作队列为空；promotion 严格缩小 active/增加 realHidden 集合，保证有限步收敛。
 // 若异常输入导致超过确定性上界，返回 false 并清空工作队列而不是 panic。
 func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistry) bool {
+	return syncValidationHiddenFunctionsWithBudget(analyzers, reg, -1)
+}
+
+func syncValidationHiddenFunctionsWithBudget(analyzers []*Analyzer, reg *validationRegistry, budget int) bool {
 	if reg == nil {
 		return true
 	}
@@ -1049,6 +1125,9 @@ func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistr
 		}
 	}
 	limit := 4*total + 4*len(analyzers) + 32
+	if budget >= 0 {
+		limit = budget
+	}
 	processed := 0
 	for {
 		dirty := reg.takeDirty()
@@ -1061,6 +1140,7 @@ func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistr
 			}
 			processed++
 			if processed > limit {
+				clear(reg.dirty)
 				return false
 			}
 			a.syncHiddenFunctions()

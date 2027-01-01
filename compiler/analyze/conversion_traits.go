@@ -218,7 +218,7 @@ func (a *Analyzer) findBuiltinTraitImpl(trait *hir.Trait, selfType types.Type) *
 		if fromMethod == nil || fromMethod.Fn == nil {
 			return nil
 		}
-		return a.instantiateBuiltinInto(trait, desc, selfType, target, fromMethod)
+		return a.instantiateBuiltinInto(trait, desc, selfType, target, fromImpl, fromMethod)
 	}
 	return nil
 }
@@ -267,6 +267,10 @@ func (a *Analyzer) registerBuiltinTraitImpl(trait *hir.Trait, selfType types.Typ
 }
 
 func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Type, name string, receiver hir.ReceiverKind, result types.Type, params []*hir.Param, body *hir.Block) *hir.TraitImpl {
+	return a.registerBuiltinImplMethodWithWhere(trait, selfType, name, receiver, result, params, body, nil)
+}
+
+func (a *Analyzer) registerBuiltinImplMethodWithWhere(trait *hir.Trait, selfType types.Type, name string, receiver hir.ReceiverKind, result types.Type, params []*hir.Param, body *hir.Block, where []hir.TraitConstraint) *hir.TraitImpl {
 	fn := a.newBuiltinImplFn(trait.Name+"::"+name+" for "+selfType.String(), result, params, body)
 	method := &hir.Method{
 		Fn:          fn,
@@ -275,6 +279,7 @@ func (a *Analyzer) registerBuiltinImplMethod(trait *hir.Trait, selfType types.Ty
 		Trait:       trait.Key(),
 		Receiver:    receiver,
 		PackagePath: a.packagePath,
+		Where:       where,
 	}
 	return a.registerBuiltinTraitImpl(trait, selfType, map[string]*hir.Method{name: method}, map[string]types.Type{})
 }
@@ -318,8 +323,8 @@ func (a *Analyzer) builtinMethodCandidates(base types.Type, name string, expecte
 	return []*hir.Method{method}
 }
 
-func (a *Analyzer) instantiateBuiltinInto(trait *hir.Trait, desc *prelude.TraitDescriptor, source, target types.Type, fromMethod *hir.Method) *hir.TraitImpl {
-	if desc == nil || desc.Method == nil {
+func (a *Analyzer) instantiateBuiltinInto(trait *hir.Trait, desc *prelude.TraitDescriptor, source, target types.Type, fromImpl *hir.TraitImpl, fromMethod *hir.Method) *hir.TraitImpl {
+	if desc == nil || desc.Method == nil || fromMethod == nil || fromMethod.Fn == nil {
 		return nil
 	}
 	pos := reader.Position{}
@@ -337,8 +342,11 @@ func (a *Analyzer) instantiateBuiltinInto(trait *hir.Trait, desc *prelude.TraitD
 		Type:  types.NeverType,
 		Stmts: []hir.Stmt{&hir.ReturnStmt{Pos: pos, Value: call}},
 	}
-	return a.registerBuiltinImplMethod(
+	// 派生 Into::into 的方法体直接调用 From::from，因此把 From 方法的 where 约束
+	// 具体化后附加到派生的 Into 方法上，确保调用点仍会检查这些约束。
+	where := a.concreteMethodWhereConstraints(fromMethod, fromImpl)
+	return a.registerBuiltinImplMethodWithWhere(
 		trait, source, desc.Method.Name, desc.Method.Receiver, target,
-		[]*hir.Param{{Local: local, Pos: pos}}, body,
+		[]*hir.Param{{Local: local, Pos: pos}}, body, where,
 	)
 }

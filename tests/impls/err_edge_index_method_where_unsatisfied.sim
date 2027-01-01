@@ -1,0 +1,16 @@
+// 测试内容：下标运算符隐式调用必须检查 Index::index 的方法级 where 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖下标表达式
+//@ error missing-trait-impl
+type S struct { pub s: str }
+impl Index for S {
+    type Output = i32
+    fn index(self: &Self, i: usize) -> Self::Output where S: Copy {
+        let _ = i
+        return 0
+    }
+}
+fn main() {
+    let s = S { s: "x" }
+    let _ = ⟦s[0]⟧
+    {}
+}

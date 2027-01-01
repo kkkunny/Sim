@@ -1,0 +1,13 @@
+// 测试内容：具体 impl 的 where 约束链按最小不动点接纳且无循环
+// 期望：编译并运行成功
+//@ run
+trait A {}
+trait B {}
+trait C {}
+type S struct {}
+
+impl A for S where S: B {}
+impl B for S where S: C {}
+impl C for S {}
+
+fn main() {}

@@ -1,0 +1,22 @@
+// 测试内容：? 隐式调用必须检查 Try::branch 的方法级 where 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖 ? 表达式
+//@ error missing-trait-impl
+type MyTry enum { Ok: i32, Err: i32 }
+impl Try for MyTry {
+    type Output = i32
+    type Residual = i32
+    fn branch(self: Self) -> Result::<i32, i32> where MyTry: Copy {
+        return match self {
+            MyTry::Ok(v) => Result::Ok(v),
+            MyTry::Err(e) => Result::Err(e),
+        }
+    }
+    fn from_residual(err: i32) -> Self {
+        return MyTry::Err(err)
+    }
+}
+fn convert(x: MyTry) -> Result::<i32, i32> {
+    let v: i32 = ⟦x?⟧
+    return Result::Ok(v)
+}
+fn main() {}

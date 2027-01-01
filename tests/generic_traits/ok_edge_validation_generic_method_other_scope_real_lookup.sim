@@ -1,0 +1,38 @@
+// 测试内容：验证作用域生成的泛型方法模板不得泄漏到其它验证作用域或真实方法查找
+// 期望：编译并运行成功
+//@ run
+trait Show { fn show<U>(self: &Self, u: U) -> i32 }
+trait Other { fn show(self: &Self) -> i32 }
+type Foo struct { pub s: str }
+type Box<T> struct { pub v: T }
+impl<T: Copy> Show for Box::<T> {
+    fn show<U>(self: &Self, u: U) -> i32 {
+        let _ = u
+        return 1
+    }
+}
+impl Other for Box::<Foo> {
+    fn show(self: &Self) -> i32 { return 2 }
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return b.show::<i32>(1)
+    }
+}
+trait V {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return b.show()
+    }
+}
+fn requireW<U: W>() {}
+fn requireV<U: V>() {}
+fn main() {
+    let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+    if b.show() != 2 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

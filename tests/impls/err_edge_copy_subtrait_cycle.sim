@@ -1,0 +1,15 @@
+// 测试内容：子 trait 继承 Copy 与 Copy impl 的 where 约束互相依赖不得循环证明
+// 期望：编译错误 missing-supertrait-impl 与 missing-trait-impl 各一条
+//@ error missing-supertrait-impl
+//@ error missing-trait-impl
+trait MyCopy: Copy {}
+type S struct {}
+impl MyCopy for ⟦S⟧ {}
+impl Copy for ⟦S⟧ where S: MyCopy {}
+fn main() {
+    let a = S {}
+    let b = a
+    let c = a
+    let _ = (b, c)
+    {}
+}

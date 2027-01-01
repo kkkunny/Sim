@@ -66,6 +66,9 @@ func (a *Analyzer) buildTraitOperatorCall(expr *ast.BinaryExpr, traitName, metho
 			"trait `%s` has no concrete `%s` method for `%s`", traitName, methodName, leftType)
 		return nil, nil
 	}
+	if !a.checkMethodWhereAtCall(method, expr.Position()) {
+		return nil, nil
+	}
 	recvArg, ok := a.adaptReceiver(expr.Position(), expr.Left, left, leftType, method)
 	if !ok {
 		return nil, nil
@@ -96,6 +99,9 @@ func (a *Analyzer) buildTraitUnaryCall(expr *ast.UnaryExpr, traitName, methodNam
 	if method == nil {
 		a.reportUnaryTypeMismatch(expr, operandType,
 			"trait `%s` has no concrete `%s` method for `%s`", traitName, methodName, operandType)
+		return nil, nil
+	}
+	if !a.checkMethodWhereAtCall(method, expr.Position()) {
 		return nil, nil
 	}
 	recvArg, ok := a.adaptReceiver(expr.Position(), expr.Operand, operand, operandType, method)
@@ -218,6 +224,9 @@ func (a *Analyzer) buildCompoundAssign(e *ast.AssignExpr, target hir.Expr, targe
 		if len(method.Fn.Params) < 2 {
 			a.reportBinaryTypeMismatch(bin, targetType, rhsType,
 				"trait `%s` operator method `%s` requires two parameters", traitName, methodName)
+			return nil, rhs
+		}
+		if !a.checkMethodWhereAtCall(method, e.Position()) {
 			return nil, rhs
 		}
 		switch method.Receiver {

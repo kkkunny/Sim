@@ -128,6 +128,41 @@ func lookupTraitRefNoReport(owner *Analyzer, ref *ast.TraitRef) *hir.Trait {
 // probeResolveTraitRef 在探针上下文中解析 trait 引用，不为带探针实参的泛型 trait
 // 创建真实实例或分析默认方法体；解析过程不修改 owner.typeSubst/reporter，并按
 // 探针作用域/替换缓存结果。
+// probeOwnerContextToken 编码探针 trait 引用解析所依赖的 owner 解析上下文，
+// 避免不同 currentTrait/currentImpl/implSelf/typeSubst 状态之间错误复用缓存。
+func probeOwnerContextToken(owner *Analyzer) string {
+	if owner == nil {
+		return ""
+	}
+	var b strings.Builder
+	if owner.currentTrait != nil {
+		writeSignatureField(&b, owner.currentTrait.Key().String())
+	} else {
+		writeSignatureField(&b, "")
+	}
+	fmt.Fprintf(&b, "%p|", owner.currentImpl)
+	selfKey := ""
+	if owner.implSelf != nil {
+		selfKey = types.Key(owner.implSelf)
+	}
+	writeSignatureField(&b, selfKey)
+	writeSignatureField(&b, canonicalTypeSubstKey(owner.typeSubst))
+	writeSignatureField(&b, validationAssumptionSignature(owner))
+	writeSignatureField(&b, owner.validationScopeStackToken())
+	return b.String()
+}
+
+func (a *Analyzer) validationScopeStackToken() string {
+	if a == nil || len(a.validationScopeStack) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, scope := range a.validationScopeStack {
+		fmt.Fprintf(&b, "%d,", scope)
+	}
+	return b.String()
+}
+
 func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subst map[string]types.Type) *hir.Trait {
 	if gi == nil || gi.owner == nil || ref == nil {
 		return nil
@@ -145,8 +180,15 @@ func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subs
 		if a != nil {
 			scopeKey = validationAssumptionSignatureFor(gi.owner, a)
 		}
+		requester := a
+		if requester == nil {
+			requester = gi.owner
+		}
 		scopeKey += fmt.Sprintf("|c%d|t%d", store.copyProbeScope, store.probeTraitsScope)
-		cacheKey = probeTraitCacheKey{gi: gi, ref: ref, substKey: canonicalTypeSubstKey(subst), scopeKey: scopeKey}
+		cacheKey = probeTraitCacheKey{
+			gi: gi, ref: ref, substKey: canonicalTypeSubstKey(subst), scopeKey: scopeKey,
+			ownerContext: probeOwnerContextToken(gi.owner), validationScope: requester.currentValidationScopeID(),
+		}
 		if store.probeTraitCache != nil {
 			if entry, ok := store.probeTraitCache[cacheKey]; ok && entry.valid {
 				return entry.trait
@@ -173,24 +215,6 @@ func (a *Analyzer) resolveProbeTraitRefUncached(gi *genericImpl, ref *ast.TraitR
 		return nil
 	}
 	constParams := constParamsMap(gi.params)
-	if tmpl.builtin {
-		if len(ref.Args) != len(tmpl.params) {
-			return nil
-		}
-		args := make([]types.Type, len(ref.Args))
-		for i, argExpr := range ref.Args {
-			var param *ast.TypeParam
-			if i < len(tmpl.params) {
-				param = tmpl.params[i]
-			}
-			arg := buildPatternArgQuiet(owner, argExpr, param, tmpl.owner, gi.subst, constParams)
-			if arg == nil {
-				return nil
-			}
-			args[i] = arg
-		}
-		return prelude.BuiltinGenericTrait(tmpl.name, args)
-	}
 	if len(ref.Args) != len(tmpl.params) {
 		return nil
 	}
@@ -206,6 +230,9 @@ func (a *Analyzer) resolveProbeTraitRefUncached(gi *genericImpl, ref *ast.TraitR
 			return nil
 		}
 		args[i] = substituteCopyPatternProxies(a.typeCtx, arg, patternBindings)
+	}
+	if tmpl.builtin {
+		return prelude.BuiltinGenericTrait(tmpl.name, args)
 	}
 	return a.probeTraitForGenericTemplate(tmpl, args, nil)
 }
@@ -408,7 +435,7 @@ func (a *Analyzer) typeImplementsTraitProbeVisited(trait *hir.Trait, t types.Typ
 		return true
 	}
 	for _, impl := range a.globalImpls {
-		if impl == nil || a.isExcludedImpl(impl) || a.isValidationOnlyImplHidden(impl) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isConcreteImplBlocked(impl) || a.isValidationOnlyImplHidden(impl) {
 			continue
 		}
 		if sameTrait(impl.Trait, trait) && types.Equal(impl.SelfType, t) {
@@ -416,7 +443,7 @@ func (a *Analyzer) typeImplementsTraitProbeVisited(trait *hir.Trait, t types.Typ
 		}
 	}
 	for _, impl := range a.globalImpls {
-		if impl == nil || a.isExcludedImpl(impl) || a.isValidationOnlyImplHidden(impl) || !types.Equal(impl.SelfType, t) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isConcreteImplBlocked(impl) || a.isValidationOnlyImplHidden(impl) || !types.Equal(impl.SelfType, t) {
 			continue
 		}
 		implTrait := a.traitByKeyForProbe(impl.Trait)
@@ -454,7 +481,7 @@ func (a *Analyzer) typeIsCopyProbe(t types.Type, visiting map[string]bool) bool 
 	}
 	// 具体 Copy impl（含合成假设）才能证明 Copy；继承 Copy 的子 trait impl 不能替代父 trait。
 	for _, impl := range a.globalImpls {
-		if impl == nil || a.isExcludedImpl(impl) || !types.Equal(impl.SelfType, t) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isConcreteImplBlocked(impl) || !types.Equal(impl.SelfType, t) {
 			continue
 		}
 		if !isCopyTrait(impl.Trait) {
@@ -468,15 +495,6 @@ func (a *Analyzer) typeIsCopyProbe(t types.Type, visiting map[string]bool) bool 
 				return true
 			}
 		} else {
-			return true
-		}
-	}
-	// 未验证完成的具体 Copy 声明只能在其声明结构完整时作为证据。
-	for _, impl := range a.pendingCopyChecks {
-		if impl == nil || a.isExcludedImpl(impl) || !types.Equal(impl.SelfType, t) {
-			continue
-		}
-		if n, ok := t.(*types.Nominal); ok && !a.typeIsDrop(n) && copyNominalComplete(a.typeCtx, n) {
 			return true
 		}
 	}
@@ -511,6 +529,17 @@ func (a *Analyzer) genericImplBoundsHoldForProbe(gi *genericImpl, args []types.T
 			subst[p.Name.Text] = args[i]
 		}
 	}
+	owner := gi.owner
+	if owner == nil {
+		owner = a
+	}
+	patternBindings := probePatternBindings(gi, subst)
+	impl := owner.validationTraitImplForArgs(gi, subst)
+	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
+	owner.currentTrait, owner.currentImpl, owner.implSelf = owner.validationTraitContext(gi), impl, impl.SelfType
+	defer func() {
+		owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
+	}()
 	for _, p := range gi.params {
 		if p == nil || p.IsConst {
 			continue
@@ -529,17 +558,6 @@ func (a *Analyzer) genericImplBoundsHoldForProbe(gi *genericImpl, args []types.T
 			}
 		}
 	}
-	owner := gi.owner
-	if owner == nil {
-		owner = a
-	}
-	patternBindings := probePatternBindings(gi, subst)
-	impl := owner.validationTraitImplForArgs(gi, subst)
-	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
-	owner.currentTrait, owner.currentImpl, owner.implSelf = owner.validationTraitContext(gi), impl, impl.SelfType
-	defer func() {
-		owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
-	}()
 	for _, constraint := range gi.where {
 		if constraint == nil {
 			continue

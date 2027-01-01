@@ -1,0 +1,23 @@
+// 测试内容：具体 From<Foo> for Dst<Foo> 满足泛型 Copy 实现的 where 约束后类型可按 Copy 使用
+// 期望：编译并运行成功
+//@ run
+type Foo struct {}
+type Dst<U> struct {}
+
+impl From::<Foo> for Dst::<Foo> {
+    fn from(v: Foo) -> Self {
+        let _ = v
+        return Dst {}
+    }
+}
+
+type Tag<T> struct {}
+impl<T> Copy for Tag::<T> where Dst::<T>: From::<T> {}
+
+fn main() {
+    let a: Tag::<Foo> = Tag {}
+    let b = a
+    let c = a
+    let _ = (b, c)
+    {}
+}

@@ -62,6 +62,9 @@ func (a *Analyzer) ensurePendingImplsProcessed(pkg *hir.Package) {
 	}
 	// 第一阶段：先登记全部具体 trait impl 的头部（目标、关联类型、where 解析），
 	// 使后续所有 impl 的约束检查都能看到完整的具体 impl 集合，消除声明顺序依赖。
+	// 目标类型解析期间暂缓泛型类型的参数约束报告，等全部具体 impl 头部登记后再统一
+	// 校验，避免 `type Box<T: Marker>` + 后声明 `impl Marker for S` 的顺序误报。
+	a.deferTypeBounds++
 	var works []*concreteImplWork
 	for _, decl := range a.pendingImpls {
 		if a.implProcessed[decl] {
@@ -75,6 +78,22 @@ func (a *Analyzer) ensurePendingImplsProcessed(pkg *hir.Package) {
 			works = append(works, work)
 		}
 	}
+	a.deferTypeBounds--
+	for _, check := range a.pendingTypeBoundChecks {
+		checker := check.checker
+		if checker == nil {
+			checker = a
+		}
+		owner := check.owner
+		if owner == nil {
+			owner = a
+		}
+		if check.tmpl == nil {
+			continue
+		}
+		checker.checkTemplateBoundsAssumptions(owner, check.tmpl.params, nil, check.subst, check.pos, true)
+	}
+	a.pendingTypeBoundChecks = nil
 	// 第二阶段：处理已登记 trait impl 的方法与默认实现。
 	for _, work := range works {
 		a.finishConcreteTraitImpl(work)
@@ -846,11 +865,11 @@ func (a *Analyzer) substituteMethodConstraintType(typ types.Type, method *hir.Me
 	}, types.SubstituteOptions{Edges: types.StructuralEdges})
 }
 
-// checkMethodWhereAtCall 在方法调用点检查 trait 声明的方法级 where 约束以及
-// impl/固有方法自身声明的方法级 where 约束（已按具体 Self/关联类型解析）。
-func (a *Analyzer) checkMethodWhereAtCall(method *hir.Method, pos reader.Position) bool {
+// methodWhereConstraintsForCall 汇总方法调用点需要检查的 where 约束（trait 声明中
+// 的方法级 where 与 impl/固有方法自身的 where），并返回用于替换投影的实现上下文。
+func (a *Analyzer) methodWhereConstraintsForCall(method *hir.Method) ([]hir.TraitConstraint, *hir.TraitImpl) {
 	if a == nil || method == nil || method.Fn == nil {
-		return true
+		return nil, nil
 	}
 	var constraints []hir.TraitConstraint
 	var trait *hir.Trait
@@ -871,7 +890,7 @@ func (a *Analyzer) checkMethodWhereAtCall(method *hir.Method, pos reader.Positio
 		constraints = append(constraints, method.Where...)
 	}
 	if len(constraints) == 0 {
-		return true
+		return nil, nil
 	}
 	var impl *hir.TraitImpl
 	if trait != nil {
@@ -879,6 +898,61 @@ func (a *Analyzer) checkMethodWhereAtCall(method *hir.Method, pos reader.Positio
 		if impl == nil && method.SelfType != nil && !typeContainsAbstractSelf(method.SelfType) {
 			impl = a.findTraitImpl(trait, method.SelfType)
 		}
+	}
+	return constraints, impl
+}
+
+// concreteMethodWhereConstraints 返回已按方法 Self 与所属 impl 替换为具体类型的
+// 方法级 where 约束，供派生的隐式方法复用调用点检查。
+func (a *Analyzer) concreteMethodWhereConstraints(method *hir.Method, impl *hir.TraitImpl) []hir.TraitConstraint {
+	if a == nil || method == nil {
+		return nil
+	}
+	constraints, resolvedImpl := a.methodWhereConstraintsForCall(method)
+	if impl != nil && resolvedImpl == nil {
+		resolvedImpl = impl
+	}
+	if impl != nil {
+		// 优先使用调用方给定的实现上下文（例如 From<T> 的具体 impl）。
+		constraints = nil
+		if !method.Trait.IsZero() {
+			if trait := a.traitByKey(method.Trait); trait != nil {
+				if tm := a.findTraitMethod(trait, method.Name); tm != nil && len(tm.Where) > 0 {
+					constraints = append(constraints, a.traitConstraintListForImpl(tm.Where, method.SelfType, impl)...)
+				}
+			}
+		}
+		if len(method.Where) > 0 {
+			constraints = append(constraints, method.Where...)
+		}
+	}
+	if len(constraints) == 0 {
+		return nil
+	}
+	out := make([]hir.TraitConstraint, 0, len(constraints))
+	for _, constraint := range constraints {
+		if constraint.Type == nil {
+			continue
+		}
+		typ := a.substituteMethodConstraintType(constraint.Type, method, resolvedImpl)
+		if typ == nil {
+			continue
+		}
+		constraint.Type = typ
+		out = append(out, constraint)
+	}
+	return out
+}
+
+// checkMethodWhereAtCall 在方法调用点检查 trait 声明的方法级 where 约束以及
+// impl/固有方法自身声明的方法级 where 约束（已按具体 Self/关联类型解析）。
+func (a *Analyzer) checkMethodWhereAtCall(method *hir.Method, pos reader.Position) bool {
+	if a == nil || method == nil || method.Fn == nil {
+		return true
+	}
+	constraints, impl := a.methodWhereConstraintsForCall(method)
+	if len(constraints) == 0 {
+		return true
 	}
 	ok := true
 	seen := make(map[string]bool)
@@ -1044,6 +1118,231 @@ func (a *Analyzer) findInherentMethod(selfType types.Type, name string) *hir.Met
 
 func (a *Analyzer) isExcludedImpl(impl *hir.TraitImpl) bool {
 	return a != nil && impl != nil && a.excludedImpl == impl
+}
+
+// isConcreteImplBlocked 在具体 impl 的 where/supertrait 最小不动点求解期间，
+// 屏蔽尚未被接纳的具体 impl，避免循环依赖或自引用约束互相作为见证。
+func (a *Analyzer) isConcreteImplBlocked(impl *hir.TraitImpl) bool {
+	if a == nil || impl == nil || !a.concreteImplAdmissionActive || a.concreteImplWhere == nil {
+		return false
+	}
+	if _, concrete := a.concreteImplWhere[impl]; !concrete {
+		return false
+	}
+	return !a.concreteImplAdmitted[impl]
+}
+
+func (a *Analyzer) concreteImplConstraintsSatisfied(impl *hir.TraitImpl) bool {
+	if impl == nil {
+		return false
+	}
+	for _, constraint := range a.concreteImplWhere[impl] {
+		if constraint.Type == nil {
+			continue
+		}
+		for _, boundKey := range constraint.Bounds {
+			bound := a.traitByKey(boundKey)
+			if bound == nil {
+				bound = a.builtinTraitFallback(boundKey)
+			}
+			if bound == nil {
+				continue
+			}
+			if !a.typeImplementsTrait(bound, constraint.Type) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (a *Analyzer) concreteImplSupertraitsSatisfied(impl *hir.TraitImpl) bool {
+	if impl == nil {
+		return false
+	}
+	trait := a.traitByKey(impl.Trait)
+	if trait == nil {
+		return true
+	}
+	for _, parentKey := range trait.Supertraits {
+		parent := a.traitByKey(parentKey)
+		if parent == nil {
+			parent = a.builtinTraitFallback(parentKey)
+		}
+		if parent == nil {
+			continue
+		}
+		if !a.typeImplementsTrait(parent, impl.SelfType) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Analyzer) concreteCopyImplStructurallyComplete(impl *hir.TraitImpl) bool {
+	if impl == nil || !isCopyTrait(impl.Trait) {
+		return true
+	}
+	n, ok := impl.SelfType.(*types.Nominal)
+	if !ok || n == nil {
+		return false
+	}
+	if a.typeIsDrop(n) {
+		return false
+	}
+	return copyNominalComplete(a.typeCtx, n)
+}
+
+// checkConcreteImpls 以最小不动点同时验证具体 trait impl 的 where 约束、父 trait
+// 与具体的 Copy marker 见证：只有约束已由已接纳实现满足的 impl 才被接纳并写入
+// Copy marker，循环依赖不会自我证明。随后报告仍缺失的 supertrait/where 与 Copy
+// 结构错误。
+func (a *Analyzer) checkConcreteImpls() {
+	if a == nil {
+		return
+	}
+	// 从干净的本包具体 Copy marker 开始，仅由本次接纳过程重新写入。
+	a.resetLocalCopyMarkers()
+	a.concreteImplAdmitted = make(map[*hir.TraitImpl]bool)
+	a.concreteImplAdmissionActive = true
+	defer func() {
+		a.concreteImplAdmissionActive = false
+	}()
+
+	order := make([]*hir.TraitImpl, 0, len(a.pendingSupertraitChecks))
+	seen := make(map[*hir.TraitImpl]bool)
+	for _, impl := range a.pendingSupertraitChecks {
+		if impl == nil || seen[impl] {
+			continue
+		}
+		if _, ok := a.concreteImplWhere[impl]; !ok {
+			continue
+		}
+		if a.isValidationOnlyImplHidden(impl) {
+			continue
+		}
+		seen[impl] = true
+		order = append(order, impl)
+	}
+	for {
+		changed := false
+		for _, impl := range order {
+			if a.concreteImplAdmitted[impl] {
+				continue
+			}
+			if !a.concreteImplConstraintsSatisfied(impl) {
+				continue
+			}
+			if !a.concreteImplSupertraitsSatisfied(impl) {
+				continue
+			}
+			if !a.concreteCopyImplStructurallyComplete(impl) {
+				continue
+			}
+			a.concreteImplAdmitted[impl] = true
+			changed = true
+			if isCopyTrait(impl.Trait) {
+				if n, ok := impl.SelfType.(*types.Nominal); ok && n != nil {
+					info := a.typeCtx.NominalInfo(n)
+					if !info.Copy {
+						info.Copy = true
+						a.typeCtx.SetNominalInfo(n, info)
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	// 报告未满足的父 trait。
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
+	for _, impl := range order {
+		trait := a.traitByKey(impl.Trait)
+		if trait == nil {
+			continue
+		}
+		for _, parentKey := range trait.Supertraits {
+			parent := a.traitByKey(parentKey)
+			if parent == nil {
+				parent = a.builtinTraitFallback(parentKey)
+			}
+			if parent == nil {
+				continue
+			}
+			if a.typeImplementsTrait(parent, impl.SelfType) {
+				continue
+			}
+			a.reporter.Report(report.NewError(
+				impl.TargetPos, report.MissingSupertraitImpl,
+				"implementation of `%s` for `%s` requires parent trait `%s`", trait.Name, impl.SelfType, parent.Name,
+			).WithHelp("implement `%s` for `%s` first", parent.Name, impl.SelfType))
+		}
+	}
+	// 报告未满足的 where 约束（含固有 impl）。
+	checkWhere := func(target types.Type, trait *hir.Trait, constraints []hir.TraitConstraint, pos reader.Position) {
+		for _, constraint := range constraints {
+			if constraint.Type == nil {
+				continue
+			}
+			for _, boundKey := range constraint.Bounds {
+				bound := a.traitByKey(boundKey)
+				if bound == nil {
+					bound = a.builtinTraitFallback(boundKey)
+				}
+				if bound == nil {
+					continue
+				}
+				if a.typeImplementsTrait(bound, constraint.Type) {
+					continue
+				}
+				if trait != nil {
+					a.reporter.Report(report.NewError(
+						pos, report.MissingTraitImpl,
+						"implementation of trait `%s` for `%s` requires where constraint `%s` to implement trait `%s`",
+						trait.Name, target, constraint.Type, bound.Name,
+					).WithHelp("implement `%s` for `%s` or remove the unsatisfied where bound", bound.Name, constraint.Type))
+				} else {
+					a.reporter.Report(report.NewError(
+						pos, report.MissingTraitImpl,
+						"implementation for `%s` requires where constraint `%s` to implement trait `%s`",
+						target, constraint.Type, bound.Name,
+					).WithHelp("implement `%s` for `%s` or remove the unsatisfied where bound", bound.Name, constraint.Type))
+				}
+			}
+		}
+	}
+	for _, check := range a.pendingConcreteWhereChecks {
+		if check.decl == nil {
+			continue
+		}
+		if check.impl != nil && a.isValidationOnlyImplHidden(check.impl) {
+			continue
+		}
+		checkWhere(check.target, check.trait, check.constraints, check.decl.Target.Position())
+	}
+	// 报告具体 Copy impl 的结构性错误。
+	for _, impl := range a.pendingCopyChecks {
+		if impl == nil || a.isValidationOnlyImplHidden(impl) {
+			continue
+		}
+		n, ok := impl.SelfType.(*types.Nominal)
+		if !ok {
+			a.reporter.Report(report.NewError(
+				impl.TargetPos, report.NotCopy,
+				"type `%s` cannot implement Copy: Copy can only be implemented for a nominal type",
+				impl.SelfType,
+			).WithHelp("implement Copy for a type declared in this package"))
+			continue
+		}
+		if a.typeIsDrop(n) || a.typeCtx.IsCopy(n) {
+			continue
+		}
+		a.reportCopyViolations(impl, n)
+	}
 }
 
 func sameTrait(key hir.TraitKey, trait *hir.Trait) bool {

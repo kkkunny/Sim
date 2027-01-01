@@ -1,0 +1,39 @@
+// 测试内容：Try 隐式调用的 branch 方法级 where 约束满足时可编译运行
+// 期望：编译并运行成功
+//@ run
+type MyTry enum { Ok: i32, Err: i32 }
+impl Copy for MyTry {}
+
+impl Try for MyTry {
+    type Output = i32
+    type Residual = i32
+
+    fn branch(self: Self) -> Result::<i32, i32> where MyTry: Copy {
+        return match self {
+            MyTry::Ok(v) => Result::Ok(v),
+            MyTry::Err(e) => Result::Err(e),
+        }
+    }
+
+    fn from_residual(err: i32) -> Self where MyTry: Copy {
+        return MyTry::Err(err)
+    }
+}
+
+fn convert() -> Result::<i32, i32> {
+    let v: i32 = (MyTry::Ok(7))?
+    return Result::Ok(v)
+}
+
+fn main() {
+    let r: Result::<i32, i32> = convert()
+    let ok: bool = match r {
+        Result::Ok(v) => v == 7,
+        Result::Err(_) => false,
+    }
+    if !ok {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

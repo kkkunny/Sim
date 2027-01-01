@@ -47,7 +47,7 @@ func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 	if requester != nil && requester.validationOnlyDepth > a.validationOnlyDepth {
 		a.validationOnlyDepth = requester.validationOnlyDepth
 	}
-	if requester != nil && len(requester.validationScopeStack) > 0 {
+	if requester != nil && requester != a && len(requester.validationScopeStack) > 0 {
 		// 跨包实例化期间让模板所有者看到请求方的验证作用域，生成/查找的验证期
 		// 标记归属于同一作用域；结束后由 env.restore 恢复。
 		a.validationScopeStack = append(append([]uint64(nil), a.validationScopeStack...), requester.validationScopeStack...)
@@ -62,6 +62,10 @@ func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 
 func (env *instantiationEnv) restore() {
 	a := env.owner
+	a.bumpValidationState()
+	if env.requester != nil {
+		env.requester.bumpValidationState()
+	}
 	if env.cross {
 		newImpls := a.globalImpls
 		newMethods := a.globalMethods

@@ -1,0 +1,24 @@
+// 测试内容：From<Foo> 不满足 Dst<Foo>: From<Foo> 时不误判 Tag<Foo> 为 Copy
+// 期望：编译错误 use-after-move，位置覆盖再次使用的变量
+//@ error use-after-move
+type Src struct {}
+type Foo struct {}
+type Dst<U> struct {}
+
+impl<U> From::<Src> for Dst::<U> {
+    fn from(v: Src) -> Self {
+        let _ = v
+        return Dst {}
+    }
+}
+
+type Tag<T> struct {}
+impl<T> Copy for Tag::<T> where Dst::<T>: From::<Foo> {}
+
+fn main() {
+    let a: Tag::<Foo> = Tag {}
+    let b = a
+    let c = ⟦a⟧
+    let _ = (b, c)
+    {}
+}

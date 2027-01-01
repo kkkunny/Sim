@@ -1,0 +1,10 @@
+// 测试内容：两个具体 impl 的 where 约束互相依赖时按最小不动点均不被接纳
+// 期望：编译错误 missing-trait-impl（两条诊断）
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+trait A {}
+trait B {}
+type S struct {}
+impl A for ⟦S⟧ where S: B {}
+impl B for ⟦S⟧ where S: A {}
+fn main() {}

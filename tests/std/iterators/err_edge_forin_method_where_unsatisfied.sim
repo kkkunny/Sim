@@ -1,0 +1,22 @@
+// 测试内容：for-in 隐式调用必须检查 IntoIterator::into_iter 的方法级 where 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖迭代器表达式
+//@ error missing-trait-impl
+type Counter struct { pub s: str }
+type Step struct {}
+impl Iterator for Step {
+    type Item = i32;
+    fn next(self: &mut Self) -> Option::<Self::Item> {
+        return Option::None
+    }
+}
+impl IntoIterator for Counter {
+    type Iter = Step;
+    fn into_iter(self: Self) -> Self::Iter where Counter: Copy {
+        let _ = self
+        return Step {}
+    }
+}
+fn main() {
+    for _x in ⟦(Counter { s: "x" })⟧ {}
+    {}
+}

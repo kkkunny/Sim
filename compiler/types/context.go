@@ -42,6 +42,7 @@ type Context struct {
 	placeholderKeys map[*Function]string
 	order           map[any]uint64
 	nextOrder       uint64
+	infoVersion     uint64
 }
 
 func NewContext() *Context {
@@ -699,6 +700,7 @@ func (c *Context) setNominalInfoRaw(n *Nominal, info NominalInfo) {
 		return
 	}
 	c.ensure()
+	c.infoVersion++
 	if old, ok := c.infos[n]; ok && old != (NominalInfo{}) {
 		c.removeDeclInfoOwner(n)
 	}
@@ -866,6 +868,15 @@ func (c *Context) SetNominalInfo(n *Nominal, info NominalInfo) {
 	}
 	c.canonicalNominals[canonical] = struct{}{}
 	c.setNominalInfoRaw(canonical, info)
+}
+
+// InfoVersion 返回名义类型元数据（含 Copy marker）的单调修改版本号，
+// 供分析器缓存键判断查询期间状态是否发生变化。
+func (c *Context) InfoVersion() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.infoVersion
 }
 
 func (c *Context) IsMustUse(t Type) bool {

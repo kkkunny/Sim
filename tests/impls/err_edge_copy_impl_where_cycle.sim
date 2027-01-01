@@ -1,0 +1,9 @@
+// 测试内容：两个具体 Copy impl 的 where 约束循环依赖不得互相证明 Copy
+// 期望：编译错误 missing-trait-impl（两条诊断）
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+type Foo struct {}
+type Bar struct {}
+impl Copy for ⟦Foo⟧ where Bar: Copy {}
+impl Copy for ⟦Bar⟧ where Foo: Copy {}
+fn main() {}

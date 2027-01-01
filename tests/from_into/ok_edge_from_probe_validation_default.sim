@@ -1,0 +1,29 @@
+// 测试内容：验证期默认方法中具体 From 实现满足泛型 Copy 约束时不应误报缺失实现
+// 期望：编译并运行成功
+//@ run
+type Foo struct {}
+type Dst<U> struct {}
+
+impl From::<Foo> for Dst::<Foo> {
+    fn from(v: Foo) -> Self {
+        let _ = v
+        return Dst {}
+    }
+}
+
+type Tag<T> struct {}
+impl<T> Copy for Tag::<T> where Dst::<T>: From::<T> {}
+
+fn need_copy<U: Copy>(u: U) {
+    let _ = u
+}
+
+trait D {
+    fn run(self: &Self) -> i32 {
+        let a: Tag::<Foo> = Tag {}
+        need_copy(a)
+        return 1
+    }
+}
+
+fn main() {}

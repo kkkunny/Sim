@@ -1,0 +1,24 @@
+// 测试内容：验证作用域假设不能支持真实作用域中的关联类型约束检查
+// 期望：编译错误 missing-trait-impl，位置覆盖方法调用表达式
+//@ error missing-trait-impl
+type Foo struct { pub s: str }
+type Dst<T> struct { pub v: T }
+impl<T: Copy> Drop for Dst::<T> {
+    fn drop(self: &mut Self) {}
+}
+type Box<T> struct { pub v: T }
+trait W2 {
+    type Item: Drop;
+    fn go(self: &Self) -> i32;
+}
+impl<T: Copy> W2 for Box::<T> {
+    type Item = Dst::<T>;
+    fn go(self: &Self) -> i32 { return 1 }
+}
+trait V {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return ⟦b.go()⟧
+    }
+}
+fn main() {}

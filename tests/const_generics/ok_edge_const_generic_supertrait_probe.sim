@@ -1,0 +1,8 @@
+// 测试内容：泛型 const impl 的父 trait 检查可被通用 const 泛型父 impl 满足
+// 期望：编译并运行成功
+//@ run
+trait Base {}
+trait Sub: Base {}
+impl<const N: usize> Base for [N]i32 {}
+impl<const N: usize> Sub for [N]i32 {}
+fn main() {}

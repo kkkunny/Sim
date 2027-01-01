@@ -460,6 +460,31 @@ func (a *Analyzer) genericImplAssocBounds(gi *genericImpl) map[string][]hir.Trai
 	return out
 }
 
+// constProbeArg 为泛型 impl 的 const 参数构造非零且按模板/参数区分的探针值，
+// 避免具体特化（如 N=0 的 impl）被误当成满足所有 const 实参的通用实现。
+func constProbeArg(declared types.Type, seed string) *types.ConstArg {
+	if declared == nil {
+		declared = types.Usize
+	}
+	base := zeroConstValue(declared)
+	var h uint64 = 1469598103934665603
+	for i := 0; i < len(seed); i++ {
+		h ^= uint64(seed[i])
+		h *= 1099511628211
+	}
+	switch base.Kind {
+	case types.ConstBool:
+		base.Bool = h&1 == 1
+	case types.ConstFloat:
+		base.Float = float64(4096+(h%4096)) + 0.25
+	case types.ConstStr:
+		base.Str = fmt.Sprintf("$const_probe_%x", h)
+	default:
+		base.Int = 0x5A5A0000 + (h % 0xFFFF)
+	}
+	return &types.ConstArg{Value: base, ValueType: declared}
+}
+
 func zeroConstValue(typ types.Type) types.ConstValue {
 	switch types.Underlying(typ).(type) {
 	case types.Bool:
@@ -851,14 +876,16 @@ func (a *Analyzer) pruneCopyProbeInstances() {
 }
 
 func resetProbeNominalInfos(ctx *types.Context, store *genericImplStore) {
-	if ctx == nil || store == nil || len(store.probeNominals) == 0 {
+	if store == nil {
 		return
 	}
-	for nominal := range store.probeNominals {
-		if nominal == nil {
-			continue
+	if ctx != nil {
+		for nominal := range store.probeNominals {
+			if nominal == nil {
+				continue
+			}
+			ctx.SetNominalInfo(nominal, types.NominalInfo{})
 		}
-		ctx.SetNominalInfo(nominal, types.NominalInfo{})
 	}
 	clear(store.probeNominals)
 	if store.probeTraitCache != nil {
@@ -1058,7 +1085,7 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 			if declared == nil {
 				declared = types.Usize
 			}
-			proxy = &types.ConstArg{Value: zeroConstValue(declared), ValueType: declared}
+			proxy = constProbeArg(declared, gi.uid+":"+p.Name.Text)
 		} else {
 			name := fmt.Sprintf("%s:%s:%d", copyProbePackagePath, gi.uid, i)
 			proxyNom := a.typeCtx.Nominal(types.NominalKey{PackagePath: copyProbePackagePath, Name: name})
@@ -1318,6 +1345,7 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 		if declared == nil {
 			declared = make(map[hir.TraitKey]bool)
 			a.genericImplStore.copyProbeTraits[key] = declared
+			a.bumpValidationState()
 		}
 		seen := make(map[hir.TraitKey]bool)
 		var addTrait func(*hir.Trait)
@@ -1330,7 +1358,10 @@ func (a *Analyzer) registerCopyProbeDeclaredTraits(gi *genericImpl, tmpl *generi
 				return
 			}
 			seen[traitKey] = true
-			declared[traitKey] = true
+			if !declared[traitKey] {
+				declared[traitKey] = true
+				a.bumpValidationState()
+			}
 			for _, parentKey := range t.Supertraits {
 				if parent := a.traitByKeyForCopyProbe(parentKey); parent != nil {
 					addTrait(parent)

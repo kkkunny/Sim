@@ -1,0 +1,15 @@
+// 测试内容：具体 Copy impl 的 where 约束链可由更早满足约束的 Copy 实现逐步满足
+// 期望：编译并运行成功
+//@ run
+type Foo struct {}
+type Bar struct {}
+impl Copy for Foo {}
+impl Copy for Bar where Foo: Copy {}
+
+fn main() {
+    let b = Bar {}
+    let c = b
+    let d = b
+    let _ = (c, d)
+    {}
+}

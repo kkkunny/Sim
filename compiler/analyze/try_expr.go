@@ -105,6 +105,15 @@ func (a *Analyzer) analyzeTryExpr(expr *ast.TryExpr, expected types.Type) (hir.E
 			return nil, nil
 		}
 	}
+	if !a.checkMethodWhereAtCall(branchMethod, pos) {
+		return nil, nil
+	}
+	if !a.checkMethodWhereAtCall(fromResidualMethod, pos) {
+		return nil, nil
+	}
+	if convertMethod != nil && !a.checkMethodWhereAtCall(convertMethod, pos) {
+		return nil, nil
+	}
 	branchFn := branchMethod.Fn
 	fromResidualFn := fromResidualMethod.Fn
 	controlType := branchFn.Result

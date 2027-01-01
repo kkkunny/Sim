@@ -1,0 +1,13 @@
+// 测试内容：三个具体 impl 的 where 约束成环时均不被接纳并报告缺失实现
+// 期望：编译错误 missing-trait-impl（三条诊断）
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+trait A {}
+trait B {}
+trait C {}
+type S struct {}
+impl A for ⟦S⟧ where S: B {}
+impl B for ⟦S⟧ where S: C {}
+impl C for ⟦S⟧ where S: A {}
+fn main() {}

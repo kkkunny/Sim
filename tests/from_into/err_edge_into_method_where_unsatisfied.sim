@@ -1,0 +1,21 @@
+// 测试内容：From 派生的 Into::into 必须保留并检查 From 方法级 where 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖 into 调用表达式
+//@ error missing-trait-impl
+type Src struct { pub s: str }
+type Dst struct {}
+
+impl From::<Src> for Dst {
+    fn from(v: Src) -> Self where Src: Copy {
+        let a = v
+        let b = v
+        let _ = (a, b)
+        return Dst {}
+    }
+}
+
+fn main() {
+    let s = Src { s: "x" }
+    let d: Dst = ⟦s.into()⟧
+    let _ = d
+    {}
+}

@@ -1,0 +1,18 @@
+// 测试内容：运算符隐式调用必须检查 trait impl 方法级 where 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖运算符表达式
+//@ error missing-trait-impl
+type S struct { pub s: str }
+impl Add for S {
+    fn add(self: Self, rhs: Self) -> Self where S: Copy {
+        let a = self
+        let b = self
+        let _ = (a, b, rhs)
+        return self
+    }
+}
+fn main() {
+    let a = S { s: "a" }
+    let b = S { s: "b" }
+    let _ = ⟦a + b⟧
+    {}
+}

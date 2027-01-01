@@ -1,0 +1,11 @@
+// 测试内容：延迟校验泛型类型参数约束时真正缺失的约束仍报告错误
+// 期望：编译错误 missing-trait-impl，位置覆盖 impl 目标类型
+//@ error missing-trait-impl
+trait Marker {}
+trait W { fn run(self: &Self) -> i32; }
+type Box<T: Marker> struct { pub v: T }
+type S struct {}
+impl W for ⟦Box⟧::<S> {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+fn main() {}

@@ -33,6 +33,9 @@ func (a *Analyzer) analyzeForIn(expr *ast.ForExpr) (hir.Expr, types.Type) {
 		return nil, nil
 	}
 	intoMethod := intoImpl.Methods["into_iter"]
+	if !a.checkMethodWhereAtCall(intoMethod, expr.Iter.Position()) {
+		return nil, nil
+	}
 	intoCall := &hir.CallExpr{
 		Pos:        expr.Iter.Position(),
 		Callee:     intoMethod.Fn.Key(),
@@ -58,6 +61,9 @@ func (a *Analyzer) analyzeForIn(expr *ast.ForExpr) (hir.Expr, types.Type) {
 		return nil, nil
 	}
 	nextMethod := iterImpl.Methods["next"]
+	if !a.checkMethodWhereAtCall(nextMethod, pos) {
+		return nil, nil
+	}
 	nextResultType := nextMethod.Fn.Result
 	option, _, ok := prelude.GenericInstance(nextResultType, "Option")
 	if !ok || len(option.TypeArgs) != 1 {

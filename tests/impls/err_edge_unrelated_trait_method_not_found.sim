@@ -1,0 +1,11 @@
+// 测试内容：与类型无关的可见 trait 同名方法不应误报 missing-trait-impl
+// 期望：编译错误 method-not-found，位置覆盖方法名
+//@ error method-not-found
+trait Other { fn unrelated(self: &Self) -> i32 }
+trait More { fn unrelated(self: &Self) -> i32 }
+type Point struct {}
+fn main() {
+    let p: Point = Point {}
+    let _ = p.⟦unrelated⟧()
+    {}
+}

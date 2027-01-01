@@ -362,6 +362,9 @@ func (a *Analyzer) analyzeIndexTrait(expr *ast.IndexExpr, base hir.Expr, baseTyp
 		))
 		return nil, nil
 	}
+	if !a.checkMethodWhereAtCall(method, expr.Position()) {
+		return nil, nil
+	}
 	var index hir.Expr
 	var indexType types.Type
 	if isLiteralOnlyNumericExpr(expr.Index) {

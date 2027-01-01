@@ -8,9 +8,8 @@ import (
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
-// checkCopyImpls 验证 `impl Copy for T {}` 的结构条件，并把通过检查的名义类型标记为
-// Copy。检查按不动点迭代：嵌套类型的 Copy 实现可以后出现，但一个不合法的 Copy
-// 实现不会让引用它的外层类型被误判为 Copy。
+// resetLocalCopyMarkers 清除本包声明的具体名义类型的 Copy marker，使后续
+// 最小不动点接纳过程从干净状态重新写入。
 func (a *Analyzer) resetLocalCopyMarkers() {
 	// 本包声明的名义类型先恢复为非 Copy；从依赖包导入的类型已在各自分析阶段完成验证。
 	for _, sym := range a.typeOrder {
@@ -20,13 +19,33 @@ func (a *Analyzer) resetLocalCopyMarkers() {
 			a.typeCtx.SetNominalInfo(sym.nominal, info)
 		}
 	}
+	// 具体 Copy impl 的目标也可能是泛型类型的具体实例（如 Box::<i32>），
+	// 同样清除预标记，交由具体 impl 最小不动点重新接纳。
+	for _, impl := range a.pendingCopyChecks {
+		if impl == nil {
+			continue
+		}
+		if n, ok := impl.SelfType.(*types.Nominal); ok && n != nil {
+			info := a.typeCtx.NominalInfo(n)
+			if info.Copy {
+				info.Copy = false
+				a.typeCtx.SetNominalInfo(n, info)
+			}
+		}
+	}
 }
 
+// markConcreteCopyImpls 仅预先标记无 where 约束且结构完整的本包具体 Copy impl。
+// 带约束的具体 Copy impl 必须等 checkConcreteImpls 的最小不动点接纳，不能在这里
+// 提前写入 marker 作为自己的见证。
 func (a *Analyzer) markConcreteCopyImpls() {
 	candidates := make([]*types.Nominal, 0, len(a.pendingCopyChecks))
 	seen := make(map[*types.Nominal]bool, len(a.pendingCopyChecks))
 	for _, impl := range a.pendingCopyChecks {
-		if impl == nil {
+		if impl == nil || a.isValidationOnlyImplHidden(impl) {
+			continue
+		}
+		if len(a.concreteImplWhere[impl]) > 0 {
 			continue
 		}
 		n, ok := impl.SelfType.(*types.Nominal)
@@ -52,16 +71,16 @@ func (a *Analyzer) markConcreteCopyImpls() {
 	}
 }
 
-// premarkConcreteCopyImpls 在泛型 Copy impl 校验前先标记满足结构条件的本包具体
-// Copy 实现，使泛型字段引用稍后声明的具体 Copy 类型时不受阶段顺序影响。
+// premarkConcreteCopyImpls 在泛型 Copy impl 校验前先标记无约束且结构完整的
+// 具体 Copy 实现，使泛型字段引用稍后声明的具体 Copy 类型时不受阶段顺序影响。
 func (a *Analyzer) premarkConcreteCopyImpls() {
 	a.resetLocalCopyMarkers()
 	a.markConcreteCopyImpls()
 }
 
+// checkCopyImpls 报告未通过接纳的具体 Copy impl 的结构性错误（Copy marker 本身
+// 由 checkConcreteImpls 的最小不动点写入）。
 func (a *Analyzer) checkCopyImpls() {
-	a.resetLocalCopyMarkers()
-	a.markConcreteCopyImpls()
 	if a.genericImplStore != nil {
 		for _, gi := range a.genericImplStore.impls {
 			if gi == nil || gi.inherent || gi.trait == nil || !gi.copyAccepted || !isCopyTrait(gi.trait.Key()) {
@@ -70,9 +89,8 @@ func (a *Analyzer) checkCopyImpls() {
 			a.applyConcreteGenericCopyMarker(gi)
 		}
 	}
-
 	for _, impl := range a.pendingCopyChecks {
-		if impl == nil {
+		if impl == nil || a.isValidationOnlyImplHidden(impl) {
 			continue
 		}
 		n, ok := impl.SelfType.(*types.Nominal)
@@ -85,7 +103,6 @@ func (a *Analyzer) checkCopyImpls() {
 			continue
 		}
 		if a.typeIsDrop(n) || a.typeCtx.IsCopy(n) {
-			// Copy+Drop 直接冲突由 checkCopyDropConflicts 报告；合法 Copy 无需再报错。
 			continue
 		}
 		a.reportCopyViolations(impl, n)
@@ -162,18 +179,29 @@ func (a *Analyzer) reportCopyViolations(impl *hir.TraitImpl, n *types.Nominal) {
 // isCopyUnderAssumptions 在给定验证假设上下文中判定 Copy 语义：类型上下文的
 // 全局 Copy 标记之外，还允许仅在该假设下成立的泛型 Copy 实现参与判定，
 // 从而不用把验证期结论写回全局类型属性。
+type assumptionEvalState struct {
+	visiting map[string]bool
+	cycleHit bool
+}
+
+func newAssumptionEvalState() *assumptionEvalState {
+	return &assumptionEvalState{visiting: make(map[string]bool)}
+}
+
 func (a *Analyzer) isCopyUnderAssumptions(t types.Type, ass *validationAssumptions) bool {
 	if a == nil || t == nil {
 		return false
 	}
-	key := types.Key(t)
+	baseKey := types.Key(t)
+	key := baseKey + "|" + a.memoCacheEpochKey()
 	if ass != nil && ass.copyMemo != nil {
 		if value, ok := ass.copyMemo[key]; ok {
 			return value
 		}
 	}
-	value := a.isCopyUnderAssumptionsSeen(t, ass, make(map[string]bool))
-	if ass != nil {
+	state := newAssumptionEvalState()
+	value := a.isCopyUnderAssumptionsSeen(t, ass, state)
+	if ass != nil && !state.cycleHit {
 		if ass.copyMemo == nil {
 			ass.copyMemo = make(map[string]bool)
 		}
@@ -182,7 +210,7 @@ func (a *Analyzer) isCopyUnderAssumptions(t types.Type, ass *validationAssumptio
 	return value
 }
 
-func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssumptions, state *assumptionEvalState) bool {
 	if a == nil || t == nil {
 		return false
 	}
@@ -194,11 +222,12 @@ func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssum
 		return true
 	}
 	key := "copy|" + types.Key(t)
-	if visiting[key] {
+	if state.visiting[key] {
+		state.cycleHit = true
 		return false
 	}
-	visiting[key] = true
-	defer delete(visiting, key)
+	state.visiting[key] = true
+	defer delete(state.visiting, key)
 	switch x := t.(type) {
 	case types.Bool, types.Int, types.Float, types.Unit, types.MetaType:
 		return true
@@ -211,13 +240,13 @@ func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssum
 			return false
 		}
 		for _, elem := range x.Elems {
-			if !a.isCopyUnderAssumptionsSeen(elem, ass, visiting) {
+			if !a.isCopyUnderAssumptionsSeen(elem, ass, state) {
 				return false
 			}
 		}
 		return true
 	case *types.Array:
-		return x != nil && a.isCopyUnderAssumptionsSeen(x.Elem, ass, visiting)
+		return x != nil && a.isCopyUnderAssumptionsSeen(x.Elem, ass, state)
 	case *types.Nominal:
 		if x == nil {
 			return false
@@ -231,7 +260,7 @@ func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssum
 				return false
 			}
 			for _, arg := range x.TypeArgs {
-				if !a.isCopyUnderAssumptionsSeen(arg, ass, visiting) {
+				if !a.isCopyUnderAssumptionsSeen(arg, ass, state) {
 					return false
 				}
 			}
@@ -253,7 +282,7 @@ func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssum
 			if !ok {
 				continue
 			}
-			if a.genericImplBoundsHoldUnderAssumptions(gi, args, ass, visiting) {
+			if a.genericImplBoundsHoldUnderAssumptions(gi, args, ass, state) {
 				return true
 			}
 		}
@@ -261,7 +290,7 @@ func (a *Analyzer) isCopyUnderAssumptionsSeen(t types.Type, ass *validationAssum
 	return false
 }
 
-func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args []types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args []types.Type, ass *validationAssumptions, state *assumptionEvalState) bool {
 	if gi == nil || len(args) != len(gi.params) {
 		return false
 	}
@@ -269,24 +298,6 @@ func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args [
 	for i, p := range gi.params {
 		if p != nil {
 			subst[p.Name.Text] = args[i]
-		}
-	}
-	for _, p := range gi.params {
-		if p == nil || p.IsConst {
-			continue
-		}
-		arg := subst[p.Name.Text]
-		if arg == nil {
-			continue
-		}
-		for _, ref := range p.Bounds {
-			trait := a.probeResolveTraitRef(gi, ref, subst)
-			if trait == nil {
-				return false
-			}
-			if !a.typeImplementsTraitWithAssumptions(trait, arg, ass, visiting) {
-				return false
-			}
 		}
 	}
 	owner := gi.owner
@@ -300,6 +311,24 @@ func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args [
 	defer func() {
 		owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
 	}()
+	for _, p := range gi.params {
+		if p == nil || p.IsConst {
+			continue
+		}
+		arg := subst[p.Name.Text]
+		if arg == nil {
+			continue
+		}
+		for _, ref := range p.Bounds {
+			trait := a.probeResolveTraitRef(gi, ref, subst)
+			if trait == nil {
+				return false
+			}
+			if !a.typeImplementsTraitWithAssumptions(trait, arg, ass, state) {
+				return false
+			}
+		}
+	}
 	for _, constraint := range gi.where {
 		if constraint == nil {
 			continue
@@ -320,7 +349,7 @@ func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args [
 			if trait == nil {
 				return false
 			}
-			if !a.typeImplementsTraitWithAssumptions(trait, typ, ass, visiting) {
+			if !a.typeImplementsTraitWithAssumptions(trait, typ, ass, state) {
 				return false
 			}
 		}
@@ -328,18 +357,21 @@ func (a *Analyzer) genericImplBoundsHoldUnderAssumptions(gi *genericImpl, args [
 	return true
 }
 
-func (a *Analyzer) typeImplementsTraitWithAssumptions(trait *hir.Trait, t types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+func (a *Analyzer) typeImplementsTraitWithAssumptions(trait *hir.Trait, t types.Type, ass *validationAssumptions, state *assumptionEvalState) bool {
 	if trait == nil || t == nil {
 		return false
 	}
-	memoKey := canonicalTraitKey(trait.Key()).String() + "|" + types.Key(t)
+	if state == nil {
+		state = newAssumptionEvalState()
+	}
+	memoKey := canonicalTraitKey(trait.Key()).String() + "|" + types.Key(t) + "|" + a.memoCacheEpochKey()
 	if ass != nil && ass.traitMemo != nil {
 		if value, ok := ass.traitMemo[memoKey]; ok {
 			return value
 		}
 	}
-	result := a.typeImplementsTraitWithAssumptionsImpl(trait, t, ass, visiting)
-	if ass != nil {
+	result := a.typeImplementsTraitWithAssumptionsImpl(trait, t, ass, state)
+	if ass != nil && !state.cycleHit {
 		if ass.traitMemo == nil {
 			ass.traitMemo = make(map[string]bool)
 		}
@@ -348,7 +380,7 @@ func (a *Analyzer) typeImplementsTraitWithAssumptions(trait *hir.Trait, t types.
 	return result
 }
 
-func (a *Analyzer) typeImplementsTraitWithAssumptionsImpl(trait *hir.Trait, t types.Type, ass *validationAssumptions, visiting map[string]bool) bool {
+func (a *Analyzer) typeImplementsTraitWithAssumptionsImpl(trait *hir.Trait, t types.Type, ass *validationAssumptions, state *assumptionEvalState) bool {
 	if trait == nil || t == nil {
 		return false
 	}
@@ -356,16 +388,17 @@ func (a *Analyzer) typeImplementsTraitWithAssumptionsImpl(trait *hir.Trait, t ty
 		return true
 	}
 	key := "trait|" + canonicalTraitKey(trait.Key()).String() + "|" + types.Key(t)
-	if visiting[key] {
+	if state.visiting[key] {
+		state.cycleHit = true
 		return false
 	}
-	visiting[key] = true
-	defer delete(visiting, key)
+	state.visiting[key] = true
+	defer delete(state.visiting, key)
 	if isCopyTrait(trait.Key()) {
-		return a.isCopyUnderAssumptionsSeen(t, ass, visiting)
+		return a.isCopyUnderAssumptionsSeen(t, ass, state)
 	}
 	for _, impl := range a.globalImpls {
-		if impl == nil || a.isExcludedImpl(impl) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isConcreteImplBlocked(impl) {
 			continue
 		}
 		if a.isValidationOnlyImplHidden(impl) {
@@ -392,7 +425,7 @@ func (a *Analyzer) typeImplementsTraitWithAssumptionsImpl(trait *hir.Trait, t ty
 		if !ok {
 			continue
 		}
-		if a.genericImplBoundsHoldUnderAssumptions(gi, args, ass, visiting) {
+		if a.genericImplBoundsHoldUnderAssumptions(gi, args, ass, state) {
 			return true
 		}
 	}

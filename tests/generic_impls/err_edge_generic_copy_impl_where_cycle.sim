@@ -1,0 +1,14 @@
+// 测试内容：泛型 Copy impl 的 where 约束形成循环时不得通过残留缓存误判为 Copy
+// 期望：编译错误 use-after-move，位置覆盖再次使用的变量
+//@ error use-after-move
+type A<T> struct { pub v: T }
+type B<T> struct { pub v: T }
+impl<T: Copy> Copy for A::<T> where B::<T>: Copy {}
+impl<T: Copy> Copy for B::<T> where A::<T>: Copy {}
+fn main() {
+    let a: A::<i32> = A { v: 1 }
+    let b = a
+    let c = ⟦a⟧
+    let _ = (b, c)
+    {}
+}

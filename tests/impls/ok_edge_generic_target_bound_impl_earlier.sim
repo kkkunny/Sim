@@ -1,0 +1,12 @@
+// 测试内容：具体 impl 目标是带约束的泛型类型时，先声明的约束 impl 顺序编译通过
+// 期望：编译并运行成功
+//@ run
+trait Marker {}
+trait W { fn run(self: &Self) -> i32; }
+type Box<T: Marker> struct { pub v: T }
+type S struct {}
+impl Marker for S {}
+impl W for Box::<S> {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+fn main() {}

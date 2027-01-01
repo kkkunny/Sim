@@ -1,0 +1,12 @@
+// 测试内容：具体 Copy impl 的 where 约束中的复合类型不能反向利用自身 Copy marker
+// 期望：编译错误 missing-trait-impl，位置覆盖 impl 目标类型
+//@ error missing-trait-impl
+type Foo struct {}
+impl Copy for ⟦Foo⟧ where (Foo, i32): Copy {}
+fn main() {
+    let f = Foo {}
+    let g = f
+    let h = f
+    let _ = (g, h)
+    {}
+}

@@ -1,0 +1,20 @@
+// 测试内容：运算符隐式调用的方法级 where 约束满足时可编译运行
+// 期望：编译并运行成功
+//@ run
+type Num struct { pub v: i32 }
+impl Copy for Num {}
+impl Add for Num {
+    fn add(self: Self, rhs: Self) -> Self where Num: Copy {
+        return Num { v: self.v + rhs.v }
+    }
+}
+fn main() {
+    let a = Num { v: 2 }
+    let b = Num { v: 3 }
+    let c = a + b
+    if c.v != 5 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

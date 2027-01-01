@@ -1,0 +1,39 @@
+// 测试内容：for-in 隐式调用的 IntoIterator/Iterator 方法级 where 约束满足时可编译运行
+// 期望：编译并运行成功
+//@ run
+type Counter struct { pub start: i32 }
+impl Copy for Counter {}
+
+type Step3 struct { mut i: i32 }
+impl Copy for Step3 {}
+
+impl Iterator for Step3 {
+    type Item = i32;
+    fn next(self: &mut Self) -> Option::<Self::Item> where Step3: Copy {
+        if self.i >= 3 {
+            return Option::None
+        }
+        let v: i32 = self.i
+        self.i = v + 1
+        return Option::Some(v)
+    }
+}
+
+impl IntoIterator for Counter {
+    type Iter = Step3;
+    fn into_iter(self: Self) -> Self::Iter where Counter: Copy {
+        return Step3 { i: self.start }
+    }
+}
+
+fn main() {
+    let mut sum: i32 = 0
+    for x in (Counter { start: 1 }) {
+        sum = sum + x
+    }
+    if sum != 3 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}
