@@ -1,0 +1,21 @@
+// 测试内容：泛型 Drop impl 方法体创建另一泛型 Drop 类型时嵌套 marker 工作不被丢弃
+// 期望：编译成功并在作用域结束时触发内层 Drop trap
+//@ trap
+type B<T> struct { pub value: T }
+impl<T> Drop for B::<T> {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+type A<T> struct { pub value: T }
+impl<T> Drop for A::<T> {
+    fn drop(self: &mut Self) {
+        let b: B::<i32> = B { value: 1 }
+        let _ = b
+    }
+}
+fn main() {
+    let a: A::<i32> = A { value: 1 }
+    let _ = a
+}

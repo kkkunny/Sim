@@ -617,6 +617,17 @@ func (a *Analyzer) traitByKey(key hir.TraitKey) *hir.Trait {
 	return nil
 }
 
+func canonicalTraitKey(key hir.TraitKey) hir.TraitKey {
+	if key.Builtin && prelude.IsPreludePath(key.PackagePath) {
+		key.PackagePath = prelude.PackagePath
+	}
+	return key
+}
+
+func sameTraitKey(a, b hir.TraitKey) bool {
+	return canonicalTraitKey(a) == canonicalTraitKey(b)
+}
+
 func isCopyTrait(key hir.TraitKey) bool {
 	return key.Builtin && key.Name == "Copy"
 }

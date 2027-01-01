@@ -1,0 +1,19 @@
+// 测试内容：trait where 约束中的受限泛型类型实参使用模式变量解析而不触发合成变量约束失败
+// 期望：编译并运行成功
+//@ run
+type Box<T: Copy> struct { pub v: T }
+impl<T: Copy> Copy for Box::<T> {}
+trait W<T> where Box::<T>: Copy {
+    fn run(self: &Self) -> i32;
+}
+impl<T: Copy> W::<T> for Box::<T> {
+    fn run(self: &Self) -> i32 { return self.v }
+}
+fn main() {
+    let b: Box::<i32> = Box { v: 5 }
+    if b.run() != 5 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

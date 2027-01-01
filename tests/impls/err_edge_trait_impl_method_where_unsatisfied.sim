@@ -1,0 +1,16 @@
+// 测试内容：trait impl 方法自身声明的 where 约束在调用点必须校验
+// 期望：编译错误 missing-trait-impl，位置覆盖调用表达式
+//@ error missing-trait-impl
+trait T { fn dup(self: &Self); }
+type NoCopy struct { pub s: str }
+impl T for NoCopy {
+    fn dup(self: &Self) where Self: Copy {
+        let a = *self
+        let b = *self
+        let _ = (a, b)
+    }
+}
+fn main() {
+    let x = NoCopy { s: "x" }
+    ⟦x.dup()⟧
+}

@@ -50,12 +50,17 @@ type analyzerState struct {
 	implsProcessing             bool
 	pendingSupertraitChecks     []*hir.TraitImpl
 	pendingCopyChecks           []*hir.TraitImpl
+	pendingConcreteWhereChecks  []concreteImplWhereCheck
+	excludedImpl                *hir.TraitImpl
 	loops                       []*loopInfo
 	hiddenFunctions             []*hir.Function
 	hiddenFunctionSeen          map[*hir.Function]bool
 	validationFunctions         []*hir.Function
 	validationFunctionSeen      map[*hir.Function]bool
 	validationOnlyDepth         int
+	validationScopeStack        []uint64
+	builtinFallbackTraits       map[hir.TraitKey]*hir.Trait
+	genericTypeRevalidating     map[genericTypeRevalidationKey]bool
 	zeroFunctions               map[types.Type]*hir.Function
 	hiddenCounter               int
 	closureParents              map[*hir.Function]*hir.Function
@@ -100,7 +105,6 @@ type analyzerState struct {
 	compileTimeDepth            int
 	intrinsicFns                map[string]*hir.Function
 	concreteImplWhere           map[*hir.TraitImpl][]hir.TraitConstraint
-	markerImplDepth             int
 	inGenericCopyValidation     bool
 }
 
@@ -121,6 +125,8 @@ func newAnalyzerState() analyzerState {
 		implProcessed:               make(map[*ast.ImplDecl]bool),
 		hiddenFunctionSeen:          make(map[*hir.Function]bool),
 		validationFunctionSeen:      make(map[*hir.Function]bool),
+		builtinFallbackTraits:       make(map[hir.TraitKey]*hir.Trait),
+		genericTypeRevalidating:     make(map[genericTypeRevalidationKey]bool),
 		zeroFunctions:               make(map[types.Type]*hir.Function),
 		closureParents:              make(map[*hir.Function]*hir.Function),
 		ownershipTraitCache:         make(map[*hir.Function]*hir.Trait),
@@ -258,6 +264,9 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.validationFunctions = nil
 	a.validationFunctionSeen = make(map[*hir.Function]bool)
 	a.validationOnlyDepth = 0
+	a.validationScopeStack = nil
+	a.pendingConcreteWhereChecks = nil
+	a.excludedImpl = nil
 	a.zeroFunctions = make(map[types.Type]*hir.Function)
 	a.hiddenCounter = 0
 	a.closureParents = make(map[*hir.Function]*hir.Function)
@@ -596,6 +605,7 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.checkGenericImplSupertraits()
 	a.checkCopyImpls()
 	a.refreshGenericTypeMarkers()
+	a.checkConcreteImplWheres()
 	a.checkCopyDropConflicts()
 	a.checkImplTraitWhere()
 	a.checkGenericImplTraitWhere()
@@ -640,6 +650,7 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 		validateGenericTraitDefaultsAcross([]*Analyzer{a})
 	}
 	if !a.reporter.HasErrors() {
+		a.applyAllGenericMarkerFixpoint()
 		a.checkAssociatedTypeBounds()
 	}
 	a.syncHiddenFunctions()
@@ -647,6 +658,9 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 		a.filterValidationMetadata()
 	}
 	a.runFinalPasses(pkg)
+	if !a.projectMode && !a.reporter.HasErrors() {
+		a.applyAllGenericMarkerFixpoint()
+	}
 	a.hasNewFunctions = false
 	a.symbols.RegisterPackage(pkg)
 	return pkg

@@ -1,0 +1,15 @@
+use lib as .
+
+type S struct {}
+impl lib::Show for S {
+    fn show(self: &Self) -> i32 { return 7 }
+}
+
+fn main() {
+    let b: lib::Box::<S> = lib::Box { v: S {} }
+    if b.helper(1) != 7 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

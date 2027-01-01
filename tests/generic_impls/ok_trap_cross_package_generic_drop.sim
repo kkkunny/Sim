@@ -1,0 +1,4 @@
+// 测试内容：跨包泛型 Drop 类型实例化在项目级 marker 固定点后生成真实 Drop 并触发 trap
+// 期望：编译成功并在作用域结束时执行 Drop 触发 trap
+//@ project testdata/cross_generic_drop
+//@ trap

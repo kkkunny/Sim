@@ -1,0 +1,4 @@
+// 测试内容：跨包 trait where 约束中的受限泛型类型实参使用模式变量解析而不触发合成变量约束失败
+// 期望：编译并运行成功
+//@ project testdata/cross_trait_where_bounded_pattern
+//@ run

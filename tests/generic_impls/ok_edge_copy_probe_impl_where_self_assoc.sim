@@ -1,0 +1,21 @@
+// 测试内容：Copy 探针校验泛型 impl 的 where 约束时保留 Self::Assoc 解析上下文
+// 期望：编译并运行成功
+//@ run
+trait Wrapper {
+    type Item;
+    fn go(self: &Self) -> i32;
+}
+type Holder<T> struct { pub v: T }
+impl<T: Copy> Wrapper for Holder::<T> where Self::Item: Copy {
+    type Item = T
+    fn go(self: &Self) -> i32 { return 1 }
+}
+impl<T: Copy> Copy for Holder::<T> {}
+type Outer<T> struct { pub h: Holder::<T> }
+impl<T: Copy> Copy for Outer::<T> where Holder::<T>: Wrapper {}
+fn main() {
+    let o: Outer::<i32> = Outer { h: Holder { v: 3 } }
+    let p = o
+    let q = o
+    let _ = (p, q)
+}

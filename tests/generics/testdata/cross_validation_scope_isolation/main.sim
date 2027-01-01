@@ -1,0 +1,13 @@
+use lib as .
+
+trait V {
+    fn run(self: &Self) -> i32 {
+        let b: lib::Box::<lib::Foo> = lib::Box { v: lib::Foo { s: "x" } }
+        return ⟦lib::need(&b)⟧
+    }
+}
+
+fn requireW<U: lib::W>() {}
+fn requireV<U: V>() {}
+
+fn main() {}

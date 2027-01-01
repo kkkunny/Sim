@@ -1,0 +1,9 @@
+pub type Box<T: Copy> struct {
+    pub v: T,
+}
+
+impl<T: Copy> Copy for Box::<T> {}
+
+pub trait W<T> where Box::<T>: Copy {
+    fn run(self: &Self) -> i32;
+}

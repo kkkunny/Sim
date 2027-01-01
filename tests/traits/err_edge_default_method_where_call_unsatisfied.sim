@@ -1,0 +1,11 @@
+// 测试内容：默认方法体调用带方法级 where 约束的方法且缺少假设时必须报错
+// 期望：编译错误 missing-trait-impl，位置覆盖方法调用
+//@ error missing-trait-impl
+trait T {
+    fn need_copy(self: &Self) where Self: Copy;
+    fn run(self: &Self) -> i32 {
+        ⟦self.need_copy()⟧
+        return 0
+    }
+}
+fn main() {}

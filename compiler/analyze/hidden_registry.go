@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/kkkunny/Sim/compiler/hir"
@@ -150,14 +151,14 @@ func (r *validationRegistry) takeDirty() []*Analyzer {
 		}
 		return len(r.analyzers) + 1
 	}
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].packagePath != out[j].packagePath {
 			return out[i].packagePath < out[j].packagePath
 		}
 		if gi, gj := indexOf(out[i]), indexOf(out[j]); gi != gj {
 			return gi < gj
 		}
-		return false
+		return fmt.Sprintf("%p", out[i]) < fmt.Sprintf("%p", out[j])
 	})
 	return out
 }
@@ -219,18 +220,97 @@ func (a *Analyzer) appendRealHiddenFunction(fn *hir.Function) {
 	delete(reg.active, fn)
 }
 
-// enterValidationOnlyContext 进入默认方法体验证专用上下文；返回的函数恢复之前深度。
+// enterValidationOnlyContext 进入默认方法体验证专用上下文；每次进入都会分配
+// 一个独立的验证作用域（嵌套时以当前作用域为父），用于隔离不同验证任务生成的
+// 临时 impl/方法/泛型方法。返回的函数恢复深度与作用域栈。
 func (a *Analyzer) enterValidationOnlyContext() func() {
 	if a == nil {
 		return func() {}
 	}
 	saved := a.validationOnlyDepth
+	savedScopes := len(a.validationScopeStack)
+	var scope uint64
+	if a.genericImplStore != nil {
+		var parent uint64
+		if savedScopes > 0 {
+			parent = a.validationScopeStack[savedScopes-1]
+		}
+		scope = a.genericImplStore.newValidationScope(parent)
+		a.validationScopeStack = append(a.validationScopeStack, scope)
+	}
 	a.validationOnlyDepth = saved + 1
-	return func() { a.validationOnlyDepth = saved }
+	return func() {
+		a.validationOnlyDepth = saved
+		if len(a.validationScopeStack) > savedScopes {
+			popped := append([]uint64(nil), a.validationScopeStack[savedScopes:]...)
+			a.validationScopeStack = a.validationScopeStack[:savedScopes]
+			a.clearValidationScopeAssumptionSignatures(popped...)
+		}
+	}
 }
 
 func (a *Analyzer) inValidationOnlyContext() bool {
 	return a != nil && a.validationOnlyDepth > 0
+}
+
+func (a *Analyzer) currentValidationScopeID() uint64 {
+	if a == nil || len(a.validationScopeStack) == 0 {
+		return 0
+	}
+	return a.validationScopeStack[len(a.validationScopeStack)-1]
+}
+
+// validationScopeVisible 报告验证作用域 markerScope 是否对当前活跃验证作用域可见。
+// 同一验证任务及其嵌套作用域互相可见，兄弟/独立任务之间不可见。
+func (a *Analyzer) validationScopeVisible(markerScope uint64) bool {
+	if a == nil {
+		return false
+	}
+	if markerScope == 0 {
+		return a.inValidationOnlyContext()
+	}
+	if a.genericImplStore == nil || len(a.validationScopeStack) == 0 {
+		return false
+	}
+	for _, active := range a.validationScopeStack {
+		if active == markerScope {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) isValidationOnlyImplHidden(impl *hir.TraitImpl) bool {
+	if !a.isValidationOnlyImpl(impl) {
+		return false
+	}
+	scope := uint64(0)
+	if a.genericImplStore != nil && a.genericImplStore.validationImplScopes != nil {
+		scope = a.genericImplStore.validationImplScopes[impl]
+	}
+	return !a.validationScopeVisible(scope)
+}
+
+func (a *Analyzer) isValidationOnlyMethodHidden(method *hir.Method) bool {
+	if !a.isValidationOnlyMethod(method) {
+		return false
+	}
+	scope := uint64(0)
+	if a.genericImplStore != nil && a.genericImplStore.validationMethodScopes != nil {
+		scope = a.genericImplStore.validationMethodScopes[method]
+	}
+	return !a.validationScopeVisible(scope)
+}
+
+func (a *Analyzer) isValidationOnlyGenericMethodHidden(gm *genericMethod) bool {
+	if !a.isValidationOnlyGenericMethod(gm) {
+		return false
+	}
+	scope := uint64(0)
+	if a.genericImplStore != nil && a.genericImplStore.validationGenericMethodScopes != nil {
+		scope = a.genericImplStore.validationGenericMethodScopes[gm]
+	}
+	return !a.validationScopeVisible(scope)
 }
 
 // registerValidationOnlyFunction 登记只用于默认方法体验证、不会进入代码生成的隐藏函数。
@@ -294,7 +374,11 @@ func (a *Analyzer) markValidationMethod(method *hir.Method) {
 	if a.genericImplStore.validationMethods == nil {
 		a.genericImplStore.validationMethods = make(map[*hir.Method]bool)
 	}
+	if a.genericImplStore.validationMethodScopes == nil {
+		a.genericImplStore.validationMethodScopes = make(map[*hir.Method]uint64)
+	}
 	a.genericImplStore.validationMethods[method] = true
+	a.genericImplStore.validationMethodScopes[method] = a.currentValidationScopeID()
 }
 
 // markValidationImpl 记录在验证上下文生成的隐藏 impl，供收尾时剥离元数据。
@@ -305,19 +389,11 @@ func (a *Analyzer) markValidationImpl(impl *hir.TraitImpl) {
 	if a.genericImplStore.validationImpls == nil {
 		a.genericImplStore.validationImpls = make(map[*hir.TraitImpl]bool)
 	}
+	if a.genericImplStore.validationImplScopes == nil {
+		a.genericImplStore.validationImplScopes = make(map[*hir.TraitImpl]uint64)
+	}
 	a.genericImplStore.validationImpls[impl] = true
-}
-
-// markValidationGenericMethod 记录在验证上下文由实例化泛型 impl 生成的泛型方法模板，
-// 供查找/实例化时重新校验所属 impl 约束并在收尾元数据过滤时剥离。
-func (a *Analyzer) markValidationGenericMethod(gm *genericMethod) {
-	if a == nil || gm == nil || !a.inValidationOnlyContext() || a.genericImplStore == nil {
-		return
-	}
-	if a.genericImplStore.validationGenericMethods == nil {
-		a.genericImplStore.validationGenericMethods = make(map[*genericMethod]bool)
-	}
-	a.genericImplStore.validationGenericMethods[gm] = true
+	a.genericImplStore.validationImplScopes[impl] = a.currentValidationScopeID()
 }
 
 func (a *Analyzer) isValidationOnlyGenericMethod(gm *genericMethod) bool {
@@ -328,10 +404,15 @@ func (a *Analyzer) isValidationOnlyGenericMethod(gm *genericMethod) bool {
 }
 
 func (a *Analyzer) clearValidationGenericMethodMarker(gm *genericMethod) {
-	if a == nil || gm == nil || a.genericImplStore == nil || a.genericImplStore.validationGenericMethods == nil {
+	if a == nil || gm == nil || a.genericImplStore == nil {
 		return
 	}
-	delete(a.genericImplStore.validationGenericMethods, gm)
+	if a.genericImplStore.validationGenericMethods != nil {
+		delete(a.genericImplStore.validationGenericMethods, gm)
+	}
+	if a.genericImplStore.validationGenericMethodScopes != nil {
+		delete(a.genericImplStore.validationGenericMethodScopes, gm)
+	}
 }
 
 func (a *Analyzer) isValidationOnlyMethod(method *hir.Method) bool {
@@ -349,17 +430,27 @@ func (a *Analyzer) isValidationOnlyImpl(impl *hir.TraitImpl) bool {
 }
 
 func (a *Analyzer) clearValidationMethodMarker(method *hir.Method) {
-	if a == nil || method == nil || a.genericImplStore == nil || a.genericImplStore.validationMethods == nil {
+	if a == nil || method == nil || a.genericImplStore == nil {
 		return
 	}
-	delete(a.genericImplStore.validationMethods, method)
+	if a.genericImplStore.validationMethods != nil {
+		delete(a.genericImplStore.validationMethods, method)
+	}
+	if a.genericImplStore.validationMethodScopes != nil {
+		delete(a.genericImplStore.validationMethodScopes, method)
+	}
 }
 
 func (a *Analyzer) clearValidationImplMarker(impl *hir.TraitImpl) {
-	if a == nil || impl == nil || a.genericImplStore == nil || a.genericImplStore.validationImpls == nil {
+	if a == nil || impl == nil || a.genericImplStore == nil {
 		return
 	}
-	delete(a.genericImplStore.validationImpls, impl)
+	if a.genericImplStore.validationImpls != nil {
+		delete(a.genericImplStore.validationImpls, impl)
+	}
+	if a.genericImplStore.validationImplScopes != nil {
+		delete(a.genericImplStore.validationImplScopes, impl)
+	}
 }
 
 func (a *Analyzer) clearValidationMetadataForFunction(fn *hir.Function) {
@@ -371,6 +462,9 @@ func (a *Analyzer) clearValidationMetadataForFunction(fn *hir.Function) {
 		for method := range store.validationMethods {
 			if method != nil && method.Fn == fn {
 				delete(store.validationMethods, method)
+				if store.validationMethodScopes != nil {
+					delete(store.validationMethodScopes, method)
+				}
 			}
 		}
 	}
@@ -382,6 +476,9 @@ func (a *Analyzer) clearValidationMetadataForFunction(fn *hir.Function) {
 			for _, method := range impl.Methods {
 				if method != nil && method.Fn == fn {
 					delete(store.validationImpls, impl)
+					if store.validationImplScopes != nil {
+						delete(store.validationImplScopes, impl)
+					}
 					break
 				}
 			}
@@ -391,14 +488,42 @@ func (a *Analyzer) clearValidationMetadataForFunction(fn *hir.Function) {
 
 // filterValidationMetadata 从包/全局视图剥离未被真实使用提升的验证期方法与 impl。
 func (a *Analyzer) filterValidationMetadata() {
+	a.filterValidationMetadataInternal(true)
+}
+
+// filterValidationMetadataAcross 在所有包完成同步后统一剥离验证期元数据，
+// 避免第一个分析器清空共享 marker 导致后续分析器无法识别验证期条目。
+func filterValidationMetadataAcross(analyzers []*Analyzer) {
+	for _, a := range analyzers {
+		if a != nil {
+			a.filterValidationMetadataInternal(false)
+		}
+	}
+	var store *genericImplStore
+	var ctx *types.Context
+	for _, a := range analyzers {
+		if a != nil && a.genericImplStore != nil {
+			if store == nil {
+				store = a.genericImplStore
+			}
+			if ctx == nil {
+				ctx = a.typeCtx
+			}
+		}
+	}
+	if store != nil {
+		clearValidationMarkerMaps(store)
+		resetProbeNominalInfos(ctx, store)
+	}
+}
+
+func (a *Analyzer) filterValidationMetadataInternal(clearMarkers bool) {
 	if a == nil || a.genericImplStore == nil {
 		return
 	}
 	store := a.genericImplStore
-	pruneSyntheticAssumptionKeys(a)
-	if len(store.validationMethods) == 0 && len(store.validationImpls) == 0 && len(store.validationGenericMethods) == 0 {
-		return
-	}
+	pruneCopyProbeState(a)
+	a.pruneValidationInstances()
 	if len(store.validationGenericMethods) > 0 {
 		if a.genericMethodStore != nil {
 			filtered := a.genericMethodStore.methods[:0]
@@ -415,11 +540,20 @@ func (a *Analyzer) filterValidationMetadata() {
 				continue
 			}
 			delete(a.genericMethodAssumptionKeys, gm)
-			if gm.owner != nil && gm.owner != a && gm.owner.genericMethodAssumptionKeys != nil {
-				delete(gm.owner.genericMethodAssumptionKeys, gm)
+			delete(a.genericMethodInstances, gm)
+			if gm.owner != nil && gm.owner != a {
+				if gm.owner.genericMethodAssumptionKeys != nil {
+					delete(gm.owner.genericMethodAssumptionKeys, gm)
+				}
+				if gm.owner.genericMethodInstances != nil {
+					delete(gm.owner.genericMethodInstances, gm)
+				}
 			}
 		}
-		clear(store.validationGenericMethods)
+		if clearMarkers {
+			clear(store.validationGenericMethods)
+			clear(store.validationGenericMethodScopes)
+		}
 	}
 	filterMethods := func(methods []*hir.Method) []*hir.Method {
 		if len(methods) == 0 {
@@ -460,6 +594,79 @@ func (a *Analyzer) filterValidationMetadata() {
 	}
 	a.globalMethods = filterMethods(a.globalMethods)
 	a.globalImpls = filterImpls(a.globalImpls)
+	if clearMarkers {
+		clearValidationMarkerMaps(store)
+		resetProbeNominalInfos(a.typeCtx, store)
+	}
+}
+
+func clearValidationMarkerMaps(store *genericImplStore) {
+	if store == nil {
+		return
+	}
+	if store.validationMethods != nil {
+		clear(store.validationMethods)
+	}
+	if store.validationMethodScopes != nil {
+		clear(store.validationMethodScopes)
+	}
+	if store.validationImpls != nil {
+		clear(store.validationImpls)
+	}
+	if store.validationImplScopes != nil {
+		clear(store.validationImplScopes)
+	}
+	if store.validationGenericMethods != nil {
+		clear(store.validationGenericMethods)
+	}
+	if store.validationGenericMethodScopes != nil {
+		clear(store.validationGenericMethodScopes)
+	}
+}
+
+// pruneValidationInstances 清理实例缓存中仅验证期存在且未被提升的条目及其假设签名。
+func (a *Analyzer) pruneValidationInstances() {
+	if a == nil {
+		return
+	}
+	for gi, instances := range a.genericImplInstances {
+		for key, impl := range instances {
+			if impl != nil && a.isValidationOnlyImpl(impl) {
+				delete(instances, key)
+				pruneGenericAssumptionKey(a.genericImplAssumptionKeys, gi, key)
+			}
+		}
+		if len(instances) == 0 {
+			delete(a.genericImplInstances, gi)
+		}
+	}
+	for gm, instances := range a.genericMethodInstances {
+		if a.isValidationOnlyGenericMethod(gm) {
+			delete(a.genericMethodInstances, gm)
+			delete(a.genericMethodAssumptionKeys, gm)
+			continue
+		}
+		for key, method := range instances {
+			if method != nil && a.isValidationOnlyMethod(method) {
+				delete(instances, key)
+				pruneGenericAssumptionKey(a.genericMethodAssumptionKeys, gm, key)
+			}
+		}
+		if len(instances) == 0 {
+			delete(a.genericMethodInstances, gm)
+		}
+	}
+	for tmpl, instances := range a.genericFnInstances {
+		for key, fn := range instances {
+			if fn != nil && a.isValidationActive(fn) {
+				delete(instances, key)
+				pruneGenericAssumptionKey(a.genericFnAssumptionKeys, tmpl, key)
+			}
+		}
+		if len(instances) == 0 {
+			delete(a.genericFnInstances, tmpl)
+		}
+	}
 }
 
 func (a *Analyzer) functionIndexForValidation() map[hir.SymbolKey]*hir.Function {
@@ -854,7 +1061,6 @@ func syncValidationHiddenFunctions(analyzers []*Analyzer, reg *validationRegistr
 			}
 			processed++
 			if processed > limit {
-				clear(reg.dirty)
 				return false
 			}
 			a.syncHiddenFunctions()

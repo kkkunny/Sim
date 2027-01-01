@@ -21,22 +21,24 @@ type instantiationEnv struct {
 	globImpls   []*hir.TraitImpl
 	globMethods []*hir.Method
 
-	validationOnlyDepth int
+	validationOnlyDepth  int
+	validationScopeStack []uint64
 }
 
 func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 	env := &instantiationEnv{
-		owner:               a,
-		requester:           requester,
-		resolution:          a.captureTypeResolution(),
-		fn:                  a.currentFunction,
-		loops:               a.loops,
-		constMode:           a.constMode,
-		boundTraits:         a.boundTraits,
-		assumptions:         a.typeAssumptions,
-		globImpls:           a.globalImpls,
-		globMethods:         a.globalMethods,
-		validationOnlyDepth: a.validationOnlyDepth,
+		owner:                a,
+		requester:            requester,
+		resolution:           a.captureTypeResolution(),
+		fn:                   a.currentFunction,
+		loops:                a.loops,
+		constMode:            a.constMode,
+		boundTraits:          a.boundTraits,
+		assumptions:          a.typeAssumptions,
+		globImpls:            a.globalImpls,
+		globMethods:          a.globalMethods,
+		validationOnlyDepth:  a.validationOnlyDepth,
+		validationScopeStack: append([]uint64(nil), a.validationScopeStack...),
 	}
 	a.restoreTypeResolution(typeResolutionState{})
 	a.currentFunction = nil
@@ -44,6 +46,11 @@ func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 	a.constMode = false
 	if requester != nil && requester.validationOnlyDepth > a.validationOnlyDepth {
 		a.validationOnlyDepth = requester.validationOnlyDepth
+	}
+	if requester != nil && len(requester.validationScopeStack) > 0 {
+		// 跨包实例化期间让模板所有者看到请求方的验证作用域，生成/查找的验证期
+		// 标记归属于同一作用域；结束后由 env.restore 恢复。
+		a.validationScopeStack = append(append([]uint64(nil), a.validationScopeStack...), requester.validationScopeStack...)
 	}
 	if requester != nil && requester != a {
 		env.cross = true
@@ -84,6 +91,7 @@ func (env *instantiationEnv) restore() {
 	a.boundTraits = env.boundTraits
 	a.typeAssumptions = env.assumptions
 	a.validationOnlyDepth = env.validationOnlyDepth
+	a.validationScopeStack = env.validationScopeStack
 }
 
 func mergeTraitImpls(dst, src []*hir.TraitImpl) []*hir.TraitImpl {

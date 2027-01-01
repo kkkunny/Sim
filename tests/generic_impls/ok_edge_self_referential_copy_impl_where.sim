@@ -1,0 +1,12 @@
+// 测试内容：自引用泛型 Copy impl 的 where 约束不会导致实例化/重校验无限递归
+// 期望：编译并运行成功
+//@ run
+trait Show { fn show(self: &Self) -> i32 }
+type Phantom<T> struct {}
+impl<T: Copy> Copy for Phantom::<T> where Phantom::<T>: Show {}
+impl<T: Copy> Show for Phantom::<T> { fn show(self: &Self) -> i32 { return 1 } }
+fn main() {
+    let p: Phantom::<i32> = Phantom {}
+    let q: Phantom::<i32> = p
+    let _ = q
+}

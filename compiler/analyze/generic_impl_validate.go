@@ -25,6 +25,52 @@ func (a *Analyzer) buildTypePatternQuiet(gi *genericImpl, expr ast.TypeExpr) typ
 	return a.buildTypePattern(expr, gi.subst, constParamsMap(gi.params))
 }
 
+func (a *Analyzer) validationTraitImplForArgs(gi *genericImpl, subst map[string]types.Type) *hir.TraitImpl {
+	impl := a.validationTraitImpl(gi)
+	if gi == nil || impl == nil {
+		return impl
+	}
+	bindings := probePatternBindings(gi, subst)
+	if len(bindings) == 0 {
+		return impl
+	}
+	if impl.SelfType != nil {
+		impl.SelfType = substituteCopyPatternProxies(a.typeCtx, impl.SelfType, bindings)
+	}
+	for name, value := range impl.AssocTypes {
+		impl.AssocTypes[name] = substituteCopyPatternProxies(a.typeCtx, value, bindings)
+	}
+	return impl
+}
+
+// checkGenericImplTemplateBounds 在模板 impl 的 Self/关联类型上下文下校验其
+// 泛型参数与 where 约束，返回绑定 trait 与验证假设。
+func (a *Analyzer) checkGenericImplTemplateBounds(gi *genericImpl, subst map[string]types.Type, pos reader.Position, reportMissing bool) (bool, map[hir.TraitKey]bool, *validationAssumptions) {
+	if gi == nil {
+		return false, nil, nil
+	}
+	owner := gi.owner
+	if owner == nil {
+		owner = a
+	}
+	if owner == nil {
+		return false, nil, nil
+	}
+	checker := a
+	if checker == nil {
+		checker = owner
+	}
+	trait := checker.validationTraitContext(gi)
+	impl := checker.validationTraitImplForArgs(gi, subst)
+	self := impl.SelfType
+	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
+	owner.currentTrait, owner.currentImpl, owner.implSelf = trait, impl, self
+	defer func() {
+		owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
+	}()
+	return checker.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, reportMissing)
+}
+
 func (a *Analyzer) validationTraitImpl(gi *genericImpl) *hir.TraitImpl {
 	if gi == nil {
 		return nil
@@ -799,6 +845,25 @@ func (a *Analyzer) pruneCopyProbeInstances() {
 	for owner := range owners {
 		pruneCopyProbeState(owner)
 	}
+	if a.genericImplStore != nil {
+		resetProbeNominalInfos(a.typeCtx, a.genericImplStore)
+	}
+}
+
+func resetProbeNominalInfos(ctx *types.Context, store *genericImplStore) {
+	if ctx == nil || store == nil || len(store.probeNominals) == 0 {
+		return
+	}
+	for nominal := range store.probeNominals {
+		if nominal == nil {
+			continue
+		}
+		ctx.SetNominalInfo(nominal, types.NominalInfo{})
+	}
+	clear(store.probeNominals)
+	if store.probeTraitCache != nil {
+		clear(store.probeTraitCache)
+	}
 }
 
 func pruneGenericAssumptionKey[K comparable](keys map[K]map[string]string, tmpl K, key string) {
@@ -874,6 +939,19 @@ func pruneCopyProbeState(owner *Analyzer) {
 			}
 		}
 	}
+	if owner.genericFnInstances != nil {
+		for tmpl, instances := range owner.genericFnInstances {
+			for key := range instances {
+				if keyReferencesSyntheticProbe(key) {
+					delete(instances, key)
+					pruneGenericAssumptionKey(owner.genericFnAssumptionKeys, tmpl, key)
+				}
+			}
+			if len(instances) == 0 {
+				delete(owner.genericFnInstances, tmpl)
+			}
+		}
+	}
 	pruneSyntheticAssumptionKeys(owner)
 }
 
@@ -922,7 +1000,7 @@ func (a *Analyzer) applyConcreteGenericCopyMarker(gi *genericImpl) {
 			subst[p.Name.Text] = args[i]
 		}
 	}
-	if ok, _ := a.checkTemplateBounds(gi.owner, gi.params, gi.where, subst, gi.decl.Target.Position(), false); !ok {
+	if ok, _, _ := a.checkGenericImplTemplateBounds(gi, subst, gi.decl.Target.Position(), false); !ok {
 		return
 	}
 	if !copyNominalComplete(a.typeCtx, targetNom) {
@@ -987,6 +1065,12 @@ func (a *Analyzer) validateGenericCopyImpl(gi *genericImpl) bool {
 			hasCopyBound := a.genericImplParamHasCopyBound(gi, p) ||
 				(patternVarName != "" && a.genericImplTargetParamHasCopyBound(gi, tmpl, targetNom, patternVarName))
 			a.typeCtx.SetNominalInfo(proxyNom, types.NominalInfo{Copy: hasCopyBound})
+			if a.genericImplStore != nil {
+				if a.genericImplStore.probeNominals == nil {
+					a.genericImplStore.probeNominals = make(map[*types.Nominal]bool)
+				}
+				a.genericImplStore.probeNominals[proxyNom] = true
+			}
 			proxy = proxyNom
 			proxyNames[name] = p.Name.Text
 		}
@@ -1149,6 +1233,21 @@ func (a *Analyzer) typeIsCopyInCopyProbe(t types.Type) bool {
 							if a.typeCtx.IsCopy(resolved) || a.typeCtx.NominalInfo(current).Copy {
 								return types.WalkSkipChildren
 							}
+						}
+					}
+				}
+				if a.genericImplStore != nil {
+					for _, gi := range a.genericImplStore.impls {
+						if gi == nil || gi.inherent || gi.copyRejected || gi.trait == nil ||
+							!isCopyTrait(gi.trait.Key()) || !gi.copyAccepted {
+							continue
+						}
+						args, ok := a.matchGenericImplTargetOnly(gi, current)
+						if !ok {
+							continue
+						}
+						if a.genericImplBoundsHoldForProbe(gi, args, map[string]bool{}) {
+							return types.WalkSkipChildren
 						}
 					}
 				}

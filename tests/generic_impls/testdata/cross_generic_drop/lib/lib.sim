@@ -1,0 +1,10 @@
+pub type DropBox<T> struct {
+    pub value: T,
+}
+
+impl<T> Drop for DropBox::<T> {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}

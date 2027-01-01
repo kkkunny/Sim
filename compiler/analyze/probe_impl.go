@@ -1,9 +1,15 @@
 package analyze
 
 import (
+	"fmt"
+	"sort"
+	"strings"
+
 	"github.com/kkkunny/Sim/compiler/ast"
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/prelude"
+	"github.com/kkkunny/Sim/compiler/report"
+	"github.com/kkkunny/Sim/compiler/token"
 	"github.com/kkkunny/Sim/compiler/types"
 )
 
@@ -48,26 +54,140 @@ func (a *Analyzer) traitByKeyForProbe(key hir.TraitKey) *hir.Trait {
 	return nil
 }
 
+func canonicalTypeSubstKey(subst map[string]types.Type) string {
+	if len(subst) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(subst))
+	for name := range subst {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, name := range names {
+		fmt.Fprintf(&b, "%d:%s=%d:%s;", len(name), name, len(types.Key(subst[name])), types.Key(subst[name]))
+	}
+	return b.String()
+}
+
+func constParamsFromSubst(subst map[string]types.Type) map[string]*ast.TypeParam {
+	out := make(map[string]*ast.TypeParam)
+	for name, value := range subst {
+		if value == nil {
+			continue
+		}
+		if _, ok := value.(*types.ConstArg); ok {
+			out[name] = &ast.TypeParam{Name: token.Token{Kind: token.Ident, Text: name}, IsConst: true}
+		}
+	}
+	return out
+}
+
+// buildPatternArgQuiet 在浅拷贝的安静分析器上构造模式实参，避免修改 owner 的
+// typeSubst/reporter 等查询状态。
+func buildPatternArgQuiet(owner *Analyzer, expr ast.TypeExpr, param *ast.TypeParam, templateOwner *Analyzer, vars map[string]types.Type, constParams map[string]*ast.TypeParam) types.Type {
+	if owner == nil || expr == nil {
+		return nil
+	}
+	quiet := *owner
+	quiet.reporter = report.NewReporter()
+	return quiet.buildTypePatternArg(expr, param, templateOwner, vars, constParams)
+}
+
+// lookupTraitRefNoReport 纯查找非泛型 trait 引用，不修改分析器状态也不报告诊断。
+func lookupTraitRefNoReport(owner *Analyzer, ref *ast.TraitRef) *hir.Trait {
+	if owner == nil || ref == nil || len(ref.Segments) == 0 || len(ref.Args) != 0 {
+		return nil
+	}
+	name := ref.Segments[len(ref.Segments)-1]
+	if len(ref.Segments) == 1 {
+		if sym, ok := owner.traitSymbols[name.Text]; ok && sym != nil {
+			if sym.generic == nil {
+				return sym.hir
+			}
+			return nil
+		}
+		if trait, ok := owner.globTraits[name.Text]; ok {
+			return trait
+		}
+		if trait := prelude.BuiltinTrait(owner.typeCtx, name.Text); trait != nil {
+			return trait
+		}
+		return nil
+	}
+	exp, nameTok, ok := owner.resolveExternalPackage(ref.Segments)
+	if !ok || exp == nil {
+		return nil
+	}
+	if trait, ok := exp.Traits[nameTok.Text]; ok && trait != nil && trait.Pub {
+		return trait
+	}
+	return nil
+}
+
 // probeResolveTraitRef 在探针上下文中解析 trait 引用，不为带探针实参的泛型 trait
-// 创建真实实例或分析默认方法体，避免探针状态泄漏到后续 HIR/LIR。
+// 创建真实实例或分析默认方法体；解析过程不修改 owner.typeSubst/reporter，并按
+// 探针作用域/替换缓存结果。
 func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subst map[string]types.Type) *hir.Trait {
 	if gi == nil || gi.owner == nil || ref == nil {
 		return nil
 	}
+	var store *genericImplStore
+	if a != nil {
+		store = a.genericImplStore
+	}
+	if store == nil {
+		store = gi.owner.genericImplStore
+	}
+	var cacheKey probeTraitCacheKey
+	if store != nil {
+		scopeKey := ""
+		if a != nil {
+			scopeKey = validationAssumptionSignatureFor(gi.owner, a)
+		}
+		scopeKey += fmt.Sprintf("|c%d|t%d", store.copyProbeScope, store.probeTraitsScope)
+		cacheKey = probeTraitCacheKey{gi: gi, ref: ref, substKey: canonicalTypeSubstKey(subst), scopeKey: scopeKey}
+		if store.probeTraitCache != nil {
+			if entry, ok := store.probeTraitCache[cacheKey]; ok && entry.valid {
+				return entry.trait
+			}
+		}
+	}
+	result := a.resolveProbeTraitRefUncached(gi, ref, subst)
+	if store != nil {
+		if store.probeTraitCache == nil {
+			store.probeTraitCache = make(map[probeTraitCacheKey]probeTraitCacheEntry)
+		}
+		store.probeTraitCache[cacheKey] = probeTraitCacheEntry{trait: result, valid: true}
+	}
+	return result
+}
+
+func (a *Analyzer) resolveProbeTraitRefUncached(gi *genericImpl, ref *ast.TraitRef, subst map[string]types.Type) *hir.Trait {
 	owner := gi.owner
-	restore := owner.swapTypeSubstAndReporter(subst)
-	defer restore()
 	tmpl, matched := owner.resolveGenericTraitTemplate(ref, false)
 	if !matched {
-		return owner.resolveTraitRef(ref)
+		return lookupTraitRefNoReport(owner, ref)
 	}
 	if tmpl == nil {
 		return nil
 	}
+	constParams := constParamsMap(gi.params)
 	if tmpl.builtin {
-		args, ok := owner.resolveBuiltinTraitArgs(ref.Args)
-		if !ok {
+		if len(ref.Args) != len(tmpl.params) {
 			return nil
+		}
+		args := make([]types.Type, len(ref.Args))
+		for i, argExpr := range ref.Args {
+			var param *ast.TypeParam
+			if i < len(tmpl.params) {
+				param = tmpl.params[i]
+			}
+			arg := buildPatternArgQuiet(owner, argExpr, param, tmpl.owner, gi.subst, constParams)
+			if arg == nil {
+				return nil
+			}
+			args[i] = arg
 		}
 		return prelude.BuiltinGenericTrait(tmpl.name, args)
 	}
@@ -75,14 +195,13 @@ func (a *Analyzer) probeResolveTraitRef(gi *genericImpl, ref *ast.TraitRef, subs
 		return nil
 	}
 	patternBindings := probePatternBindings(gi, subst)
-	constParams := constParamsMap(gi.params)
 	args := make([]types.Type, len(ref.Args))
 	for i, argExpr := range ref.Args {
 		var param *ast.TypeParam
 		if i < len(tmpl.params) {
 			param = tmpl.params[i]
 		}
-		arg := owner.buildTypePatternArg(argExpr, param, tmpl.owner, gi.subst, constParams)
+		arg := buildPatternArgQuiet(owner, argExpr, param, tmpl.owner, gi.subst, constParams)
 		if arg == nil {
 			return nil
 		}
@@ -151,10 +270,24 @@ func (a *Analyzer) probeTraitForGenericTemplate(tmpl *genericTrait, args []types
 				continue
 			}
 			if parentTmpl.builtin {
-				restore := owner.swapTypeSubstAndReporter(subst)
-				parentArgs, ok := owner.resolveBuiltinTraitArgs(parentRef.Args)
-				restore()
-				if !ok || len(parentArgs) != len(parentTmpl.params) {
+				if len(parentRef.Args) != len(parentTmpl.params) {
+					continue
+				}
+				parentArgs := make([]types.Type, len(parentRef.Args))
+				ok := true
+				for i, argExpr := range parentRef.Args {
+					var param *ast.TypeParam
+					if i < len(parentTmpl.params) {
+						param = parentTmpl.params[i]
+					}
+					arg := buildPatternArgQuiet(owner, argExpr, param, parentTmpl.owner, subst, constParams)
+					if arg == nil {
+						ok = false
+						break
+					}
+					parentArgs[i] = arg
+				}
+				if !ok {
 					continue
 				}
 				if parent := prelude.BuiltinGenericTrait(parentTmpl.name, parentArgs); parent != nil {
@@ -166,21 +299,19 @@ func (a *Analyzer) probeTraitForGenericTemplate(tmpl *genericTrait, args []types
 				continue
 			}
 			parentArgs := make([]types.Type, len(parentRef.Args))
-			restore := owner.swapTypeSubstAndReporter(subst)
 			ok := true
 			for i, argExpr := range parentRef.Args {
 				var param *ast.TypeParam
 				if i < len(parentTmpl.params) {
 					param = parentTmpl.params[i]
 				}
-				arg := owner.buildTypePatternArg(argExpr, param, parentTmpl.owner, subst, constParams)
+				arg := buildPatternArgQuiet(owner, argExpr, param, parentTmpl.owner, subst, constParams)
 				if arg == nil {
 					ok = false
 					break
 				}
 				parentArgs[i] = arg
 			}
-			restore()
 			if !ok {
 				continue
 			}
@@ -189,10 +320,7 @@ func (a *Analyzer) probeTraitForGenericTemplate(tmpl *genericTrait, args []types
 			}
 			continue
 		}
-		restore := owner.swapTypeSubstAndReporter(subst)
-		parent := owner.resolveTraitRef(parentRef)
-		restore()
-		if parent != nil {
+		if parent := lookupTraitRefNoReport(owner, parentRef); parent != nil {
 			trait.Supertraits = append(trait.Supertraits, parent.Key())
 		}
 	}
@@ -211,33 +339,50 @@ func (a *Analyzer) resolveTraitRefLightweightMode(owner *Analyzer, ref *ast.Trai
 	if owner == nil || ref == nil {
 		return nil
 	}
-	var restore func()
-	if quiet {
-		restore = owner.swapTypeSubstAndReporter(subst)
-	} else {
-		restore = owner.swapTypeSubst(subst)
-	}
-	defer restore()
 	tmpl, matched := owner.resolveGenericTraitTemplate(ref, false)
 	if !matched {
+		if quiet {
+			return lookupTraitRefNoReport(owner, ref)
+		}
 		return owner.resolveTraitRef(ref)
 	}
 	if tmpl == nil {
 		return nil
 	}
-	if tmpl.builtin {
-		args, ok := owner.resolveBuiltinTraitArgs(ref.Args)
-		if !ok {
-			return nil
-		}
-		return prelude.BuiltinGenericTrait(tmpl.name, args)
-	}
 	if len(ref.Args) != len(tmpl.params) {
 		return nil
 	}
-	args, ok := owner.resolveGenericArgs(tmpl.owner, tmpl.params, ref.Args)
-	if !ok {
-		return nil
+	vars := subst
+	if vars == nil {
+		vars = map[string]types.Type{}
+	}
+	constParams := constParamsFromSubst(vars)
+	if tmpl.builtin {
+		args := make([]types.Type, len(ref.Args))
+		for i, argExpr := range ref.Args {
+			var param *ast.TypeParam
+			if i < len(tmpl.params) {
+				param = tmpl.params[i]
+			}
+			arg := buildPatternArgQuiet(owner, argExpr, param, tmpl.owner, vars, constParams)
+			if arg == nil {
+				return nil
+			}
+			args[i] = arg
+		}
+		return prelude.BuiltinGenericTrait(tmpl.name, args)
+	}
+	args := make([]types.Type, len(ref.Args))
+	for i, argExpr := range ref.Args {
+		var param *ast.TypeParam
+		if i < len(tmpl.params) {
+			param = tmpl.params[i]
+		}
+		arg := buildPatternArgQuiet(owner, argExpr, param, tmpl.owner, vars, constParams)
+		if arg == nil {
+			return nil
+		}
+		args[i] = arg
 	}
 	return a.probeTraitForGenericTemplate(tmpl, args, nil)
 }
@@ -259,8 +404,11 @@ func (a *Analyzer) typeImplementsTraitProbeVisited(trait *hir.Trait, t types.Typ
 	if isCopyTrait(trait.Key()) {
 		return a.typeIsCopyProbe(t, visiting)
 	}
+	if a.inCopyProbeMode() && a.copyProbeAssumesTrait(t, trait.Key()) {
+		return true
+	}
 	for _, impl := range a.globalImpls {
-		if impl == nil {
+		if impl == nil || a.isExcludedImpl(impl) || a.isValidationOnlyImplHidden(impl) {
 			continue
 		}
 		if sameTrait(impl.Trait, trait) && types.Equal(impl.SelfType, t) {
@@ -268,7 +416,7 @@ func (a *Analyzer) typeImplementsTraitProbeVisited(trait *hir.Trait, t types.Typ
 		}
 	}
 	for _, impl := range a.globalImpls {
-		if impl == nil || !types.Equal(impl.SelfType, t) {
+		if impl == nil || a.isExcludedImpl(impl) || a.isValidationOnlyImplHidden(impl) || !types.Equal(impl.SelfType, t) {
 			continue
 		}
 		implTrait := a.traitByKeyForProbe(impl.Trait)
@@ -301,31 +449,31 @@ func (a *Analyzer) typeIsCopyProbe(t types.Type, visiting map[string]bool) bool 
 	if a.typeCtx.IsCopy(t) {
 		return true
 	}
-	// 具体 Copy impl（含合成假设）以及继承 Copy 的 trait 实现。
+	if a.inCopyProbeMode() && a.copyProbeAssumesTrait(t, copyProbeCopyTraitKey()) {
+		return true
+	}
+	// 具体 Copy impl（含合成假设）才能证明 Copy；继承 Copy 的子 trait impl 不能替代父 trait。
 	for _, impl := range a.globalImpls {
-		if impl == nil || !types.Equal(impl.SelfType, t) {
+		if impl == nil || a.isExcludedImpl(impl) || !types.Equal(impl.SelfType, t) {
 			continue
 		}
-		if isCopyTrait(impl.Trait) {
-			if impl.PackagePath == implAssocProbePackagePath {
-				return true
-			}
-			if n, ok := t.(*types.Nominal); ok {
-				if !a.typeIsDrop(n) && copyNominalComplete(a.typeCtx, n) {
-					return true
-				}
-			} else {
-				return true
-			}
+		if !isCopyTrait(impl.Trait) {
+			continue
 		}
-		implTrait := a.traitByKeyForProbe(impl.Trait)
-		if implTrait != nil && a.traitIsOrExtendsCopy(implTrait) {
+		if impl.PackagePath == implAssocProbePackagePath {
+			return true
+		}
+		if n, ok := t.(*types.Nominal); ok {
+			if !a.typeIsDrop(n) && copyNominalComplete(a.typeCtx, n) {
+				return true
+			}
+		} else {
 			return true
 		}
 	}
 	// 未验证完成的具体 Copy 声明只能在其声明结构完整时作为证据。
 	for _, impl := range a.pendingCopyChecks {
-		if impl == nil || !types.Equal(impl.SelfType, t) {
+		if impl == nil || a.isExcludedImpl(impl) || !types.Equal(impl.SelfType, t) {
 			continue
 		}
 		if n, ok := t.(*types.Nominal); ok && !a.typeIsDrop(n) && copyNominalComplete(a.typeCtx, n) {
@@ -339,15 +487,7 @@ func (a *Analyzer) typeIsCopyProbe(t types.Type, visiting map[string]bool) bool 
 		if gi == nil || gi.inherent || gi.copyRejected || !gi.copyAccepted {
 			continue
 		}
-		copyImpl := false
-		if gi.trait != nil && isCopyTrait(gi.trait.Key()) {
-			copyImpl = true
-		} else if gi.trait != nil {
-			if tr := a.traitByKeyForProbe(gi.trait.Key()); tr != nil && a.traitIsOrExtendsCopy(tr) {
-				copyImpl = true
-			}
-		}
-		if !copyImpl {
+		if gi.trait == nil || !isCopyTrait(gi.trait.Key()) {
 			continue
 		}
 		args, ok := a.matchGenericImplTargetOnly(gi, t)
@@ -382,7 +522,7 @@ func (a *Analyzer) genericImplBoundsHoldForProbe(gi *genericImpl, args []types.T
 		for _, ref := range p.Bounds {
 			trait := a.probeResolveTraitRef(gi, ref, subst)
 			if trait == nil {
-				continue
+				return false
 			}
 			if !a.typeImplementsTraitProbeVisited(trait, arg, visiting) {
 				return false
@@ -394,6 +534,12 @@ func (a *Analyzer) genericImplBoundsHoldForProbe(gi *genericImpl, args []types.T
 		owner = a
 	}
 	patternBindings := probePatternBindings(gi, subst)
+	impl := owner.validationTraitImplForArgs(gi, subst)
+	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
+	owner.currentTrait, owner.currentImpl, owner.implSelf = owner.validationTraitContext(gi), impl, impl.SelfType
+	defer func() {
+		owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
+	}()
 	for _, constraint := range gi.where {
 		if constraint == nil {
 			continue
@@ -406,12 +552,12 @@ func (a *Analyzer) genericImplBoundsHoldForProbe(gi *genericImpl, args []types.T
 			}
 		}
 		if typ == nil {
-			continue
+			return false
 		}
 		for _, ref := range constraint.Bounds {
 			trait := a.probeResolveTraitRef(gi, ref, subst)
 			if trait == nil {
-				continue
+				return false
 			}
 			if !a.typeImplementsTraitProbeVisited(trait, typ, visiting) {
 				return false

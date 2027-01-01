@@ -1,0 +1,22 @@
+// 测试内容：具体 trait/固有 impl 的 where 约束在依赖 impl 之后声明时仍按两阶段校验通过
+// 期望：编译并运行成功
+//@ run
+trait Marker {}
+trait W { fn run(self: &Self) -> i32; }
+type S struct {}
+impl W for S where S: Marker {
+    fn run(self: &Self) -> i32 { return 1 }
+}
+impl Marker for S {}
+impl S where S: Copy {
+    fn val(self: &Self) -> i32 { return 2 }
+}
+impl Copy for S {}
+fn main() {
+    let s = S {}
+    if s.run() + s.val() != 3 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

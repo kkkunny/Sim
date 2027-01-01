@@ -146,12 +146,15 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 		program.Packages = append(program.Packages, pkg)
 	}
 	validateGenericTraitDefaultsAcross(analyzers)
-	syncValidationHiddenFunctions(analyzers, validationRegistry)
-	for _, a := range analyzers {
-		if a != nil {
-			a.filterValidationMetadata()
-		}
+	applyProjectMarkerFixpoint(analyzers)
+	if !syncValidationHiddenFunctions(analyzers, validationRegistry) {
+		reporter.Report(report.NewError(
+			reader.Position{}, report.Code("internal-error"),
+			"internal error: hidden function synchronization did not converge",
+		))
+		return program
 	}
+	filterValidationMetadataAcross(analyzers)
 	if !reporter.HasErrors() {
 		for _, a := range analyzers {
 			if a == nil || a.pkg == nil || !a.hasNewFunctions {
@@ -162,6 +165,9 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 			if reporter.HasErrors() {
 				break
 			}
+		}
+		if !reporter.HasErrors() {
+			applyProjectMarkerFixpoint(analyzers)
 		}
 	}
 	return program

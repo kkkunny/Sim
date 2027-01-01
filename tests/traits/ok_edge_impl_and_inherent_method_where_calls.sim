@@ -1,0 +1,27 @@
+// 测试内容：满足条件的固有/trait impl 方法级 where 约束调用点、Self::assoc 与默认方法均可正常调用
+// 期望：编译并运行成功
+//@ run
+trait T {
+    fn make() -> Self where Self: Copy;
+    fn run(self: &Self) -> i32;
+}
+type S struct { pub x: i32 }
+impl Copy for S {}
+impl T for S {
+    fn make() -> Self where Self: Copy { return S { x: 3 } }
+    fn run(self: &Self) -> i32 {
+        let s = Self::make()
+        return s.x
+    }
+}
+impl S {
+    fn val(self: &Self) -> i32 where S: Copy { return self.x }
+}
+fn main() {
+    let s = S { x: 4 }
+    if s.run() != 3 || s.val() != 4 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

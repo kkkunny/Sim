@@ -1,0 +1,22 @@
+// 测试内容：具体 impl 方法带真实 where 约束时方法体内泛型 Drop 类型仍生成 Drop impl
+// 期望：编译成功并在作用域结束时执行 Drop 触发 trap
+//@ trap
+type DropBox<T> struct { pub value: T }
+impl<T> Drop for DropBox::<T> {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+type S struct { pub x: i32 }
+impl Copy for S {}
+impl S {
+    fn m(self: &Self) where S: Copy {
+        let d: DropBox::<S> = DropBox { value: S { x: 1 } }
+        let _ = d
+    }
+}
+fn main() {
+    let s = S { x: 1 }
+    s.m()
+}

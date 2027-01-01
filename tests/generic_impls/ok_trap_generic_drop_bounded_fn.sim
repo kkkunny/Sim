@@ -1,0 +1,17 @@
+// 测试内容：带真实泛型约束的泛型函数体创建泛型 Drop 类型时仍应用 Drop impl
+// 期望：编译成功并在作用域结束时执行 Drop 触发 trap
+//@ trap
+type DropBox<T> struct { pub value: T }
+impl<T> Drop for DropBox::<T> {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+fn make<T: Copy>(v: T) {
+    let d: DropBox::<T> = DropBox { value: v }
+    let _ = d
+}
+fn main() {
+    make(1)
+}

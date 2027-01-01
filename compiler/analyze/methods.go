@@ -48,12 +48,12 @@ func (a *Analyzer) lookupTypeNoDiag(name string) types.Type {
 
 func (a *Analyzer) findTraitImpl(trait *hir.Trait, selfType types.Type) *hir.TraitImpl {
 	for _, impl := range a.globalImpls {
-		if impl == nil || !sameTrait(impl.Trait, trait) || !types.Equal(impl.SelfType, selfType) {
+		if impl == nil || a.isExcludedImpl(impl) || !sameTrait(impl.Trait, trait) || !types.Equal(impl.SelfType, selfType) {
 			continue
 		}
-		if a.isValidationOnlyImpl(impl) && !a.inValidationOnlyContext() {
-			// 验证期生成的实例不得直接满足真实调用；让 findGenericTraitImpl
-			// 按真实假设重新校验模板约束或报告缺失实现。
+		if a.isValidationOnlyImplHidden(impl) {
+			// 验证期生成的实例不得直接满足真实/其他验证上下文调用；让
+			// findGenericTraitImpl 按当前假设重新校验模板约束或报告缺失实现。
 			continue
 		}
 		return impl
@@ -78,7 +78,7 @@ func (a *Analyzer) findInherentAssocFn(selfType types.Type, name string) *hir.Me
 		if m == nil || !m.Inherent || m.Generic || m.Receiver != hir.ReceiverNone || m.Name != name || !types.Equal(m.SelfType, selfType) {
 			continue
 		}
-		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+		if a.isValidationOnlyMethodHidden(m) {
 			continue
 		}
 		return m
@@ -201,6 +201,9 @@ func (a *Analyzer) tryAnalyzeAssociatedCall(expr *ast.CallExpr, path []token.Tok
 	if selfType != nil {
 		a.instantiateGenericInherentImplsFor(selfType)
 		if method := a.findInherentAssocFn(selfType, second.Text); method != nil {
+			if !a.checkMethodWhereAtCall(method, expr.Position()) {
+				return nil, nil, true
+			}
 			result, typ := a.analyzeCallTarget(expr, method.Fn, selfType.String()+"::"+second.Text)
 			return result, typ, true
 		}
@@ -393,6 +396,9 @@ func (a *Analyzer) tryQualifiedTypeAssociatedCall(expr *ast.CallExpr, path []tok
 	}
 	a.instantiateGenericInherentImplsFor(selfType)
 	if method := a.findInherentAssocFn(selfType, itemTok.Text); method != nil {
+		if !a.checkMethodWhereAtCall(method, expr.Position()) {
+			return nil, nil, true
+		}
 		result, typ := a.analyzeCallTarget(expr, method.Fn, typeTok.Text+"::"+itemTok.Text)
 		return result, typ, true
 	}
@@ -418,15 +424,25 @@ func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Toke
 			if tm := a.findTraitMethod(a.currentTrait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
 				if a.currentImpl != nil {
 					if method := a.currentImpl.Methods[name.Text]; method != nil {
+						if !a.checkMethodWhereAtCall(method, expr.Position()) {
+							return nil, nil
+						}
 						return a.analyzeCallTarget(expr, method.Fn, a.currentTrait.Name+"::"+name.Text)
 					}
 				}
 				if tm.HasBody {
+					method := &hir.Method{Fn: tm.Fn, Name: name.Text, SelfType: a.implSelf, Trait: a.currentTrait.Key(), Receiver: tm.Receiver}
+					if !a.checkMethodWhereAtCall(method, expr.Position()) {
+						return nil, nil
+					}
 					return a.analyzeCallTarget(expr, tm.Fn, a.currentTrait.Name+"::"+name.Text)
 				}
 			}
 		}
 		if method := a.findInherentAssocFn(a.implSelf, name.Text); method != nil {
+			if !a.checkMethodWhereAtCall(method, expr.Position()) {
+				return nil, nil
+			}
 			return a.analyzeCallTarget(expr, method.Fn, a.implSelf.String()+"::"+name.Text)
 		}
 		if gm := a.findGenericInherentAssocFn(a.implSelf, name.Text); gm != nil {
@@ -501,7 +517,7 @@ func (a *Analyzer) analyzeTraitAssociatedCall(expr *ast.CallExpr, trait *hir.Tra
 		))
 		return nil, nil
 	}
-	if !a.checkMethodWhereAtCall(&hir.Method{Fn: method.Fn, Name: name.Text, SelfType: selfType, Trait: trait.Key()}, expr.Position()) {
+	if !a.checkMethodWhereAtCall(method, expr.Position()) {
 		return nil, nil
 	}
 	return a.analyzeCallTarget(expr, method.Fn, trait.Name+"::"+name.Text)
@@ -545,7 +561,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 		if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
 			continue
 		}
-		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+		if a.isValidationOnlyMethodHidden(m) {
 			continue
 		}
 		inherent = m
@@ -562,7 +578,7 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 		if m == nil || !m.Inherent || m.Generic || m.Receiver == hir.ReceiverNone || m.Name != field.Field.Text || !types.Equal(m.SelfType, base) {
 			continue
 		}
-		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+		if a.isValidationOnlyMethodHidden(m) {
 			continue
 		}
 		return a.buildMethodCall(expr, field, recv, recvType, m)
@@ -632,6 +648,15 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 				field.Field.Pos, report.AssociatedFunctionAsMethod,
 				"`%s::%s` is an associated function, not a method", tr.Name, field.Field.Text,
 			).WithHelp("call it as `%s::%s(...)`", tr.Name, field.Field.Text))
+			return nil, nil
+		}
+	}
+	for _, tr := range a.visibleTraits() {
+		if tm := a.findTraitMethod(tr, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
+			a.reporter.Report(report.NewError(
+				expr.Position(), report.MissingTraitImpl,
+				"type `%s` does not implement trait `%s`", base, tr.Name,
+			).WithHelp("implement `%s` for `%s`", tr.Name, base))
 			return nil, nil
 		}
 	}
@@ -747,7 +772,7 @@ func (a *Analyzer) collectMethodCandidates(base types.Type, name string) ([]*hir
 		if m.Name != name || !types.Equal(m.SelfType, base) {
 			continue
 		}
-		if a.isValidationOnlyMethod(m) && !a.inValidationOnlyContext() {
+		if a.isValidationOnlyMethodHidden(m) {
 			continue
 		}
 		trait := a.traitByKey(m.Trait)
@@ -779,7 +804,56 @@ func (a *Analyzer) collectMethodCandidates(base types.Type, name string) ([]*hir
 	}
 	candidates = a.filterDominatedMethods(candidates, base)
 	genericCandidates = a.filterDominatedGenericMethods(genericCandidates, base)
+	candidates, genericCandidates = a.filterDominatedCombinedMethods(candidates, genericCandidates, base)
 	return candidates, genericCandidates
+}
+
+// filterDominatedCombinedMethods 在具体方法与泛型方法两个列表之间应用同一
+// trait 支配关系，避免子 trait 的泛型覆盖方法与被覆盖的父 trait 具体方法同时
+// 存活而误报歧义。
+func (a *Analyzer) filterDominatedCombinedMethods(concrete []*hir.Method, generic []*genericMethod, base types.Type) ([]*hir.Method, []*genericMethod) {
+	if len(concrete) == 0 || len(generic) == 0 {
+		return concrete, generic
+	}
+	filteredConcrete := make([]*hir.Method, 0, len(concrete))
+	for _, cand := range concrete {
+		if cand == nil {
+			continue
+		}
+		dominated := false
+		for _, other := range generic {
+			if other == nil || other.trait == nil {
+				continue
+			}
+			if a.methodTraitDominates(other.trait.Key(), cand.Trait, base) {
+				dominated = true
+				break
+			}
+		}
+		if !dominated {
+			filteredConcrete = append(filteredConcrete, cand)
+		}
+	}
+	filteredGeneric := make([]*genericMethod, 0, len(generic))
+	for _, cand := range generic {
+		if cand == nil || cand.trait == nil {
+			continue
+		}
+		dominated := false
+		for _, other := range concrete {
+			if other == nil {
+				continue
+			}
+			if a.methodTraitDominates(other.Trait, cand.trait.Key(), base) {
+				dominated = true
+				break
+			}
+		}
+		if !dominated {
+			filteredGeneric = append(filteredGeneric, cand)
+		}
+	}
+	return filteredConcrete, filteredGeneric
 }
 
 func (a *Analyzer) methodTraitDominates(winnerKey, loserKey hir.TraitKey, base types.Type) bool {
@@ -992,14 +1066,17 @@ func (a *Analyzer) traitHasSupertrait(trait, target *hir.Trait) bool {
 		}
 		seen[t.Key()] = true
 		for _, parentKey := range t.Supertraits {
-			if sameTrait(parentKey, target) {
+			if target != nil && sameTraitKey(parentKey, target.Key()) {
 				return true
 			}
 			p := a.traitByKeyForProbe(parentKey)
 			if p == nil {
 				continue
 			}
-			if sameTrait(p.Key(), target) || visit(p) {
+			if target != nil && sameTraitKey(p.Key(), target.Key()) {
+				return true
+			}
+			if visit(p) {
 				return true
 			}
 		}

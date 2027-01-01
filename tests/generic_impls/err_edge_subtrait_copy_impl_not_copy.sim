@@ -1,0 +1,16 @@
+// 测试内容：满足父 trait 约束的子 trait impl 不能仅凭子 trait 实现推断类型为 Copy
+// 期望：编译错误 use-after-move，位置覆盖再次使用的变量
+//@ error use-after-move
+trait Show { fn show(self: &Self) -> i32 }
+trait MyCopy: Copy {}
+type Box<T> struct { pub v: T }
+impl<T: Copy> Copy for Box::<T> {}
+impl<T: Show & Copy> MyCopy for Box::<T> {}
+type NoCopy struct { pub s: str }
+impl Show for NoCopy { fn show(self: &Self) -> i32 { return 1 } }
+fn main() {
+    let b: Box::<NoCopy> = Box { v: NoCopy { s: "x" } }
+    let a = b
+    let c = ⟦b⟧
+    let _ = (a, c)
+}

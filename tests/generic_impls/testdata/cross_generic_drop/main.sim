@@ -1,0 +1,6 @@
+use lib as .
+
+fn main() {
+    let d: lib::DropBox::<i32> = lib::DropBox { value: 1 }
+    let _ = d
+}

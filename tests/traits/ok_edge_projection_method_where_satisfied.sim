@@ -1,0 +1,24 @@
+// 测试内容：投影路径方法调用在关联类型约束满足方法级 where 约束时正常调用
+// 期望：编译并运行成功
+//@ run
+trait Item { fn f(self: &Self) -> i32 where Self: Copy; }
+trait Container {
+    type Item: Item & Copy;
+    fn get(self: &Self) -> Self::Item;
+    fn run(self: &Self) -> i32 { return self.get().f() }
+}
+type S struct { pub x: i32 }
+impl Copy for S {}
+impl Item for S { fn f(self: &Self) -> i32 { return self.x } }
+impl Container for S {
+    type Item = S
+    fn get(self: &Self) -> S { return *self }
+}
+fn main() {
+    let s = S { x: 3 }
+    if s.run() != 3 {
+        let b: i32 = 1 / 0
+        b;
+    }
+    {}
+}

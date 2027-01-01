@@ -1,0 +1,24 @@
+pub trait Show {
+    fn show(self: &Self) -> i32;
+}
+
+pub type Foo struct {
+    pub s: str,
+}
+
+pub type Box<T> struct {
+    pub v: T,
+}
+
+impl<T: Copy> Show for Box::<T> {
+    fn show(self: &Self) -> i32 { return 1 }
+}
+
+pub trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return need(&b)
+    }
+}
+
+pub fn need<U: Show>(x: &U) -> i32 { return x.show() }

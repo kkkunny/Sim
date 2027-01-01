@@ -1,0 +1,9 @@
+// 测试内容：继承 Copy 的子 trait 泛型 impl 必须真正保证父 trait Copy 约束
+// 期望：编译错误 missing-supertrait-impl，位置覆盖 impl 目标类型
+//@ error missing-supertrait-impl
+trait Show { fn show(self: &Self) -> i32 }
+trait MyCopy: Copy {}
+type Box<T> struct { pub v: T }
+impl<T: Copy> Copy for Box::<T> {}
+impl<T: Show> MyCopy for ⟦Box⟧::<T> {}
+fn main() {}

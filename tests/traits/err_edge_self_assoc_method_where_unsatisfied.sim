@@ -1,0 +1,16 @@
+// 测试内容：impl 中通过 Self::assoc 调用带 where 约束的关联函数时在具体分支校验约束
+// 期望：编译错误 missing-trait-impl，位置覆盖 Self::make 调用
+//@ error missing-trait-impl
+trait T {
+    fn make() -> Self where Self: Copy;
+    fn run(self: &Self) -> i32;
+}
+type NoCopy struct { pub s: str }
+impl T for NoCopy {
+    fn make() -> Self where Self: Copy { return NoCopy { s: "x" } }
+    fn run(self: &Self) -> i32 {
+        let _ = ⟦Self::make()⟧
+        return 0
+    }
+}
+fn main() {}

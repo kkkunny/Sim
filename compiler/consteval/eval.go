@@ -201,6 +201,15 @@ func (ev *Evaluator) bindLocal(local *hir.Local, value hir.ConstValue, pos reade
 	return nil
 }
 
+// bindLocalRaw 把已经移交所有权的值直接绑定到当前作用域，不再复制。
+func (ev *Evaluator) bindLocalRaw(local *hir.Local, value hir.ConstValue) bool {
+	if local == nil || len(ev.scopes) == 0 {
+		return false
+	}
+	ev.scopes[len(ev.scopes)-1][local] = value
+	return true
+}
+
 func (ev *Evaluator) setLocal(local *hir.Local, value hir.ConstValue, pos reader.Position) (bool, error) {
 	if local == nil {
 		return false, nil
@@ -386,49 +395,17 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 		}
 		return hir.ConstValue{Kind: hir.ConstEnum, VariantIndex: e.VariantIndex, Elems: elems}, nil
 	case *hir.FieldExpr:
-		if e.Base == nil {
-			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "field access base is missing")
-		}
-		base, err := ev.evalExpr(e.Base)
+		value, err := ev.evalFieldRaw(e)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
-		if base.Kind != hir.ConstStruct {
-			return hir.ConstValue{}, ev.fail(pos, ErrorType, "field access requires a struct value")
-		}
-		if e.FieldIndex < 0 || e.FieldIndex >= len(base.Elems) {
-			return hir.ConstValue{}, ev.fail(pos, ErrorType, "field index %d is out of range", e.FieldIndex)
-		}
-		return ev.cloneConstValue(pos, base.Elems[e.FieldIndex])
+		return ev.cloneConstValue(pos, value)
 	case *hir.IndexExpr:
-		if e.Base == nil {
-			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "index base is missing")
-		}
-		if !e.IsTuple && e.Index == nil {
-			return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "array index expression is missing")
-		}
-		base, err := ev.evalExpr(e.Base)
+		value, err := ev.evalIndexRaw(e)
 		if err != nil || ev.abrupt() {
 			return hir.ConstValue{}, err
 		}
-		idx := e.TupleIndex
-		if !e.IsTuple {
-			indexValue, err := ev.evalExpr(e.Index)
-			if err != nil || ev.abrupt() {
-				return hir.ConstValue{}, err
-			}
-			if indexValue.Kind != hir.ConstInt {
-				return hir.ConstValue{}, ev.fail(pos, ErrorType, "array index must be an integer")
-			}
-			idx = int(indexValue.Int)
-			if uint64(idx) != indexValue.Int {
-				return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "array index is out of range")
-			}
-		}
-		if idx < 0 || idx >= len(base.Elems) {
-			return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "index %d is out of range", idx)
-		}
-		return ev.cloneConstValue(pos, base.Elems[idx])
+		return ev.cloneConstValue(pos, value)
 	case *hir.CallExpr:
 		return ev.evalCall(e)
 	case *hir.AssignExpr:
@@ -438,6 +415,89 @@ func (ev *Evaluator) evalExpr(expr hir.Expr) (hir.ConstValue, error) {
 	default:
 		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "expression %T cannot be evaluated at compile time", expr)
 	}
+}
+
+// evalAggregateRaw 读取 place 表达式的原始聚合值而不复制根聚合；调用方只对
+// 最终选中的子值复制一次并计费。
+func (ev *Evaluator) evalAggregateRaw(expr hir.Expr) (hir.ConstValue, bool, error) {
+	switch e := expr.(type) {
+	case *hir.LocalRef:
+		if e.Local == nil {
+			return hir.ConstValue{}, false, nil
+		}
+		value, ok := ev.lookupLocalRaw(e.Local)
+		return value, ok, nil
+	case *hir.FieldExpr:
+		value, err := ev.evalFieldRaw(e)
+		return value, true, err
+	case *hir.IndexExpr:
+		value, err := ev.evalIndexRaw(e)
+		return value, true, err
+	default:
+		return hir.ConstValue{}, false, nil
+	}
+}
+
+func (ev *Evaluator) evalFieldRaw(e *hir.FieldExpr) (hir.ConstValue, error) {
+	pos := e.Position()
+	if e.Base == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "field access base is missing")
+	}
+	base, raw, err := ev.evalAggregateRaw(e.Base)
+	if err != nil || ev.abrupt() {
+		return hir.ConstValue{}, err
+	}
+	if !raw {
+		base, err = ev.evalExpr(e.Base)
+		if err != nil || ev.abrupt() {
+			return hir.ConstValue{}, err
+		}
+	}
+	if base.Kind != hir.ConstStruct {
+		return hir.ConstValue{}, ev.fail(pos, ErrorType, "field access requires a struct value")
+	}
+	if e.FieldIndex < 0 || e.FieldIndex >= len(base.Elems) {
+		return hir.ConstValue{}, ev.fail(pos, ErrorType, "field index %d is out of range", e.FieldIndex)
+	}
+	return base.Elems[e.FieldIndex], nil
+}
+
+func (ev *Evaluator) evalIndexRaw(e *hir.IndexExpr) (hir.ConstValue, error) {
+	pos := e.Position()
+	if e.Base == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "index base is missing")
+	}
+	if !e.IsTuple && e.Index == nil {
+		return hir.ConstValue{}, ev.fail(pos, ErrorUnsupported, "array index expression is missing")
+	}
+	base, raw, err := ev.evalAggregateRaw(e.Base)
+	if err != nil || ev.abrupt() {
+		return hir.ConstValue{}, err
+	}
+	if !raw {
+		base, err = ev.evalExpr(e.Base)
+		if err != nil || ev.abrupt() {
+			return hir.ConstValue{}, err
+		}
+	}
+	idx := e.TupleIndex
+	if !e.IsTuple {
+		indexValue, err := ev.evalExpr(e.Index)
+		if err != nil || ev.abrupt() {
+			return hir.ConstValue{}, err
+		}
+		if indexValue.Kind != hir.ConstInt {
+			return hir.ConstValue{}, ev.fail(pos, ErrorType, "array index must be an integer")
+		}
+		idx = int(indexValue.Int)
+		if uint64(idx) != indexValue.Int {
+			return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "array index is out of range")
+		}
+	}
+	if idx < 0 || idx >= len(base.Elems) {
+		return hir.ConstValue{}, ev.fail(pos, ErrorOverflow, "index %d is out of range", idx)
+	}
+	return base.Elems[idx], nil
 }
 
 func (ev *Evaluator) evalIf(e *hir.IfExpr) (hir.ConstValue, error) {
@@ -571,10 +631,7 @@ func (ev *Evaluator) evalMatch(e *hir.MatchExpr) (hir.ConstValue, error) {
 		}
 		ev.pushScope()
 		for local, value := range bindings {
-			if err := ev.bindLocal(local, value, arm.Value.Position()); err != nil {
-				ev.popScope()
-				return hir.ConstValue{}, err
-			}
+			ev.bindLocalRaw(local, value)
 		}
 		value, err := ev.evalExpr(arm.Value)
 		ev.popScope()
@@ -917,14 +974,7 @@ func (ev *Evaluator) invokeResolvedCall(e *hir.CallExpr, fn *hir.Function, args 
 	ev.pushScope()
 	for i, param := range fn.Params {
 		if param != nil && param.Local != nil {
-			if err := ev.bindLocal(param.Local, args[i], pos); err != nil {
-				ev.popScope()
-				delete(ev.activeCalls, e.Callee)
-				ev.returning, ev.returnValue = savedReturning, savedReturnValue
-				ev.breaking, ev.breakValue = savedBreaking, savedBreakValue
-				ev.continuing = savedContinuing
-				return hir.ConstValue{}, err
-			}
+			ev.bindLocalRaw(param.Local, args[i])
 		}
 	}
 	_, _, err := ev.evalBlock(fn.Body, false)
@@ -1000,9 +1050,7 @@ func (ev *Evaluator) evalBlock(block *hir.Block, wantValue bool) (hir.ConstValue
 			if ev.abrupt() {
 				return hir.ConstValue{}, false, nil
 			}
-			if err := ev.bindLocal(s.Local, value, s.Position()); err != nil {
-				return hir.ConstValue{}, false, err
-			}
+			ev.bindLocalRaw(s.Local, value)
 			if isTail {
 				return hir.ConstValue{}, false, nil
 			}

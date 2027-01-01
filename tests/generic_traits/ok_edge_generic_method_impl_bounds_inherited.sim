@@ -1,0 +1,21 @@
+// 测试内容：泛型 impl 的泛型方法体继承外层 impl 参数约束与 trait 假设
+// 期望：编译并运行成功
+//@ run
+trait Show { fn show(self: &Self) -> i32 }
+type Box<T> struct { pub v: T }
+impl<T: Show> Box::<T> {
+    fn helper<U>(self: &Self, u: U) -> i32 {
+        let _ = u
+        return self.v.show()
+    }
+}
+type S struct {}
+impl Show for S { fn show(self: &Self) -> i32 { return 7 } }
+fn main() {
+    let b: Box::<S> = Box { v: S {} }
+    if b.helper(1) != 7 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

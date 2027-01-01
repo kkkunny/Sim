@@ -1,0 +1,27 @@
+// 测试内容：独立验证作用域不共享验证期生成的泛型 impl 泛型方法缓存
+// 期望：编译错误 missing-trait-impl，位置覆盖 V 默认方法中的泛型方法调用
+//@ error missing-trait-impl
+trait Show { fn show<U>(self: &Self, u: U) -> i32 }
+type Foo struct { pub s: str }
+type Box<T> struct { pub v: T }
+impl<T: Copy> Show for Box::<T> {
+    fn show<U>(self: &Self, u: U) -> i32 {
+        let _ = u
+        return 1
+    }
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return b.show::<i32>(1)
+    }
+}
+trait V {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return ⟦b.show::<i32>(1)⟧
+    }
+}
+fn requireW<U: W>() {}
+fn requireV<U: V>() {}
+fn main() {}

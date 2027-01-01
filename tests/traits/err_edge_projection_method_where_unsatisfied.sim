@@ -1,0 +1,10 @@
+// 测试内容：投影路径方法调用按关联类型约束校验方法级 where 约束
+// 期望：编译错误 missing-trait-impl，位置覆盖投影方法调用
+//@ error missing-trait-impl
+trait Item { fn f(self: &Self) -> i32 where Self: Copy; }
+trait Container {
+    type Item: Item;
+    fn get(self: &Self) -> Self::Item;
+    fn run(self: &Self) -> i32 { return ⟦self.get().f()⟧ }
+}
+fn main() {}

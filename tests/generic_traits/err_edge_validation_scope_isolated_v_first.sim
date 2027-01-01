@@ -1,0 +1,23 @@
+// 测试内容：两个独立 trait 默认方法验证作用域顺序交换后仍保持相同诊断
+// 期望：编译错误 missing-trait-impl，位置覆盖 V 默认方法中的约束调用
+//@ error missing-trait-impl
+trait Show { fn show(self: &Self) -> i32 }
+type Foo struct { pub s: str }
+type Box<T> struct { pub v: T }
+impl<T: Copy> Show for Box::<T> { fn show(self: &Self) -> i32 { return 1 } }
+fn need<U: Show>(x: &U) -> i32 { return x.show() }
+trait V {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return ⟦need(&b)⟧
+    }
+}
+trait W where Foo: Copy {
+    fn run(self: &Self) -> i32 {
+        let b: Box::<Foo> = Box { v: Foo { s: "x" } }
+        return need(&b)
+    }
+}
+fn requireW<U: W>() {}
+fn requireV<U: V>() {}
+fn main() {}

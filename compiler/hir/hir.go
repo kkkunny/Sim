@@ -83,6 +83,8 @@ type Method struct {
 	// Generic 标记由泛型方法单态化生成的实例；实例不参与普通方法查找，避免遮蔽其他实参组合。
 	Generic     bool
 	PackagePath string
+	// Where 是方法声明自身的 where 约束（已按 impl 的 Self/关联类型解析）。
+	Where []TraitConstraint
 }
 
 // TraitImpl 是一份具体的 trait 实现见证，只包含具体类型（泛型 impl 由泛型章节扩展）。

@@ -15,16 +15,25 @@ import (
 )
 
 type genericImplStore struct {
-	impls                    []*genericImpl
-	probeMode                bool
-	probeTraits              map[hir.TraitKey]*hir.Trait
-	probeTraitsScope         uint64
-	copyProbeTraits          map[string]map[hir.TraitKey]bool
-	copyProbeScope           uint64
-	nextProbeScope           uint64
-	validationImpls          map[*hir.TraitImpl]bool
-	validationMethods        map[*hir.Method]bool
-	validationGenericMethods map[*genericMethod]bool
+	impls                         []*genericImpl
+	probeMode                     bool
+	probeTraits                   map[hir.TraitKey]*hir.Trait
+	probeTraitsScope              uint64
+	copyProbeTraits               map[string]map[hir.TraitKey]bool
+	copyProbeScope                uint64
+	nextProbeScope                uint64
+	validationImpls               map[*hir.TraitImpl]bool
+	validationMethods             map[*hir.Method]bool
+	validationGenericMethods      map[*genericMethod]bool
+	validationImplScopes          map[*hir.TraitImpl]uint64
+	validationMethodScopes        map[*hir.Method]uint64
+	validationGenericMethodScopes map[*genericMethod]uint64
+	validationScopes              map[uint64]uint64
+	nextValidationScope           uint64
+	pendingMarkerWork             []markerWork
+	markerProcessing              bool
+	probeNominals                 map[*types.Nominal]bool
+	probeTraitCache               map[probeTraitCacheKey]probeTraitCacheEntry
 }
 
 func (s *genericImplStore) newProbeScope() uint64 {
@@ -33,6 +42,37 @@ func (s *genericImplStore) newProbeScope() uint64 {
 	}
 	s.nextProbeScope++
 	return s.nextProbeScope
+}
+
+func (s *genericImplStore) newValidationScope(parent uint64) uint64 {
+	if s == nil {
+		return 0
+	}
+	s.nextValidationScope++
+	id := s.nextValidationScope
+	if s.validationScopes == nil {
+		s.validationScopes = make(map[uint64]uint64)
+	}
+	s.validationScopes[id] = parent
+	return id
+}
+
+type markerWork struct {
+	analyzer *Analyzer
+	nominal  *types.Nominal
+	pos      reader.Position
+}
+
+type probeTraitCacheKey struct {
+	gi       *genericImpl
+	ref      *ast.TraitRef
+	substKey string
+	scopeKey string
+}
+
+type probeTraitCacheEntry struct {
+	trait *hir.Trait
+	valid bool
 }
 
 func (s *genericImplStore) add(gi *genericImpl) {
@@ -1754,6 +1794,99 @@ func (a *Analyzer) registerGenericImplTemplates(pkg *hir.Package) {
 	}
 }
 
+func (a *Analyzer) applyAllGenericMarkerInstancesPass() {
+	if a == nil || a.genericImplStore == nil {
+		return
+	}
+	templates := make([]*genericType, 0, len(a.genericTypeInstances))
+	for tmpl := range a.genericTypeInstances {
+		if tmpl != nil {
+			templates = append(templates, tmpl)
+		}
+	}
+	sort.Slice(templates, func(i, j int) bool {
+		pi, pj := genericTypeTemplatePackagePath(templates[i]), genericTypeTemplatePackagePath(templates[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return templates[i].name < templates[j].name
+	})
+	for _, tmpl := range templates {
+		instances := a.genericTypeInstances[tmpl]
+		if len(instances) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(instances))
+		for key := range instances {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		pos := reader.Position{}
+		if tmpl.decl != nil {
+			pos = tmpl.decl.Name.Pos
+		}
+		for _, key := range keys {
+			nominal, ok := instances[key].(*types.Nominal)
+			if !ok || nominal == nil {
+				continue
+			}
+			a.applyGenericMarkerImpls(nominal, pos)
+		}
+	}
+}
+
+type markerFixpointState struct {
+	implInstances int
+	typeInstances int
+	copyMarkers   int
+}
+
+func markerStateForAnalyzers(analyzers []*Analyzer) markerFixpointState {
+	var state markerFixpointState
+	for _, a := range analyzers {
+		if a == nil {
+			continue
+		}
+		for _, instances := range a.genericImplInstances {
+			state.implInstances += len(instances)
+		}
+		for _, instances := range a.genericTypeInstances {
+			state.typeInstances += len(instances)
+			for _, instance := range instances {
+				if nominal, ok := instance.(*types.Nominal); ok && nominal != nil {
+					if a.typeCtx != nil && a.typeCtx.NominalInfo(nominal).Copy {
+						state.copyMarkers++
+					}
+				}
+			}
+		}
+	}
+	return state
+}
+
+// applyProjectMarkerFixpoint 在全部包体分析与跨包实例化完成后，对全部泛型类型
+// 实例迭代应用 Copy/Drop 泛型 impl marker，直到实例集合与 Copy marker 稳定。
+func applyProjectMarkerFixpoint(analyzers []*Analyzer) {
+	const maxIterations = 64
+	for iter := 0; iter < maxIterations; iter++ {
+		before := markerStateForAnalyzers(analyzers)
+		for _, a := range analyzers {
+			if a == nil || a.genericImplStore == nil {
+				continue
+			}
+			a.applyAllGenericMarkerInstancesPass()
+		}
+		after := markerStateForAnalyzers(analyzers)
+		if after == before {
+			return
+		}
+	}
+}
+
+func (a *Analyzer) applyAllGenericMarkerFixpoint() {
+	applyProjectMarkerFixpoint([]*Analyzer{a})
+}
+
 func (a *Analyzer) refreshGenericTypeMarkers() {
 	for {
 		changed := false
@@ -1967,7 +2100,7 @@ func (a *Analyzer) findGenericTraitImpl(trait *hir.Trait, selfType types.Type) *
 		for i, p := range gi.params {
 			subst[p.Name.Text] = args[i]
 		}
-		if ok, _ := a.checkTemplateBounds(gi.owner, gi.params, gi.where, subst, gi.decl.Target.Position(), false); !ok {
+		if ok, _, _ := a.checkGenericImplTemplateBounds(gi, subst, gi.decl.Target.Position(), false); !ok {
 			continue
 		}
 		impl := gi.owner.instantiateGenericImpl(gi, args, a, gi.decl.Target.Position())
@@ -2060,14 +2193,14 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 		return nil
 	}
 	owner := gi.owner
-	key := typeArgKey(args)
-	subst := make(map[string]types.Type, len(gi.params))
-	for i, p := range gi.params {
-		subst[p.Name.Text] = args[i]
-	}
 	checker := requester
 	if checker == nil {
 		checker = owner
+	}
+	key := scopedGenericInstanceKey(typeArgKey(args), effectiveValidationScope(owner, requester))
+	subst := make(map[string]types.Type, len(gi.params))
+	for i, p := range gi.params {
+		subst[p.Name.Text] = args[i]
 	}
 	assumptionSig := validationAssumptionSignatureFor(owner, checker)
 	if owner.genericImplInstances[gi] == nil {
@@ -2075,13 +2208,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	}
 	if existing := owner.genericImplInstances[gi][key]; existing != nil {
 		if !hasGenericAssumptionSignature(owner.genericImplAssumptionKeys, gi, key, assumptionSig) {
-			existingTrait := owner.traitByKey(existing.Trait)
-			if existingTrait == nil && gi.trait != nil {
-				existingTrait = gi.trait
-			}
-			restoreCtx := owner.swapTypeResolution(subst, existingTrait, existing, existing.SelfType)
-			okBounds, _, _ := checker.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, false)
-			restoreCtx()
+			okBounds, _, _ := checker.checkGenericImplTemplateBounds(gi, subst, pos, false)
 			if !okBounds {
 				return nil
 			}
@@ -2162,7 +2289,7 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 	owner.currentImpl = impl
 	owner.currentTrait = trait
 	owner.implSelf = target
-	okTemplateBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, false)
+	okTemplateBounds, bound, boundAssumptions := checker.checkGenericImplTemplateBounds(gi, subst, pos, false)
 	if !okTemplateBounds {
 		return nil
 	}
@@ -2245,9 +2372,11 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				continue
 			}
 			fn.DisplayName = "inherent " + target.String() + "::" + nameTok.Text
+			methodWhere := owner.resolveWhereConstraints(it.Decl.Where)
 			method := &hir.Method{
 				Fn: fn, Name: nameTok.Text, NamePos: nameTok.Pos, SelfType: target,
 				Receiver: receiver, Inherent: true, PackagePath: owner.packagePath,
+				Where: methodWhere,
 			}
 			impl.Methods[nameTok.Text] = method
 			owner.markValidationMethod(method)
@@ -2389,9 +2518,11 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 				))
 				continue
 			}
+			methodWhere := owner.resolveWhereConstraints(it.Decl.Where)
 			method := &hir.Method{
 				Fn: fn, Name: nameTok.Text, NamePos: nameTok.Pos, SelfType: target,
 				Trait: trait.Key(), Receiver: receiver, PackagePath: owner.packagePath,
+				Where: methodWhere,
 			}
 			impl.Methods[nameTok.Text] = method
 			owner.markValidationMethod(method)
@@ -2530,13 +2661,19 @@ func (a *Analyzer) registerGenericImplMethod(gm *genericMethod, impl *hir.TraitI
 		return
 	}
 	a.genericMethodStore.add(gm)
-	if impl != nil && a.isValidationOnlyImpl(impl) {
-		if a.genericImplStore != nil {
-			if a.genericImplStore.validationGenericMethods == nil {
-				a.genericImplStore.validationGenericMethods = make(map[*genericMethod]bool)
-			}
-			a.genericImplStore.validationGenericMethods[gm] = true
+	if impl != nil && a.isValidationOnlyImpl(impl) && a.genericImplStore != nil {
+		if a.genericImplStore.validationGenericMethods == nil {
+			a.genericImplStore.validationGenericMethods = make(map[*genericMethod]bool)
 		}
+		if a.genericImplStore.validationGenericMethodScopes == nil {
+			a.genericImplStore.validationGenericMethodScopes = make(map[*genericMethod]uint64)
+		}
+		a.genericImplStore.validationGenericMethods[gm] = true
+		scope := a.currentValidationScopeID()
+		if scope == 0 && a.genericImplStore.validationImplScopes != nil {
+			scope = a.genericImplStore.validationImplScopes[impl]
+		}
+		a.genericImplStore.validationGenericMethodScopes[gm] = scope
 	}
 }
 
@@ -2571,7 +2708,7 @@ func (a *Analyzer) instantiateGenericInherentImplsFor(selfType types.Type) {
 		for i, p := range gi.params {
 			subst[p.Name.Text] = args[i]
 		}
-		if ok, _ := a.checkTemplateBounds(gi.owner, gi.params, gi.where, subst, gi.decl.Target.Position(), false); !ok {
+		if ok, _, _ := a.checkGenericImplTemplateBounds(gi, subst, gi.decl.Target.Position(), false); !ok {
 			continue
 		}
 		gi.owner.instantiateGenericImpl(gi, args, a, gi.decl.Target.Position())
@@ -2629,7 +2766,7 @@ func (a *Analyzer) instantiateGenericTraitImplsFor(selfType types.Type) {
 		for i, p := range gi.params {
 			subst[p.Name.Text] = args[i]
 		}
-		if ok, _ := a.checkTemplateBounds(gi.owner, gi.params, gi.where, subst, gi.decl.Target.Position(), false); !ok {
+		if ok, _, _ := a.checkGenericImplTemplateBounds(gi, subst, gi.decl.Target.Position(), false); !ok {
 			continue
 		}
 		gi.owner.instantiateGenericImpl(gi, args, a, gi.decl.Target.Position())
@@ -2651,9 +2788,9 @@ func (a *Analyzer) matchGenericImplTargetOnly(gi *genericImpl, selfType types.Ty
 	return args, true
 }
 
-// markerApplicationProvisional 报告当前是否处于验证假设或探针上下文：
-// 此时由泛型 impl 推导出的 Copy/Drop 结论只在该上下文成立，不得写入全局类型属性
-// 或生成全局可见的验证专用 impl。
+// markerApplicationProvisional 报告当前是否处于验证/探针上下文：此时由泛型 impl
+// 推导出的 Copy/Drop 结论只在该上下文成立，不得写入全局类型属性或生成全局可见的
+// impl。真实的泛型约束假设（typeAssumptions 非空）不使 marker 应用变成临时的。
 func (a *Analyzer) markerApplicationProvisional() bool {
 	if a == nil {
 		return true
@@ -2661,21 +2798,59 @@ func (a *Analyzer) markerApplicationProvisional() bool {
 	if a.inValidationOnlyContext() {
 		return true
 	}
-	if a.typeAssumptions != nil && !a.typeAssumptions.empty() {
-		return true
+	if a.genericImplStore != nil {
+		if a.genericImplStore.probeMode {
+			return true
+		}
+		if a.genericImplStore.copyProbeTraits != nil || a.genericImplStore.probeTraits != nil {
+			return true
+		}
 	}
-	if a.genericImplStore != nil && a.genericImplStore.probeMode {
+	if a.inCopyProbeMode() || a.inGenericCopyValidation {
 		return true
 	}
 	return false
 }
 
 // applyGenericMarkerImpls 在泛型类型实例化后应用匹配的 Copy/Drop 泛型 impl。
+// 嵌套实例化（例如 Drop impl 方法体创建另一泛型类型）不会丢弃 marker 工作，
+// 而是排队到当前处理循环中继续应用。
 func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Position) {
 	if a == nil || nominal == nil || a.genericImplStore == nil {
 		return
 	}
-	if a.genericImplStore.probeMode || a.markerApplicationProvisional() || a.markerImplDepth > 0 {
+	if a.genericImplStore.probeMode || a.markerApplicationProvisional() {
+		return
+	}
+	store := a.genericImplStore
+	if store.markerProcessing {
+		store.pendingMarkerWork = append(store.pendingMarkerWork, markerWork{analyzer: a, nominal: nominal, pos: pos})
+		return
+	}
+	store.markerProcessing = true
+	defer func() { store.markerProcessing = false }()
+	queue := []markerWork{{analyzer: a, nominal: nominal, pos: pos}}
+	seen := make(map[*types.Nominal]bool)
+	for len(queue) > 0 {
+		work := queue[0]
+		queue = queue[1:]
+		if work.analyzer == nil || work.nominal == nil || seen[work.nominal] {
+			continue
+		}
+		seen[work.nominal] = true
+		work.analyzer.applyGenericMarkerImplsNow(work.nominal, work.pos)
+		if len(store.pendingMarkerWork) > 0 {
+			queue = append(queue, store.pendingMarkerWork...)
+			store.pendingMarkerWork = nil
+		}
+	}
+}
+
+func (a *Analyzer) applyGenericMarkerImplsNow(nominal *types.Nominal, pos reader.Position) {
+	if a == nil || nominal == nil || a.genericImplStore == nil {
+		return
+	}
+	if typeContainsAbstractSelf(nominal) || typeReferencesSyntheticProbe(nominal) || patternContainsVar(nominal, nil) {
 		return
 	}
 	for _, gi := range a.genericImplStore.impls {
@@ -2698,7 +2873,7 @@ func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Po
 		for i, p := range gi.params {
 			subst[p.Name.Text] = args[i]
 		}
-		if ok, _ := a.checkTemplateBounds(gi.owner, gi.params, gi.where, subst, pos, false); !ok {
+		if ok, _, _ := a.checkGenericImplTemplateBounds(gi, subst, pos, false); !ok {
 			continue
 		}
 		if isCopy {
@@ -2712,22 +2887,11 @@ func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Po
 			continue
 		}
 		if isDrop {
-			if a.inGenericCopyValidation {
-				continue
-			}
 			owner := gi.owner
 			if owner == nil {
 				owner = a
 			}
-			a.markerImplDepth++
-			if owner != a {
-				owner.markerImplDepth++
-			}
 			owner.instantiateGenericImpl(gi, args, a, pos)
-			if owner != a {
-				owner.markerImplDepth--
-			}
-			a.markerImplDepth--
 		}
 	}
 }
@@ -2836,32 +3000,72 @@ func (a *Analyzer) genericImplMatchesTraitPattern(gi *genericImpl, trait *hir.Tr
 	return gi.trait != nil && gi.trait.Key() == trait.Key()
 }
 
+func (a *Analyzer) substituteGenericTargetProbes(gi *genericImpl, target types.Type, probes map[string]types.Type) types.Type {
+	substituted := substituteCopyPatternProxies(a.typeCtx, target, probes)
+	if substituted == nil || gi == nil {
+		return substituted
+	}
+	constProbes := make(map[string]types.Type)
+	for _, p := range gi.params {
+		if p == nil || !p.IsConst {
+			continue
+		}
+		pv, ok := gi.subst[p.Name.Text]
+		if !ok {
+			continue
+		}
+		pn, ok := isPatternVar(pv)
+		if !ok {
+			continue
+		}
+		if probe, ok := probes[pn.Name]; ok {
+			constProbes[p.Name.Text] = probe
+		}
+	}
+	if len(constProbes) == 0 {
+		return substituted
+	}
+	return types.Substitute(a.typeCtx, substituted, func(cur types.Type) types.Type {
+		ap, ok := cur.(*types.ArrayPattern)
+		if !ok || ap == nil {
+			return nil
+		}
+		probe, ok := constProbes[ap.LengthParam]
+		if !ok {
+			return nil
+		}
+		arg, ok := probe.(*types.ConstArg)
+		if !ok {
+			return nil
+		}
+		return a.typeCtx.Array(arg.Value.Int, ap.Elem)
+	}, types.SubstituteOptions{Edges: types.StructuralEdges})
+}
+
 func (a *Analyzer) genericImplHasSupertraitImpl(gi *genericImpl, parent *hir.Trait) bool {
-	for _, impl := range a.globalImpls {
-		if impl == nil {
-			continue
-		}
-		bindings := make(map[string]types.Type)
-		if !unifyTypePatterns(a.typeCtx, gi.target, impl.SelfType, bindings) {
-			continue
-		}
-		if a.concreteImplMatchesTrait(impl, parent, bindings) {
-			return true
-		}
+	if gi == nil || parent == nil || a.genericImplStore == nil {
+		return false
 	}
-	for _, other := range a.genericImplStore.impls {
-		if other == nil || other == gi || other.inherent {
-			continue
-		}
-		bindings := make(map[string]types.Type)
-		if !unifyTypePatterns(a.typeCtx, gi.target, other.target, bindings) {
-			continue
-		}
-		if a.genericImplMatchesTraitPattern(other, parent, bindings) {
-			return true
-		}
+	store := a.genericImplStore
+	savedProbeTraits := store.probeTraits
+	savedProbeScope := store.probeTraitsScope
+	store.probeTraits = make(map[hir.TraitKey]*hir.Trait)
+	store.probeTraitsScope = store.newProbeScope()
+	defer func() {
+		store.probeTraits = savedProbeTraits
+		store.probeTraitsScope = savedProbeScope
+	}()
+	probes, synthetic := a.buildGenericImplAssocProbes(gi)
+	if len(synthetic) > 0 {
+		a.globalImpls = append(a.globalImpls, synthetic...)
+		defer a.removeSyntheticTraitImpls(synthetic)
 	}
-	return false
+	probedTarget := a.substituteGenericTargetProbes(gi, gi.target, probes)
+	probedParent := a.substituteTraitPatternProxies(a.typeCtx, parent, probes)
+	if probedTarget == nil || probedParent == nil {
+		return false
+	}
+	return a.typeImplementsTrait(probedParent, probedTarget)
 }
 
 // buildGenericImplAssocProbes 为泛型 impl 的每个类型参数构造唯一探针，并把参数上
@@ -2899,6 +3103,12 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 		name := fmt.Sprintf("%s:%s:%d", implAssocProbePackagePath, gi.uid, i)
 		probe := a.typeCtx.Nominal(types.NominalKey{PackagePath: implAssocProbePackagePath, Name: name})
 		a.typeCtx.SetNominalInfo(probe, types.NominalInfo{})
+		if a.genericImplStore != nil {
+			if a.genericImplStore.probeNominals == nil {
+				a.genericImplStore.probeNominals = make(map[*types.Nominal]bool)
+			}
+			a.genericImplStore.probeNominals[probe] = true
+		}
 		probes[pn.Name] = probe
 		probeByParam[i] = probe
 		probeSubst[p.Name.Text] = probe
@@ -3282,6 +3492,40 @@ func (a *Analyzer) checkGenericImplTraitWhere() {
 	}
 }
 
+// resolveTraitRefPattern 在 trait 声明包上下文中以模式变量替换解析 trait 引用，
+// 构造模式泛型 trait 视图而不实例化真实泛型 trait 或对模式变量校验类型参数约束。
+func (a *Analyzer) resolveTraitRefPattern(owner *Analyzer, ref *ast.TraitRef, vars map[string]types.Type, constParams map[string]*ast.TypeParam, params []*ast.TypeParam) *hir.Trait {
+	if owner == nil || ref == nil {
+		return nil
+	}
+	tmpl, matched := owner.resolveGenericTraitTemplate(ref, false)
+	if !matched {
+		return lookupTraitRefNoReport(owner, ref)
+	}
+	if tmpl == nil {
+		return nil
+	}
+	if len(ref.Args) != len(tmpl.params) {
+		return nil
+	}
+	args := make([]types.Type, len(ref.Args))
+	for i, argExpr := range ref.Args {
+		var param *ast.TypeParam
+		if i < len(tmpl.params) {
+			param = tmpl.params[i]
+		}
+		arg := buildPatternArgQuiet(owner, argExpr, param, tmpl.owner, vars, constParams)
+		if arg == nil {
+			return nil
+		}
+		args[i] = arg
+	}
+	if tmpl.builtin {
+		return prelude.BuiltinGenericTrait(tmpl.name, args)
+	}
+	return a.probeTraitForGenericTemplate(tmpl, args, nil)
+}
+
 func (a *Analyzer) checkGenericImplTraitWhereFor(gi *genericImpl, decl *ast.TraitDecl, params []*ast.TypeParam, owner *Analyzer, trait *hir.Trait) {
 	if gi == nil || owner == nil || a.genericImplStore == nil {
 		return
@@ -3310,21 +3554,26 @@ func (a *Analyzer) checkGenericImplTraitWhereFor(gi *genericImpl, decl *ast.Trai
 	tempImpl := a.validationTraitImpl(gi)
 	restoreCtx := owner.swapTypeResolution(traitSubst, trait, tempImpl, gi.target)
 	defer restoreCtx()
+	combinedVars := copyTypeSubst(gi.subst)
+	for name, value := range traitSubst {
+		combinedVars[name] = value
+	}
+	combinedParams := make([]*ast.TypeParam, 0, len(gi.params)+len(params))
+	combinedParams = append(combinedParams, gi.params...)
+	combinedParams = append(combinedParams, params...)
+	combinedConstParams := constParamsMap(combinedParams)
 	for _, constraint := range decl.Where {
 		if constraint == nil {
 			continue
 		}
 		var pattern types.Type
 		if constraint.Type != nil {
-			mark := owner.reporter.Mark()
-			pattern = owner.resolveTypeExprAt(constraint.Type, typePosForbidden)
+			pattern = owner.buildTypePatternWithVarsQuiet(constraint.Type, combinedVars, combinedParams)
 			if pattern == nil {
-				if !mark.Changed() {
-					a.reporter.Report(report.NewError(
-						constraint.Type.Position(), report.UnknownType,
-						"cannot resolve where constraint type for trait `%s`", gi.traitName(),
-					))
-				}
+				a.reporter.Report(report.NewError(
+					constraint.Type.Position(), report.UnknownType,
+					"cannot resolve where constraint type for trait `%s`", gi.traitName(),
+				))
 				continue
 			}
 		}
@@ -3333,15 +3582,12 @@ func (a *Analyzer) checkGenericImplTraitWhereFor(gi *genericImpl, decl *ast.Trai
 			if ref == nil {
 				continue
 			}
-			mark := owner.reporter.Mark()
-			bound := a.resolveTraitRefLightweightMode(owner, ref, traitSubst, false)
+			bound := a.resolveTraitRefPattern(owner, ref, combinedVars, combinedConstParams, combinedParams)
 			if bound == nil {
-				if !mark.Changed() {
-					a.reporter.Report(report.NewError(
-						ref.Position(), report.UnknownTrait,
-						"cannot resolve trait bound in where clause of trait `%s`", gi.traitName(),
-					))
-				}
+				a.reporter.Report(report.NewError(
+					ref.Position(), report.UnknownTrait,
+					"cannot resolve trait bound in where clause of trait `%s`", gi.traitName(),
+				))
 				continue
 			}
 			bound = a.substituteTraitPatternProxies(a.typeCtx, bound, probes)

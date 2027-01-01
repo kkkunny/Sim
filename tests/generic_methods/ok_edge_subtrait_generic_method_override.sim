@@ -1,0 +1,21 @@
+// 测试内容：子 trait 泛型方法覆盖父 trait 同名方法时合并列表支配过滤不误报歧义
+// 期望：编译并运行成功
+//@ run
+trait Base { fn m(self: &Self) -> i32 { return 1 } }
+trait Child: Base {
+    fn m<U>(self: &Self, u: U) -> i32 {
+        let _ = u
+        return 2
+    }
+}
+type S struct {}
+impl Base for S {}
+impl Child for S {}
+fn main() {
+    let s = S {}
+    if s.m(1) != 2 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}
