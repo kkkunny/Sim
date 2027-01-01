@@ -86,6 +86,15 @@ func (a *Analyzer) resolveTrait(sym *traitSymbol) {
 			}
 		}
 	}
+	sym.hir.Where = a.resolveWhereConstraints(sym.decl.Where)
+	for _, method := range sym.hir.Methods {
+		if method == nil {
+			continue
+		}
+		if decl := a.findTraitMethodDecl(method); decl != nil && len(decl.TypeParams) == 0 {
+			method.Where = a.resolveWhereConstraints(decl.Where)
+		}
+	}
 }
 
 func (a *Analyzer) analyzeTraitConst(trait *hir.Trait, decl *ast.TraitConst) *hir.TraitConst {
@@ -252,6 +261,37 @@ func (a *Analyzer) resolveTraitRef(ref *ast.TraitRef) *hir.Trait {
 		"unknown trait `%s`", name.Text,
 	).WithHelp("declare the trait in this package or import it from its package"))
 	return nil
+}
+
+// resolveWhereConstraints 解析并保留 trait/方法声明上的 where 约束（类型与 trait 均已解析），
+// 供默认方法体验证与所有权最终检查建立统一的约束假设。
+func (a *Analyzer) resolveWhereConstraints(where []*ast.Constraint) []hir.TraitConstraint {
+	if a == nil || len(where) == 0 {
+		return nil
+	}
+	var result []hir.TraitConstraint
+	for _, constraint := range where {
+		if constraint == nil || constraint.Type == nil {
+			continue
+		}
+		typ := a.resolveTypeExprAt(constraint.Type, typePosForbidden)
+		if typ == nil {
+			continue
+		}
+		var bounds []hir.TraitKey
+		for _, ref := range constraint.Bounds {
+			if ref == nil {
+				continue
+			}
+			if trait := a.resolveTraitRef(ref); trait != nil {
+				bounds = append(bounds, trait.Key())
+			}
+		}
+		if len(bounds) > 0 {
+			result = append(result, hir.TraitConstraint{Type: typ, Bounds: bounds})
+		}
+	}
+	return result
 }
 
 func joinTokenText(segments []token.Token, sep string) string {

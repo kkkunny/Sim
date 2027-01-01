@@ -396,10 +396,12 @@ func (s *substitution) rewriteNominal(x *Nominal) Type {
 		cp.Name = rebuilt.Name
 		cp.TypeArgs = append([]Type(nil), rebuilt.TypeArgs...)
 		// 回调显式提供底层类型时采用它（即使返回的是普通名义类型）；
-		// 仅当回调未提供底层类型时保留原变体的底层类型。
+		// 但若回调只是原样携带原底层类型，仍需继续重写其中的可替换子类型。
 		if !isNilType(rebuilt.Underlying) {
 			cp.Underlying = rebuilt.Underlying
-			underlyingFromRebuilt = true
+			if rebuilt.Underlying != x.Underlying || !hasReplacement(rebuilt.Underlying, s.replace, s.edges) {
+				underlyingFromRebuilt = true
+			}
 		} else if !x.variant {
 			cp.Underlying = rebuilt.Underlying
 		}

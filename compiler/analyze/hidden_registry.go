@@ -1,9 +1,116 @@
 package analyze
 
 import (
+	"sort"
+
 	"github.com/kkkunny/Sim/compiler/hir"
 	"github.com/kkkunny/Sim/compiler/types"
 )
+
+// validationRegistry 在项目内所有分析器之间共享验证期隐藏函数的归属、激活状态
+// 与真实隐藏函数标记，使跨包泛型实例提升、剪枝与元数据清理看到同一张图。
+type validationRegistry struct {
+	active           map[*hir.Function]bool
+	owner            map[*hir.Function]*Analyzer
+	realHidden       map[*hir.Function]bool
+	analyzers        []*Analyzer
+	promotionVersion uint64
+}
+
+func newValidationRegistry() *validationRegistry {
+	return &validationRegistry{
+		active:     make(map[*hir.Function]bool),
+		owner:      make(map[*hir.Function]*Analyzer),
+		realHidden: make(map[*hir.Function]bool),
+	}
+}
+
+func (r *validationRegistry) registerAnalyzer(a *Analyzer) {
+	if r == nil || a == nil {
+		return
+	}
+	for _, existing := range r.analyzers {
+		if existing == a {
+			return
+		}
+	}
+	r.analyzers = append(r.analyzers, a)
+}
+
+func (r *validationRegistry) ownerOf(fn *hir.Function) *Analyzer {
+	if r == nil || fn == nil {
+		return nil
+	}
+	if owner := r.owner[fn]; owner != nil {
+		return owner
+	}
+	for _, a := range r.analyzers {
+		if a == nil {
+			continue
+		}
+		if a.hiddenFunctionSeen[fn] || a.validationFunctionSeen[fn] || a.validationOnlyActive[fn] {
+			r.owner[fn] = a
+			return a
+		}
+	}
+	return nil
+}
+
+func (r *validationRegistry) functionIndex() map[hir.SymbolKey]*hir.Function {
+	index := make(map[hir.SymbolKey]*hir.Function)
+	if r == nil {
+		return index
+	}
+	for _, a := range r.analyzers {
+		if a == nil {
+			continue
+		}
+		for key, fn := range a.functionIndexForValidation() {
+			if fn != nil {
+				if _, exists := index[key]; !exists {
+					index[key] = fn
+				}
+			}
+		}
+	}
+	return index
+}
+
+func (a *Analyzer) ensureValidationRegistry() *validationRegistry {
+	if a == nil {
+		return nil
+	}
+	if a.validationRegistry == nil {
+		a.validationRegistry = newValidationRegistry()
+		a.validationRegistry.registerAnalyzer(a)
+	}
+	if a.validationOnlyActive == nil {
+		a.validationOnlyActive = a.validationRegistry.active
+	}
+	return a.validationRegistry
+}
+
+func (a *Analyzer) markValidationOnlyActive(fn *hir.Function) {
+	if a == nil || fn == nil {
+		return
+	}
+	reg := a.ensureValidationRegistry()
+	a.validationOnlyActive = reg.active
+	if reg.owner[fn] == nil {
+		reg.owner[fn] = a
+	}
+	reg.active[fn] = true
+}
+
+func (a *Analyzer) isValidationActive(fn *hir.Function) bool {
+	if a == nil || fn == nil {
+		return false
+	}
+	if a.validationRegistry != nil {
+		return a.validationRegistry.active[fn]
+	}
+	return a.validationOnlyActive != nil && a.validationOnlyActive[fn]
+}
 
 // registerHiddenFunction 是所有真实隐藏函数（闭包、零值占位、泛型实例化、
 // 合成 impl 方法与内建辅助）的唯一登记入口。句柄只在这里追加到
@@ -22,8 +129,10 @@ func (a *Analyzer) registerHiddenFunction(fn *hir.Function) {
 	}
 	if a.hiddenFunctionSeen[fn] {
 		// 已经进入真实隐藏函数集合；若仍被标记为验证专用，清理标记。
-		if a.validationOnlyActive != nil {
-			delete(a.validationOnlyActive, fn)
+		reg := a.ensureValidationRegistry()
+		delete(reg.active, fn)
+		if reg != nil {
+			reg.realHidden[fn] = true
 		}
 		return
 	}
@@ -31,7 +140,7 @@ func (a *Analyzer) registerHiddenFunction(fn *hir.Function) {
 		a.registerValidationOnlyFunction(fn)
 		return
 	}
-	if a.validationOnlyActive != nil && a.validationOnlyActive[fn] {
+	if a.isValidationActive(fn) {
 		a.promoteValidationFunctionGraph(fn)
 		return
 	}
@@ -51,6 +160,12 @@ func (a *Analyzer) appendRealHiddenFunction(fn *hir.Function) {
 	a.hiddenFunctionSeen[fn] = true
 	a.hiddenFunctions = append(a.hiddenFunctions, fn)
 	a.hasNewFunctions = true
+	reg := a.ensureValidationRegistry()
+	reg.realHidden[fn] = true
+	if reg.owner[fn] == nil {
+		reg.owner[fn] = a
+	}
+	delete(reg.active, fn)
 }
 
 // enterValidationOnlyContext 进入默认方法体验证专用上下文；返回的函数恢复之前深度。
@@ -82,10 +197,7 @@ func (a *Analyzer) registerValidationOnlyFunction(fn *hir.Function) {
 		a.validationFunctionSeen[fn] = true
 		a.validationFunctions = append(a.validationFunctions, fn)
 	}
-	if a.validationOnlyActive == nil {
-		a.validationOnlyActive = make(map[*hir.Function]bool)
-	}
-	a.validationOnlyActive[fn] = true
+	a.markValidationOnlyActive(fn)
 }
 
 func (a *Analyzer) isValidationOnlyFunction(fn *hir.Function) bool {
@@ -95,7 +207,7 @@ func (a *Analyzer) isValidationOnlyFunction(fn *hir.Function) bool {
 	if a.validationOnlyDepth > 0 {
 		return true
 	}
-	return a.validationOnlyActive != nil && a.validationOnlyActive[fn]
+	return a.isValidationActive(fn)
 }
 
 // registerValidationBody 登记一个待最终检查的默认方法验证函数体；
@@ -344,38 +456,23 @@ func (a *Analyzer) functionDependencies(fn *hir.Function, index map[hir.SymbolKe
 		return nil
 	}
 	var deps []*hir.Function
-	addKey := func(key hir.SymbolKey) {
-		if dep := a.resolveFunctionReference(key, index); dep != nil {
-			deps = append(deps, dep)
-		}
-	}
-	hir.WalkFunction(fn, hir.Visitor{
-		Expr: func(expr hir.Expr) {
-			switch e := expr.(type) {
-			case *hir.FunctionValueExpr:
-				if e != nil {
-					addKey(e.Target)
-				}
-			case *hir.CallExpr:
-				if e != nil {
-					addKey(e.Callee)
-				}
-			case *hir.AssignExpr:
-				if e != nil && e.Compound != nil {
-					addKey(e.Compound.Callee)
-				}
-			case *hir.FnExpr:
-				if e != nil && e.Function != nil {
-					deps = append(deps, e.Function)
-				}
+	walkHIRFunctionFields(fn, hirFunctionReflectHooks{
+		onSymbol: func(key hir.SymbolKey) {
+			if dep := a.resolveFunctionReference(key, index); dep != nil {
+				deps = append(deps, dep)
+			}
+		},
+		onNestedFunction: func(nested *hir.Function) {
+			if nested != nil {
+				deps = append(deps, nested)
 			}
 		},
 	})
 	return deps
 }
 
-// promoteValidationFunctionGraph 把某个验证期缓存函数及其可达的验证专用依赖
-// 提升为真实隐藏函数，并清理其验证元数据标记。
+// promoteValidationFunctionGraph 把某个验证期缓存函数及其跨包可达的验证专用依赖
+// 提升为真实隐藏函数，按函数所属分析器登记并清理验证元数据标记。
 func (a *Analyzer) promoteValidationFunctionGraph(fn *hir.Function) {
 	a.promoteValidationFunctionGraphWithIndex(fn, nil)
 }
@@ -384,8 +481,10 @@ func (a *Analyzer) promoteValidationFunctionGraphWithIndex(fn *hir.Function, ind
 	if a == nil || fn == nil {
 		return
 	}
+	reg := a.ensureValidationRegistry()
+	a.validationOnlyActive = reg.active
 	if index == nil {
-		index = a.functionIndexForValidation()
+		index = reg.functionIndex()
 	}
 	queue := []*hir.Function{fn}
 	seen := make(map[*hir.Function]bool)
@@ -396,19 +495,27 @@ func (a *Analyzer) promoteValidationFunctionGraphWithIndex(fn *hir.Function, ind
 			continue
 		}
 		seen[cur] = true
-		if a.validationOnlyActive == nil || !a.validationOnlyActive[cur] {
+		if !reg.active[cur] {
 			continue
 		}
-		delete(a.validationOnlyActive, cur)
-		a.clearValidationMetadataForFunction(cur)
-		if !a.hiddenFunctionSeen[cur] {
-			a.appendRealHiddenFunction(cur)
+		owner := reg.ownerOf(cur)
+		if owner == nil {
+			owner = a
+			reg.owner[cur] = owner
 		}
-		if a.symbols != nil {
-			a.symbols.AddFunction(cur)
+		delete(reg.active, cur)
+		owner.clearValidationMetadataForFunction(cur)
+		if !owner.hiddenFunctionSeen[cur] {
+			owner.appendRealHiddenFunction(cur)
+		} else {
+			reg.realHidden[cur] = true
 		}
-		for _, dep := range a.functionDependencies(cur, index) {
-			if dep != nil && a.validationOnlyActive[dep] && !seen[dep] {
+		if owner.symbols != nil {
+			owner.symbols.AddFunction(cur)
+		}
+		reg.promotionVersion++
+		for _, dep := range owner.functionDependencies(cur, index) {
+			if dep != nil && reg.active[dep] && !seen[dep] {
 				queue = append(queue, dep)
 			}
 		}
@@ -419,17 +526,34 @@ func (a *Analyzer) promoteValidationFunctionGraphWithIndex(fn *hir.Function, ind
 // 使用指针去重作为防御，确保跨包实例化或多次收尾不会把同一函数重复加入。
 // 引用抽象 Self/Self::Projection 的函数以及验证专用可达图不进入代码生成，
 // 防止验证期产物或仅由无效/验证函数引用的孤儿闭包泄漏到 LIR。
-func (a *Analyzer) syncHiddenFunctions() {
+func (a *Analyzer) syncHiddenFunctions() bool {
 	if a == nil || a.pkg == nil {
-		return
+		return false
 	}
-	index := a.functionIndexForValidation()
+	reg := a.ensureValidationRegistry()
+	a.validationOnlyActive = reg.active
+	oldVersion := reg.promotionVersion
+	oldHiddenLen := len(a.hiddenFunctions)
+	oldPkgHiddenLen := len(a.pkg.HiddenFunctions)
+	index := reg.functionIndex()
+	abstractCache := make(map[*hir.Function]bool)
+	isAbstract := func(fn *hir.Function) bool {
+		if fn == nil {
+			return false
+		}
+		if value, ok := abstractCache[fn]; ok {
+			return value
+		}
+		value := functionContainsAbstractSelf(fn)
+		abstractCache[fn] = value
+		return value
+	}
 
 	// 真实根：顶层函数、trait 方法、非验证期生成的 impl/固有方法。
 	// 只从这些真实根沿调用图可达的隐藏函数受保护，验证根可达的其余节点会被剥离。
 	var realRoots []*hir.Function
 	addMethodRoot := func(method *hir.Method) {
-		if method == nil || method.Fn == nil || a.isValidationOnlyMethod(method) || a.validationOnlyActive[method.Fn] {
+		if method == nil || method.Fn == nil || a.isValidationOnlyMethod(method) || reg.active[method.Fn] {
 			return
 		}
 		realRoots = append(realRoots, method.Fn)
@@ -439,8 +563,13 @@ func (a *Analyzer) syncHiddenFunctions() {
 			if impl == nil || a.isValidationOnlyImpl(impl) {
 				continue
 			}
-			for _, method := range impl.Methods {
-				addMethodRoot(method)
+			names := make([]string, 0, len(impl.Methods))
+			for name := range impl.Methods {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				addMethodRoot(impl.Methods[name])
 			}
 		}
 	}
@@ -470,6 +599,7 @@ func (a *Analyzer) syncHiddenFunctions() {
 	addImplRoots(a.globalImpls)
 
 	realProtected := make(map[*hir.Function]bool)
+	var realProtectedOrder []*hir.Function
 	queue := append([]*hir.Function(nil), realRoots...)
 	for len(queue) > 0 {
 		cur := queue[0]
@@ -478,15 +608,25 @@ func (a *Analyzer) syncHiddenFunctions() {
 			continue
 		}
 		realProtected[cur] = true
+		realProtectedOrder = append(realProtectedOrder, cur)
 		for _, dep := range a.functionDependencies(cur, index) {
 			if dep != nil && !realProtected[dep] {
 				queue = append(queue, dep)
 			}
 		}
 	}
-	// 若某个验证期缓存实例被真实根直接引用，先提升它的整个可达图。
-	for fn := range realProtected {
-		if a.validationOnlyActive != nil && a.validationOnlyActive[fn] {
+	// 若某个验证期缓存实例被真实根直接引用，按确定顺序先提升它的整个可达图。
+	promoteCandidates := make([]*hir.Function, 0)
+	for _, fn := range realProtectedOrder {
+		if reg.active[fn] {
+			promoteCandidates = append(promoteCandidates, fn)
+		}
+	}
+	sort.SliceStable(promoteCandidates, func(i, j int) bool {
+		return promotionFunctionOrderKey(promoteCandidates[i]) < promotionFunctionOrderKey(promoteCandidates[j])
+	})
+	for _, fn := range promoteCandidates {
+		if reg.active[fn] {
 			a.promoteValidationFunctionGraphWithIndex(fn, index)
 		}
 	}
@@ -508,12 +648,12 @@ func (a *Analyzer) syncHiddenFunctions() {
 		if fn == nil {
 			continue
 		}
-		if (a.validationOnlyActive != nil && a.validationOnlyActive[fn]) || functionContainsAbstractSelf(fn) {
+		if reg.active[fn] || isAbstract(fn) {
 			invalidRoots = append(invalidRoots, fn)
 		}
 	}
 	for _, fn := range a.validationFunctions {
-		if fn != nil && a.validationOnlyActive != nil && a.validationOnlyActive[fn] {
+		if fn != nil && reg.active[fn] {
 			invalidRoots = append(invalidRoots, fn)
 		}
 	}
@@ -524,9 +664,12 @@ func (a *Analyzer) syncHiddenFunctions() {
 		if fn == nil {
 			continue
 		}
-		abstract := functionContainsAbstractSelf(fn)
-		validationActive := a.validationOnlyActive != nil && a.validationOnlyActive[fn]
+		abstract := isAbstract(fn)
+		validationActive := reg.active[fn]
 		if !abstract && !validationActive {
+			continue
+		}
+		if reg.realHidden[fn] && !abstract {
 			continue
 		}
 		if realProtected[fn] && !abstract {
@@ -545,9 +688,9 @@ func (a *Analyzer) syncHiddenFunctions() {
 			if dep == nil || pruneSet[dep] {
 				continue
 			}
-			abstract := functionContainsAbstractSelf(dep)
-			validationActive := a.validationOnlyActive != nil && a.validationOnlyActive[dep]
-			if realProtected[dep] && !abstract {
+			abstract := isAbstract(dep)
+			validationActive := reg.active[dep]
+			if !abstract && (reg.realHidden[dep] || realProtected[dep]) {
 				continue
 			}
 			if !hiddenSet[dep] && !validationActive && !abstract {
@@ -561,7 +704,7 @@ func (a *Analyzer) syncHiddenFunctions() {
 
 	filtered := make([]*hir.Function, 0, len(a.hiddenFunctions))
 	for _, fn := range a.hiddenFunctions {
-		if fn == nil || pruneSet[fn] || (a.validationOnlyActive != nil && a.validationOnlyActive[fn]) || functionContainsAbstractSelf(fn) {
+		if fn == nil || pruneSet[fn] || reg.active[fn] || isAbstract(fn) {
 			continue
 		}
 		filtered = append(filtered, fn)
@@ -570,13 +713,21 @@ func (a *Analyzer) syncHiddenFunctions() {
 
 	filteredPkg := make([]*hir.Function, 0, len(a.pkg.HiddenFunctions))
 	for _, fn := range a.pkg.HiddenFunctions {
-		if fn == nil || pruneSet[fn] || (a.validationOnlyActive != nil && a.validationOnlyActive[fn]) || functionContainsAbstractSelf(fn) {
+		if fn == nil || pruneSet[fn] || reg.active[fn] || isAbstract(fn) {
 			continue
 		}
 		filteredPkg = append(filteredPkg, fn)
 	}
 	a.pkg.HiddenFunctions = appendUniqueFunctions(filteredPkg, filtered...)
-	a.filterValidationMetadata()
+	changed := reg.promotionVersion != oldVersion || len(a.hiddenFunctions) != oldHiddenLen || len(a.pkg.HiddenFunctions) != oldPkgHiddenLen
+	return changed
+}
+
+func promotionFunctionOrderKey(fn *hir.Function) string {
+	if fn == nil {
+		return ""
+	}
+	return fn.PackagePath + "::" + fn.Name
 }
 
 func appendUniqueFunctions(dst []*hir.Function, src ...*hir.Function) []*hir.Function {
@@ -616,135 +767,16 @@ func functionContainsAbstractSelf(fn *hir.Function) bool {
 	if fn == nil {
 		return false
 	}
-	if typeContainsAbstractSelf(fn.Result) {
-		return true
-	}
 	found := false
-	checkType := func(t types.Type) {
-		if !found && typeContainsAbstractSelf(t) {
-			found = true
-		}
-	}
-	checkFunctionType := func(t *types.Function) {
-		if !found && t != nil && typeContainsAbstractSelf(t) {
-			found = true
-		}
-	}
-	for _, param := range fn.Params {
-		if param != nil && param.Local != nil && typeContainsAbstractSelf(param.Local.Type) {
-			return true
-		}
-	}
-	for _, capture := range fn.Captures {
-		if capture != nil && typeContainsAbstractSelf(capture.Type) {
-			return true
-		}
-	}
-	hir.WalkFunction(fn, hir.Visitor{
-		Function: func(current *hir.Function) {
-			if current != nil && current != fn && typeContainsAbstractSelf(current.Result) {
+	walkHIRFunctionFields(fn, hirFunctionReflectHooks{
+		onType: func(t types.Type) {
+			if !found && typeContainsAbstractSelf(t) {
 				found = true
 			}
 		},
-		Block: func(block *hir.Block) {
-			if block != nil {
-				checkType(block.Type)
-			}
-		},
-		Local: func(local *hir.Local) {
-			if local != nil {
-				checkType(local.Type)
-			}
-		},
-		Capture: func(capture *hir.Capture) {
-			if capture != nil {
-				checkType(capture.Type)
-			}
-		},
-		Stmt: func(stmt hir.Stmt) {
-			if found || stmt == nil {
-				return
-			}
-			switch s := stmt.(type) {
-			case *hir.DiscardStmt:
-				checkType(s.Type)
-			case *hir.ExprStmt:
-				checkType(s.Type)
-			}
-		},
-		Pattern: func(pattern hir.Pattern) {
-			if found || pattern == nil {
-				return
-			}
-			switch p := pattern.(type) {
-			case *hir.LiteralPattern:
-				checkType(p.Type)
-			case *hir.VariantPattern:
-				checkType(p.EnumType)
-			}
-		},
-		Expr: func(expr hir.Expr) {
-			if found || expr == nil {
-				return
-			}
-			switch e := expr.(type) {
-			case *hir.BlockExpr:
-				checkType(e.Type)
-			case *hir.IfExpr:
-				checkType(e.Type)
-			case *hir.StrLit:
-				checkType(e.Type)
-			case *hir.ConstRef:
-				checkType(e.Type)
-			case *hir.GlobalRef:
-				checkType(e.Type)
-			case *hir.FunctionValueExpr:
-				checkType(e.Type)
-			case *hir.CallExpr:
-				checkType(e.Type)
-				checkFunctionType(e.CalleeType)
-			case *hir.AssignExpr:
-				checkType(e.TargetType)
-				if e.Compound != nil {
-					checkFunctionType(e.Compound.CalleeType)
-				}
-			case *hir.BinaryExpr:
-				checkType(e.Type)
-				checkType(e.OperandType)
-			case *hir.ForExpr:
-				checkType(e.Type)
-			case *hir.MatchExpr:
-				checkType(e.ScrutineeType)
-				checkType(e.Type)
-			case *hir.LogicalExpr:
-				checkType(e.Type)
-			case *hir.IndexExpr:
-				checkType(e.BaseType)
-				checkType(e.Type)
-			case *hir.ArrayLit:
-				checkType(e.Type)
-			case *hir.TupleLit:
-				checkType(e.Type)
-			case *hir.StructLit:
-				checkType(e.Type)
-			case *hir.EnumLit:
-				checkType(e.Type)
-			case *hir.FieldExpr:
-				checkType(e.BaseType)
-				checkType(e.Type)
-			case *hir.BorrowExpr:
-				checkType(e.Type)
-			case *hir.DerefExpr:
-				checkType(e.Type)
-			case *hir.CastExpr:
-				checkType(e.Source)
-				checkType(e.Type)
-			case *hir.UnaryExpr:
-				checkType(e.Type)
-			case *hir.FnExpr:
-				checkType(e.Type)
-			case *hir.CaptureRef:
-				checkType(e.Type)
+		onNestedFunction: func(nested *hir.Function) {
+			if !found && nested != nil && typeContainsAbstractSelf(nested.Result) {
+				found = true
 			}
 		},
 	})

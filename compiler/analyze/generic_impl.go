@@ -924,24 +924,32 @@ func collectImplParams(decl *ast.ImplDecl) map[string]*ast.TypeParam {
 		return map[string]*ast.TypeParam{}
 	}
 	params := make(map[string]*ast.TypeParam, len(decl.TypeParams)+2)
-	for _, p := range decl.TypeParams {
-		if p != nil {
-			params[p.Name.Text] = p
-		}
-	}
-	for _, item := range decl.Items {
-		it, ok := item.(*ast.ImplFn)
-		if !ok || it == nil || it.Decl == nil {
-			continue
-		}
-		for _, p := range it.Decl.TypeParams {
-			if p != nil {
-				if _, exists := params[p.Name.Text]; !exists {
-					params[p.Name.Text] = p
-				}
+	add := func(list []*ast.TypeParam) {
+		for _, p := range list {
+			if p == nil {
+				continue
+			}
+			if _, exists := params[p.Name.Text]; !exists {
+				params[p.Name.Text] = p
 			}
 		}
 	}
+	add(decl.TypeParams)
+	// 共享 ast.Walk 枚举 impl 方法声明，避免手工列举 item 类型时遗漏新 AST 项。
+	ast.Walk(&ast.File{Decls: []ast.Decl{decl}}, ast.Visitor{
+		Decl: func(d ast.Decl) {
+			if fn, ok := d.(*ast.FnDecl); ok && fn != nil {
+				for _, p := range fn.TypeParams {
+					if p == nil {
+						continue
+					}
+					if _, exists := params[p.Name.Text]; !exists {
+						params[p.Name.Text] = p
+					}
+				}
+			}
+		},
+	})
 	return params
 }
 
@@ -1911,23 +1919,27 @@ type traitDefaultKey struct {
 }
 
 type traitDeclStore struct {
-	decls            map[*hir.TraitMethod]*ast.FnDecl
-	substs           map[*hir.TraitMethod]map[string]types.Type
-	traitBounds      map[*hir.Trait]map[hir.TraitKey]bool
-	defaultAnalyzed  map[traitDefaultKey]bool
-	defaultValidated map[traitDefaultKey]bool
-	defaultQueue     []*defaultValidationTask
-	defaultQueued    map[traitDefaultKey]bool
-	validationActive bool
+	decls               map[*hir.TraitMethod]*ast.FnDecl
+	substs              map[*hir.TraitMethod]map[string]types.Type
+	traitBounds         map[*hir.Trait]map[hir.TraitKey]bool
+	traitAssumptions    map[*hir.Trait]*validationAssumptions
+	functionAssumptions map[*hir.Function]*validationAssumptions
+	defaultAnalyzed     map[traitDefaultKey]bool
+	defaultValidated    map[traitDefaultKey]bool
+	defaultQueue        []*defaultValidationTask
+	defaultQueued       map[traitDefaultKey]bool
+	validationActive    bool
 }
 
 func newTraitDeclStore() *traitDeclStore {
 	return &traitDeclStore{
-		decls:            make(map[*hir.TraitMethod]*ast.FnDecl),
-		substs:           make(map[*hir.TraitMethod]map[string]types.Type),
-		traitBounds:      make(map[*hir.Trait]map[hir.TraitKey]bool),
-		defaultAnalyzed:  make(map[traitDefaultKey]bool),
-		defaultValidated: make(map[traitDefaultKey]bool),
+		decls:               make(map[*hir.TraitMethod]*ast.FnDecl),
+		substs:              make(map[*hir.TraitMethod]map[string]types.Type),
+		traitBounds:         make(map[*hir.Trait]map[hir.TraitKey]bool),
+		traitAssumptions:    make(map[*hir.Trait]*validationAssumptions),
+		functionAssumptions: make(map[*hir.Function]*validationAssumptions),
+		defaultAnalyzed:     make(map[traitDefaultKey]bool),
+		defaultValidated:    make(map[traitDefaultKey]bool),
 	}
 }
 
@@ -2059,12 +2071,22 @@ func (a *Analyzer) instantiateGenericImpl(gi *genericImpl, args []types.Type, re
 			boundMap[k] = true
 		}
 	}
-	if _, bound := a.checkTemplateBounds(owner, gi.params, gi.where, subst, pos, false); len(bound) > 0 {
+	okTemplateBounds, bound, boundAssumptions := a.checkTemplateBoundsAssumptions(owner, gi.params, gi.where, subst, pos, false)
+	_ = okTemplateBounds
+	if len(bound) > 0 {
 		for k := range bound {
 			boundMap[k] = true
 		}
 	}
 	owner.boundTraits = boundMap
+	assumptions := mergeValidationAssumptions(env.assumptions, boundAssumptions)
+	if requester != nil {
+		assumptions = mergeValidationAssumptions(assumptions, requester.typeAssumptions)
+	}
+	if trait != nil {
+		assumptions = mergeValidationAssumptions(assumptions, owner.buildTraitAssumptions(trait, nil))
+	}
+	owner.typeAssumptions = assumptions
 	if trait != nil && !gi.supertraitMissing {
 		for _, parentKey := range trait.Supertraits {
 			parent := owner.traitByKey(parentKey)

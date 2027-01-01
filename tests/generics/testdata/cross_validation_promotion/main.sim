@@ -1,0 +1,21 @@
+use lib as .
+
+fn ahelper<U>() -> i32 {
+    return bhelper::<U>()
+}
+
+trait Wrapper {
+    fn run(self: &Self) -> i32 {
+        return ahelper::<i32>()
+    }
+}
+
+fn main() {
+    let x: i32 = ahelper::<i32>()
+    let y: i32 = shared::<i32>()
+    if x != 7 || y != 3 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

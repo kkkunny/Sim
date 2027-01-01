@@ -19,11 +19,12 @@ const (
 )
 
 type capRequirement struct {
-	read     bool
-	mut      bool
-	moved    bool
-	bodyMove bool
-	trait    *hir.Trait
+	read        bool
+	mut         bool
+	moved       bool
+	bodyMove    bool
+	trait       *hir.Trait
+	assumptions *validationAssumptions
 }
 
 func (a *Analyzer) analyzeClosures(pkg *hir.Package) {
@@ -351,9 +352,10 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 		return
 	}
 	trait := a.ownershipTraitForFunction(fn)
+	assumptions := a.ownershipAssumptionsForFunction(fn)
 	reqMap := make(map[*hir.Capture]*capRequirement)
 	for _, cap := range fn.Captures {
-		reqMap[cap] = &capRequirement{trait: trait}
+		reqMap[cap] = &capRequirement{trait: trait, assumptions: assumptions}
 	}
 	// 传播嵌套闭包对外层捕获的需求。
 	hir.WalkBlock(fn.Body, hir.Visitor{
@@ -387,7 +389,7 @@ func (a *Analyzer) resolveClosureCaptures(fn *hir.Function) {
 	for _, cap := range fn.Captures {
 		r := reqMap[cap]
 		if r == nil {
-			r = &capRequirement{}
+			r = &capRequirement{trait: trait, assumptions: assumptions}
 		}
 		switch t := cap.Type.(type) {
 		case *types.Ref:
@@ -440,7 +442,7 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 			if valueType == nil {
 				valueType = cap.Type
 			}
-			if !a.isCopyForOwnership(valueType, r.trait) {
+			if !a.isCopyForOwnershipWithAssumptions(valueType, r.trait, r.assumptions) {
 				r.moved = true
 				r.bodyMove = true
 			}
@@ -456,7 +458,7 @@ func (a *Analyzer) addCapReq(reqMap map[*hir.Capture]*capRequirement, cap *hir.C
 		if typ == nil {
 			typ = cap.Type
 		}
-		if a.isCopyForOwnership(typ, r.trait) {
+		if a.isCopyForOwnershipWithAssumptions(typ, r.trait, r.assumptions) {
 			r.read = true
 		} else {
 			r.moved = true

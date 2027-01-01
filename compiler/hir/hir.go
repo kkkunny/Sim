@@ -55,9 +55,16 @@ type Trait struct {
 	TypeArgs    string
 	GenericArgs []types.Type
 	Supertraits []TraitKey
+	Where       []TraitConstraint
 	Methods     []*TraitMethod
 	AssocTypes  []*TraitAssocType
 	AssocConsts []*TraitConst
+}
+
+// TraitConstraint 是 trait 或方法声明上保留的 where 约束（类型已解析）。
+type TraitConstraint struct {
+	Type   types.Type
+	Bounds []TraitKey
 }
 
 func (t *Trait) Key() TraitKey {
@@ -103,6 +110,7 @@ type TraitMethod struct {
 	Fn       *Function
 	Receiver ReceiverKind
 	HasBody  bool
+	Where    []TraitConstraint
 }
 
 type TraitAssocType struct {

@@ -1,0 +1,17 @@
+pub fn bhelper<U>() -> i32 {
+    return 7
+}
+
+pub fn shared<U>() -> i32 {
+    return 3
+}
+
+pub fn only_validation<U>() -> i32 {
+    return 11
+}
+
+pub trait LibDefault {
+    fn run(self: &Self) -> i32 {
+        return bhelper::<i32>() + shared::<i32>() + only_validation::<i32>()
+    }
+}

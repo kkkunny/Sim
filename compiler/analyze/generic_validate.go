@@ -70,6 +70,17 @@ func (a *Analyzer) validateGenericTraitTemplate(tmpl *genericTrait) {
 	for _, bound := range tmpl.decl.Supertraits {
 		a.validateTraitRefShape(bound, tmpl.params)
 	}
+	for _, constraint := range tmpl.decl.Where {
+		if constraint == nil {
+			continue
+		}
+		if constraint.Type != nil {
+			a.validateTypeExprShapeCtx(constraint.Type, tmpl.params, true)
+		}
+		for _, ref := range constraint.Bounds {
+			a.validateTraitRefShape(ref, tmpl.params)
+		}
+	}
 }
 
 func (a *Analyzer) validateGenericTypeTemplate(tmpl *genericType) {

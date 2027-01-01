@@ -1,0 +1,67 @@
+// 测试内容：默认方法体验证继承 Self 父 trait/关联类型约束与 trait/方法 where 约束，并保留泛型辅助实例的 Copy 假设
+// 期望：编译并运行成功
+//@ run
+trait CopyWrapper: Copy {
+    fn identity(self: Self) -> Self {
+        return copy_generic(self)
+    }
+}
+
+fn copy_generic<U: Copy>(u: U) -> U {
+    let a = u
+    let b = u
+    let _ = b
+    return a
+}
+
+trait AssocWrapper {
+    type Item: Copy
+
+    fn keep(self: &Self, x: Self::Item) -> Self::Item {
+        return copy_generic(x)
+    }
+}
+
+trait Base {
+    fn base(self: &Self) -> i32 {
+        return 1
+    }
+}
+
+trait Sub: Base {
+    fn run(self: &Self) -> i32 {
+        return self.base()
+    }
+}
+
+trait WhereWrapper where Self: Copy {
+    fn run(self: Self) -> Self {
+        let a = self
+        let b = self
+        let _ = (a, b)
+        return self
+    }
+}
+
+trait MethodWhereWrapper {
+    type Item
+
+    fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy {
+        let a = x
+        let b = x
+        let _ = b
+        return a
+    }
+}
+
+trait HelperCallWrapper: Base {
+    fn run(self: &Self) -> i32 {
+        return call_base(self)
+    }
+}
+
+fn call_base<U: Base>(u: &U) -> i32 {
+    return u.base()
+}
+
+fn main() {}

@@ -230,6 +230,7 @@ type borrowChecker struct {
 	typeCtx         *types.Context
 	analyzer        *Analyzer
 	trait           *hir.Trait
+	assumptions     *validationAssumptions
 	live            *liveChecker
 	siteLoan        map[*hir.BorrowExpr]map[string]int
 	infos           map[int]*loanInfo
@@ -310,7 +311,7 @@ func (a *Analyzer) checkBorrows(pkg *hir.Package) {
 
 func (c *borrowChecker) isCopy(t types.Type) bool {
 	if c.analyzer != nil {
-		return c.analyzer.isCopyForOwnership(t, c.trait)
+		return c.analyzer.isCopyForOwnershipWithAssumptions(t, c.trait, c.assumptions)
 	}
 	return c.typeCtx != nil && c.typeCtx.IsCopy(t)
 }
@@ -318,6 +319,7 @@ func (c *borrowChecker) isCopy(t types.Type) bool {
 func (c *borrowChecker) checkFunction(fn *hir.Function) {
 	if c.analyzer != nil {
 		c.trait = c.analyzer.ownershipTraitForFunction(fn)
+		c.assumptions = c.analyzer.ownershipAssumptionsForFunction(fn)
 	}
 	c.scopes = collectLexicalScopes(fn)
 	state := newBorrowState()

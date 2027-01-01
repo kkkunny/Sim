@@ -403,7 +403,7 @@ func (a *Analyzer) tryQualifiedEnumConstruction(expr *ast.CallExpr, path []token
 
 func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Token, path []token.Token) (hir.Expr, types.Type) {
 	// trait impl / inherent impl 中 Self 已知。
-	if a.implSelf != nil {
+	if a.implSelf != nil && !types.Equal(a.implSelf, types.SelfType) {
 		if a.currentTrait != nil {
 			if tm := a.findTraitMethod(a.currentTrait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
 				if a.currentImpl != nil {
@@ -428,10 +428,10 @@ func (a *Analyzer) analyzeSelfAssociatedCall(expr *ast.CallExpr, name token.Toke
 		).WithHelp("declare it in the current trait or an inherent impl"))
 		return nil, nil
 	}
-	// trait 默认方法体内，Self 是抽象的，调用当前 trait 的关联函数槽位。
-	if a.currentTrait != nil {
-		if tm := a.findTraitMethod(a.currentTrait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
-			return a.analyzeCallTarget(expr, tm.Fn, a.currentTrait.Name+"::"+name.Text)
+	// trait 默认方法体内，Self 是抽象的，调用当前 trait 及其父 trait 的关联函数槽位。
+	for _, trait := range a.traitSlotTraitsForType(types.SelfType) {
+		if tm := a.findTraitMethod(trait, name.Text); tm != nil && tm.Receiver == hir.ReceiverNone {
+			return a.analyzeCallTarget(expr, tm.Fn, trait.Name+"::"+name.Text)
 		}
 	}
 	a.reporter.Report(report.NewError(
@@ -540,10 +540,12 @@ func (a *Analyzer) analyzeMethodCall(expr *ast.CallExpr, field *ast.FieldExpr, e
 			return result, typ
 		}
 	}
-	// trait 默认方法在 trait 声明上下文中按当前 trait 槽位解析。
-	if a.currentTrait != nil && a.currentImpl == nil && a.implSelf == nil && types.Equal(base, types.SelfType) {
-		if tm := a.findTraitMethod(a.currentTrait, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
-			return a.buildTraitSlotCall(expr, field, recv, recvType, a.currentTrait, tm)
+	// trait 默认方法或验证辅助实例在 trait 上下文中按当前 trait 及其父 trait / 假设槽位解析。
+	if a.currentImpl == nil && (a.implSelf == nil || types.Equal(a.implSelf, types.SelfType)) && types.Equal(base, types.SelfType) {
+		for _, trait := range a.traitSlotTraitsForType(base) {
+			if tm := a.findTraitMethod(trait, field.Field.Text); tm != nil && tm.Receiver != hir.ReceiverNone {
+				return a.buildTraitSlotCall(expr, field, recv, recvType, trait, tm)
+			}
 		}
 	}
 	a.instantiateGenericTraitImplsFor(base)
@@ -659,6 +661,11 @@ func (a *Analyzer) projectionBoundTraits(p *types.Projection) []*hir.Trait {
 	for _, key := range bounds {
 		add(a.traitByKey(key))
 	}
+	if a.typeAssumptions != nil {
+		for _, trait := range a.assumedTraitsForType(a.typeAssumptions, p) {
+			add(trait)
+		}
+	}
 	return result
 }
 
@@ -746,6 +753,38 @@ func (a *Analyzer) traitInScope(trait *hir.Trait) bool {
 		break
 	}
 	return false
+}
+
+// traitSlotTraitsForType 返回抽象类型（尤其是 Self）方法查找可用的 trait 槽位链：
+// 当前 trait 优先，其后是传递父 trait 与验证假设中记录的 trait。
+func (a *Analyzer) traitSlotTraitsForType(base types.Type) []*hir.Trait {
+	var result []*hir.Trait
+	seen := make(map[hir.TraitKey]bool)
+	var addChain func(*hir.Trait)
+	addChain = func(trait *hir.Trait) {
+		if trait == nil || seen[trait.Key()] {
+			return
+		}
+		seen[trait.Key()] = true
+		result = append(result, trait)
+		for _, parentKey := range trait.Supertraits {
+			if parent := a.traitByKeyForProbe(parentKey); parent != nil {
+				addChain(parent)
+			}
+		}
+	}
+	if types.Equal(base, types.SelfType) && a.currentTrait != nil {
+		addChain(a.currentTrait)
+	}
+	for _, trait := range a.assumedTraitsForType(a.typeAssumptions, base) {
+		addChain(trait)
+		for _, parentKey := range trait.Supertraits {
+			if parent := a.traitByKeyForProbe(parentKey); parent != nil {
+				addChain(parent)
+			}
+		}
+	}
+	return result
 }
 
 func (a *Analyzer) traitHasSupertrait(trait, target *hir.Trait) bool {

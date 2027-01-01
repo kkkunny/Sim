@@ -336,6 +336,9 @@ func (a *Analyzer) analyzeDefaultValidationTask(task *defaultValidationTask) boo
 	restoreValidation := a.enterValidationOnlyContext()
 	defer restoreValidation()
 
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = a.buildTraitAssumptions(task.trait, task.method.Where)
+	defer func() { a.typeAssumptions = savedAssumptions }()
 	savedBounds := a.boundTraits
 	if stored := store.traitBounds[task.trait]; stored != nil {
 		bounds := make(map[hir.TraitKey]bool, len(stored))

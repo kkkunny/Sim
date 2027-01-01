@@ -384,6 +384,9 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 	if trait == nil || t == nil {
 		return false
 	}
+	if a.assumptionsImplyTrait(a.typeAssumptions, t, trait) {
+		return true
+	}
 	if a.genericImplStore != nil && a.genericImplStore.probeMode {
 		return a.typeImplementsTraitProbe(trait, t)
 	}
@@ -454,7 +457,13 @@ func (a *Analyzer) typeImplementsTrait(trait *hir.Trait, t types.Type) bool {
 }
 
 func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypeParam, where []*ast.Constraint, subst map[string]types.Type, pos reader.Position, reportMissing bool) (bool, map[hir.TraitKey]bool) {
+	ok, bound, _ := a.checkTemplateBoundsAssumptions(tmplOwner, params, where, subst, pos, reportMissing)
+	return ok, bound
+}
+
+func (a *Analyzer) checkTemplateBoundsAssumptions(tmplOwner *Analyzer, params []*ast.TypeParam, where []*ast.Constraint, subst map[string]types.Type, pos reader.Position, reportMissing bool) (bool, map[hir.TraitKey]bool, *validationAssumptions) {
 	bounds := make(map[string][]*hir.Trait)
+	assumptions := newValidationAssumptions()
 	restoreSubst := tmplOwner.swapTypeSubst(subst)
 	defer restoreSubst()
 	probeResolution := a.inCopyProbeMode() || a.inGenericCopyValidation || tmplOwner.inGenericCopyValidation
@@ -498,6 +507,7 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 			if arg == nil {
 				continue
 			}
+			a.addTraitToAssumptions(assumptions, arg, trait)
 			if !a.typeImplementsTrait(trait, arg) {
 				ok = false
 				if reportMissing {
@@ -528,6 +538,7 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 				continue
 			}
 			addTrait(trait)
+			a.addTraitToAssumptions(assumptions, typ, trait)
 			if !a.typeImplementsTrait(trait, typ) {
 				ok = false
 				if reportMissing {
@@ -539,7 +550,7 @@ func (a *Analyzer) checkTemplateBounds(tmplOwner *Analyzer, params []*ast.TypePa
 			}
 		}
 	}
-	return ok, boundTraits
+	return ok, boundTraits, assumptions
 }
 
 func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requester *Analyzer, pos reader.Position) *hir.Function {
@@ -593,7 +604,7 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 	if checker == nil {
 		checker = owner
 	}
-	okBounds, bound := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true)
+	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, tmpl.where, subst, pos, true)
 	if !okBounds {
 		return nil
 	}
@@ -615,6 +626,11 @@ func (a *Analyzer) instantiateGenericFn(tmpl *genericFn, args []types.Type, requ
 		mergedBounds[k] = true
 	}
 	owner.boundTraits = mergedBounds
+	assumptions := mergeValidationAssumptions(env.assumptions, boundAssumptions)
+	if requester != nil {
+		assumptions = mergeValidationAssumptions(assumptions, requester.typeAssumptions)
+	}
+	owner.typeAssumptions = assumptions
 
 	fn := &hir.Function{
 		NamePos:        tmpl.decl.Name.Pos,
@@ -1683,7 +1699,7 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 			delete(owner.genericTraitInstances[tmpl], key)
 		}
 	}()
-	okBounds, bound := checker.checkTemplateBounds(owner, tmpl.params, tmpl.where, subst, pos, true)
+	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, tmpl.params, tmpl.where, subst, pos, true)
 	if !okBounds {
 		return nil
 	}
@@ -1710,6 +1726,10 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 			boundsCopy[k] = true
 		}
 		owner.traitDeclStore.traitBounds[trait] = boundsCopy
+		if owner.traitDeclStore.traitAssumptions == nil {
+			owner.traitDeclStore.traitAssumptions = make(map[*hir.Trait]*validationAssumptions)
+		}
+		owner.traitDeclStore.traitAssumptions[trait] = boundAssumptions.clone()
 	}
 	owner.typeSubst = subst
 	owner.currentTrait = trait
@@ -1764,6 +1784,15 @@ func (a *Analyzer) instantiateGenericTrait(tmpl *genericTrait, args []types.Type
 			if assoc := owner.analyzeTraitConst(trait, it); assoc != nil {
 				trait.AssocConsts = append(trait.AssocConsts, assoc)
 			}
+		}
+	}
+	trait.Where = owner.resolveWhereConstraints(tmpl.decl.Where)
+	for _, method := range trait.Methods {
+		if method == nil {
+			continue
+		}
+		if decl := owner.findTraitMethodDecl(method); decl != nil && len(decl.TypeParams) == 0 {
+			method.Where = owner.resolveWhereConstraints(decl.Where)
 		}
 	}
 	success = true
@@ -2049,7 +2078,10 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	if checker == nil {
 		checker = owner
 	}
-	okBounds, bound := checker.checkTemplateBounds(owner, gm.decl.TypeParams, gm.decl.Where, subst, pos, true)
+	savedTrait, savedImpl, savedSelf := owner.currentTrait, owner.currentImpl, owner.implSelf
+	owner.currentTrait, owner.currentImpl, owner.implSelf = gm.trait, gm.impl, effSelf
+	okBounds, bound, boundAssumptions := checker.checkTemplateBoundsAssumptions(owner, gm.decl.TypeParams, gm.decl.Where, subst, pos, true)
+	owner.currentTrait, owner.currentImpl, owner.implSelf = savedTrait, savedImpl, savedSelf
 	if !okBounds {
 		return nil
 	}
@@ -2072,6 +2104,14 @@ func (a *Analyzer) instantiateGenericMethod(gm *genericMethod, selfType types.Ty
 	owner.currentTrait = gm.trait
 	owner.currentImpl = gm.impl
 	owner.implSelf = effSelf
+	assumptions := mergeValidationAssumptions(env.assumptions, boundAssumptions)
+	if requester != nil {
+		assumptions = mergeValidationAssumptions(assumptions, requester.typeAssumptions)
+	}
+	if gm.trait != nil {
+		assumptions = mergeValidationAssumptions(assumptions, owner.buildTraitAssumptions(gm.trait, nil))
+	}
+	owner.typeAssumptions = assumptions
 
 	fn, receiver, ok := a.resolveGenericMethodSignature(owner, gm.decl, gm.trait, gm.impl, effSelf, subst)
 	if !ok || fn == nil {

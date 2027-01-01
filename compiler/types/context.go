@@ -1,5 +1,7 @@
 package types
 
+import "sort"
+
 // NominalKey 是名义类型在程序中的稳定身份：声明它的包路径与名字。
 type NominalKey struct {
 	PackagePath string
@@ -276,6 +278,11 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			rawKey := Key(v)
 			if existing, ok := c.nominals[rawKey]; ok && Key(existing) == rawKey {
 				visiting[t] = existing
+				if c.infos[existing] == (NominalInfo{}) {
+					if info := c.nominalInfoForCopy(v); info != (NominalInfo{}) {
+						c.infos[existing] = info
+					}
+				}
 				return existing
 			}
 			n := &Nominal{PackagePath: v.PackagePath, Name: v.Name, variant: true}
@@ -291,7 +298,7 @@ func (c *Context) internalize(t Type, visiting map[Type]Type) Type {
 			c.nominals[key] = n
 			c.canonicalNominals[n] = struct{}{}
 			c.mark(n)
-			if info := c.infos[v]; info != (NominalInfo{}) {
+			if info := c.nominalInfoForCopy(v); info != (NominalInfo{}) {
 				c.infos[n] = info
 			}
 			return n
@@ -641,10 +648,73 @@ func (c *Context) SetNominalUnderlying(n *Nominal, underlying Type) {
 		}
 		return
 	}
+	c.reindexCaches()
 	if n != canonical {
 		syncNominalState(n, canonical)
 	}
-	c.reindexCaches()
+}
+
+// nominalInfoForCopy 在规范化结构副本时安全读取元数据：优先命中当前身份，
+// 再回退到同一声明（同名同实参）的规范名义类型，避免副本缺少 infos 条目时丢属性。
+func (c *Context) nominalInfoForCopy(n *Nominal) NominalInfo {
+	if n == nil {
+		return NominalInfo{}
+	}
+	if info := c.infos[n]; info != (NominalInfo{}) {
+		return info
+	}
+	if _, canonical := c.canonicalNominals[n]; canonical {
+		return c.infos[n]
+	}
+	key := computeKey(n)
+	if canonical, ok := c.nominals[key]; ok && canonical != nil && Key(canonical) == key {
+		if info := c.infos[canonical]; info != (NominalInfo{}) {
+			return info
+		}
+	}
+	// 回退：同一名义声明的其它规范实例（例如非变体声明或旧变体）携带的声明元数据。
+	// 按规范键排序保证多候选时结果确定，并优先选择非变体声明本身。
+	type infoCandidate struct {
+		nonVariant bool
+		key        string
+		info       NominalInfo
+	}
+	var candidates []infoCandidate
+	for canonical, info := range c.infos {
+		if canonical == nil || info == (NominalInfo{}) {
+			continue
+		}
+		if canonical.PackagePath != n.PackagePath || canonical.Name != n.Name {
+			continue
+		}
+		if len(canonical.TypeArgs) != len(n.TypeArgs) {
+			continue
+		}
+		match := true
+		for i := range canonical.TypeArgs {
+			if !Equal(canonical.TypeArgs[i], n.TypeArgs[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			candidates = append(candidates, infoCandidate{
+				nonVariant: !canonical.variant,
+				key:        Key(canonical),
+				info:       info,
+			})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].nonVariant != candidates[j].nonVariant {
+			return candidates[i].nonVariant
+		}
+		return candidates[i].key < candidates[j].key
+	})
+	if len(candidates) > 0 {
+		return candidates[0].info
+	}
+	return NominalInfo{}
 }
 
 // syncNominalState 把非规范副本同步到规范名义实例的身份、底层与缓存键。
@@ -671,9 +741,10 @@ func (c *Context) NominalInfo(n *Nominal) NominalInfo {
 		return c.infos[n]
 	}
 	c.syncPlaceholders()
-	key := Key(n)
+	// 非规范副本的 cachedKey 可能来自修改前的旧身份，必须按当前字段重新计算。
+	key := computeKey(n)
 	canonical, ok := c.nominals[key]
-	if !ok || Key(canonical) != key {
+	if !ok || canonical == nil || computeKey(canonical) != key {
 		return NominalInfo{}
 	}
 	return c.infos[canonical]

@@ -103,6 +103,7 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 	implStore := &genericImplStore{}
 	traitStore := newTraitDeclStore()
 	typeMeta := newTypeMetaStore()
+	validationRegistry := newValidationRegistry()
 	for _, input := range inputs {
 		a := newAnalyzer(reporter, typeCtx, symbols)
 		a.projectMode = true
@@ -111,6 +112,9 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 		a.genericMethodStore = methodStore
 		a.genericImplStore = implStore
 		a.traitDeclStore = traitStore
+		a.validationRegistry = validationRegistry
+		validationRegistry.registerAnalyzer(a)
+		a.validationOnlyActive = validationRegistry.active
 		a.packagePath = input.Path
 		a.projectPackages = exports
 		a.preludeExports = append([]*packageExports(nil), preludeExports...)
@@ -146,6 +150,24 @@ func AnalyzePackagesWithPrelude(inputs []PackageInput, preludePaths []string, re
 	for _, a := range analyzers {
 		if a != nil {
 			a.syncHiddenFunctions()
+		}
+	}
+	// 跨包提升可能把隐藏函数补进已同步过的包；固定点重跑同步，最后统一剥离
+	// 未被真实代码提升的验证元数据。
+	for pass := 0; pass < len(analyzers)+2; pass++ {
+		before := validationRegistry.promotionVersion
+		for _, a := range analyzers {
+			if a != nil {
+				a.syncHiddenFunctions()
+			}
+		}
+		if validationRegistry.promotionVersion == before {
+			break
+		}
+	}
+	for _, a := range analyzers {
+		if a != nil {
+			a.filterValidationMetadata()
 		}
 	}
 	if !reporter.HasErrors() {

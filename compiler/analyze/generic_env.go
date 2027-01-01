@@ -17,6 +17,7 @@ type instantiationEnv struct {
 	loops       []*loopInfo
 	constMode   bool
 	boundTraits map[hir.TraitKey]bool
+	assumptions *validationAssumptions
 	globImpls   []*hir.TraitImpl
 	globMethods []*hir.Method
 
@@ -32,6 +33,7 @@ func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 		loops:               a.loops,
 		constMode:           a.constMode,
 		boundTraits:         a.boundTraits,
+		assumptions:         a.typeAssumptions,
 		globImpls:           a.globalImpls,
 		globMethods:         a.globalMethods,
 		validationOnlyDepth: a.validationOnlyDepth,
@@ -54,16 +56,33 @@ func (a *Analyzer) enterInstantiation(requester *Analyzer) *instantiationEnv {
 func (env *instantiationEnv) restore() {
 	a := env.owner
 	if env.cross {
-		env.requester.globalImpls = mergeTraitImpls(env.requester.globalImpls, a.globalImpls)
-		env.requester.globalMethods = mergeMethods(env.requester.globalMethods, a.globalMethods)
-		a.globalImpls = env.globImpls
-		a.globalMethods = env.globMethods
+		newImpls := a.globalImpls
+		newMethods := a.globalMethods
+		env.requester.globalImpls = mergeTraitImpls(env.requester.globalImpls, newImpls)
+		env.requester.globalMethods = mergeMethods(env.requester.globalMethods, newMethods)
+		// 跨包实例化产生的 impl/方法属于模板所有者包，也要合并回所有者自己的全局视图，
+		// 避免后续验证任务或最终检查在该分析器上看不到刚生成的条目。
+		var ownedImpls []*hir.TraitImpl
+		for _, impl := range newImpls {
+			if impl != nil && impl.PackagePath == a.packagePath {
+				ownedImpls = append(ownedImpls, impl)
+			}
+		}
+		var ownedMethods []*hir.Method
+		for _, method := range newMethods {
+			if method != nil && method.PackagePath == a.packagePath {
+				ownedMethods = append(ownedMethods, method)
+			}
+		}
+		a.globalImpls = mergeTraitImpls(env.globImpls, ownedImpls)
+		a.globalMethods = mergeMethods(env.globMethods, ownedMethods)
 	}
 	a.restoreTypeResolution(env.resolution)
 	a.currentFunction = env.fn
 	a.loops = env.loops
 	a.constMode = env.constMode
 	a.boundTraits = env.boundTraits
+	a.typeAssumptions = env.assumptions
 	a.validationOnlyDepth = env.validationOnlyDepth
 }
 

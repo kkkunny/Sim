@@ -60,6 +60,7 @@ type analyzerState struct {
 	zeroFunctions           map[types.Type]*hir.Function
 	hiddenCounter           int
 	closureParents          map[*hir.Function]*hir.Function
+	ownershipTraitCache     map[*hir.Function]*hir.Trait
 	captures                map[*hir.Function]map[*hir.Local]*hir.Capture
 	restrictedLocals        map[*hir.Local]bool
 	indirectDepth           int
@@ -84,6 +85,7 @@ type analyzerState struct {
 	genericMethodInstances  map[*genericMethod]map[string]*hir.Method
 	genericImplInstances    map[*genericImpl]map[string]*hir.TraitImpl
 	boundTraits             map[hir.TraitKey]bool
+	typeAssumptions         *validationAssumptions
 	hasNewFunctions         bool
 	genericImplSolving      map[string]bool
 	pendingFnDecls          map[*hir.Function]*ast.FnDecl
@@ -116,6 +118,7 @@ func newAnalyzerState() analyzerState {
 		validationOnlyActive:    make(map[*hir.Function]bool),
 		zeroFunctions:           make(map[types.Type]*hir.Function),
 		closureParents:          make(map[*hir.Function]*hir.Function),
+		ownershipTraitCache:     make(map[*hir.Function]*hir.Trait),
 		captures:                make(map[*hir.Function]map[*hir.Local]*hir.Capture),
 		restrictedLocals:        make(map[*hir.Local]bool),
 		genericFuncs:            make(map[string]*genericFn),
@@ -155,6 +158,7 @@ type Analyzer struct {
 	genericMethodStore *genericMethodStore
 	genericImplStore   *genericImplStore
 	traitDeclStore     *traitDeclStore
+	validationRegistry *validationRegistry
 	standalone         bool
 	projectMode        bool
 	analyzerState
@@ -167,12 +171,16 @@ func New(reporter *report.Reporter) *Analyzer {
 }
 
 func newAnalyzer(reporter *report.Reporter, typeCtx *types.Context, symbols *hir.SymbolTable) *Analyzer {
-	return &Analyzer{
+	a := &Analyzer{
 		reporter:      reporter,
 		typeCtx:       typeCtx,
 		symbols:       symbols,
 		analyzerState: newAnalyzerState(),
 	}
+	a.validationRegistry = newValidationRegistry()
+	a.validationRegistry.registerAnalyzer(a)
+	a.validationOnlyActive = a.validationRegistry.active
+	return a
 }
 
 // Analyze 分析单个文件。每次调用都会重置包级可变状态；独立使用的 Analyzer
@@ -187,6 +195,8 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 		a.genericMethodStore = &genericMethodStore{}
 		a.genericImplStore = &genericImplStore{}
 		a.traitDeclStore = newTraitDeclStore()
+		a.validationRegistry = newValidationRegistry()
+		a.validationRegistry.registerAnalyzer(a)
 	}
 	return a.analyzeFile(file)
 }
@@ -194,6 +204,11 @@ func (a *Analyzer) Analyze(file *ast.File) *hir.Package {
 // analyzeFile 在调用方已配置好程序级共享状态后分析单个包。
 func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.analyzerState = newAnalyzerState()
+	if a.validationRegistry == nil {
+		a.validationRegistry = newValidationRegistry()
+	}
+	a.validationRegistry.registerAnalyzer(a)
+	a.validationOnlyActive = a.validationRegistry.active
 	if a.typeMeta == nil {
 		a.typeMeta = newTypeMetaStore()
 	}
@@ -618,6 +633,9 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 		a.checkAssociatedTypeBounds()
 	}
 	a.syncHiddenFunctions()
+	if !a.projectMode {
+		a.filterValidationMetadata()
+	}
 	a.runFinalPasses(pkg)
 	a.hasNewFunctions = false
 	a.symbols.RegisterPackage(pkg)
@@ -651,6 +669,7 @@ func (a *Analyzer) runFinalPasses(pkg *hir.Package) {
 }
 
 func (a *Analyzer) analyzeFunctionBody(decl *ast.FnDecl, fn *hir.Function) *hir.Block {
+	a.recordFunctionAssumptions(fn)
 	if fn != nil && a.validationOnlyDepth == 0 && a.validationOnlyActive[fn] {
 		restoreValidation := a.enterValidationOnlyContext()
 		defer restoreValidation()

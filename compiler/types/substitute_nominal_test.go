@@ -458,3 +458,66 @@ func TestSubstituteRebuildNominalVariantAdoptsPlainCallbackUnderlying(t *testing
 		t.Fatal("rebuilding mutated original variant")
 	}
 }
+
+func TestSubstituteRebuildNominalRewritesCarriedOriginalUnderlying(t *testing.T) {
+	ctx := types.NewContext()
+	node := ctx.GenericNominal(types.NominalKey{PackagePath: "pkg", Name: "Box"}, []types.Type{types.I32})
+	ctx.SetNominalUnderlying(node, ctx.Tuple([]types.Type{types.I32, types.StrType}))
+	ctx.SetNominalInfo(node, types.NominalInfo{MustUse: true, ReprC: true})
+
+	variant, ok := types.Substitute(ctx, node, func(current types.Type) types.Type {
+		if _, isI32 := current.(types.Int); isI32 {
+			return types.BoolType
+		}
+		return nil
+	}, types.SubstituteOptions{}).(*types.Nominal)
+	if !ok {
+		t.Fatal("expected initial variant")
+	}
+	wantFirst := ctx.Tuple([]types.Type{types.BoolType, types.StrType})
+	if variant.Underlying != wantFirst {
+		t.Fatalf("initial variant underlying = %v, want %v", variant.Underlying, wantFirst)
+	}
+	originalUnderlying := variant.Underlying
+	originalKey := types.Key(variant)
+
+	got, ok := types.Substitute(ctx, variant, func(current types.Type) types.Type {
+		if _, isStr := current.(types.Str); isStr {
+			return types.I64
+		}
+		return nil
+	}, types.SubstituteOptions{
+		Edges: types.AllEdges,
+		RebuildNominal: func(original *types.Nominal, args []types.Type) types.Type {
+			// 回调返回普通名义类型并原样携带原底层类型；其内部仍含可替换的 str。
+			return &types.Nominal{
+				PackagePath: original.PackagePath,
+				Name:        original.Name,
+				TypeArgs:    args,
+				Underlying:  original.Underlying,
+			}
+		},
+	}).(*types.Nominal)
+	if !ok {
+		t.Fatalf("rebuild result = %T, want *Nominal", got)
+	}
+	if got == variant {
+		t.Fatal("rebuilt variant reused original pointer")
+	}
+	wantUnderlying := ctx.Tuple([]types.Type{types.BoolType, types.I64})
+	if got.Underlying != wantUnderlying {
+		t.Fatalf("rebuilt underlying = %v, want rewritten %v", got.Underlying, wantUnderlying)
+	}
+	if types.Key(got) == originalKey {
+		t.Fatal("rebuilt variant key must differ after underlying rewrite")
+	}
+	if info := ctx.NominalInfo(got); info != (types.NominalInfo{MustUse: true, ReprC: true}) {
+		t.Fatalf("rebuilt variant metadata = %+v, want original metadata", info)
+	}
+	if ctx.Canonical(got) != got {
+		t.Fatal("Context.Canonical must preserve rebuilt variant")
+	}
+	if variant.Underlying != originalUnderlying || types.Key(variant) != originalKey {
+		t.Fatal("rebuilding mutated original variant")
+	}
+}

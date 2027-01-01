@@ -8,6 +8,7 @@ import (
 	"github.com/kkkunny/Sim/compiler/consteval"
 	"github.com/kkkunny/Sim/compiler/dataflow"
 	"github.com/kkkunny/Sim/compiler/hir"
+	"github.com/kkkunny/Sim/compiler/prelude"
 	"github.com/kkkunny/Sim/compiler/reader"
 	"github.com/kkkunny/Sim/compiler/report"
 	"github.com/kkkunny/Sim/compiler/types"
@@ -243,17 +244,18 @@ type moveLoop struct {
 }
 
 type moveChecker struct {
-	reporter *report.Reporter
-	typeCtx  *types.Context
-	analyzer *Analyzer
-	trait    *hir.Trait
-	loops    []*moveLoop
-	constIdx map[*hir.IndexExpr]constantIndexResult
+	reporter    *report.Reporter
+	typeCtx     *types.Context
+	analyzer    *Analyzer
+	trait       *hir.Trait
+	assumptions *validationAssumptions
+	loops       []*moveLoop
+	constIdx    map[*hir.IndexExpr]constantIndexResult
 }
 
 func (c *moveChecker) isCopy(t types.Type) bool {
 	if c.analyzer != nil {
-		return c.analyzer.isCopyForOwnership(t, c.trait)
+		return c.analyzer.isCopyForOwnershipWithAssumptions(t, c.trait, c.assumptions)
 	}
 	return c.typeCtx != nil && c.typeCtx.IsCopy(t)
 }
@@ -264,14 +266,24 @@ func (a *Analyzer) ownershipTraitForFunction(fn *hir.Function) *hir.Trait {
 	if a == nil || fn == nil {
 		return nil
 	}
+	if a.ownershipTraitCache != nil {
+		if cached, ok := a.ownershipTraitCache[fn]; ok {
+			return cached
+		}
+	}
 	seen := make(map[*hir.Function]bool)
+	var found *hir.Trait
 	for cur := fn; cur != nil && !seen[cur]; cur = a.closureParents[cur] {
 		seen[cur] = true
 		if trait := a.findOwnershipMethodTrait(cur); trait != nil {
-			return trait
+			found = trait
+			break
 		}
 	}
-	return nil
+	if a.ownershipTraitCache != nil {
+		a.ownershipTraitCache[fn] = found
+	}
+	return found
 }
 
 func (a *Analyzer) findOwnershipMethodTrait(fn *hir.Function) *hir.Trait {
@@ -312,10 +324,18 @@ func (a *Analyzer) findOwnershipMethodTrait(fn *hir.Function) *hir.Trait {
 // isCopyForOwnership 判断所有权检查中的 Copy 语义；在 trait 默认方法体验证阶段，
 // 抽象 Self 与 Self::Item 分别从 trait 父约束和关联类型约束获得 Copy 信息。
 func (a *Analyzer) isCopyForOwnership(t types.Type, trait *hir.Trait) bool {
+	return a.isCopyForOwnershipWithAssumptions(t, trait, nil)
+}
+
+func (a *Analyzer) isCopyForOwnershipWithAssumptions(t types.Type, trait *hir.Trait, assumptions *validationAssumptions) bool {
 	if a == nil || t == nil {
 		return false
 	}
 	if a.typeCtx != nil && a.typeCtx.IsCopy(t) {
+		return true
+	}
+	copyKey := hir.TraitKey{PackagePath: prelude.PackagePath, Name: "Copy", Builtin: true}
+	if a.assumptionsImplyTraitKey(assumptions, t, copyKey) {
 		return true
 	}
 	if a.traitParamBoundCopy(trait, t) {
@@ -337,13 +357,13 @@ func (a *Analyzer) isCopyForOwnership(t types.Type, trait *hir.Trait) bool {
 			return false
 		}
 		for _, elem := range x.Elems {
-			if !a.isCopyForOwnership(elem, trait) {
+			if !a.isCopyForOwnershipWithAssumptions(elem, trait, assumptions) {
 				return false
 			}
 		}
 		return true
 	case *types.Array:
-		return x != nil && a.isCopyForOwnership(x.Elem, trait)
+		return x != nil && a.isCopyForOwnershipWithAssumptions(x.Elem, trait, assumptions)
 	case *types.Nominal:
 		if x == nil {
 			return false
@@ -357,7 +377,7 @@ func (a *Analyzer) isCopyForOwnership(t types.Type, trait *hir.Trait) bool {
 				return false
 			}
 			for _, arg := range x.TypeArgs {
-				if !a.isCopyForOwnership(arg, trait) {
+				if !a.isCopyForOwnershipWithAssumptions(arg, trait, assumptions) {
 					return false
 				}
 			}
@@ -514,6 +534,7 @@ func (c *moveChecker) checkFunction(fn *hir.Function, seen map[*hir.Function]boo
 	seen[fn] = true
 	if c.analyzer != nil {
 		c.trait = c.analyzer.ownershipTraitForFunction(fn)
+		c.assumptions = c.analyzer.ownershipAssumptionsForFunction(fn)
 	}
 	state := newMoveState()
 	// 参数和函数入口绑定都视为已初始化。

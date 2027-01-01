@@ -1,0 +1,12 @@
+use lib as .
+
+fn main() {
+    let b: Box::<i32> = Box { v: 9 }
+    let x: i32 = b.get()
+    let y: i32 = b.show()
+    if x != 9 || y != 1 {
+        let boom: i32 = 1 / 0
+        boom;
+    }
+    {}
+}

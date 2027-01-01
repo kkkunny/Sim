@@ -1,0 +1,4 @@
+// 测试内容：跨包默认方法体验证产生的泛型辅助函数在真实代码调用时被完整提升与保留，剪枝不误删真实根可达辅助
+// 期望：编译并运行成功
+//@ project testdata/cross_validation_promotion
+//@ run
