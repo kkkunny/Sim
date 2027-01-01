@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -164,10 +165,11 @@ func TestDocsExamplesPositiveSnippetsCompile(t *testing.T) {
 
 // TestDocsExamplesNegativeSnippetsReject checks every implemented negative
 // example in docs/examples.md fails with exactly one error diagnostic per
-// `// ERROR Gx` annotation, with matching category, source line, and a
-// non-empty source span. The expected category must also agree with the
-// compiler/report code-to-category mapping. Sections for unimplemented
-// features are skipped only through the explicit expected-skip set below.
+// `// ERROR Gx` annotation, with matching category, source line, compiled
+// snippet source bytes, and a non-empty line-bounded source span. The expected
+// category must also agree with the compiler/report code-to-category mapping.
+// Sections for unimplemented features are skipped only through the explicit
+// expected-skip set below.
 func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 	wantSkipped := map[string]int{
 		"### 2.11.1 句柄无零值（G9，待实现）":             1,
@@ -219,7 +221,8 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 					t.Fatal("negative snippet has no `// ERROR Gx` category annotation")
 				}
 				name := fmt.Sprintf("docs-examples-negative-%s-%d.sim", sectionSlug(section.title), index)
-				_, program, diags := check(name, []byte(source))
+				sourceBytes := []byte(source)
+				_, program, diags := check(name, sourceBytes)
 				var errors []report.Diagnostic
 				for _, diag := range diags {
 					if diag.Severity != report.SeverityError {
@@ -260,7 +263,12 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 								line, diag.Code, diag.Position.Source, name)
 							continue
 						}
-						if err := validateDocsErrorSpan(diag.Position, annotation.line); err != nil {
+						if !bytes.Equal(diag.Position.Source.Bytes(), sourceBytes) {
+							t.Errorf("line %d: diagnostic %s source bytes do not match compiled snippet",
+								line, diag.Code)
+							continue
+						}
+						if err := validateDocsErrorSpan(diag.Position, annotation.line, sourceBytes); err != nil {
 							t.Errorf("line %d: diagnostic %s %v",
 								line, diag.Code, err)
 							continue
@@ -303,16 +311,19 @@ func TestDocsExamplesNegativeSnippetsReject(t *testing.T) {
 	}
 }
 
-// validateDocsErrorSpan requires a diagnostic span to be non-empty, within the
-// source, and contained on the annotated line. Negative examples carry only a
-// line/category annotation (not explicit span markers), so the contract is a
-// non-empty span that starts and ends on the annotated line rather than a
-// multi-line span.
-func validateDocsErrorSpan(pos reader.Position, annotationLine int) error {
+// validateDocsErrorSpan requires a diagnostic span to reference the exact
+// compiled snippet bytes, be non-empty and within that source, and stay on the
+// annotated line. Negative examples carry only a line/category annotation (not
+// explicit span markers), so the contract is a non-empty span that starts and
+// ends on the annotated line rather than a multi-line span.
+func validateDocsErrorSpan(pos reader.Position, annotationLine int, compiledSource []byte) error {
 	if pos.Source == nil {
 		return fmt.Errorf("has nil source")
 	}
 	src := pos.Source
+	if !bytes.Equal(src.Bytes(), compiledSource) {
+		return fmt.Errorf("source bytes do not match compiled snippet")
+	}
 	if pos.Begin < 0 || pos.End > src.Len() || pos.Begin >= pos.End {
 		return fmt.Errorf("has invalid span [%d,%d) for source length %d", pos.Begin, pos.End, src.Len())
 	}
@@ -329,54 +340,70 @@ func validateDocsErrorSpan(pos reader.Position, annotationLine int) error {
 
 func TestDocsNegativeSpanMustStayOnAnnotationLine(t *testing.T) {
 	source := "let x = true\nlet y = false\n"
+	sourceBytes := []byte(source)
 	src := reader.New("docs-span.sim", []byte(source))
 	trueBegin := strings.Index(source, "true")
 	line2 := strings.Index(source, "let y")
+	samePathDifferentBytes := reader.New("docs-span.sim", []byte("let x = true\nlet y = bogus\n"))
 	cases := []struct {
-		name    string
-		pos     reader.Position
-		line    int
-		wantErr string
+		name       string
+		pos        reader.Position
+		wantSource []byte
+		line       int
+		wantErr    string
 	}{
 		{
-			name: "same line span accepted",
-			pos:  src.Position(trueBegin, trueBegin+len("true")),
-			line: 1,
+			name:       "same line span accepted",
+			pos:        src.Position(trueBegin, trueBegin+len("true")),
+			wantSource: sourceBytes,
+			line:       1,
 		},
 		{
-			name:    "multi-line span rejected",
-			pos:     src.Position(trueBegin, line2+len("let")),
-			line:    1,
-			wantErr: "must stay on annotation line 1",
+			name:       "same path different bytes rejected",
+			pos:        samePathDifferentBytes.Position(trueBegin, trueBegin+len("true")),
+			wantSource: sourceBytes,
+			line:       1,
+			wantErr:    "source bytes do not match compiled snippet",
 		},
 		{
-			name:    "span including newline rejected",
-			pos:     src.Position(trueBegin, line2),
-			line:    1,
-			wantErr: "must stay on annotation line 1",
+			name:       "multi-line span rejected",
+			pos:        src.Position(trueBegin, line2+len("let")),
+			wantSource: sourceBytes,
+			line:       1,
+			wantErr:    "must stay on annotation line 1",
 		},
 		{
-			name:    "span ending before newline accepted",
-			pos:     src.Position(trueBegin, len("let x = true")),
-			line:    1,
-			wantErr: "",
+			name:       "span including newline rejected",
+			pos:        src.Position(trueBegin, line2),
+			wantSource: sourceBytes,
+			line:       1,
+			wantErr:    "must stay on annotation line 1",
 		},
 		{
-			name:    "empty span rejected",
-			pos:     src.Position(trueBegin, trueBegin),
-			line:    1,
-			wantErr: "invalid span",
+			name:       "span ending before newline accepted",
+			pos:        src.Position(trueBegin, len("let x = true")),
+			wantSource: sourceBytes,
+			line:       1,
+			wantErr:    "",
 		},
 		{
-			name:    "wrong start line rejected",
-			pos:     src.Position(line2, line2+len("let")),
-			line:    1,
-			wantErr: "starts on line 2",
+			name:       "empty span rejected",
+			pos:        src.Position(trueBegin, trueBegin),
+			wantSource: sourceBytes,
+			line:       1,
+			wantErr:    "invalid span",
+		},
+		{
+			name:       "wrong start line rejected",
+			pos:        src.Position(line2, line2+len("let")),
+			wantSource: sourceBytes,
+			line:       1,
+			wantErr:    "starts on line 2",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateDocsErrorSpan(tc.pos, tc.line)
+			err := validateDocsErrorSpan(tc.pos, tc.line, tc.wantSource)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("validateDocsErrorSpan() = %v, want nil", err)

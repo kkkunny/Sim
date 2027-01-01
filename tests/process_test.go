@@ -70,11 +70,82 @@ func waitForPIDFile(t *testing.T, path string, timeout time.Duration) int {
 	}
 }
 
+// Direct child processes started by the test helpers stay waitable until
+// os/exec reaps them. Adopted orphans (when the test process is PID 1 or a
+// child subreaper) become zombies with ppid == os.Getpid() too, so track which
+// direct children still need an explicit wait.
+var trackedDirectChildren = struct {
+	sync.Mutex
+	pending map[int]bool
+}{pending: make(map[int]bool)}
+
+func trackDirectChild(pid int) {
+	if pid <= 0 {
+		return
+	}
+	trackedDirectChildren.Lock()
+	trackedDirectChildren.pending[pid] = true
+	trackedDirectChildren.Unlock()
+}
+
+func untrackDirectChild(pid int) {
+	if pid <= 0 {
+		return
+	}
+	trackedDirectChildren.Lock()
+	delete(trackedDirectChildren.pending, pid)
+	trackedDirectChildren.Unlock()
+}
+
+func isTrackedDirectChild(pid int) bool {
+	trackedDirectChildren.Lock()
+	defer trackedDirectChildren.Unlock()
+	return trackedDirectChildren.pending[pid]
+}
+
+func startTrackedCommand(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	trackDirectChild(cmd.Process.Pid)
+	return nil
+}
+
+func waitTrackedCommand(cmd *exec.Cmd) error {
+	pid := 0
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	defer untrackDirectChild(pid)
+	return cmd.Wait()
+}
+
+func runTrackedCommand(cmd *exec.Cmd) error {
+	if err := startTrackedCommand(cmd); err != nil {
+		return err
+	}
+	return waitTrackedCommand(cmd)
+}
+
+// requireLinuxProcZombieSupport gates tests that depend on observing or
+// cleaning up orphan zombies through Linux /proc/<pid>/stat.
+func requireLinuxProcZombieSupport(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("orphan zombie detection requires Linux /proc")
+	}
+	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
+		t.Skipf("/proc/self/stat unavailable: %v", err)
+	}
+}
+
 // processTerminated reports whether pid has been fully terminated. A zombie
 // child still exists until its parent calls wait, so kill(pid, 0) succeeding
-// means it is not yet reaped. On Linux an orphan zombie (reparented to PID 1
-// or a subreaper that does not reap it) is treated as terminated because this
-// test process cannot wait for it.
+// means it is not yet reaped. On Linux an orphan zombie reparented away from
+// this test process is treated as terminated because it cannot be waited for
+// through os/exec; an adopted zombie owned by this test when it is PID 1 or a
+// child subreaper is reaped and treated as terminated as well. A tracked direct
+// child that has not been waited for remains non-terminated.
 func processTerminated(pid int) bool {
 	if pid <= 0 {
 		return true
@@ -86,6 +157,35 @@ func processTerminated(pid int) bool {
 	return errors.Is(err, syscall.ESRCH)
 }
 
+func parseLinuxProcStat(data []byte) (state string, ppid int, ok bool) {
+	closeParen := strings.LastIndexByte(string(data), ')')
+	if closeParen < 0 || closeParen+2 >= len(data) {
+		return "", 0, false
+	}
+	fields := strings.Fields(string(data[closeParen+2:]))
+	if len(fields) < 2 {
+		return "", 0, false
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return "", 0, false
+	}
+	return fields[0], ppid, true
+}
+
+func linuxZombieTerminal(state string, ppid, selfPID int, trackedDirectChild, reparentingParent bool) bool {
+	if state != "Z" && state != "X" {
+		return false
+	}
+	if ppid != selfPID {
+		return true
+	}
+	if trackedDirectChild {
+		return false
+	}
+	return reparentingParent
+}
+
 func linuxOrphanZombie(pid int) bool {
 	if runtime.GOOS != "linux" {
 		return false
@@ -94,22 +194,18 @@ func linuxOrphanZombie(pid int) bool {
 	if err != nil {
 		return false
 	}
-	closeParen := strings.LastIndexByte(string(data), ')')
-	if closeParen < 0 || closeParen+2 >= len(data) {
+	state, ppid, ok := parseLinuxProcStat(data)
+	if !ok {
 		return false
 	}
-	fields := strings.Fields(string(data[closeParen+2:]))
-	if len(fields) < 2 {
-		return false
+	selfPID := os.Getpid()
+	tracked := isTrackedDirectChild(pid)
+	reparentingParent := selfPID == 1 || isChildSubreaper()
+	terminal := linuxZombieTerminal(state, ppid, selfPID, tracked, reparentingParent)
+	if terminal && ppid == selfPID && !tracked {
+		reapAdoptedZombie(pid)
 	}
-	if fields[0] != "Z" && fields[0] != "X" {
-		return false
-	}
-	ppid, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return false
-	}
-	return ppid != os.Getpid()
+	return terminal
 }
 
 func waitProcessTerminatedQuiet(pid int, timeout time.Duration) bool {
@@ -243,14 +339,28 @@ func loadPID(atomicPID *atomic.Int64, path string) int {
 	return 0
 }
 
+const cleanupResultTimeout = 2 * time.Second
+
 func cleanupRunProcesses(t *testing.T, watchdog *killWatchdog, killer *processKiller, resultCh <-chan processRunResult, gotResult *bool) {
+	t.Helper()
+	cleanupRunProcessesWithTimeout(t, watchdog, killer, resultCh, gotResult, cleanupResultTimeout)
+}
+
+func cleanupRunProcessesWithTimeout(t *testing.T, watchdog *killWatchdog, killer *processKiller, resultCh <-chan processRunResult, gotResult *bool, resultTimeout time.Duration) {
 	t.Helper()
 	watchdog.stopAndWait()
 	killer.kill()
 	if !*gotResult {
+		timer := time.NewTimer(resultTimeout)
 		select {
 		case <-resultCh:
-		case <-time.After(2 * time.Second):
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
 			t.Errorf("executable run did not finish during cleanup")
 		}
 	}
@@ -272,6 +382,7 @@ func cleanupRunProcesses(t *testing.T, watchdog *killWatchdog, killer *processKi
 
 func spawnOrphanWithPIDFile(t *testing.T, pidFile string) int {
 	t.Helper()
+	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -285,16 +396,17 @@ func spawnOrphanWithPIDFile(t *testing.T, pidFile string) int {
 	}
 	outer := writeExecutableScript(t, fmt.Sprintf("setsid %s %s &\n", shellQuote(childPath), shellQuote(pidFile)))
 	cmd := exec.Command(outer)
-	if err := cmd.Start(); err != nil {
+	if err := startTrackedCommand(cmd); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err != nil {
+	if err := waitTrackedCommand(cmd); err != nil {
 		t.Fatalf("spawn orphan outer script: %v", err)
 	}
 	return waitForPIDFile(t, pidFile, 5*time.Second)
 }
 
 func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
 	dir := t.TempDir()
 	shellPIDFile := filepath.Join(dir, "shell.pid")
 	latePIDFile := filepath.Join(dir, "late.pid")
@@ -306,13 +418,26 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 		firstKillOnce.Do(func() { close(firstKill) })
 	}
 	watchdog := newKillWatchdog(time.Hour, func() {})
-	resultCh := make(chan processRunResult)
+	// Buffer the result and let cleanup wait longer than spawnOrphanWithPIDFile
+	// can take, so a slow orphan spawn cannot time cleanup out before the test
+	// releases the result.
+	resultCh := make(chan processRunResult, 1)
 	gotResult := false
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		cleanupRunProcesses(t, watchdog, killer, resultCh, &gotResult)
+		cleanupRunProcessesWithTimeout(t, watchdog, killer, resultCh, &gotResult, 10*time.Second)
 	}()
+	t.Cleanup(func() {
+		select {
+		case resultCh <- processRunResult{}:
+		default:
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	})
 
 	select {
 	case <-firstKill:
@@ -326,7 +451,13 @@ func TestCleanupRunProcessesKillsLatePIDFile(t *testing.T) {
 	// The PID file appeared only after the cleanup's first kill pass, while
 	// cleanup is waiting for the run result. Releasing the result must make
 	// cleanup reload and kill the newly discovered PID before reaping checks.
-	resultCh <- processRunResult{}
+	select {
+	case resultCh <- processRunResult{}:
+	case <-done:
+		t.Fatal("cleanup finished before the late run result was released")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out releasing the late run result to cleanup")
+	}
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -386,18 +517,49 @@ func TestKillWatchdogStoppedTimerKillsOnceInCleanup(t *testing.T) {
 	}
 }
 
+func TestLinuxZombieTerminalDecision(t *testing.T) {
+	const (
+		selfPID  = 100
+		otherPID = 1
+		zombie   = "Z"
+		dead     = "X"
+		running  = "S"
+	)
+	cases := []struct {
+		name              string
+		state             string
+		ppid              int
+		tracked           bool
+		reparentingParent bool
+		want              bool
+	}{
+		{"orphan zombie reparented away", zombie, otherPID, false, false, true},
+		{"orphan dead reparented away", dead, otherPID, false, false, true},
+		{"tracked direct zombie", zombie, selfPID, true, false, false},
+		{"tracked direct zombie under subreaper", zombie, selfPID, true, true, false},
+		{"untracked direct zombie without subreaper", zombie, selfPID, false, false, false},
+		{"adopted zombie under subreaper", zombie, selfPID, false, true, true},
+		{"adopted dead under pid1", dead, selfPID, false, true, true},
+		{"running process", running, selfPID, false, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := linuxZombieTerminal(tc.state, tc.ppid, selfPID, tc.tracked, tc.reparentingParent)
+			if got != tc.want {
+				t.Fatalf("linuxZombieTerminal(%q, ppid=%d, tracked=%v, reparenting=%v) = %v, want %v",
+					tc.state, tc.ppid, tc.tracked, tc.reparentingParent, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("zombie state requires Linux /proc")
-	}
-	if _, err := os.ReadFile("/proc/self/stat"); err != nil {
-		t.Skipf("/proc/self/stat unavailable: %v", err)
-	}
+	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
 	cmd := exec.Command("sh", "-c", "exit 0")
-	if err := cmd.Start(); err != nil {
+	if err := startTrackedCommand(cmd); err != nil {
 		t.Fatal(err)
 	}
 	pid := cmd.Process.Pid
@@ -412,20 +574,20 @@ func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			_ = waitTrackedCommand(cmd)
 			t.Fatalf("child %d did not become a zombie", pid)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	if processTerminated(pid) {
-		_ = cmd.Wait()
+		_ = waitTrackedCommand(cmd)
 		t.Fatalf("zombie child %d must not be reported as reaped", pid)
 	}
 	if waitProcessTerminatedQuiet(pid, 50*time.Millisecond) {
-		_ = cmd.Wait()
+		_ = waitTrackedCommand(cmd)
 		t.Fatalf("zombie child %d must not be treated as reaped", pid)
 	}
-	if err := cmd.Wait(); err != nil {
+	if err := waitTrackedCommand(cmd); err != nil {
 		t.Fatalf("wait child %d: %v", pid, err)
 	}
 	if !waitProcessTerminatedQuiet(pid, 2*time.Second) {
@@ -434,6 +596,7 @@ func TestWaitProcessTerminatedRequiresReapNotZombie(t *testing.T) {
 }
 
 func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -476,6 +639,7 @@ func TestRunExecutableTimeoutKillsProcessGroup(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -527,6 +691,7 @@ func TestRunExecutableWaitDelayBoundsEscapedDescendant(t *testing.T) {
 }
 
 func TestRunExecutableWaitDelayOnSuccessfulExitWithEscapedDescendant(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}

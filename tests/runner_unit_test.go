@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -264,7 +265,7 @@ func exitProcessState(t *testing.T, code int) *os.ProcessState {
 		t.Skip("sh not available")
 	}
 	cmd := exec.Command("sh", "-c", fmt.Sprintf("exit %d", code))
-	_ = cmd.Run()
+	_ = runTrackedCommand(cmd)
 	if cmd.ProcessState == nil {
 		t.Fatalf("sh exit %d did not produce a ProcessState", code)
 	}
@@ -473,6 +474,8 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 		"1 + 2 * 3",
 		"20 / 3 % 4",
 		"self-checks",
+		"compiled snippet source bytes",
+		"non-empty line-bounded span",
 		"validation_assumptions.go",
 		"hir_reflect.go",
 	} {
@@ -485,6 +488,8 @@ func TestDocsDescribeTestingAndCIMatrix(t *testing.T) {
 		"`go test -race ./...`",
 		"`tests/docs_test.go`",
 		"`docs/examples.md`",
+		"compiled snippet source bytes",
+		"non-empty line-bounded span",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("README.md missing testing note %q", want)
@@ -513,6 +518,37 @@ func TestExamplesMainCompilesAndRuns(t *testing.T) {
 	}
 }
 
+func TestExamplesMainSelfCheckTrapsOnWrongValue(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "examples", "main.sim"))
+	if err != nil {
+		t.Fatalf("read examples/main.sim: %v", err)
+	}
+	source := string(raw)
+	cases := []struct {
+		name string
+		old  string
+		new  string
+	}{
+		{name: "wrong a expectation", old: "a != 7", new: "a != 8"},
+		{name: "wrong b expectation", old: "b != 2", new: "b != 3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if count := strings.Count(source, tc.old); count != 1 {
+				t.Fatalf("examples/main.sim contains %q %d times, want exactly 1 self-check condition", tc.old, count)
+			}
+			mutated := strings.Replace(source, tc.old, tc.new, 1)
+			session, program, diags := check("examples/main.sim", []byte(mutated))
+			if len(diags) != 0 || program == nil {
+				t.Fatalf("mutated examples/main.sim failed to analyze:\n%s", formatDiagnostics(diags))
+			}
+			if err := compileAndExpectTrap(t, session, program, trapExpectation{}); err != nil {
+				t.Fatalf("examples/main.sim self-check did not trap after mutating %q to %q: %v", tc.old, tc.new, err)
+			}
+		})
+	}
+}
+
 type ciWorkflowStep struct {
 	name            string
 	uses            string
@@ -523,9 +559,12 @@ type ciWorkflowStep struct {
 }
 
 type ciWorkflow struct {
-	triggers map[string]bool
-	runsOn   string
-	steps    []ciWorkflowStep
+	triggers           map[string]bool
+	runsOn             string
+	jobHasIf           bool
+	jobIfCondition     string
+	jobContinueOnError string
+	steps              []ciWorkflowStep
 }
 
 func ciIndentOf(line string) int {
@@ -537,6 +576,75 @@ func ciBlankOrComment(line string) bool {
 	return trimmed == "" || strings.HasPrefix(trimmed, "#")
 }
 
+// ciStripInlineComment removes a YAML inline comment introduced by a `#`
+// outside quoted scalars. Only whitespace-preceded `#` starts a comment in YAML.
+func ciStripInlineComment(s string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case '#':
+			if !inSingle && !inDouble && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+				return strings.TrimRight(s[:i], " \t")
+			}
+		}
+	}
+	return strings.TrimRight(s, " \t")
+}
+
+func ciUnquoteYAMLKey(key string) string {
+	key = strings.TrimSpace(key)
+	if len(key) >= 2 && key[0] == '"' && key[len(key)-1] == '"' {
+		if unquoted, err := strconv.Unquote(key); err == nil {
+			return unquoted
+		}
+		return key[1 : len(key)-1]
+	}
+	if len(key) >= 2 && key[0] == '\'' && key[len(key)-1] == '\'' {
+		return strings.ReplaceAll(key[1:len(key)-1], "''", "'")
+	}
+	return key
+}
+
+// ciSplitYAMLMapping splits a single-line YAML mapping entry after stripping an
+// inline comment and unquoting the key. Quoted keys with `:` or `#` inside are
+// kept intact.
+func ciSplitYAMLMapping(line string) (key, value string, ok bool) {
+	line = ciStripInlineComment(line)
+	inSingle, inDouble := false, false
+	colon := -1
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case ':':
+			if !inSingle && !inDouble {
+				colon = i
+			}
+		}
+		if colon >= 0 {
+			break
+		}
+	}
+	if colon < 0 {
+		return "", "", false
+	}
+	return ciUnquoteYAMLKey(line[:colon]), strings.TrimSpace(line[colon+1:]), true
+}
+
 func parseCIWorkflow(raw string) (ciWorkflow, error) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	var wf ciWorkflow
@@ -546,27 +654,32 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 	// forms are accepted enough to require the documented push/pull_request
 	// triggers without allowing them to be omitted or commented out.
 	onIndex := -1
+	inlineTriggers := ""
 	for i, line := range lines {
-		if !ciBlankOrComment(line) && ciIndentOf(line) == 0 && strings.TrimSpace(line) == "on:" {
+		if ciBlankOrComment(line) || ciIndentOf(line) != 0 {
+			continue
+		}
+		key, value, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+		if ok && key == "on" {
 			onIndex = i
+			inlineTriggers = value
 			break
 		}
 	}
 	if onIndex < 0 {
 		return ciWorkflow{}, fmt.Errorf("CI workflow missing top-level `on:` triggers")
 	}
-	inlineTriggers := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[onIndex]), "on:"))
-	if inlineTriggers != "" {
+	if strings.TrimSpace(inlineTriggers) != "" {
 		value := strings.TrimSpace(inlineTriggers)
 		if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
 			for _, item := range strings.Split(strings.Trim(value, "[]"), ",") {
-				key := strings.Trim(strings.TrimSpace(item), `"'`)
+				key := ciUnquoteYAMLKey(strings.TrimSpace(item))
 				if key != "" {
 					wf.triggers[key] = true
 				}
 			}
 		} else {
-			key := strings.Trim(strings.TrimSpace(strings.TrimSuffix(value, ":")), `"'`)
+			key := ciUnquoteYAMLKey(strings.TrimSuffix(value, ":"))
 			if key != "" {
 				wf.triggers[key] = true
 			}
@@ -588,12 +701,10 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 			if indent != triggerIndent {
 				continue
 			}
-			trimmed := strings.TrimSpace(line)
-			colon := strings.IndexByte(trimmed, ':')
-			if colon < 0 {
+			key, _, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+			if !ok {
 				continue
 			}
-			key := strings.Trim(strings.TrimSpace(trimmed[:colon]), `"'`)
 			if key != "" {
 				wf.triggers[key] = true
 			}
@@ -605,7 +716,11 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 
 	jobsIndex := -1
 	for i, line := range lines {
-		if !ciBlankOrComment(line) && ciIndentOf(line) == 0 && strings.TrimSpace(line) == "jobs:" {
+		if ciBlankOrComment(line) || ciIndentOf(line) != 0 {
+			continue
+		}
+		key, _, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+		if ok && key == "jobs" {
 			jobsIndex = i
 			break
 		}
@@ -622,9 +737,12 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 		if ciIndentOf(line) == 0 {
 			break
 		}
-		if ciIndentOf(line) == 2 && strings.TrimSpace(line) == "check:" {
-			checkIndex = i
-			break
+		if ciIndentOf(line) == 2 {
+			key, _, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+			if ok && key == "check" {
+				checkIndex = i
+				break
+			}
 		}
 	}
 	if checkIndex < 0 {
@@ -640,14 +758,26 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 		if indent <= 2 {
 			break
 		}
-		if indent == 4 {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "runs-on:") && wf.runsOn == "" {
-				wf.runsOn = strings.TrimSpace(strings.TrimPrefix(trimmed, "runs-on:"))
+		if indent != 4 {
+			continue
+		}
+		key, value, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+		if !ok {
+			continue
+		}
+		switch key {
+		case "runs-on":
+			if wf.runsOn == "" {
+				wf.runsOn = value
 			}
-			if trimmed == "steps:" {
+		case "if":
+			wf.jobHasIf = true
+			wf.jobIfCondition = value
+		case "continue-on-error":
+			wf.jobContinueOnError = value
+		case "steps":
+			if stepsIndex < 0 {
 				stepsIndex = i
-				break
 			}
 		}
 	}
@@ -698,13 +828,10 @@ func parseCIWorkflow(raw string) (ciWorkflow, error) {
 			if ciIndentOf(line) != propertyIndent {
 				continue
 			}
-			trimmed := strings.TrimSpace(line)
-			colon := strings.IndexByte(trimmed, ':')
-			if colon < 0 {
+			key, value, ok := ciSplitYAMLMapping(strings.TrimSpace(line))
+			if !ok {
 				continue
 			}
-			key := strings.TrimSpace(trimmed[:colon])
-			value := strings.TrimSpace(trimmed[colon+1:])
 			switch key {
 			case "name":
 				step.name = value
@@ -799,6 +926,12 @@ func validateCIWorkflowContract(raw string) error {
 	if strings.TrimSpace(wf.runsOn) == "" {
 		add("CI workflow check job missing `runs-on`")
 	}
+	if wf.jobHasIf {
+		add("CI check job must not have `if:` condition %q", wf.jobIfCondition)
+	}
+	if ciTruthy(wf.jobContinueOnError) {
+		add("CI check job must not have truthy `continue-on-error: %s`", wf.jobContinueOnError)
+	}
 
 	checkoutSeen := false
 	setupGoSeen := false
@@ -892,6 +1025,45 @@ func validateCIWorkflowContract(raw string) error {
 	return errors.New(strings.Join(problems, "; "))
 }
 
+func TestCIWorkflowParserUnquotesKeysAndStripsInlineComments(t *testing.T) {
+	raw := `on: [push, pull_request]
+jobs:
+  "check":
+    runs-on: ubuntu-24.04 # runner
+    "if": false # disabled
+    'continue-on-error': true # ignored
+    steps:
+      - name: Test # step label
+        "if": ${{ false }} # expr
+        'continue-on-error': false # ok
+        run: go test ./... # executable line
+`
+	wf, err := parseCIWorkflow(raw)
+	if err != nil {
+		t.Fatalf("parseCIWorkflow: %v", err)
+	}
+	if !wf.triggers["push"] || !wf.triggers["pull_request"] {
+		t.Fatalf("triggers = %v, want push and pull_request", wf.triggers)
+	}
+	if wf.runsOn != "ubuntu-24.04" {
+		t.Fatalf("runs-on = %q, want ubuntu-24.04", wf.runsOn)
+	}
+	if !wf.jobHasIf || wf.jobIfCondition != "false" {
+		t.Fatalf("job if = (%v, %q), want (true, false)", wf.jobHasIf, wf.jobIfCondition)
+	}
+	if wf.jobContinueOnError != "true" {
+		t.Fatalf("job continue-on-error = %q, want true", wf.jobContinueOnError)
+	}
+	if len(wf.steps) != 1 {
+		t.Fatalf("steps = %d, want 1", len(wf.steps))
+	}
+	step := wf.steps[0]
+	if step.name != "Test" || !step.hasIf || step.ifCondition != "${{ false }}" ||
+		step.continueOnError != "false" || step.run != "go test ./..." {
+		t.Fatalf("parsed step = %+v, want quoted keys and comment-stripped values", step)
+	}
+}
+
 func TestCIWorkflowCheckJobRunsExpectedCommands(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "ci.yml"))
 	if err != nil {
@@ -951,6 +1123,39 @@ func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
 			want: `missing documented trigger "pull_request"`,
 		},
 		{
+			name: "job disabled via if",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    if: false # disabled\n", 1),
+			want: "CI check job must not have `if:` condition",
+		},
+		{
+			name: "job weakened via continue-on-error",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    continue-on-error: true # ignore failures\n", 1),
+			want: "CI check job must not have truthy `continue-on-error",
+		},
+		{
+			name: "quoted job if key",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    \"if\": false\n", 1),
+			want: "CI check job must not have `if:` condition",
+		},
+		{
+			name: "job if key after steps",
+			raw:  raw + "    if: false\n",
+			want: "CI check job must not have `if:` condition",
+		},
+		{
+			name: "single-quoted job continue-on-error key",
+			raw: strings.Replace(raw,
+				"    runs-on: ubuntu-24.04\n",
+				"    runs-on: ubuntu-24.04\n    'continue-on-error': true\n", 1),
+			want: "CI check job must not have truthy `continue-on-error",
+		},
+		{
 			name: "disabled formatting step via if",
 			raw: strings.Replace(raw,
 				"      - name: Check formatting\n        run: make fmt-check\n",
@@ -970,6 +1175,20 @@ func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
 				"      - name: Race tests\n        run: go test -race ./...\n",
 				"      - name: Race tests\n        if: ${{ github.event_name == 'push' }}\n        run: go test -race ./...\n", 1),
 			want: "must not have `if:` condition",
+		},
+		{
+			name: "quoted step if key with inline comment",
+			raw: strings.Replace(raw,
+				"      - name: Check formatting\n        run: make fmt-check\n",
+				"      - name: Check formatting\n        \"if\": false # disabled\n        run: make fmt-check\n", 1),
+			want: "must not have `if:` condition",
+		},
+		{
+			name: "quoted step continue-on-error key with inline comment",
+			raw: strings.Replace(raw,
+				"      - name: Test\n        run: go test ./...\n",
+				"      - name: Test\n        'continue-on-error': true # ignore\n        run: go test ./...\n", 1),
+			want: "must not have truthy `continue-on-error",
 		},
 		{
 			name: "missing checkout",
@@ -1022,8 +1241,12 @@ func TestCIWorkflowContractRejectsWeakenedWorkflow(t *testing.T) {
 			}
 		})
 	}
-	// Explicit false continue-on-error does not weaken the step and remains accepted.
+	// Explicit false continue-on-error does not weaken the job or step and
+	// remains accepted, including quoted keys and inline comments.
 	allowed := strings.Replace(raw,
+		"    runs-on: ubuntu-24.04\n",
+		"    runs-on: ubuntu-24.04\n    continue-on-error: false # explicit\n", 1)
+	allowed = strings.Replace(allowed,
 		"      - name: Vet\n        run: go vet ./...\n",
 		"      - name: Vet\n        continue-on-error: false\n        run: go vet ./...\n", 1)
 	if err := validateCIWorkflowContract(allowed); err != nil {

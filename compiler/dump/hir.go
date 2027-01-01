@@ -123,7 +123,7 @@ func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function
 			if i > 0 {
 				b.WriteString(" & ")
 			}
-			b.WriteString(parent.Name)
+			b.WriteString(formatHIRTraitKey(parent))
 		}
 	}
 	printHIRTraitWhere(b, tr.Where)
@@ -157,6 +157,16 @@ func printHIRTrait(b *strings.Builder, tr *hir.Trait, rendered map[*hir.Function
 	b.WriteString(" }\n")
 }
 
+// formatHIRTraitKey renders a trait key with the same qualified identity used
+// for impl headers, preserving package path and generic arguments instead of
+// relying on the unqualified declaration name.
+func formatHIRTraitKey(key hir.TraitKey) string {
+	if key.IsZero() {
+		return "<none>"
+	}
+	return key.String()
+}
+
 func printHIRTraitWhere(b *strings.Builder, constraints []hir.TraitConstraint) {
 	if len(constraints) == 0 {
 		return
@@ -180,14 +190,7 @@ func printHIRTraitWhere(b *strings.Builder, constraints []hir.TraitConstraint) {
 			if j > 0 {
 				b.WriteString(" & ")
 			}
-			if bound.Name == "" {
-				b.WriteString(bound.String())
-				continue
-			}
-			b.WriteString(bound.Name)
-			if bound.TypeArgs != "" {
-				fmt.Fprintf(b, "<%s>", bound.TypeArgs)
-			}
+			b.WriteString(formatHIRTraitKey(bound))
 		}
 	}
 }
@@ -242,7 +245,7 @@ func printHIRImpl(b *strings.Builder, impl *hir.TraitImpl, rendered map[*hir.Fun
 	}
 	b.WriteString("impl ")
 	if !impl.Trait.IsZero() {
-		b.WriteString(impl.Trait.String())
+		b.WriteString(formatHIRTraitKey(impl.Trait))
 		b.WriteString(" for ")
 	}
 	if impl.SelfType != nil {
@@ -346,7 +349,7 @@ func printHIRRemainingMethods(b *strings.Builder, pkg *hir.Package, rendered map
 		})
 		b.WriteString("impl ")
 		if !group.trait.IsZero() {
-			b.WriteString(group.trait.String())
+			b.WriteString(formatHIRTraitKey(group.trait))
 			b.WriteString(" for ")
 		}
 		if group.selfType != nil {

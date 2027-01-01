@@ -92,7 +92,7 @@ func runExecutableWithTimeout(path string, timeout time.Duration) (stdout, stder
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	err = cmd.Run()
+	err = runTrackedCommand(cmd)
 	return outBuf.Bytes(), errBuf.Bytes(), runErrorAfterDeadline(ctx, err, cmd.ProcessState, timeout)
 }
 

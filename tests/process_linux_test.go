@@ -1,0 +1,125 @@
+//go:build linux
+
+package tests
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+const (
+	prGetChildSubreaper = 37
+	prSetChildSubreaper = 36
+)
+
+func isChildSubreaper() bool {
+	var value uintptr
+	_, _, errno := syscall.Syscall6(
+		syscall.SYS_PRCTL,
+		prGetChildSubreaper,
+		uintptr(unsafe.Pointer(&value)),
+		0, 0, 0, 0,
+	)
+	if errno != 0 {
+		return false
+	}
+	return value != 0
+}
+
+func setChildSubreaper(enabled bool) (previous bool, err error) {
+	var prior uintptr
+	_, _, errno := syscall.Syscall6(
+		syscall.SYS_PRCTL,
+		prGetChildSubreaper,
+		uintptr(unsafe.Pointer(&prior)),
+		0, 0, 0, 0,
+	)
+	if errno != 0 {
+		return false, errno
+	}
+	var value uintptr
+	if enabled {
+		value = 1
+	}
+	_, _, errno = syscall.Syscall6(
+		syscall.SYS_PRCTL,
+		prSetChildSubreaper,
+		value,
+		0, 0, 0, 0,
+	)
+	if errno != 0 {
+		return prior != 0, errno
+	}
+	return prior != 0, nil
+}
+
+func reapAdoptedZombie(pid int) {
+	var status syscall.WaitStatus
+	_, _ = syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+}
+
+func TestLinuxAdoptedOrphanZombieOwnedByTest(t *testing.T) {
+	requireLinuxProcZombieSupport(t)
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid not available")
+	}
+	previous, err := setChildSubreaper(true)
+	if err != nil {
+		t.Skipf("PR_SET_CHILD_SUBREAPER unavailable: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = setChildSubreaper(previous)
+	})
+	if !isChildSubreaper() {
+		t.Skip("child subreaper not enabled")
+	}
+
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "orphan.pid")
+	childPath := filepath.Join(dir, "child.sh")
+	if err := os.WriteFile(childPath, []byte("#!/bin/sh\nprintf '%s\\n' $$ > \"$1\"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outer := writeExecutableScript(t, fmt.Sprintf("setsid %s %s &\n", shellQuote(childPath), shellQuote(pidFile)))
+	cmd := exec.Command(outer)
+	if err := startTrackedCommand(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTrackedCommand(cmd); err != nil {
+		t.Fatalf("spawn orphan outer script: %v", err)
+	}
+	pid := waitForPIDFile(t, pidFile, 5*time.Second)
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err == nil {
+			state, ppid, ok := parseLinuxProcStat(data)
+			if ok && state == "Z" && ppid == os.Getpid() {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("orphan %d did not become a zombie reparented to test pid %d", pid, os.Getpid())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if isTrackedDirectChild(pid) {
+		t.Fatalf("reparented orphan %d must not be tracked as a direct child", pid)
+	}
+	if !processTerminated(pid) {
+		t.Fatalf("adopted zombie %d reparented to subreaper test process must be treated as terminated", pid)
+	}
+}

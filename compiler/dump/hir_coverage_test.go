@@ -174,8 +174,8 @@ func TestDumpHIRCoversEveryHIRNodeKind(t *testing.T) {
 		"Color::Green", "match (a, b, s, c)", "for b", "break 42",
 		"continue", "return", "Point { x: a, y: 2 } @eval[1,0]", "&a", "*r", "as i64",
 		"let _ =", "fn defaulted(self: &Self) -> i32 {", "return 9",
-		"trait WhereWrapper where Self: Copy { fn run(self: Self) -> Self {",
-		"trait MethodWhereWrapper { fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: Copy",
+		"trait WhereWrapper where Self: std::Copy { fn run(self: Self) -> Self {",
+		"trait MethodWhereWrapper { fn keep(self: &Self, x: Self::Item) -> Self::Item where Self::Item: std::Copy",
 		"fn name(self: &Point) -> i32 {", "return self.x",
 		"impl Point { fn sum(self: &Point) -> i32 {", "return (self.x + self.y)",
 	} {

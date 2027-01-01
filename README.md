@@ -62,6 +62,6 @@ concurrent compiler and runner tests are covered by the race detector.
 `tests/docs_test.go` analyzes, lowers, generates LLVM modules, and links every
 positive snippet in `docs/examples.md` (adding a synthetic `main` when absent),
 verifies implemented negative examples match each `// ERROR Gx` annotation's
-count, line, non-empty line-bounded span, and category, and asserts the exact
-set of unimplemented skipped sections. Use `make fmt`, `make fmt-check`, and
-`make vet` for formatting and static checks.
+count, line, compiled snippet source bytes, non-empty line-bounded span, and
+category, and asserts the exact set of unimplemented skipped sections. Use
+`make fmt`, `make fmt-check`, and `make vet` for formatting and static checks.

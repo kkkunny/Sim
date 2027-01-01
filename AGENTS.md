@@ -323,13 +323,15 @@ runs formatting, vet, the full test suite, and `go test -race ./...` with LLVM
   process timeout cleanup), `runner_unit_test.go` (parser, runner,
   documentation-contract, example, and CI-workflow unit tests), and
   `process_test.go` (process-group, `WaitDelay`, late PID-file reload cleanup,
-  and trap validation tests).
+  orphan-zombie/subreaper handling, and trap validation tests; platform process
+  helpers live in `process_linux_test.go`/`process_other_test.go`, and
+  orphan-zombie-dependent tests gate on Linux `/proc` support).
   `docs_test.go` checks `docs/examples.md`: positive snippets must analyze,
   lower, generate LLVM modules, and link (with a synthetic `main` when absent);
   implemented negative examples must match every `// ERROR Gx` annotation
-  one-for-one in count, line, non-empty line-bounded span, and category against
-  the report mapping; and the exact set of unimplemented skipped sections is
-  asserted. Extend the runner
+  one-for-one in count, line, compiled snippet source bytes, non-empty
+  line-bounded span, and category against the report mapping; and the exact set
+  of unimplemented skipped sections is asserted. Extend the runner
   when a new runtime behavior (e.g. traps or compile flags) needs a new
   directive; do not add undocumented directives.
 - A feature is not complete (do not tick its TODO item) until its positive,
