@@ -44,6 +44,9 @@ const (
 	ConstBool
 	ConstFloat
 	ConstStr
+	// ConstSymbolic 标记仅用于分析器探针的符号 const 值，不表示任何具体标量；
+	// 规范键保留其全部负载字段，因此不会与任何真实 const 实参碰撞。
+	ConstSymbolic
 )
 
 // ConstValue 是编译期标量值的类型无关表示。
@@ -78,6 +81,8 @@ func (c *ConstArg) String() string {
 		return fmt.Sprintf("%q", c.Value.Str)
 	case ConstFloat:
 		return fmt.Sprintf("%g", c.Value.Float)
+	case ConstSymbolic:
+		return "$const_probe"
 	default:
 		if t, ok := c.ValueType.(Int); ok && t.Signed {
 			return fmt.Sprintf("%d", int64(c.Value.Int))

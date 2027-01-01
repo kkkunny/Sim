@@ -612,6 +612,7 @@ func (a *Analyzer) analyzeFile(file *ast.File) *hir.Package {
 	a.checkGenericImplAssocBounds()
 	a.checkConcreteImpls()
 	a.refreshGenericTypeMarkers()
+	a.applyGenericMarkerImplsToConcreteTargets()
 	a.checkGenericImplSupertraits()
 	a.checkCopyDropConflicts()
 	a.checkImplTraitWhere()

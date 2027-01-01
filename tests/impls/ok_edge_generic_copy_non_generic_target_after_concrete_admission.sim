@@ -1,0 +1,25 @@
+// 测试内容：泛型 Copy impl 标记非泛型目标后，具体 Copy 接纳重置不得清除该标记，依赖它的具体 Copy 字段检查应通过
+// 期望：编译并运行成功
+//@ run
+type X struct {
+    pub x: i32,
+}
+
+impl<T> Copy for X {}
+
+type Y struct {
+    pub x: X,
+}
+
+impl Copy for Y {}
+
+fn main() {
+    let y: Y = Y { x: X { x: 1 } }
+    let a: Y = y
+    let b: Y = y
+    if a.x.x + b.x.x != 2 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

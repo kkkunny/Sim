@@ -1,0 +1,12 @@
+// 测试内容：trait where 前置条件、父 trait 与 Copy where 约束形成环时均不得循环自我证明
+// 期望：编译错误 missing-supertrait-impl 与 missing-trait-impl（三条）
+//@ error missing-supertrait-impl
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+trait MyCopy: Copy {}
+trait A where Self: MyCopy {}
+type S struct {}
+impl MyCopy for ⟦S⟧ {}
+impl A for ⟦S⟧ {}
+impl Copy for ⟦S⟧ where S: A {}
+fn main() {}

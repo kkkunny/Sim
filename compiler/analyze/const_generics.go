@@ -103,13 +103,13 @@ func constArgMatchesType(arg *types.ConstArg, typ types.Type) bool {
 	}
 	switch types.Underlying(typ).(type) {
 	case types.Int:
-		return arg.Value.Kind == types.ConstInt
+		return arg.Value.Kind == types.ConstInt || arg.Value.Kind == types.ConstSymbolic
 	case types.Bool:
-		return arg.Value.Kind == types.ConstBool
+		return arg.Value.Kind == types.ConstBool || arg.Value.Kind == types.ConstSymbolic
 	case types.Float:
-		return arg.Value.Kind == types.ConstFloat
+		return arg.Value.Kind == types.ConstFloat || arg.Value.Kind == types.ConstSymbolic
 	case types.Str:
-		return arg.Value.Kind == types.ConstStr
+		return arg.Value.Kind == types.ConstStr || arg.Value.Kind == types.ConstSymbolic
 	default:
 		return false
 	}

@@ -78,37 +78,6 @@ func (a *Analyzer) premarkConcreteCopyImpls() {
 	a.markConcreteCopyImpls()
 }
 
-// checkCopyImpls 报告未通过接纳的具体 Copy impl 的结构性错误（Copy marker 本身
-// 由 checkConcreteImpls 的最小不动点写入）。
-func (a *Analyzer) checkCopyImpls() {
-	if a.genericImplStore != nil {
-		for _, gi := range a.genericImplStore.impls {
-			if gi == nil || gi.inherent || gi.trait == nil || !gi.copyAccepted || !isCopyTrait(gi.trait.Key()) {
-				continue
-			}
-			a.applyConcreteGenericCopyMarker(gi)
-		}
-	}
-	for _, impl := range a.pendingCopyChecks {
-		if impl == nil || a.isValidationOnlyImplHidden(impl) {
-			continue
-		}
-		n, ok := impl.SelfType.(*types.Nominal)
-		if !ok {
-			a.reporter.Report(report.NewError(
-				impl.TargetPos, report.NotCopy,
-				"type `%s` cannot implement Copy: Copy can only be implemented for a nominal type",
-				impl.SelfType,
-			).WithHelp("implement Copy for a type declared in this package"))
-			continue
-		}
-		if a.typeIsDrop(n) || a.typeCtx.IsCopy(n) {
-			continue
-		}
-		a.reportCopyViolations(impl, n)
-	}
-}
-
 // copyNominalComplete 检查一个名义类型的直接声明的全部字段/变体负载/底层类型是否
 // 都是 Copy。对 struct/enum 必须检查直接字段；对新类型必须要求其底层类型本身是 Copy，
 // 不能穿过新类型继续展开（新类型不继承底层的 trait 实现）。

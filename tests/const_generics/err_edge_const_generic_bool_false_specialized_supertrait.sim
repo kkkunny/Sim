@@ -1,0 +1,9 @@
+// 测试内容：bool const 泛型 impl 的父 trait 检查不得被 false 特化的具体父 impl 误满足
+// 期望：编译错误 missing-supertrait-impl，位置覆盖 impl 目标类型
+//@ error missing-supertrait-impl
+trait Base {}
+trait Sub: Base {}
+type Wrap<const B: bool> struct {}
+impl Base for Wrap::<false> {}
+impl<const B: bool> Sub for ⟦Wrap⟧::<B> {}
+fn main() {}

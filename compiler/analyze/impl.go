@@ -1132,11 +1132,8 @@ func (a *Analyzer) isConcreteImplBlocked(impl *hir.TraitImpl) bool {
 	return !a.concreteImplAdmitted[impl]
 }
 
-func (a *Analyzer) concreteImplConstraintsSatisfied(impl *hir.TraitImpl) bool {
-	if impl == nil {
-		return false
-	}
-	for _, constraint := range a.concreteImplWhere[impl] {
+func (a *Analyzer) traitConstraintsSatisfied(constraints []hir.TraitConstraint) bool {
+	for _, constraint := range constraints {
 		if constraint.Type == nil {
 			continue
 		}
@@ -1154,6 +1151,13 @@ func (a *Analyzer) concreteImplConstraintsSatisfied(impl *hir.TraitImpl) bool {
 		}
 	}
 	return true
+}
+
+func (a *Analyzer) concreteImplConstraintsSatisfied(impl *hir.TraitImpl) bool {
+	if impl == nil {
+		return false
+	}
+	return a.traitConstraintsSatisfied(a.concreteImplWhere[impl])
 }
 
 func (a *Analyzer) concreteImplSupertraitsSatisfied(impl *hir.TraitImpl) bool {
@@ -1201,13 +1205,12 @@ func (a *Analyzer) checkConcreteImpls() {
 	if a == nil {
 		return
 	}
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
 	// 从干净的本包具体 Copy marker 开始，仅由本次接纳过程重新写入。
 	a.resetLocalCopyMarkers()
 	a.concreteImplAdmitted = make(map[*hir.TraitImpl]bool)
-	a.concreteImplAdmissionActive = true
-	defer func() {
-		a.concreteImplAdmissionActive = false
-	}()
 
 	order := make([]*hir.TraitImpl, 0, len(a.pendingSupertraitChecks))
 	seen := make(map[*hir.TraitImpl]bool)
@@ -1224,13 +1227,33 @@ func (a *Analyzer) checkConcreteImpls() {
 		seen[impl] = true
 		order = append(order, impl)
 	}
+	traitWhere := make(map[*hir.TraitImpl][]hir.TraitConstraint, len(order))
+	for _, impl := range order {
+		trait := a.traitByKey(impl.Trait)
+		if trait == nil {
+			continue
+		}
+		if constraints := a.traitWhereConstraintsForImpl(trait, impl.SelfType, impl); len(constraints) > 0 {
+			traitWhere[impl] = constraints
+		}
+	}
+	a.concreteImplAdmissionActive = true
+	defer func() {
+		a.concreteImplAdmissionActive = false
+	}()
 	for {
 		changed := false
+		// 泛型 Copy marker 在具体接纳前被清理，需要在本轮重新应用；这样依赖该
+		// marker 的具体 impl 才能按最小不动点被接纳。
+		a.applyAcceptedGenericCopyMarkers()
 		for _, impl := range order {
 			if a.concreteImplAdmitted[impl] {
 				continue
 			}
 			if !a.concreteImplConstraintsSatisfied(impl) {
+				continue
+			}
+			if !a.traitConstraintsSatisfied(traitWhere[impl]) {
 				continue
 			}
 			if !a.concreteImplSupertraitsSatisfied(impl) {
@@ -1257,9 +1280,6 @@ func (a *Analyzer) checkConcreteImpls() {
 	}
 
 	// 报告未满足的父 trait。
-	savedAssumptions := a.typeAssumptions
-	a.typeAssumptions = nil
-	defer func() { a.typeAssumptions = savedAssumptions }()
 	for _, impl := range order {
 		trait := a.traitByKey(impl.Trait)
 		if trait == nil {

@@ -1,0 +1,17 @@
+// 测试内容：目标为非泛型类型的泛型 Drop impl（带未使用类型参数）必须为具体目标物化并在作用域结束执行
+// 期望：编译成功并在变量离开作用域时执行 Drop 触发 trap
+//@ trap
+type X struct {
+    pub x: i32,
+}
+impl<T> Drop for X {
+    fn drop(self: &mut Self) {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+}
+fn main() {
+    let x: X = X { x: 1 }
+    let _ = x
+    {}
+}

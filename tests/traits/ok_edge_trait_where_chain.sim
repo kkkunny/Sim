@@ -1,0 +1,23 @@
+// 测试内容：trait where 前置条件按最小不动点沿 Copy/父 trait/子 trait 链逐步满足且与声明顺序无关
+// 期望：编译并运行成功
+//@ run
+trait MyCopy: Copy {}
+trait A where Self: MyCopy {}
+trait B where Self: A {}
+type S struct {
+    pub x: i32,
+}
+impl B for S {}
+impl A for S {}
+impl MyCopy for S {}
+impl Copy for S {}
+fn main() {
+    let s: S = S { x: 5 }
+    let t: S = s
+    let u: S = s
+    if t.x + u.x != 10 {
+        let bad: i32 = 1 / 0
+        bad;
+    }
+    {}
+}

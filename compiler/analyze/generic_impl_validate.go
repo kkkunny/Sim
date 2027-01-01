@@ -460,41 +460,40 @@ func (a *Analyzer) genericImplAssocBounds(gi *genericImpl) map[string][]hir.Trai
 	return out
 }
 
-// constProbeArg 为泛型 impl 的 const 参数构造非零且按模板/参数区分的探针值，
-// 避免具体特化（如 N=0 的 impl）被误当成满足所有 const 实参的通用实现。
+// constProbeMarkerPrefix 标记符号 const 探针；前缀包含合成探针包路径片段，
+// 使 types.Key 中的残留探针键能被 keyReferencesSyntheticProbe 统一识别并裁剪。
+const constProbeMarkerPrefix = "$implprobe:const:"
+
+// constProbeArg 为泛型 impl 的 const 参数构造真正符号化且按模板/参数区分的探针值。
+// 探针的 ConstKind 与任何具体 const 实参不同，因此具体特化（bool/int/array length 等）
+// 不会命中探针；通用 const 泛型实现则通过模式变量统一匹配同一符号值。
 func constProbeArg(declared types.Type, seed string) *types.ConstArg {
 	if declared == nil {
 		declared = types.Usize
 	}
-	base := zeroConstValue(declared)
-	var h uint64 = 1469598103934665603
-	for i := 0; i < len(seed); i++ {
-		h ^= uint64(seed[i])
-		h *= 1099511628211
+	return &types.ConstArg{
+		Value: types.ConstValue{
+			Kind: types.ConstSymbolic,
+			Str:  constProbeMarkerPrefix + seed,
+		},
+		ValueType: declared,
 	}
-	switch base.Kind {
-	case types.ConstBool:
-		base.Bool = h&1 == 1
-	case types.ConstFloat:
-		base.Float = float64(4096+(h%4096)) + 0.25
-	case types.ConstStr:
-		base.Str = fmt.Sprintf("$const_probe_%x", h)
-	default:
-		base.Int = 0x5A5A0000 + (h % 0xFFFF)
-	}
-	return &types.ConstArg{Value: base, ValueType: declared}
 }
 
-func zeroConstValue(typ types.Type) types.ConstValue {
-	switch types.Underlying(typ).(type) {
-	case types.Bool:
-		return types.ConstValue{Kind: types.ConstBool}
-	case types.Float:
-		return types.ConstValue{Kind: types.ConstFloat}
-	case types.Str:
-		return types.ConstValue{Kind: types.ConstStr}
-	default:
-		return types.ConstValue{Kind: types.ConstInt}
+func isSymbolicConstProbeMarker(marker string) bool {
+	return strings.HasPrefix(marker, constProbeMarkerPrefix)
+}
+
+func symbolicArrayPatternConstArg(ap *types.ArrayPattern) *types.ConstArg {
+	if ap == nil || !isSymbolicConstProbeMarker(ap.LengthParam) {
+		return nil
+	}
+	return &types.ConstArg{
+		Value: types.ConstValue{
+			Kind: types.ConstSymbolic,
+			Str:  ap.LengthParam,
+		},
+		ValueType: ap.LengthType,
 	}
 }
 

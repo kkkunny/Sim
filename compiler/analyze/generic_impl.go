@@ -547,6 +547,18 @@ func constParamInExpr(expr ast.Expr, constParams map[string]*ast.TypeParam) *ast
 	return nil
 }
 
+func bindArrayPatternLengthArg(param string, arg *types.ConstArg, bindings map[string]types.Type) bool {
+	if param == "" || arg == nil {
+		return false
+	}
+	if existing, ok := bindings[param]; ok {
+		prev, ok := existing.(*types.ConstArg)
+		return ok && types.Equal(prev, arg)
+	}
+	bindings[param] = arg
+	return true
+}
+
 func bindArrayPatternLength(pattern *types.ArrayPattern, length uint64, bindings map[string]types.Type) bool {
 	if pattern == nil {
 		return false
@@ -555,12 +567,7 @@ func bindArrayPatternLength(pattern *types.ArrayPattern, length uint64, bindings
 		Value:     types.ConstValue{Kind: types.ConstInt, Int: length},
 		ValueType: pattern.LengthType,
 	}
-	if existing, ok := bindings[pattern.LengthParam]; ok {
-		prev, ok := existing.(*types.ConstArg)
-		return ok && types.Equal(prev, arg)
-	}
-	bindings[pattern.LengthParam] = arg
-	return true
+	return bindArrayPatternLengthArg(pattern.LengthParam, arg, bindings)
 }
 
 func typeExprDirectlyNamesParam(expr ast.TypeExpr, name string) bool {
@@ -1419,21 +1426,38 @@ func unifyTypePatternsVisited(ctx *types.Context, left, right types.Type, bindin
 			if !types.Equal(lp.LengthType, rp.LengthType) {
 				return false
 			}
-			if lb, lok := bindings[lp.LengthParam]; lok {
-				if rb, rok := bindings[rp.LengthParam]; rok {
-					if !types.Equal(lb, rb) {
-						return false
-					}
-				} else {
-					bindings[rp.LengthParam] = lb
+			lpProbe := symbolicArrayPatternConstArg(lp)
+			rpProbe := symbolicArrayPatternConstArg(rp)
+			switch {
+			case lpProbe != nil && rpProbe != nil:
+				if !types.Equal(lpProbe, rpProbe) {
+					return false
 				}
-			} else if rb, rok := bindings[rp.LengthParam]; rok {
-				bindings[lp.LengthParam] = rb
+			case rpProbe != nil:
+				if !bindArrayPatternLengthArg(lp.LengthParam, rpProbe, bindings) {
+					return false
+				}
+			case lpProbe != nil:
+				if !bindArrayPatternLengthArg(rp.LengthParam, lpProbe, bindings) {
+					return false
+				}
+			default:
+				if lb, lok := bindings[lp.LengthParam]; lok {
+					if rb, rok := bindings[rp.LengthParam]; rok {
+						if !types.Equal(lb, rb) {
+							return false
+						}
+					} else {
+						bindings[rp.LengthParam] = lb
+					}
+				} else if rb, rok := bindings[rp.LengthParam]; rok {
+					bindings[lp.LengthParam] = rb
+				}
 			}
 			return unifyTypePatternsVisited(ctx, lp.Elem, rp.Elem, bindings, visited)
 		}
 		if ra, ok := right.(*types.Array); ok {
-			if !bindArrayPatternLength(lp, ra.Length, bindings) {
+			if symbolicArrayPatternConstArg(lp) != nil || !bindArrayPatternLength(lp, ra.Length, bindings) {
 				return false
 			}
 			return unifyTypePatternsVisited(ctx, lp.Elem, ra.Elem, bindings, visited)
@@ -1442,7 +1466,7 @@ func unifyTypePatternsVisited(ctx *types.Context, left, right types.Type, bindin
 	}
 	if rp, ok := right.(*types.ArrayPattern); ok {
 		if la, ok := left.(*types.Array); ok {
-			if !bindArrayPatternLength(rp, la.Length, bindings) {
+			if symbolicArrayPatternConstArg(rp) != nil || !bindArrayPatternLength(rp, la.Length, bindings) {
 				return false
 			}
 			return unifyTypePatternsVisited(ctx, la.Elem, rp.Elem, bindings, visited)
@@ -1837,6 +1861,9 @@ func (a *Analyzer) applyAllGenericMarkerInstancesPass() {
 			a.applyGenericMarkerImpls(nominal, pos)
 		}
 	}
+	// 非泛型具体目标不会经历泛型类型实例化事件，也需要在 marker 固定点中应用
+	// 匹配的泛型 Copy/Drop impl（例如 impl<T> Drop for X）。
+	a.applyGenericMarkerImplsToConcreteTargets()
 }
 
 type markerFixpointState struct {
@@ -2921,6 +2948,10 @@ func (a *Analyzer) applyGenericMarkerImpls(nominal *types.Nominal, pos reader.Po
 }
 
 func (a *Analyzer) applyGenericMarkerImplsNow(nominal *types.Nominal, pos reader.Position) {
+	a.applyGenericMarkerImplsForNominal(nominal, pos, true)
+}
+
+func (a *Analyzer) applyGenericMarkerImplsForNominal(nominal *types.Nominal, pos reader.Position, includeDrop bool) {
 	if a == nil || nominal == nil || a.genericImplStore == nil {
 		return
 	}
@@ -2937,6 +2968,9 @@ func (a *Analyzer) applyGenericMarkerImplsNow(nominal *types.Nominal, pos reader
 			continue
 		}
 		if isCopy && !gi.copyAccepted {
+			continue
+		}
+		if isDrop && !includeDrop {
 			continue
 		}
 		args, ok := a.matchGenericImplTargetOnly(gi, nominal)
@@ -2967,6 +3001,84 @@ func (a *Analyzer) applyGenericMarkerImplsNow(nominal *types.Nominal, pos reader
 			}
 			owner.instantiateGenericImpl(gi, args, a, pos)
 		}
+	}
+}
+
+// applyAcceptedGenericCopyMarkers 在具体 Copy 接纳清除本包 marker 之后，重新把已接受
+// 的泛型 Copy impl 应用到非泛型目标及泛型类型实例，且不触发 Drop 物化。求解期间的
+// 具体 impl 阻断仍由调用方的 concreteImplAdmissionActive 生效，避免循环证明。
+func (a *Analyzer) applyAcceptedGenericCopyMarkers() {
+	if a == nil || a.genericImplStore == nil {
+		return
+	}
+	if a.genericImplStore.probeMode || a.markerApplicationProvisional() {
+		return
+	}
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
+	for _, gi := range a.genericImplStore.impls {
+		if gi == nil || gi.inherent || gi.trait == nil || gi.copyRejected || !gi.copyAccepted || !isCopyTrait(gi.trait.Key()) {
+			continue
+		}
+		a.applyConcreteGenericCopyMarker(gi)
+	}
+	templates := make([]*genericType, 0, len(a.genericTypeInstances))
+	for tmpl := range a.genericTypeInstances {
+		if tmpl != nil {
+			templates = append(templates, tmpl)
+		}
+	}
+	sort.Slice(templates, func(i, j int) bool {
+		pi, pj := genericTypeTemplatePackagePath(templates[i]), genericTypeTemplatePackagePath(templates[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return templates[i].name < templates[j].name
+	})
+	for _, tmpl := range templates {
+		instances := a.genericTypeInstances[tmpl]
+		if len(instances) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(instances))
+		for key := range instances {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		pos := reader.Position{}
+		if tmpl.decl != nil {
+			pos = tmpl.decl.Name.Pos
+		}
+		for _, key := range keys {
+			if nominal, ok := instances[key].(*types.Nominal); ok && nominal != nil {
+				a.applyGenericMarkerImplsForNominal(nominal, pos, false)
+			}
+		}
+	}
+}
+
+// applyGenericMarkerImplsToConcreteTargets 为本包非泛型具体名义类型应用匹配的
+// 泛型 Copy/Drop impl。该阶段不在验证作用域内，并在检查边界时继续屏蔽未接纳的
+// 具体 impl，避免无效 impl 充当泛型 marker 的见证或验证结论泄漏到真实 HIR。
+func (a *Analyzer) applyGenericMarkerImplsToConcreteTargets() {
+	if a == nil || a.genericImplStore == nil {
+		return
+	}
+	if a.genericImplStore.probeMode || a.markerApplicationProvisional() {
+		return
+	}
+	savedAssumptions := a.typeAssumptions
+	a.typeAssumptions = nil
+	defer func() { a.typeAssumptions = savedAssumptions }()
+	savedActive := a.concreteImplAdmissionActive
+	a.concreteImplAdmissionActive = true
+	defer func() { a.concreteImplAdmissionActive = savedActive }()
+	for _, sym := range a.typeOrder {
+		if sym == nil || sym.nominal == nil || sym.decl == nil {
+			continue
+		}
+		a.applyGenericMarkerImpls(sym.nominal, sym.decl.Name.Pos)
 	}
 }
 
@@ -3111,6 +3223,10 @@ func (a *Analyzer) substituteGenericTargetProbes(gi *genericImpl, target types.T
 		arg, ok := probe.(*types.ConstArg)
 		if !ok {
 			return nil
+		}
+		if arg.Value.Kind == types.ConstSymbolic {
+			// 符号 const 长度保持为带探针标记的 ArrayPattern，不能折叠成任何具体长度。
+			return a.typeCtx.ArrayPattern(arg.Value.Str, ap.LengthType, ap.Elem)
 		}
 		return a.typeCtx.Array(arg.Value.Int, ap.Elem)
 	}, types.SubstituteOptions{Edges: types.StructuralEdges})
@@ -3265,8 +3381,16 @@ func (a *Analyzer) buildGenericImplAssocProbes(gi *genericImpl) (map[string]type
 
 func typeReferencesSyntheticProbe(t types.Type) bool {
 	return types.ContainsType(t, types.StructuralEdges, func(current types.Type) bool {
-		n, ok := current.(*types.Nominal)
-		return ok && n != nil && isSyntheticProbePackage(n.PackagePath)
+		switch x := current.(type) {
+		case *types.Nominal:
+			return x != nil && isSyntheticProbePackage(x.PackagePath)
+		case *types.ConstArg:
+			return x != nil && x.Value.Kind == types.ConstSymbolic
+		case *types.ArrayPattern:
+			return x != nil && isSymbolicConstProbeMarker(x.LengthParam)
+		default:
+			return false
+		}
 	})
 }
 
@@ -3490,6 +3614,11 @@ func (a *Analyzer) checkImplTraitWhere() {
 	savedAssumptions := a.typeAssumptions
 	a.typeAssumptions = nil
 	defer func() { a.typeAssumptions = savedAssumptions }()
+	// 具体 impl 的 trait where 前置条件必须按最终接纳集合检查，未接纳的具体 impl
+	// 不能作为循环依赖的见证。
+	savedActive := a.concreteImplAdmissionActive
+	a.concreteImplAdmissionActive = true
+	defer func() { a.concreteImplAdmissionActive = savedActive }()
 	for _, impl := range a.pendingSupertraitChecks {
 		if impl == nil {
 			continue

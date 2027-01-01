@@ -1,0 +1,10 @@
+// 测试内容：两个 trait 声明的 where 前置条件互相依赖时，具体 impl 不得循环自我证明
+// 期望：编译错误 missing-trait-impl（两条诊断）
+//@ error missing-trait-impl
+//@ error missing-trait-impl
+trait A where Self: B {}
+trait B where Self: A {}
+type S struct {}
+impl A for ⟦S⟧ {}
+impl B for ⟦S⟧ {}
+fn main() {}

@@ -1,0 +1,9 @@
+// 测试内容：bool const 泛型 impl 的父 trait 检查可由覆盖所有 bool 值的通用父 impl 满足
+// 期望：编译并运行成功
+//@ run
+trait Base {}
+trait Sub: Base {}
+type Wrap<const B: bool> struct {}
+impl<const B: bool> Base for Wrap::<B> {}
+impl<const B: bool> Sub for Wrap::<B> {}
+fn main() {}
